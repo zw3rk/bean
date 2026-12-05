@@ -23,6 +23,7 @@ import static com.zw3rk.bean.ledger.conway.TailFieldFixtures.Case;
 import static com.zw3rk.bean.ledger.conway.TailFieldFixtures.cert;
 import static com.zw3rk.bean.ledger.conway.TailFieldFixtures.h;
 import static com.zw3rk.bean.ledger.conway.TailFieldFixtures.segments;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -82,6 +83,82 @@ final class TypedFieldRefusalBlockPathTest {
             IllegalStateException.class, () -> ConwayBlockBody.decode(segments(unknownKey)));
     assertFalse(refused instanceof TxFieldRefused);
     assertTrue(refused.getMessage().contains("key 10"), refused.getMessage());
+  }
+
+  @Test
+  void historicalBodiesRejectKeysFromLaterEras() {
+    var top = ConwayTx.BodyLevel.TOP_LEVEL;
+    byte[] totalCollateral = hex("a40080018002001100");
+    byte[] treasuryValue = hex("a40080018002001500");
+    assertThrows(
+        IllegalStateException.class, () -> ConwayTx.decodeBody(totalCollateral, true, top, 5));
+    assertDoesNotThrow(() -> ConwayTx.decodeBody(totalCollateral, true, top, 7));
+    assertThrows(
+        IllegalStateException.class, () -> ConwayTx.decodeBody(treasuryValue, true, top, 7));
+    assertDoesNotThrow(() -> ConwayTx.decodeBody(treasuryValue, false, top, 9));
+  }
+
+  /**
+   * The tightening keeps every key of the era itself: Alonzo's highest key (15, network id)
+   * decodes at both Alonzo versions while Babbage's first new key (16, collateral return) refuses;
+   * Babbage's highest key (18, reference inputs) decodes at both Babbage versions while Conway's
+   * first new key (19, voting procedures) refuses. An over-tight bound would wedge on real history.
+   */
+  @Test
+  void historicalBodiesKeepEveryKeyOfTheirOwnEra() {
+    var top = ConwayTx.BodyLevel.TOP_LEVEL;
+    byte[] networkId = eraBody(15, hex("01"));
+    assertDoesNotThrow(() -> ConwayTx.decodeBody(networkId, true, top, 5));
+    assertDoesNotThrow(() -> ConwayTx.decodeBody(networkId, true, top, 6));
+    assertThrows(
+        IllegalStateException.class,
+        () -> ConwayTx.decodeBody(eraBody(16, collateralReturn()), true, top, 5));
+
+    byte[] referenceInputs = eraBody(18, referenceInputs());
+    assertDoesNotThrow(() -> ConwayTx.decodeBody(referenceInputs, true, top, 7));
+    assertDoesNotThrow(() -> ConwayTx.decodeBody(referenceInputs, true, top, 8));
+    assertThrows(
+        IllegalStateException.class,
+        () -> ConwayTx.decodeBody(eraBody(17, hex("00")), true, top, 5),
+        "total collateral is a Babbage key");
+    assertThrows(
+        IllegalStateException.class,
+        () -> ConwayTx.decodeBody(eraBody(19, hex("a0")), true, top, 7),
+        "voting procedures are a Conway key");
+  }
+
+  /** Required keys 0, 1, 2 plus one extra key with a structurally valid value. */
+  private static byte[] eraBody(int extraKey, byte[] extraValue) {
+    return new com.zw3rk.bean.cbor.CborWriter()
+        .writeMapHeader(4)
+        .writeUInt(0)
+        .writeArrayHeader(0)
+        .writeUInt(1)
+        .writeArrayHeader(0)
+        .writeUInt(2)
+        .writeUInt(0)
+        .writeUInt(extraKey)
+        .writeEncoded(extraValue)
+        .toByteArray();
+  }
+
+  /** Minimal Alonzo {@code transaction_output}: address bytes plus a coin amount. */
+  private static byte[] collateralReturn() {
+    return new com.zw3rk.bean.cbor.CborWriter()
+        .writeArrayHeader(2)
+        .writeBytes(new byte[29])
+        .writeUInt(0)
+        .toByteArray();
+  }
+
+  /** One reference input: transaction id plus index. */
+  private static byte[] referenceInputs() {
+    return new com.zw3rk.bean.cbor.CborWriter()
+        .writeArrayHeader(1)
+        .writeArrayHeader(2)
+        .writeBytes(new byte[32])
+        .writeUInt(0)
+        .toByteArray();
   }
 
   @Test

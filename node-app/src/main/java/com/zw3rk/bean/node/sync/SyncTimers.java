@@ -46,8 +46,9 @@ import java.util.function.Function;
  * bench/StageTimer} stays the single-peer follower's six coarse stages and {@code
  * MultiPeerGateTiming} the judge's own split.
  *
- * <p><b>What a line says.</b> One line per {@value #SAMPLE_EVERY_BLOCKS} applied blocks and one at
- * the end of a replay. Every number is a <em>marginal</em> rate: the difference of two samples of
+ * <p><b>What a line says.</b> One line per {@link #SAMPLE_EVERY_PROPERTY} applied blocks
+ * (default {@value #SAMPLE_EVERY_BLOCKS}), one at the end of a replay, and one trailing flush at
+ * shutdown. Every number is a <em>marginal</em> rate: the difference of two samples of
  * the accumulators divided by the blocks between them, never an accumulator read as a rate. Each
  * phase prints {@code wall ms / CPU ms / allocated KB} per block. Wall time on a loaded machine is
  * mostly scheduler share and the CPU of a niced thread is not a fixed amount of work either; the
@@ -80,8 +81,18 @@ public final class SyncTimers {
   /** Default off. Only the string {@code true} arms it, via {@link Boolean#getBoolean}. */
   public static final String PROPERTY = "cardano.bean.sync.timers";
 
-  /** Applied blocks between two summary lines. */
+  /**
+   * Applied blocks between two summary lines when {@link #SAMPLE_EVERY_PROPERTY} is unset or
+   * unparsable. Round 11 item 3 keeps this default (1,000).
+   */
   public static final int SAMPLE_EVERY_BLOCKS = 1_000;
+
+  /**
+   * Round 11 item 3: applied blocks between two summary lines, so {@code =1} prints every block.
+   * Read once at boot; unset, blank or unparsable means {@link #SAMPLE_EVERY_BLOCKS}; values below
+   * 1 clamp to 1.
+   */
+  public static final String SAMPLE_EVERY_PROPERTY = "cardano.bean.sync.timers.sampleEvery";
 
   /** The disabled timers: every operation is the identity or a no-op. */
   public static final SyncTimers OFF = new SyncTimers(false, null, null);
@@ -107,6 +118,8 @@ public final class SyncTimers {
     MEMPOOL("mempool"),
     /** The recurring RATIFY monitor. */
     RATIFY("ratify"),
+    /** Fold-l0 S3: the volatile-tip publisher (last composite member). */
+    TIP_PUBLISH("tip-publish"),
     /** Inside the governance fold: the first-touch undo delta. */
     GOV_UNDO_CAPTURE("gov.undo"),
     /** Inside the governance fold: {@code GovState.applyAll}. */
@@ -127,6 +140,12 @@ public final class SyncTimers {
     FOLLOW_BODY_FETCH("follow.body-fetch"),
     /** The fetched-block check: body hash, size, strict wire (per block, on the fetch task). */
     FOLLOW_BODY_CHECK("follow.body-check"),
+    /**
+     * Round 11 item 3: the fetch task → follow thread handoff — fetch-task completion to the
+     * follow thread's resume. Wall only (two threads); {@code wall >> cpu} here is wake-up and
+     * {@code selectionMonitor} latency.
+     */
+    FOLLOW_HANDOFF("follow.handoff"),
     /**
      * The ledger gate on the chunk: the synchronous judge, or the monitor's capture of the state.
      */
@@ -184,6 +203,7 @@ public final class SyncTimers {
     Phase.FOLLOW_HEADER_CHECK,
     Phase.FOLLOW_BODY_FETCH,
     Phase.FOLLOW_BODY_CHECK,
+    Phase.FOLLOW_HANDOFF,
     Phase.FOLLOW_GATE,
     Phase.FOLLOW_REORG
   };
@@ -259,6 +279,9 @@ public final class SyncTimers {
   private final AtomicLong decoded = new AtomicLong();
   private volatile long lastSlot = -1;
 
+  /** Applied blocks between two summary lines for this instance (round 11 item 3). */
+  private final int sampleEvery;
+
   // ---- sampling state, written under this monitor ----
   private Sample previous;
 
@@ -269,6 +292,11 @@ public final class SyncTimers {
   private volatile Replay replay;
 
   private SyncTimers(boolean enabled, Clock clock, Consumer<String> out) {
+    this(enabled, clock, out, SAMPLE_EVERY_BLOCKS);
+  }
+
+  private SyncTimers(boolean enabled, Clock clock, Consumer<String> out, int sampleEvery) {
+    this.sampleEvery = Math.max(1, sampleEvery);
     this.enabled = enabled;
     this.clock = clock;
     this.out = out;
@@ -284,6 +312,23 @@ public final class SyncTimers {
   }
 
   /**
+   * Round 11 item 3: applied blocks between two summary lines. {@link #SAMPLE_EVERY_BLOCKS} when
+   * {@link #SAMPLE_EVERY_PROPERTY} is unset, blank or unparsable; values below 1 clamp to 1.
+   * Package-visible for tests.
+   */
+  public static int sampleEvery() {
+    String raw = System.getProperty(SAMPLE_EVERY_PROPERTY);
+    if (raw == null || raw.isBlank()) {
+      return SAMPLE_EVERY_BLOCKS;
+    }
+    try {
+      return Math.max(1, Integer.parseInt(raw.trim()));
+    } catch (NumberFormatException unparsable) {
+      return SAMPLE_EVERY_BLOCKS;
+    }
+  }
+
+  /**
    * The timers this process was started with: live ones under {@code
    * -Dcardano.bean.sync.timers=true}, {@link #OFF} otherwise. Called once, at boot.
    */
@@ -291,20 +336,37 @@ public final class SyncTimers {
     if (!Boolean.getBoolean(PROPERTY)) {
       return OFF;
     }
+    SyncTimers timers =
+        new SyncTimers(
+            true, new SystemClock(), line -> LOG.log(System.Logger.Level.INFO, line), sampleEvery());
     LOG.log(
         System.Logger.Level.INFO,
         "[sync-timers] on (-D"
             + PROPERTY
             + "=true): one line per "
-            + SAMPLE_EVERY_BLOCKS
-            + " applied blocks and one at the end of the boot replay; per block: wall ms / CPU ms"
-            + " / allocated KB");
-    return new SyncTimers(true, new SystemClock(), line -> LOG.log(System.Logger.Level.INFO, line));
+            + timers.sampleEvery
+            + " applied blocks, a flush at shutdown, and one at the end of the boot replay; per"
+            + " block: wall ms / CPU ms / allocated KB");
+    // Round 11 item 3: a short run never reaches a summary boundary, so flush the trailing
+    // interval at shutdown. The hook calls flush() only; an instance that applied nothing since
+    // its last line emits nothing.
+    Runtime.getRuntime().addShutdownHook(new Thread(timers::flush, "sync-timers-flush"));
+    return timers;
   }
 
   /** Live timers over the given clock and line sink (tests). */
   static SyncTimers enabledForTest(Clock clock, Consumer<String> out) {
     return new SyncTimers(true, clock, out);
+  }
+
+  /** Live timers over the given clock, line sink and summary cadence (tests). */
+  static SyncTimers enabledForTest(Clock clock, Consumer<String> out, int sampleEvery) {
+    return new SyncTimers(true, clock, out, sampleEvery);
+  }
+
+  /** Applied blocks between two summary lines for this instance. */
+  public int sampleEveryBlocks() {
+    return sampleEvery;
   }
 
   /** Live timers over the JVM's own clocks and the given line sink (tests of the real clock). */
@@ -331,7 +393,7 @@ public final class SyncTimers {
 
   /**
    * The composed core sink with each block attributed to {@link Phase#APPLY} and counted, so a
-   * summary line is printed every {@value #SAMPLE_EVERY_BLOCKS} applied blocks. {@code sink} itself
+   * summary line is printed every {@link #sampleEveryBlocks} applied blocks. {@code sink} itself
    * when the timers are off or there is no sink.
    */
   public BlockSink timedApply(BlockSink sink) {
@@ -571,8 +633,33 @@ public final class SyncTimers {
 
   private void blockApplied(LedgerPoint point) {
     lastSlot = point.slot();
-    if (applied.incrementAndGet() % SAMPLE_EVERY_BLOCKS == 0) {
+    if (applied.incrementAndGet() % sampleEvery == 0) {
       emitInterval();
+    }
+  }
+
+  /**
+   * Round 11 item 3: the trailing interval's line, for a JVM shutdown hook. Emits the blocks
+   * since the last summary line, if any; otherwise silent. No-op when off.
+   */
+  public synchronized void flush() {
+    if (!enabled) {
+      return;
+    }
+    Sample end = sample();
+    if (end.applied > previous.applied) {
+      emit(line(replay != null ? "replay" : "apply", previous, end));
+    }
+    previous = end;
+  }
+
+  /**
+   * A diagnostic line to the same sink as the summary lines (round 11 item 3: the gate
+   * summary). No-op when off; a failing sink never breaks the block.
+   */
+  public void emitDiagnostic(String line) {
+    if (enabled) {
+      emit(line);
     }
   }
 

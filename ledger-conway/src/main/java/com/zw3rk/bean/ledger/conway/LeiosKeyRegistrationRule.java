@@ -43,9 +43,9 @@ import java.util.function.Predicate;
  * crypto-ffi-sodium} ({@code LedgerConwayDependencyBoundaryTest}), and the proof's
  * domain-separation tag is decided by the Leios wire generation, which {@code consensus} resolves.
  * So {@code node-app} installs the verifier once at boot ({@link #install}); a validator may also
- * be given its own. A process-wide default exists because {@link LedgerValidator} is constructed
- * at five production sites, and a rule that each site must remember to wire is the bypass class
- * D-POP is.
+ * be given its own. A process-wide default exists because {@link LedgerValidator} is constructed at
+ * five production sites, and a rule that each site must remember to wire is the bypass class D-POP
+ * is.
  *
  * <p><b>With no verifier, the proof check is skipped and logged</b> — fail-open, deliberately: a
  * fail-closed default would turn one unwired process into a rejection of every valid key
@@ -64,11 +64,50 @@ public final class LeiosKeyRegistrationRule {
   public interface PossessionProofVerifier {
     /** Whether {@code blsPop} is a valid proof of possession for {@code blsPubKey}. */
     boolean verifies(byte[] blsPubKey, byte[] blsPop);
+
+    /**
+     * Whether {@code blsPop} (96-byte uncompressed G1) is a valid proof of possession for {@code
+     * blsPubKey} (192-byte uncompressed G2) on a W49 network (cardano-ledger <a
+     * href="https://github.com/IntersectMBO/cardano-ledger/pull/6290">#6290</a>). The default
+     * throws: verifiers written for the W42 shapes (lambdas, test fakes) cannot judge the W49
+     * shapes, and callers treat that as "no W49 verifier" (fail-open, logged once) rather than
+     * guessing.
+     */
+    default boolean verifiesW49(byte[] blsPubKey, byte[] blsPop) {
+      throw new UnsupportedOperationException(
+          getClass().getName() + " cannot verify a W49 (uncompressed) proof of possession");
+    }
+
+    /**
+     * The canonical 192-byte G2 encoding of {@code blsPubKey} (a W49 {@code bls_pubkey}): decode
+     * (on-curve, non-infinity — the same unchecked gate the slot codec applies) then re-serialize,
+     * exactly as upstream's {@code hashBlsKey} hashes the re-serialized key rather than the wire
+     * bytes (cardano-base {@code blsSerializeUnchecked}, cardano-ledger <a
+     * href="https://github.com/IntersectMBO/cardano-ledger/pull/6290">#6290</a> {@code
+     * Rules/Pool.hs:250-268}). The duplicate-key rule hashes this, never the wire bytes, so a
+     * non-canonical-but-decodable encoding still maps to its point's hash. The default throws like
+     * {@link #verifiesW49}: no canonicaliser, no duplicate-key judgement (fail-open, logged once).
+     */
+    default byte[] canonicalBlsPublicKeyW49(byte[] blsPubKey) {
+      throw new UnsupportedOperationException(
+          getClass().getName() + " cannot canonicalise a W49 (uncompressed) BLS public key");
+    }
+
+    /**
+     * The canonical 96-byte G1 encoding of {@code blsPop} (a W49 {@code bls_possession_proof}):
+     * decode then re-serialize, exactly as upstream's {@code BlsKeyAlreadyRegistered} carries the
+     * re-serialized proof rather than the wire bytes (cardano-ledger {@code State/StakePool.hs},
+     * {@code bksKey} re-serialization). The default throws like {@link #verifiesW49}; callers that
+     * only need the bytes for a diagnostic fall back to the wire form.
+     */
+    default byte[] canonicalBlsProofW49(byte[] blsPop) {
+      throw new UnsupportedOperationException(
+          getClass().getName() + " cannot canonicalise a W49 (uncompressed) BLS proof");
+    }
   }
 
   /** The process-wide verifier {@code node-app} installs at boot, or {@code null}. */
-  private static final AtomicReference<PossessionProofVerifier> INSTALLED =
-      new AtomicReference<>();
+  private static final AtomicReference<PossessionProofVerifier> INSTALLED = new AtomicReference<>();
 
   /** One warning per process when a tag-19 certificate meets no verifier. */
   private static final AtomicBoolean WARNED_UNWIRED = new AtomicBoolean();

@@ -56,16 +56,17 @@ public final class LoggingChainReader implements ChainReader {
     HeaderAnnounce NOOP =
         new HeaderAnnounce() {
           @Override
-          public void announced(Point header, boolean blockingRead, Supplier<Tip> tip) {}
+          public void announced(Point header, boolean blockingRead, Supplier<Tip> tip, String peer) {}
         };
 
     /**
      * One served header, immediately before the roll-forward bytes are handed to the mux.
      * {@code blockingRead} is true only for a header taken from {@code awaitNextHeader} after
      * {@code AwaitReply}. {@code tip} is the chain tip at announce time; call it inside the trace
-     * supplier so a disabled trace does not read it.
+     * supplier so a disabled trace does not read it. {@code peer} is this reader's peer label
+     * (the locli {@code connectionId}); the listener renders it into the trace payload.
      */
-    void announced(Point header, boolean blockingRead, Supplier<Tip> tip);
+    void announced(Point header, boolean blockingRead, Supplier<Tip> tip, String peer);
   }
 
   private static final AtomicReference<HeaderAnnounce> HEADER_ANNOUNCE =
@@ -196,7 +197,7 @@ public final class LoggingChainReader implements ChainReader {
         point.hash(), point.slotNo(), peer, path); // A1: tagged with the serve path
     HeaderAnnounce listener = HEADER_ANNOUNCE.get();
     if (listener != HeaderAnnounce.NOOP) {
-      listener.announced(point, blockingRead, delegate::tip);
+      listener.announced(point, blockingRead, delegate::tip, peer);
     }
   }
 

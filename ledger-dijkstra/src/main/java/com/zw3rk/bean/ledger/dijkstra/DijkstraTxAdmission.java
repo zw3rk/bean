@@ -84,6 +84,7 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
   private static final java.util.HexFormat HEX = java.util.HexFormat.of();
   private static final java.util.concurrent.atomic.LongAdder PHASE2_REFUSALS =
       new java.util.concurrent.atomic.LongAdder();
+
   /** Ordinal of each refusal, so the WARNING is the 1st, 2nd, 4th, 8th, ... */
   private static final java.util.concurrent.atomic.AtomicLong PHASE2_REFUSAL_LOGS =
       new java.util.concurrent.atomic.AtomicLong();
@@ -336,8 +337,7 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
     PHASE2_REFUSALS.increment();
     long logged = PHASE2_REFUSAL_LOGS.incrementAndGet();
     if (Long.bitCount(logged) == 1) {
-      String txId =
-          tx.transaction() == null ? "unknown" : HEX.formatHex(tx.transaction().txId());
+      String txId = tx.transaction() == null ? "unknown" : HEX.formatHex(tx.transaction().txId());
       LOG.log(
           System.Logger.Level.WARNING,
           "mempool Dijkstra phase-2 refusal ({0} so far) tx {1}: {2}",
@@ -384,6 +384,7 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
       GovState govStatePass,
       boolean govStateRequired,
       LedgerValidator.PoolVrfKeyHashSource poolVrfKeyHashSource,
+      LedgerValidator.PoolBlsKeyHashSource poolBlsKeyHashSource,
       boolean phase2Valid) {
     return validatePhase1(
         tx,
@@ -398,6 +399,7 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
         govStatePass,
         govStateRequired,
         poolVrfKeyHashSource,
+        poolBlsKeyHashSource,
         phase2Valid,
         Phase1Context.EMPTY);
   }
@@ -416,6 +418,7 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
       GovState govStatePass,
       boolean govStateRequired,
       LedgerValidator.PoolVrfKeyHashSource poolVrfKeyHashSource,
+      LedgerValidator.PoolBlsKeyHashSource poolBlsKeyHashSource,
       boolean phase2Valid,
       Phase1Context context) {
     LeiosPrototype gen = generation();
@@ -442,6 +445,7 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
         validator.setGovState(govStatePass);
       }
       validator.setPoolVrfKeyHashSource(poolVrfKeyHashSource);
+      validator.setPoolBlsKeyHashSource(poolBlsKeyHashSource);
       validator.setEpochOfSlot(ctx.epochOfSlot());
       validator.setTreasury(ctx.treasury());
       validator.setDRepDelegations(ctx.drepDelegations());

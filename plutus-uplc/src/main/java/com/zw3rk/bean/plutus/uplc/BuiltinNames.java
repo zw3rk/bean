@@ -138,6 +138,11 @@ final class BuiltinNames {
       case VALUE_DATA -> "valueData";
       case UN_VALUE_DATA -> "unValueData";
       case SCALE_VALUE -> "scaleValue";
+      case MULTI_INDEX_ARRAY -> "multiIndexArray";
+      case POLICIES -> "policies";
+      case ASSET_COUNT -> "assetCount";
+      case KEEP_POLICIES -> "keepPolicies";
+      case DROP_POLICIES -> "dropPolicies";
     };
   }
 }

@@ -20,6 +20,7 @@ import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.TxPartGrammar;
+import com.zw3rk.bean.consensus.TPraosHeader;
 import com.zw3rk.bean.consensus.runtime.ImmutableChunk;
 import com.zw3rk.bean.network.protocols.leios.LeiosSpecPin;
 import com.zw3rk.bean.ledger.byron.ByronGenesisUtxo;
@@ -31,6 +32,8 @@ import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.ledger.conway.Witnessing;
+import com.zw3rk.bean.network.protocols.era.Era;
+import com.zw3rk.bean.node.sync.ValidationTimers;
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
 import java.util.List;
@@ -88,6 +91,8 @@ public final class MultiEraReplay {
 
   // Primitive open-addressing (txId,index)->coin map — no ByteBuffer keys / boxed Long / per-entry
   // objects (those were ~20% of CPU + the GC driver at ~11M entries; see CoinUtxoMap).
+  private static final System.Logger LOG = System.getLogger(MultiEraReplay.class.getName());
+
   private final ShardedCoinUtxoMap utxo;
   private final long keyDeposit;
   private final long poolDeposit; // negative: not known, a pool registration is not judged
@@ -113,6 +118,12 @@ public final class MultiEraReplay {
   private boolean timePhases;
   private final long[] phaseNanos = new long[PHASES.length];
   private static final String[] PHASES = {"decode", "signatures", "utxo", "value"};
+
+  // The from-genesis validation-cost split (ValidationTimers): null unless a driver arms it with
+  // setValidationTimers. While null, call sites pay one reference test each
+  // and no clock is read. The fold attributes its own spans (decode, witness, UTxO, rules) and
+  // counts each applied batch's blocks and transactions toward the timers' window.
+  private ValidationTimers validationTimers;
 
   private long txApplied;
   private long conservationChecked;
@@ -149,6 +160,15 @@ public final class MultiEraReplay {
   private final java.util.HashSet<java.nio.ByteBuffer> unknownAddressOutpoints =
       new java.util.HashSet<>();
   private boolean byronAddressesKnown = true;
+  // The Shelley-to-Allegra translation (returnRedeemAddrsToReserves): before the first Allegra
+  // block the outputs at redeem (AVVM) addresses leave the UTxO for the reserves. allegraPassed:
+  // the fold has applied a block of Allegra or later; lastArm: the arm of the last block applied
+  // (-1 before the first). redeemReturned*: what the translation took out.
+  private boolean allegraPassed;
+  private int lastArm = -1;
+  private long redeemReturnedOutputs;
+  private long redeemReturnedLovelace;
+  private boolean redeemReturnIncomplete;
   private long byronRuleJudged;
   private long byronRuleAbstained;
   private long byronRuleViolations;
@@ -218,6 +238,30 @@ public final class MultiEraReplay {
   }
 
   /**
+   * Arm the from-genesis validation-cost split ({@code null} disarms). The timers accumulate this
+   * fold's spans into their window and count each applied batch. Changes no verdict: every hook is
+   * a clock read around work the fold does anyway.
+   */
+  public void setValidationTimers(ValidationTimers timers) {
+    this.validationTimers = timers;
+  }
+
+  /** Start a validation-timers span, or {@code null} when they are disarmed. */
+  private ValidationTimers.Span validationSpan() {
+    ValidationTimers timers = this.validationTimers;
+    return timers != null ? timers.start() : null;
+  }
+
+  /** Stop a validation-timers span; a {@code null} timers or span is ignored. */
+  private void stopValidationSpan(
+      ValidationTimers.Phase phase, ValidationTimers.Span span) {
+    ValidationTimers timers = this.validationTimers;
+    if (timers != null) {
+      timers.stop(phase, span);
+    }
+  }
+
+  /**
    * The wall time this fold spent per phase since it was built, as {@code decode=… signatures=…
    * utxo=… value=…} in milliseconds: the parallel block decode, the signature pass, the UTxO
    * transition, and the value check. All zero unless {@link #timePhases} armed the timers.
@@ -238,6 +282,23 @@ public final class MultiEraReplay {
     if (timePhases) {
       phaseNanos[phase] += System.nanoTime() - start;
     }
+  }
+
+  /**
+   * The live UTxO's entry count and lovelace sum, {@code {count, lovelace}}: one pass over every
+   * shard. For measurement (the epoch probe of the import tools), not for the fold's rules.
+   */
+  public long[] utxoCountAndLovelace() {
+    long[] acc = new long[2];
+    for (int s = 0; s < ShardedCoinUtxoMap.SHARDS; s++) {
+      utxo.shard(s)
+          .forEach(
+              (txId, index, coin) -> {
+                acc[0]++;
+                acc[1] = Math.addExact(acc[1], coin);
+              });
+    }
+    return acc;
   }
 
   /** The off-heap bytes of the fold's UTxO table (all shards). */
@@ -395,7 +456,7 @@ public final class MultiEraReplay {
    * ImmutableChunk#blockSlices}). Identical result to {@link #decodeOne(byte[])} but reads straight
    * from the chunk segment — no per-block {@code byte[]} materialisation, and only the items the
    * fold actually consumes (bodies, witness sets, invalid set) are copied out for the shared {@link
-   * ConwayTx} decoders, never the header or auxiliary-data items.
+   * ConwayTx} decoders. For Alonzo transaction checks, reads the header to obtain the slot.
    */
   static Object decodeOneSlice(MemorySegment raw) {
     return decodeOne(raw, null);
@@ -476,7 +537,8 @@ public final class MultiEraReplay {
           java.lang.foreign.ValueLayout.JAVA_BYTE);
       return segwitOfNonSegregated(blockBody);
     }
-    // Capture only the three items the fold uses; skip header (0) and aux (3) without copying.
+    long headerStart = r.position();
+    long headerLength = 0;
     MemorySegment bodies = null;
     MemorySegment witnessSets = null;
     MemorySegment invalid = null;
@@ -485,11 +547,11 @@ public final class MultiEraReplay {
       long start = r.position();
       if (i == 0) {
         r.skipValue();
+        headerLength = r.position() - start;
       } else {
         TxPartGrammar.skipBodySegment(r, (int) Math.min(i - 1, 3), decoderVersion);
       }
-      // Slice only the segments the fold keeps (bodies, witness sets, invalid flags):
-      // header (0) and aux (3) are skipped without materialising a view.
+      // Slice only the body segments the fold keeps.
       if (i == 1) {
         bodies = seg.asSlice(start, r.position() - start);
       } else if (i == 2) {
@@ -515,6 +577,26 @@ public final class MultiEraReplay {
     List<WitnessSet> sets =
         ConwayTx.decodeWitnessSets(witnessSets, preConway ? 8 : decoderVersion, decoderVersion);
     Set<Integer> inv = invalid != null ? ConwayTx.decodeInvalidTransactions(invalid) : Set.of();
+    if (arm == Era.ALONZO.blockArm() && !txs.isEmpty()) {
+      long slot =
+          TPraosHeader.decode(CborSegments.bytes(seg.asSlice(headerStart, headerLength))).slot();
+      for (Transaction tx : txs) {
+        // Alonzo UTXO checks both predicates before UTXOS branches on the validity flag.
+        Transaction.ValidityInterval interval = tx.validityInterval();
+        if (!interval.hasStartedAt(slot) || interval.hasExpiredAt(slot)) {
+          throw new CborException(
+              "Alonzo OutsideValidityIntervalUTxO: slot "
+                  + Long.toUnsignedString(slot)
+                  + " for transaction "
+                  + java.util.HexFormat.of().formatHex(tx.txId()));
+        }
+        if (tx.inputs().isEmpty()) {
+          throw new CborException(
+              "Alonzo InputSetEmptyUTxO: transaction "
+                  + java.util.HexFormat.of().formatHex(tx.txId()));
+        }
+      }
+    }
     return new Segwit(txs, sets, inv);
   }
 
@@ -522,6 +604,113 @@ public final class MultiEraReplay {
    * Validate and apply one era-tagged block. For throughput, prefer {@link #applyBlocks} — a single
    * block's ~100 witnesses do not saturate the cores; a whole chunk's do.
    */
+  /** The {@code cardanoBlock} arm of the Allegra era (Byron EBB 0, Byron 1, Shelley 2). */
+  static final int ALLEGRA_ARM = 3;
+
+  /** The arm of an era-tagged block, {@code [arm, block]}. */
+  static int armOf(byte[] eraTaggedBlock) {
+    CborReader r = new CborReader(MemorySegment.ofArray(eraTaggedBlock));
+    r.readArrayHeader();
+    return (int) r.readUInt();
+  }
+
+  /**
+   * The index of the first block of a batch before which the Shelley-to-Allegra translation runs,
+   * or -1. It runs once, before the fold's first block of Allegra or later: on a chain that starts
+   * there, or after a restart from a checkpoint written after it, it finds no redeem outputs and
+   * takes nothing.
+   */
+  private int allegraSplit(int[] arms) {
+    if (allegraPassed) {
+      return -1;
+    }
+    for (int i = 0; i < arms.length; i++) {
+      if (arms[i] >= ALLEGRA_ARM) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  /**
+   * Run the era translations due before a block of {@code arm}, now rather than at that block: for
+   * a caller that reads the UTxO at an epoch boundary (the import tools' epoch probe), so that what
+   * it reads is the state the next epoch starts from. Applying that block later does not run them
+   * again.
+   */
+  public void enterArm(int arm) {
+    if (!allegraPassed && arm >= ALLEGRA_ARM) {
+      returnRedeemAddrsToReserves();
+    }
+  }
+
+  private void noteLastArm(int arm) {
+    if (arm >= 0) {
+      lastArm = arm;
+    }
+    if (arm >= ALLEGRA_ARM) {
+      allegraPassed = true;
+    }
+  }
+
+  /**
+   * The UTxO half of cardano-ledger's Shelley-to-Allegra translation (a8202cd7f3 {@code
+   * eras/allegra/impl/src/Cardano/Ledger/Allegra/Translation.hs:59-72}, {@code
+   * returnRedeemAddrsToReserves} in {@code Shelley/LedgerState/NewEpochState.hs:126-145}): the
+   * outputs at redeem (AVVM) addresses the Byron-to-Shelley translation stashed ({@code
+   * stashedAVVMAddresses}, the Byron UTxO's redeem outputs) leave the UTxO, and their coin goes to
+   * the reserves, which this fold does not keep. The stash is this fold's redeem outpoints: Shelley
+   * has no redeem witness, so none of them can be spent in between.
+   *
+   * <p>A fold restored from a checkpoint before Allegra does not know its redeem outputs (a
+   * checkpoint holds no addresses): the translation then takes only those it knows. {@link
+   * #redeemReturnIncomplete()} is set whenever the fold took an output without its address, which
+   * also covers a restore after Allegra (where nothing is missing).
+   */
+  private void returnRedeemAddrsToReserves() {
+    allegraPassed = true;
+    // A fold that took an output without its address (a checkpoint, a coin-only seed) may not
+    // know every redeem output: say so. A fold restored after Allegra also lands here, harmlessly.
+    redeemReturnIncomplete = !byronAddressesKnown;
+    for (java.nio.ByteBuffer op : redeemOutpoints) {
+      byte[] txId = new byte[op.remaining() - Long.BYTES];
+      op.duplicate().get(txId);
+      long index = op.getLong(txId.length);
+      long coin = utxo.remove(txId, index);
+      if (coin != ShardedCoinUtxoMap.NOT_FOUND) {
+        redeemReturnedOutputs++;
+        redeemReturnedLovelace = Math.addExact(redeemReturnedLovelace, coin);
+      }
+    }
+    redeemOutpoints.clear();
+    LOG.log(
+        redeemReturnIncomplete ? System.Logger.Level.WARNING : System.Logger.Level.INFO,
+        "[allegra] returnRedeemAddrsToReserves: "
+            + redeemReturnedOutputs
+            + " redeem output(s), "
+            + redeemReturnedLovelace
+            + " lovelace leave the UTxO for the reserves"
+            + (redeemReturnIncomplete
+                ? " (MAY BE INCOMPLETE: the fold took outputs without their addresses, e.g. from a"
+                    + " checkpoint; one written before Allegra holds redeem outputs it cannot name)"
+                : ""));
+  }
+
+  /** Redeem outputs the Shelley-to-Allegra translation took out of the UTxO (0 before it ran). */
+  public long redeemReturnedOutputs() {
+    return redeemReturnedOutputs;
+  }
+
+  /** Their lovelace. */
+  public long redeemReturnedLovelace() {
+    return redeemReturnedLovelace;
+  }
+
+  /** Whether the translation ran without knowing every redeem output (a restored fold). */
+  public boolean redeemReturnIncomplete() {
+    return redeemReturnIncomplete;
+  }
+
   public void applyBlock(byte[] rawBlock) {
     applyBlocks(List.of(rawBlock));
   }
@@ -536,13 +725,28 @@ public final class MultiEraReplay {
    * result is identical to applying the blocks one at a time.
    */
   public void applyBlocks(List<byte[]> rawBlocks) {
+    int split =
+        allegraPassed
+            ? -1
+            : allegraSplit(rawBlocks.stream().mapToInt(MultiEraReplay::armOf).toArray());
+    if (split >= 0) {
+      if (split > 0) {
+        applyBlocks(rawBlocks.subList(0, split));
+      }
+      returnRedeemAddrsToReserves();
+      applyBlocks(rawBlocks.subList(split, rawBlocks.size()));
+      return;
+    }
+    noteLastArm(rawBlocks.isEmpty() ? -1 : armOf(rawBlocks.get(rawBlocks.size() - 1)));
     // Phase 1 — decode every block in parallel. Decoding (CBOR parse of bodies + witness sets) is
     // pure and independent per block and was the 2nd-largest cost (~20%); the stream preserves
     // encounter order, so the sequential UTxO fold below is unchanged. Each element is a byte[]
     // (Byron raw, carried as-is) or a decoded Segwit.
     long t = phaseStart();
+    ValidationTimers.Span decodeSpan = validationSpan();
     List<Object> decoded = rawBlocks.parallelStream().map(MultiEraReplay::decodeOne).toList();
     phaseEnd(0, t);
+    stopValidationSpan(ValidationTimers.Phase.BODY_DECODE, decodeSpan);
     applyDecoded(decoded);
   }
 
@@ -554,6 +758,19 @@ public final class MultiEraReplay {
    * dominant cost of the fold. A caller must not use it for a block of any other origin.
    */
   public void refoldBlocks(List<byte[]> rawBlocks) {
+    int split =
+        allegraPassed
+            ? -1
+            : allegraSplit(rawBlocks.stream().mapToInt(MultiEraReplay::armOf).toArray());
+    if (split >= 0) {
+      if (split > 0) {
+        refoldBlocks(rawBlocks.subList(0, split));
+      }
+      returnRedeemAddrsToReserves();
+      refoldBlocks(rawBlocks.subList(split, rawBlocks.size()));
+      return;
+    }
+    noteLastArm(rawBlocks.isEmpty() ? -1 : armOf(rawBlocks.get(rawBlocks.size() - 1)));
     fold(rawBlocks.parallelStream().map(MultiEraReplay::decodeOne).toList(), false);
   }
 
@@ -576,7 +793,24 @@ public final class MultiEraReplay {
    * without re-slicing the chunk.
    */
   public void applyChunkSlices(List<ImmutableChunk.BlockSlice> slices) {
-    applyDecoded(slices.parallelStream().map(s -> decodeOneSlice(s.raw())).toList());
+    int split =
+        allegraPassed
+            ? -1
+            : allegraSplit(slices.stream().mapToInt(ImmutableChunk.BlockSlice::eraTag).toArray());
+    if (split >= 0) {
+      if (split > 0) {
+        applyChunkSlices(slices.subList(0, split));
+      }
+      returnRedeemAddrsToReserves();
+      applyChunkSlices(slices.subList(split, slices.size()));
+      return;
+    }
+    noteLastArm(slices.isEmpty() ? -1 : slices.get(slices.size() - 1).eraTag());
+    ValidationTimers.Span decodeSpan = validationSpan();
+    List<Object> decoded =
+        slices.parallelStream().map(s -> decodeOneSlice(s.raw())).toList();
+    stopValidationSpan(ValidationTimers.Phase.BODY_DECODE, decodeSpan);
+    applyDecoded(decoded);
   }
 
   /**
@@ -618,13 +852,18 @@ public final class MultiEraReplay {
       }
     }
     long t = phaseStart();
+    ValidationTimers.Span witnessSpan = validationSpan();
     if (!batch.isEmpty() && !verifyWitnessBatch(batch)) {
       // Rare failure path: re-judge block by block so the counter is per offending block and the
       // first offending transaction is recorded for the refusal message (HC70).
       attributeWitnessViolations(decoded);
     }
     phaseEnd(1, t);
+    stopValidationSpan(ValidationTimers.Phase.BODY_WITNESS_VKEY, witnessSpan);
     fold(decoded, requireWitnesses);
+    if (validationTimers != null) {
+      validationTimers.applied(decoded.size(), totalTxs);
+    }
   }
 
   /**
@@ -653,12 +892,15 @@ public final class MultiEraReplay {
       }
     }
     List<SpentBy> consumers = judgeWitnesses ? new ArrayList<>(totalTxs) : null;
+    ValidationTimers.Span utxoSpan = validationSpan();
     List<ConsCheck> checks =
         (allSegwit && !forceSerialFold)
             ? shardParallelFold(decoded, consumers)
             : serialFold(decoded, consumers);
     phaseEnd(2, t);
+    stopValidationSpan(ValidationTimers.Phase.BODY_UTXO, utxoSpan);
     t = phaseStart();
+    ValidationTimers.Span ruleSpan = validationSpan();
     if (consumers != null) {
       // C7: every key the consumed outputs and the body name has signed (FoldWitnessRule). A pure
       // function of the transaction, its witness set and the credentials the fold just removed.
@@ -684,6 +926,8 @@ public final class MultiEraReplay {
     // Phase 4 — PARALLEL value conservation. isConserved is a pure function of the resolved input
     // coin + the tx body (no UTxO access), so the checks are independent across cores — lifting the
     // conservation arithmetic off the single serial-fold thread (M8-net #29).
+    stopValidationSpan(ValidationTimers.Phase.BODY_WITNESS_RULE, ruleSpan);
+    ValidationTimers.Span rulesSpan = validationSpan();
     conservationChecked += checks.size();
     conservationViolations +=
         checks.parallelStream()
@@ -699,6 +943,7 @@ public final class MultiEraReplay {
                 })
             .count();
     phaseEnd(3, t);
+    stopValidationSpan(ValidationTimers.Phase.BODY_RULES, rulesSpan);
   }
 
   /** Remember the first transaction that did not conserve value (failure path only). */

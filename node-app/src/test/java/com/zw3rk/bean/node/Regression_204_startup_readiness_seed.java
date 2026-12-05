@@ -129,7 +129,7 @@ final class Regression_204_startup_readiness_seed {
   @DisplayName("(+) an empty chain with components still at the genesis base arms at ORIGIN")
   void emptyChainWithComponentsAtGenesisBaseArmsAtOrigin() {
     // A snapshot-less boot: the live UTxO LSM reports its construction base (slot 0, zero hash)
-    // having folded nothing. Fresh instances, not the GENESIS_POINT constant — LedgerPoint
+    // having folded nothing. Fresh instances, not the LedgerPoint.GENESIS constant — LedgerPoint
     // equality is value-based, and production reports its own instance.
     LedgerPoint genesisBase = new LedgerPoint(0, new byte[32]);
     assertEquals(

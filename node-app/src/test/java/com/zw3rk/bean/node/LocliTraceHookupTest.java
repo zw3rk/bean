@@ -26,6 +26,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.ledger.conway.AdmissionMode;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.TxObserver;
+import com.zw3rk.bean.network.protocols.ChainReader;
+import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.Tip;
+import com.zw3rk.bean.node.DiffusionObserver;
+import com.zw3rk.bean.node.relay.LoggingChainReader;
 import com.zw3rk.bean.observability.trace.LocliTraceEmitter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -81,6 +86,76 @@ final class LocliTraceHookupTest {
     assertTrue(
         line.contains("\"kind\":\"TraceMempoolRejectedTx\""), "kind is set, got: " + line);
     assertTrue(line.contains("\"mempoolSize\""), "pool size rides along, got: " + line);
+    assertTrue(
+        line.contains("\"errdetails\":"), "rejection reason rides as errdetails, got: " + line);
+    assertTrue(
+        line.contains("\"tx\":{\"txid\":"),
+        "tx is a txid object like AddedTx, got: " + line);
+  }
+
+  /**
+   * A1: a served header announces with {@code risingEdge: true} plus the peer, immediately
+   * followed by its falling-edge twin without the key — the pair locli's {@code
+   * ChainSync.ServerHeader.Update} interpreter needs to count an announce.
+   */
+  @Test
+  void servedHeaderAnnounceEmitsRisingEdgePlusFallingTwin() {
+    StringBuilder sink = new StringBuilder();
+    LocliTraceHookup.setInstalledForTests(fixedEmitter(sink));
+    LocliN2nTrace.install();
+    try {
+      byte[] hash = new byte[32];
+      hash[0] = 0x11;
+      byte[] tipHash = new byte[32];
+      tipHash[0] = 0x22;
+      Point header = Point.at(10L, hash);
+      Tip tip = new Tip(Point.at(9L, tipHash), 7L);
+      ChainReader stub =
+          new ChainReader() {
+            @Override
+            public Tip tip() {
+              return tip;
+            }
+
+            @Override
+            public Optional<Point> findIntersect(List<Point> points) {
+              return Optional.empty();
+            }
+
+            @Override
+            public Optional<ChainReader.ServedHeader> nextHeader(Point cursor) {
+              return Optional.empty();
+            }
+
+            @Override
+            public Optional<byte[]> block(Point point) {
+              return Optional.empty();
+            }
+          };
+      new LoggingChainReader(stub, "test-peer:1", DiffusionObserver.NOOP)
+          .onServedForward(header, true);
+
+      List<String> updates =
+          sink.toString()
+              .lines()
+              .filter(line -> line.contains("\"ns\":\"ChainSync.ServerHeader.Update\""))
+              .toList();
+      assertEquals(2, updates.size(), "rising edge plus falling-edge twin, got: " + sink);
+      assertTrue(
+          updates.get(0).contains("\"risingEdge\":true"),
+          "rising edge is marked, got: " + updates.get(0));
+      assertTrue(
+          updates.get(0).contains("\"connectionId\":\"test-peer:1\""),
+          "announce carries the peer, got: " + updates.get(0));
+      assertTrue(
+          updates.get(0).contains("\"addBlock\":\"" + LocliTraceHookup.hex(hash) + "@10\""),
+          "announce carries the served header, got: " + updates.get(0));
+      assertTrue(
+          !updates.get(1).contains("risingEdge"), "twin omits the key, got: " + updates.get(1));
+    } finally {
+      LocliN2nTrace.reset();
+      LocliTraceHookup.clearInstalledForTests();
+    }
   }
 
   @Test

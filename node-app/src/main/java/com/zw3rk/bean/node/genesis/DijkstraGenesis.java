@@ -54,8 +54,15 @@ import java.util.Optional;
  *
  *   w41  … the w36 document, plus EIGHT more required parameters (perasMinCandidateBlockAge,
  *          perasHealingFactor, perasCertBoost, perasTargetCommitteeSize, perasBootstrapRound,
- *          perasQuorumThresholdSafetyMargin, refInputsCostPerMultiAssetPolicy,
+ *          perasQuorumThresholdSafetyMargin, refInputsCostPerMultiAssetPolicy (W42) /
+ *          refInputsCostPerMultiAssetByte (W49, cardano-ledger #6263),
  *          refInputsCostPerDatumByte)
+ *
+ *   w49  … the w42 document with ONE key renamed: {@code refInputsCostPerMultiAssetPolicy} is
+ *          {@code refInputsCostPerMultiAssetByte} (cardano-ledger #6290, cardano-cli #1490;
+ *          dijkstra.cddl {@code ? 55 : coin}). The served parameter (index 55) is unchanged, so
+ *          the value is read the same way; only the genesis key — and hence the generation the
+ *          document declares — differs. A document carrying both keys, or neither, is refused.
  * </pre>
  *
  * <p>The document is upstream's {@code UpgradeDijkstraPParams} (cardano-ledger {@code
@@ -64,18 +71,22 @@ import java.util.Optional;
  * all nine Leios keys are parsed there with {@code .:}, i.e. REQUIRED. A file carrying some but not
  * all of them is a corrupt config. This reader says so instead of guessing.
  *
- * <p>The generation is the top-level key count, not a sentinel: 24 keys is W42. Any other count
- * parses when the groups it does carry are well formed, and {@link #prototype()} then refuses it.
- * The four ref-script caps are such a document: they are not a Leios generation. W35, W36 and W41
- * are not generations this node arms.
+ * <p>The generation is the top-level key count plus which multi-asset key the document carries, not
+ * a sentinel: 24 keys is W42 with {@code refInputsCostPerMultiAssetPolicy} and W49 with {@code
+ * refInputsCostPerMultiAssetByte} ({@link #multiAssetByteKey}). Any other count parses when the
+ * groups it does carry are well formed, and {@link #prototype()} then refuses it. The four
+ * ref-script caps are such a document: they are not a Leios generation. W35, W36 and W41 are not
+ * generations this node arms.
  *
  * <p>rc-2026w41 adds a second group the same way: cardano-ledger {@code
  * 505fa72260632fca6df33e18e18719730bf9a460} {@code PParams.hs:442-468} parses the eight keys with
  * {@code .:} ({@code perasBootstrapRound} is a {@code StrictMaybe Word32}: the key is required, its
  * value may be {@code null}), and the live w40a line ({@code d93c6546} {@code :361-379}) has none
- * of them. All eight together with the nine Leios keys is the 24-key W42 document. Some of the
- * eight, or the eight without the nine, is refused by name. The class that holds those eight values
- * is still named {@code W41GenesisParams}.
+ * of them. All eight together with the nine Leios keys is the 24-key W42 document. rc-2026w49 keeps
+ * the eight in the same positions and renames the seventh to {@code refInputsCostPerMultiAssetByte}
+ * (cardano-ledger <a href="https://github.com/IntersectMBO/cardano-ledger/pull/6263">#6263</a>).
+ * Some of the eight, a mix of both spellings, or the eight without the nine, is refused by name.
+ * The class that holds those eight values is still named {@code W41GenesisParams}.
  *
  * <p>bean models only what it consumes. The ref-script cost parameters and {@code minPoolMargin}
  * are read by nothing here, so they are not modelled and their absence or renaming cannot stop bean
@@ -98,7 +109,8 @@ public record DijkstraGenesis(
     long maxRefScriptSizePerBlock,
     long maxRefScriptSizePerTx,
     Optional<W41GenesisParams> w41,
-    int topLevelKeys) {
+    int topLevelKeys,
+    boolean multiAssetByteKey) {
 
   /** The file name, resolved as a sibling of the shelley genesis. */
   public static final String FILE_NAME = "dijkstra-genesis.json";
@@ -134,8 +146,13 @@ public record DijkstraGenesis(
    * them to its parameters yet.
    *
    * @param perasBootstrapRound empty for the genesis's {@code null}
+   * @param refInputsCostPerMultiAssetPolicy the multi-asset reference-input cost ({@code Coin},
+   *     served index 55), read from {@code refInputsCostPerMultiAssetPolicy} before the rc-2026w49
+   *     rename and from {@code refInputsCostPerMultiAssetByte} after; the component keeps the
+   *     pre-rename name so its readers do not churn with the genesis key
    * @param plutusV4CostModel the {@code plutusV4CostModel} vector: exactly {@link
-   *     #PLUTUS_V4_COST_MODEL_PARAMS} {@code Int64} values, in PlutusV3's parameter-name order
+   *     #plutusV4CostModelParams} {@code Int64} values for the document's generation (251 under
+   *     rc-2026w42, 369 under rc-2026w49), in PlutusV4's parameter-name order, which is PlutusV3's
    */
   public record W41GenesisParams(
       long perasMinCandidateBlockAge,
@@ -144,28 +161,55 @@ public record DijkstraGenesis(
       int perasTargetCommitteeSize,
       java.util.OptionalLong perasBootstrapRound,
       Ratio perasQuorumThresholdSafetyMargin,
-      long refInputsCostPerMultiAssetPolicy,
+      long refInputsCostPerMultiAssetByte,
       long refInputsCostPerDatumByte,
       List<Long> plutusV4CostModel) {
 
     /**
-     * {@code costModelInitParamCount PlutusV4}: the number of values a genesis {@code
-     * plutusV4CostModel} must carry, 251 at cardano-ledger {@code 505fa722}, {@code d93c6546}, the
-     * pin {@code a8202cd7f3} ({@code libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/
-     * CostModels.hs:233-241}) and the relays' {@code cardano-ledger-conway-1.22.1.0} ({@code
+     * {@code costModelInitParamCount PlutusV4} of the rc-2026w42 ledger: the number of values a
+     * genesis {@code plutusV4CostModel} must carry, 251 at cardano-ledger {@code 505fa722}, {@code
+     * d93c6546}, the pin {@code a8202cd7f3} ({@code libs/cardano-ledger-core/src/Cardano/Ledger/
+     * Plutus/CostModels.hs:233-241}) and the relays' {@code cardano-ledger-conway-1.22.1.0} ({@code
      * :231-239}). Upstream's comment says it will change until the Dijkstra hard fork.
      */
     public static final int PLUTUS_V4_COST_MODEL_PARAMS = 251;
 
-    /** Keeps the cost-model vector immutable and checks its length. */
+    /**
+     * {@code costModelInitParamCount PlutusV4} of the re-tagged rc-2026w49 ledger: 369, every
+     * parameter of plutus 1.73's {@code PlutusLedgerApi.V4.ParamName} (cardano-ledger {@code
+     * fa5547e6f}, "PlutusV4 genesis cost models take all 369 parameters of plutus 1.73", in the pin
+     * {@code 7e72138b4}; {@code CostModels.hs:239-242}). The first {@value
+     * #PLUTUS_V4_COST_MODEL_PARAMS} are the old vector and the rest append the PlutusV3 growth and
+     * the batch-7 builtins.
+     */
+    public static final int PLUTUS_V4_COST_MODEL_PARAMS_W49 = 369;
+
+    /**
+     * How many values the genesis {@code plutusV4CostModel} of a generation carries: {@value
+     * #PLUTUS_V4_COST_MODEL_PARAMS_W49} under rc-2026w49, {@value #PLUTUS_V4_COST_MODEL_PARAMS}
+     * before it. The rc-2026w49 ledger parses the array strictly, so the previous 251-value
+     * document is refused there, just as the 369-value one is below it.
+     */
+    public static int plutusV4CostModelParams(boolean w49) {
+      return w49 ? PLUTUS_V4_COST_MODEL_PARAMS_W49 : PLUTUS_V4_COST_MODEL_PARAMS;
+    }
+
+    /**
+     * Keeps the cost-model vector immutable and checks its length is a known generation's. The
+     * exact length for the document's generation is enforced by the parser ({@link
+     * #plutusV4CostModelParams}).
+     */
     public W41GenesisParams {
       plutusV4CostModel = List.copyOf(plutusV4CostModel);
-      if (plutusV4CostModel.size() != PLUTUS_V4_COST_MODEL_PARAMS) {
+      int n = plutusV4CostModel.size();
+      if (n != PLUTUS_V4_COST_MODEL_PARAMS && n != PLUTUS_V4_COST_MODEL_PARAMS_W49) {
         throw new IllegalArgumentException(
             "plutusV4CostModel must carry "
                 + PLUTUS_V4_COST_MODEL_PARAMS
-                + " values, got "
-                + plutusV4CostModel.size());
+                + " (rc-2026w42) or "
+                + PLUTUS_V4_COST_MODEL_PARAMS_W49
+                + " (rc-2026w49) values, got "
+                + n);
       }
     }
 
@@ -216,7 +260,7 @@ public record DijkstraGenesis(
           perasTargetCommitteeSize,
           perasBootstrapRound,
           perasQuorumThresholdSafetyMargin,
-          refInputsCostPerMultiAssetPolicy,
+          refInputsCostPerMultiAssetByte,
           refInputsCostPerDatumByte);
     }
   }
@@ -238,9 +282,9 @@ public record DijkstraGenesis(
           "maxRefScriptSizePerEndorserBlock");
 
   /**
-   * The eight keys upstream added in rc-2026w41 (cardano-ledger {@code 505fa722} {@code
-   * PParams.hs:460-467}). All present (with the nine Leios keys) or all absent; anything else
-   * throws.
+   * The seven fixed keys upstream added in rc-2026w41 (cardano-ledger {@code 505fa722} {@code
+   * PParams.hs:460-467}). All present (with the nine Leios keys and exactly one of {@link
+   * #MULTI_ASSET_KEYS}) or all absent; anything else throws.
    */
   private static final List<String> W41_KEYS =
       List.of(
@@ -250,36 +294,84 @@ public record DijkstraGenesis(
           "perasTargetCommitteeSize",
           "perasBootstrapRound",
           "perasQuorumThresholdSafetyMargin",
-          "refInputsCostPerMultiAssetPolicy",
           "refInputsCostPerDatumByte");
 
   /**
-   * The generation this genesis declares, from {@link #topLevelKeys}: 24 is W42. Any other count is
-   * refused. A document that parses (the four ref-script caps, for example) is not thereby a Leios
-   * generation.
+   * The eighth rc-2026w41 parameter under its two historical genesis key names: {@code
+   * refInputsCostPerMultiAssetPolicy} (W42 and earlier) was renamed {@code
+   * refInputsCostPerMultiAssetByte} for the rc-2026w49 Musashi respin (cardano-ledger #6290,
+   * cardano-cli #1490). The served parameter (index 55, a Coin) is the same either way; which key
+   * the document carries decides the generation (see {@link
+   * com.zw3rk.bean.ledger.conway.LeiosPrototype#forDijkstraKeys}). Exactly one must be present when
+   * the w41 group is.
+   */
+  private static final List<String> MULTI_ASSET_KEYS =
+      List.of(
+          com.zw3rk.bean.ledger.conway.LeiosPrototype.W42_MULTI_ASSET_POLICY_KEY,
+          com.zw3rk.bean.ledger.conway.LeiosPrototype.W49_MULTI_ASSET_BYTE_KEY);
+
+  /**
+   * The generation this genesis declares, from {@link #topLevelKeys} and which multi-asset key it
+   * carries: 24 keys is W49 with the {@code Byte} key, W42 with the {@code Policy} key. Any other
+   * count is refused. A document that parses (the four ref-script caps, for example) is not thereby
+   * a Leios generation.
    */
   public LeiosPrototype prototype() {
-    return LeiosPrototype.forDijkstraKeyCount(topLevelKeys);
+    return LeiosPrototype.forDijkstraKeys(topLevelKeys, multiAssetByteKey);
   }
 
   /**
-   * The eight initial parameter entries (served indices 46–53) of a 24-key genesis. A document with
+   * The eight initial parameter entries (served indices 46–53) of a W42 genesis. A document with
    * any other key count is refused and does not carry them.
    *
-   * @throws IllegalStateException when this document is not {@link LeiosPrototype#W42}
+   * @throws IllegalStateException when this document is not a 24-key W42 or W49 genesis
    */
-  public DijkstraW41Parameters.Values w42ParameterEntries() {
-    if (prototype() != LeiosPrototype.W42) {
+  public DijkstraW41Parameters.Values parameterEntries() {
+    if (topLevelKeys != LeiosPrototype.W42_GENESIS_KEYS
+        || (prototype() != LeiosPrototype.W42 && prototype() != LeiosPrototype.W49)) {
       throw new IllegalStateException(
-          "the rc-2026w41 parameter entries are read only from a 24-key W42 genesis, not "
+          "the rc-2026w41 parameter entries are read only from a 24-key W42 or W49 genesis, not "
               + topLevelKeys
               + " keys");
     }
     return w41.orElseThrow(
             () ->
                 new IllegalStateException(
-                    "a 24-key W42 genesis carries the eight rc-2026w41 parameter keys"))
+                    "a 24-key W42 or W49 genesis carries the eight rc-2026w41 parameter keys"))
         .pparamsValues();
+  }
+
+  /**
+   * The eight initial parameter entries (served indices 46–53) of a 24-key W42 genesis. Kept for
+   * callers that predate W49; new code prefers {@link #parameterEntries()}, which serves a W49
+   * genesis too (the served entries are identical — only the genesis key was renamed).
+   *
+   * @throws IllegalStateException when this document is not {@link LeiosPrototype#W42}
+   */
+  public DijkstraW41Parameters.Values w42ParameterEntries() {
+    if (prototype() != LeiosPrototype.W42) {
+      throw new IllegalStateException(
+          "the rc-2026w41 parameter entries are read only from a W42 genesis, not "
+              + topLevelKeys
+              + " keys");
+    }
+    return parameterEntries();
+  }
+
+  /**
+   * The eight initial parameter entries (served indices 46–53) of a W49 genesis — the same eight
+   * positions, with the per-multi-asset-byte cost basis at entry 52.
+   *
+   * @throws IllegalStateException when this document is not {@link LeiosPrototype#W49}
+   */
+  public DijkstraW41Parameters.Values w49ParameterEntries() {
+    if (prototype() != LeiosPrototype.W49) {
+      throw new IllegalStateException(
+          "the rc-2026w49 parameter entries are read only from a W49 genesis, not "
+              + topLevelKeys
+              + " keys");
+    }
+    return parameterEntries();
   }
 
   /**
@@ -348,6 +440,7 @@ public record DijkstraGenesis(
                 k ->
                     !LEIOS_KEYS.contains(k)
                         && !W41_KEYS.contains(k)
+                        && !MULTI_ASSET_KEYS.contains(k)
                         && !W35_KEYS.contains(k)
                         && !OTHER_KNOWN_KEYS.contains(k))
             .sorted()
@@ -383,26 +476,40 @@ public record DijkstraGenesis(
     long perBlock = optionalCap(m, "maxRefScriptSizePerBlock");
     long perTx = optionalCap(m, "maxRefScriptSizePerTx");
     long present = LEIOS_KEYS.stream().filter(m::containsKey).count();
-    long presentW41 = W41_KEYS.stream().filter(m::containsKey).count();
-    if (presentW41 != 0 && presentW41 != W41_KEYS.size()) {
+    long presentFixedW41 = W41_KEYS.stream().filter(m::containsKey).count();
+    long presentMultiAsset = MULTI_ASSET_KEYS.stream().filter(m::containsKey).count();
+    if (presentMultiAsset > 1) {
+      throw new IllegalArgumentException(
+          "dijkstra-genesis carries both multi-asset parameter keys "
+              + MULTI_ASSET_KEYS
+              + ", but upstream renamed one into the other: exactly one names the parameter");
+    }
+    long presentW41 = presentFixedW41 + presentMultiAsset;
+    if (presentW41 != 0 && (presentFixedW41 != W41_KEYS.size() || presentMultiAsset != 1)) {
+      java.util.List<String> missing = new java.util.ArrayList<>();
+      W41_KEYS.stream().filter(k -> !m.containsKey(k)).forEach(missing::add);
+      if (presentMultiAsset == 0) {
+        missing.add("one of " + MULTI_ASSET_KEYS);
+      }
       throw new IllegalArgumentException(
           "dijkstra-genesis carries "
               + presentW41
               + " of the "
-              + W41_KEYS.size()
+              + (W41_KEYS.size() + 1)
               + " rc-2026w41 parameters, which are all required together (upstream parses each"
               + " with '.:'): missing "
-              + W41_KEYS.stream().filter(k -> !m.containsKey(k)).toList());
+              + missing);
     }
     if (presentW41 != 0 && present == 0) {
       throw new IllegalArgumentException(
-          "dijkstra-genesis carries the rc-2026w41 parameters but none of the "
+          "dijkstra-genesis carries the rc-2026w41/rc-2026w49 parameters but none of the "
               + LEIOS_KEYS.size()
-              + " Leios parameters, which rc-2026w41 requires too: missing "
+              + " Leios parameters, which they require too: missing "
               + LEIOS_KEYS);
     }
     if (present == 0) {
-      return new DijkstraGenesis(Optional.empty(), perBlock, perTx, Optional.empty(), m.size());
+      return new DijkstraGenesis(
+          Optional.empty(), perBlock, perTx, Optional.empty(), m.size(), false);
     }
     if (present != LEIOS_KEYS.size()) {
       throw new IllegalArgumentException(
@@ -431,16 +538,26 @@ public record DijkstraGenesis(
         perBlock,
         perTx,
         presentW41 == 0 ? Optional.empty() : Optional.of(w41Params(m)),
-        m.size());
+        m.size(),
+        m.containsKey(com.zw3rk.bean.ledger.conway.LeiosPrototype.W49_MULTI_ASSET_BYTE_KEY));
   }
 
   /**
-   * The eight w41 values, each checked against its upstream type ({@link W41GenesisParams}).
+   * The eight w41/w49 values, each checked against its upstream type ({@link W41GenesisParams}).
    * Numbers only: like the Leios quorum, a rational is read from its JSON decimal, not from
    * upstream's alternative {@code {numerator, denominator}} object.
+   *
+   * <p>The multi-asset parameter is read from whichever of its two genesis keys the document
+   * carries ({@code refInputsCostPerMultiAssetPolicy} before the rc-2026w49 rename, {@code
+   * refInputsCostPerMultiAssetByte} after); the served value (index 55, a Coin) is the same.
+   * Exactly one of the two is present when this runs, as {@link #parse} enforces.
    */
   private static W41GenesisParams w41Params(Map<?, ?> m) {
     Object round = m.get("perasBootstrapRound");
+    String multiAssetKey =
+        m.containsKey(com.zw3rk.bean.ledger.conway.LeiosPrototype.W49_MULTI_ASSET_BYTE_KEY)
+            ? com.zw3rk.bean.ledger.conway.LeiosPrototype.W49_MULTI_ASSET_BYTE_KEY
+            : com.zw3rk.bean.ledger.conway.LeiosPrototype.W42_MULTI_ASSET_POLICY_KEY;
     return new W41GenesisParams(
         word(m, "perasMinCandidateBlockAge", 0xFFFF_FFFFL),
         positiveRatio(m, "perasHealingFactor"),
@@ -450,9 +567,12 @@ public record DijkstraGenesis(
             ? java.util.OptionalLong.empty()
             : java.util.OptionalLong.of(word(m, "perasBootstrapRound", 0xFFFF_FFFFL)),
         unitRatio(m, "perasQuorumThresholdSafetyMargin"),
-        word(m, "refInputsCostPerMultiAssetPolicy", Long.MAX_VALUE),
+        word(m, multiAssetKey, Long.MAX_VALUE),
         word(m, "refInputsCostPerDatumByte", Long.MAX_VALUE),
-        plutusV4CostModel(m));
+        plutusV4CostModel(
+            m,
+            multiAssetKey.equals(
+                com.zw3rk.bean.ledger.conway.LeiosPrototype.W49_MULTI_ASSET_BYTE_KEY)));
   }
 
   /**
@@ -461,11 +581,12 @@ public record DijkstraGenesis(
    * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/PParams.hs:450}). The key is required; the value
    * is a JSON array (the {@code Array} the parser takes, never the object form) of {@code Int64}
    * values, an integral JSON number within that range ({@code parseJSON :: [Int64]}); and since the
-   * parse is not lenient, exactly {@link W41GenesisParams#PLUTUS_V4_COST_MODEL_PARAMS} of them
-   * ({@code guardNumberOfParameters}, {@code libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/
+   * parse is not lenient, exactly {@link W41GenesisParams#plutusV4CostModelParams} of them ({@code
+   * guardNumberOfParameters}, {@code libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/
    * CostModels.hs:188-203}).
    */
-  private static List<Long> plutusV4CostModel(Map<?, ?> m) {
+  private static List<Long> plutusV4CostModel(Map<?, ?> m, boolean w49) {
+    int expected = W41GenesisParams.plutusV4CostModelParams(w49);
     String key = "plutusV4CostModel";
     if (!m.containsKey(key)) {
       throw new IllegalArgumentException(
@@ -475,13 +596,15 @@ public record DijkstraGenesis(
       throw new IllegalArgumentException(
           "dijkstra-genesis: expected a JSON array for '" + key + "', got " + m.get(key));
     }
-    if (values.size() != W41GenesisParams.PLUTUS_V4_COST_MODEL_PARAMS) {
+    if (values.size() != expected) {
       throw new IllegalArgumentException(
           "dijkstra-genesis: '"
               + key
               + "' must carry exactly "
-              + W41GenesisParams.PLUTUS_V4_COST_MODEL_PARAMS
-              + " parameters (costModelInitParamCount PlutusV4), got "
+              + expected
+              + " parameters (costModelInitParamCount PlutusV4"
+              + (w49 ? ", rc-2026w49" : ", rc-2026w42")
+              + "), got "
               + values.size());
     }
     List<Long> out = new java.util.ArrayList<>(values.size());
@@ -546,7 +669,11 @@ public record DijkstraGenesis(
     LeiosGenesisParams p = leios.get();
     LeiosParams params = leiosParams(slotLengthMs, sizeRb);
     return String.format(
-        (w41.isPresent() ? "rc-2026w42 line (w42, w43, w44, w45)" : "prototype-2026w36")
+        (w41.isPresent()
+                ? (multiAssetByteKey
+                    ? "rc-2026w49 line (w49)"
+                    : "rc-2026w42 line (w42, w43, w44, w45)")
+                : "prototype-2026w36")
             + " · L_hdr=%d L_vote=%d L_diff=%d slots (%d/%d/%d ms @ %d ms/slot),"
             + " N_c=%d, τ=%s/%s, S_EB=%d B, S_EB-tx=%d B, cert gap=%d slots",
         params.lHdr(),

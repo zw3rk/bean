@@ -133,6 +133,20 @@ final class AdoptionSinkCoordinator implements BlockSink {
    * reorg-in-flight only once this thread owns the order. Closing releases the delegate scope and
    * then the lock, in a {@code finally}.
    */
+  /**
+   * HC21: run {@code action} between two whole adoptions (under the ordering lock alone, without
+   * opening the sinks' adoption scopes), so a LocalStateQuery acquire sees every sink at the same
+   * point.
+   */
+  <T> T underOrderingLock(java.util.function.Supplier<T> action) {
+    lock.lock();
+    try {
+      return action.get();
+    } finally {
+      lock.unlock();
+    }
+  }
+
   @Override
   public AdoptionScope adoptionScope() {
     lock.lock();
@@ -161,6 +175,139 @@ final class AdoptionSinkCoordinator implements BlockSink {
   AdoptionScope orderingLock() {
     lock.lock();
     return lock::unlock;
+  }
+
+  /**
+   * Fold-l0 S3: the boot/catch-up replay view of a core sink. Each call runs under this same
+   * ordering lock, so the replay's per-block publishes (the volatile-tip publisher is the
+   * composite's last member) satisfy its debug ordering check — without routing replay through
+   * the coordinator itself, which would drag the observer layers the coordinator sits outside
+   * (Leios announcements, the nonce engine, egress credits) into the replay. The follow path is
+   * untouched: it keeps using this coordinator directly. Reentrant: a replay that already holds
+   * the lock (the deep re-anchor re-derive) nests.
+   */
+  BlockSink guardReplaySink(BlockSink sink) {
+    java.util.Objects.requireNonNull(sink, "sink");
+    return new ReplayGuard(sink);
+  }
+
+  /**
+   * The per-call lock half of {@link #guardReplaySink}. Reads ({@code appliedPoint}) pass
+   * straight through, exactly as today; every mutation and every scope passes under the lock.
+   * Per call — including the batch brackets, unlike the coordinator, which holds across a
+   * batch: no replay driver batches today, so the shapes coincide everywhere the guard runs.
+   */
+  private final class ReplayGuard implements BlockSink {
+    private final BlockSink sink;
+
+    private ReplayGuard(BlockSink sink) {
+      this.sink = sink;
+    }
+
+    @Override
+    public void applyBlock(LedgerPoint point, byte[] rawBlock) {
+      lock.lock();
+      try {
+        sink.applyBlock(point, rawBlock);
+      } finally {
+        lock.unlock();
+      }
+    }
+
+    @Override
+    public void applyBlock(LedgerPoint point, byte[] rawBlock, java.util.List<byte[]> ebTxs) {
+      lock.lock();
+      try {
+        sink.applyBlock(point, rawBlock, ebTxs);
+      } finally {
+        lock.unlock();
+      }
+    }
+
+    @Override
+    public void applyCertifiedBlock(
+        LedgerPoint point, byte[] rawBlock, java.util.List<byte[]> closure) {
+      lock.lock();
+      try {
+        sink.applyCertifiedBlock(point, rawBlock, closure);
+      } finally {
+        lock.unlock();
+      }
+    }
+
+    @Override
+    public void applyDecoded(com.zw3rk.bean.consensus.runtime.PreDecodedBlock pre) {
+      lock.lock();
+      try {
+        sink.applyDecoded(pre);
+      } finally {
+        lock.unlock();
+      }
+    }
+
+    @Override
+    public void rollbackTo(LedgerPoint point) {
+      lock.lock();
+      try {
+        sink.rollbackTo(point);
+      } finally {
+        lock.unlock();
+      }
+    }
+
+    @Override
+    public void beginReorgBatch() {
+      lock.lock();
+      try {
+        sink.beginReorgBatch();
+      } finally {
+        lock.unlock();
+      }
+    }
+
+    @Override
+    public void endReorgBatch() {
+      lock.lock();
+      try {
+        sink.endReorgBatch();
+      } finally {
+        lock.unlock();
+      }
+    }
+
+    @Override
+    public boolean realignTo(LedgerPoint resumePoint) {
+      lock.lock();
+      try {
+        return sink.realignTo(resumePoint);
+      } finally {
+        lock.unlock();
+      }
+    }
+
+    @Override
+    public AdoptionScope adoptionScope() {
+      lock.lock();
+      AdoptionScope inner;
+      try {
+        inner = sink.adoptionScope();
+      } catch (RuntimeException | Error e) {
+        lock.unlock();
+        throw e;
+      }
+      return () -> {
+        try {
+          inner.close();
+        } finally {
+          lock.unlock();
+        }
+      };
+    }
+
+    @Override
+    public java.util.Optional<LedgerPoint> appliedPoint() {
+      return sink.appliedPoint();
+    }
   }
 
   /** Test seam: whether the calling thread holds the ordering lock. */

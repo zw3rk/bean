@@ -21,7 +21,8 @@ import java.nio.file.Path;
 /**
  * Entry point for in-node Mithril snapshot download (ADR-0014): {@code --network <preview|preprod|
  * mainnet>} (default {@code preview}) and an optional {@code --db <dir>} (default {@code
- * db/<network>/db}, where the node loads from). Downloads + verifies the latest certified snapshot
+ * db/<network>/db}, where the node loads from), and an optional {@code --artifact <hash>} to take
+ * that cardano-database artifact instead of the newest. Downloads + verifies the certified snapshot
  * fail-closed; exits non-zero on failure so {@code make snapshot} fails fast.
  */
 public final class SnapshotMain {
@@ -31,16 +32,18 @@ public final class SnapshotMain {
   public static void main(String[] args) throws Exception {
     String network = "preview";
     Path dbRoot = null;
+    String artifact = null;
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--network" -> network = args[++i];
         case "--db" -> dbRoot = Path.of(args[++i]);
+        case "--artifact" -> artifact = args[++i];
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
     if (dbRoot == null) {
       dbRoot = Path.of("db", network, "db");
     }
-    SnapshotDownloader.download(network, dbRoot);
+    SnapshotDownloader.download(network, dbRoot, artifact);
   }
 }

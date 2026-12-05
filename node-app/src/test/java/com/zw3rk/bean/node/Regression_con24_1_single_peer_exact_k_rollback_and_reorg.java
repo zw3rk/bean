@@ -479,6 +479,168 @@ final class Regression_con24_1_single_peer_exact_k_rollback_and_reorg {
     }
   }
 
+  // ---------------- S4b follow-level rollback order: the rewind runs first (+/-) ---------------
+
+  /**
+   * A sink that pins the S4b rewind-then-ledger-rollback order at the instant the real follow
+   * rolls the ledger back: it asserts the header monitor is ALREADY rewound (its nonces equal a
+   * from-scratch fold of the rollback target, and the frozen next-epoch η is unfrozen again)
+   * while the ledger rollback runs. If the order regressed (ledger first, monitor after), the sink
+   * would observe the rolled-off tip's η. Failures are captured, never thrown: throwing on the
+   * follow thread would drop the connection instead of reporting the order violation.
+   */
+  private static final class RewindOrderSink extends RecordingSink {
+    final HeaderMonitor live;
+    final BlockHeader rollbackTarget;
+    final AtomicBoolean rolledBack = new AtomicBoolean();
+    final AtomicReference<AssertionError> orderFailure = new AtomicReference<>();
+
+    RewindOrderSink(HeaderMonitor live, BlockHeader rollbackTarget) {
+      this.live = live;
+      this.rollbackTarget = rollbackTarget;
+    }
+
+    @Override
+    public Optional<LedgerPoint> appliedPoint() {
+      return applied.isEmpty() ? Optional.empty() : Optional.of(applied.getLast());
+    }
+
+    @Override
+    public void rollbackTo(LedgerPoint point) {
+      if (point.slot() >= 0) {
+        try {
+          HeaderMonitor reference = monitorK2();
+          reference.check(rollbackTarget);
+          assertEquals(
+              reference.nonces(),
+              live.nonces(),
+              "the monitor is rewound before the ledger rolls back");
+          assertTrue(
+              live.epochSnapshot().forEpoch(live.currentEpoch() + 1) == null,
+              "the rewound η is unfrozen again: the next epoch's η is not determined at the target");
+        } catch (AssertionError order) {
+          orderFailure.set(order);
+        }
+      }
+      super.rollbackTo(point);
+      // After the super call: the main thread wakes on this flag and reads the plain
+      // applied/rollbacks fields, which must already reflect the rollback (load flake).
+      rolledBack.set(true);
+    }
+  }
+
+  /**
+   * The peer's chain b0..b2 hugging preview's epoch-5 boundary (first slot 432000, epoch length
+   * 86400): b0 at 431700 sits before the 160-slot randomness-stabilisation window (epoch 5's η
+   * unfrozen), b1 at 431850 and b2 at 431900 sit past it (frozen). A rollback from b2 to b0
+   * drops exactly k = 2 blocks and crosses the freeze.
+   */
+  private static List<ChainDb.Block> peerChainNearFreeze() {
+    List<ChainDb.Block> chain = new ArrayList<>();
+    byte[] prev = GENESIS_MARKER;
+    long[] slots = {431_700L, 431_850L, 431_900L};
+    int[] vrf = {0x20, 0x21, 0x22};
+    for (int n = 0; n < 3; n++) {
+      ChainDb.Block block = block(bare(n, slots[n], prev, vrf[n]));
+      chain.add(block);
+      prev = block.hash();
+    }
+    return chain;
+  }
+
+  /**
+   * S4b follow-level rollback order (Fable R2 nit 1): the real follow rewinds the header monitor
+   * BEFORE the ledger rollback across the η freeze, and the ledger rollback still runs.
+   *
+   * <p>Positive: the peer serves b0..b2 (b0 unfrozen, b1/b2 with epoch 5's η frozen), then rolls
+   * back to b0. Inside the ledger's {@code rollbackTo} the monitor must already name b0 — the
+   * republished tip carries the rewound η, not the rolled-off tip's.
+   *
+   * <p>Negative: the rewind-first reorder keeps the ledger rollback — the sink records exactly
+   * one rollback trimmed to b0 while the monitor rests rewound. (A rewind that itself throws
+   * past the guard is unreachable with real components: the guard and the rewind agree by
+   * construction and both callees are non-throwing — so the reachable half of the compensation
+   * contract is that a successful rewind never drops the ledger rollback.)
+   */
+  @Test
+  @Timeout(120)
+  void rollbackAcrossTheFreezeRewindsTheMonitorBeforeTheLedgerRollsBack(@TempDir Path dir)
+      throws Exception {
+    List<ChainDb.Block> peer = peerChainNearFreeze();
+    ChainDb.Block b0 = peer.get(0);
+    BlockHeader b0header = BlockHeader.decode(b0.header());
+    HeaderMonitor live = monitorK2();
+    RewindOrderSink sink = new RewindOrderSink(live, b0header);
+    List<Integer> halts = new CopyOnWriteArrayList<>();
+    NodeFatal.Halter previous = NodeFatal.arm(halts::add);
+    try (ChainDb serverChain = serverChain(dir, peer);
+        ChainDb clientChain = new ChainDb(new ImmutableDb(dir.resolve("client")), 2160)) {
+      Upstream upstream = new Upstream(serverChain);
+      AtomicBoolean running = new AtomicBoolean(true);
+      AtomicReference<Throwable> escaped = new AtomicReference<>();
+      Thread follower = null;
+      try {
+        FollowParams params =
+            FollowParams.builder(
+                    NodeAppLoopbackBind.host(), upstream.port(), 2L, clientChain, running::get, 200)
+                .withFallbackStart(Point.ORIGIN)
+                .withHeaderMonitor(live)
+                .withLedger(sink)
+                .withDumpDir(dir.resolve("dump"))
+                .build();
+        follower =
+            Thread.ofVirtual()
+                .name("test-con24-1-rollback-order")
+                .start(
+                    () -> {
+                      try {
+                        NodeFollower.follow(params);
+                      } catch (Throwable t) {
+                        escaped.set(t);
+                      }
+                    });
+        await(() -> tipNo(clientChain) == 2 && sink.applied.size() == 3, 30_000);
+        assertEquals(3L, live.checkedCount(), "precondition: every header was folded once");
+        assertEquals(4L, live.currentEpoch(), "precondition: the chain sits in preview epoch 4");
+        // Precondition: the freeze was crossed — epoch 5's η is frozen at the tip...
+        assertTrue(
+            live.epochSnapshot().forEpoch(5) != null,
+            "precondition: epoch 5's η is frozen at the tip b2");
+        // ...but b0 sits before the window, so a from-scratch fold of b0 leaves it unfrozen.
+        HeaderMonitor atB0 = monitorK2();
+        atB0.check(b0header);
+        assertTrue(
+            atB0.epochSnapshot().forEpoch(5) == null,
+            "precondition: the rollback crosses the η freeze");
+
+        assertTrue(serverChain.rollbackTo(b0.hash()), "fixture: the server rolls back to b0");
+        await(sink.rolledBack::get, 30_000);
+
+        // Positive: the monitor was already rewound when the ledger rolled back.
+        assertNull(sink.orderFailure.get(), "the rewind ran before the ledger rollback");
+        // Negative: the ledger rollback still ran, trimmed to the rollback point.
+        assertEquals(1, sink.rollbacks, "the rewind-first reorder keeps the ledger rollback");
+        assertEquals(
+            List.of(pointOf(b0header)),
+            sink.applied,
+            "the ledger rests trimmed to the rollback point");
+        assertEquals(atB0.nonces(), live.nonces(), "the monitor rests rewound at b0");
+      } finally {
+        running.set(false);
+        upstream.close();
+        if (follower != null) {
+          follower.interrupt();
+          follower.join(20_000);
+        }
+      }
+      assertTrue(follower != null && !follower.isAlive(), "the follow has stopped");
+      assertNull(escaped.get(), "the follow did not fail");
+      assertEquals(List.of(), halts, "nothing halted the node");
+    } finally {
+      NodeFatal.arm(previous);
+    }
+  }
+
   // ---- the live-follow harness (as Regression_d1_first_followed_block_header_state) ------------
 
   private static long tipNo(ChainDb chain) {

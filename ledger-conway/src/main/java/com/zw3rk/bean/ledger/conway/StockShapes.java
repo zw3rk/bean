@@ -366,7 +366,8 @@ public final class StockShapes {
     p.put(52, UINT); // perasTargetCommitteeSize
     p.put(53, nullable(UINT)); // perasBootstrapRound
     p.put(54, RATIONAL); // perasQuorumThresholdSafetyMargin
-    p.put(55, UINT); // refInputsCostPerMultiAssetPolicy
+    p.put(
+        55, UINT); // refInputsCostPerMultiAssetPolicy (W42) / refInputsCostPerMultiAssetByte (W49)
     p.put(56, UINT); // refInputsCostPerDatumByte
     return p;
   }

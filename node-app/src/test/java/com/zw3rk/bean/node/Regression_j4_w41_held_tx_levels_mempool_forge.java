@@ -204,7 +204,8 @@ final class Regression_j4_w41_held_tx_levels_mempool_forge {
 
     Mempool.ForgeValidationState stateEpoch9 =
         new Mempool.ForgeValidationState(
-            baseUtxo, pparams, null, false, null, false, -1, null, null, 12, null, null, null, 9L);
+            baseUtxo, pparams, null, false, null, false, -1, null, null, 12, null, null, null, null,
+            9L);
     List<Mempool.Tx> keptInEpoch9 =
         Mempool.retainForgeable(
             List.of(hierarchyRetireAt10), List.of(hierarchyRetireAt10), null, stateEpoch9);
@@ -213,7 +214,8 @@ final class Regression_j4_w41_held_tx_levels_mempool_forge {
 
     Mempool.ForgeValidationState stateEpoch10 =
         new Mempool.ForgeValidationState(
-            baseUtxo, pparams, null, false, null, false, -1, null, null, 12, null, null, null, 10L);
+            baseUtxo, pparams, null, false, null, false, -1, null, null, 12, null, null, null, null,
+            10L);
     List<Mempool.Tx> keptInEpoch10 =
         Mempool.retainForgeable(
             List.of(hierarchyRetireAt10), List.of(hierarchyRetireAt10), null, stateEpoch10);

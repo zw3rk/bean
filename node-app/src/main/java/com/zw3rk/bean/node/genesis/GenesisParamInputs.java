@@ -68,19 +68,6 @@ public final class GenesisParamInputs {
         read(shelleyGenesisFile, DijkstraGenesis.FILE_NAME));
   }
 
-  /** Build the Conway seed from Shelley and its staged Alonzo and Conway siblings. */
-  public static List<byte[]> readConwaySiblings(Path shelleyGenesisFile, ShelleyGenesis shelley)
-      throws IOException {
-    String alonzo = read(shelleyGenesisFile, ALONZO_FILE);
-    String conway = read(shelleyGenesisFile, ConwayGenesis.FILE_NAME);
-    return GenesisPParams.buildConway(
-        shelleyFields(shelley),
-        alonzoParams(alonzo),
-        extraCostModels(alonzo),
-        conwayParams(conway),
-        conwayExtras(conway));
-  }
-
   private static String read(Path shelleyGenesisFile, String name) throws IOException {
     Path file = shelleyGenesisFile.resolveSibling(name);
     if (!Files.isReadable(file)) {
@@ -89,16 +76,49 @@ public final class GenesisParamInputs {
     return Files.readString(file);
   }
 
+  /**
+   * WB-11: read the alonzo + conway siblings of {@code shelleyGenesisFile} for a Conway-born chain
+   * (no dijkstra genesis staged).
+   *
+   * @throws IOException when a file is missing or unreadable
+   * @throws IllegalArgumentException when a file does not hold what a Conway chain needs
+   */
+  public static GenesisPParams.Inputs readConwaySiblings(
+      Path shelleyGenesisFile, ShelleyGenesis shelley) throws IOException {
+    return parseConway(
+        shelley,
+        read(shelleyGenesisFile, ALONZO_FILE),
+        read(shelleyGenesisFile, ConwayGenesis.FILE_NAME));
+  }
+
   /** As {@link #readSiblings}, from the text of the files. */
   public static GenesisPParams.Inputs parse(
       ShelleyGenesis shelley, String alonzoJson, String conwayJson, String dijkstraJson) {
     return new GenesisPParams.Inputs(
         shelleyFields(shelley),
         alonzoParams(alonzoJson),
-        extraCostModels(alonzoJson),
+        extraCostModels(
+            alonzoJson, DijkstraGenesis.parse(dijkstraJson).prototype() == LeiosPrototype.W49),
         conwayParams(conwayJson),
         conwayExtras(conwayJson),
         dijkstra(dijkstraJson));
+  }
+
+  /**
+   * WB-11: the inputs of a Conway-born chain (no dijkstra genesis staged): shelley plus the alonzo
+   * cost models plus the conway governance keys. The alonzo file is required here — the Alonzo
+   * translation seeds the PlutusV1 models from it — unlike {@link #readSiblings}, this never
+   * touches a dijkstra genesis.
+   */
+  public static GenesisPParams.Inputs parseConway(
+      ShelleyGenesis shelley, String alonzoJson, String conwayJson) {
+    return new GenesisPParams.Inputs(
+        shelleyFields(shelley),
+        alonzoParams(alonzoJson),
+        extraCostModels(alonzoJson, false),
+        conwayParams(conwayJson),
+        conwayExtras(conwayJson),
+        null);
   }
 
   // ---------------------------------------------------------------------------------- shelley
@@ -141,7 +161,8 @@ public final class GenesisParamInputs {
     Map<?, ?> tx = object(require(g, "maxTxExUnits"), "maxTxExUnits");
     Map<?, ?> block = object(require(g, "maxBlockExUnits"), "maxBlockExUnits");
     Map<?, ?> models = object(require(g, "costModels"), "costModels");
-    long[] v1 = costModel(require(models, "PlutusV1"), CostModels.PLUTUS_V1, "costModels.PlutusV1");
+    long[] v1 =
+        costModel(require(models, "PlutusV1"), CostModels.PLUTUS_V1, "costModels.PlutusV1", false);
     byte[] v1Map = new CostModels(Map.of(CostModels.PLUTUS_V1, v1)).encodeCbor();
     return new HardForkPParams.AlonzoGenesisParams(
         uint(require(g, "lovelacePerUTxOWord"), "lovelacePerUTxOWord"),
@@ -158,7 +179,7 @@ public final class GenesisParamInputs {
   }
 
   /** {@code extraConfig.costModels}: language to vector; empty when the file has none. */
-  static Map<Integer, long[]> extraCostModels(String json) {
+  static Map<Integer, long[]> extraCostModels(String json, boolean w49) {
     Map<?, ?> g = object(DiagnosticsJson.parse(json), "alonzo-genesis");
     Map<Integer, long[]> out = new TreeMap<>();
     if (g.get("extraConfig") instanceof Map<?, ?> extra
@@ -175,7 +196,8 @@ public final class GenesisParamInputs {
                       "alonzo-genesis extraConfig.costModels: unknown language " + e.getKey());
             };
         out.put(
-            language, costModel(e.getValue(), language, "extraConfig.costModels." + e.getKey()));
+            language,
+            costModel(e.getValue(), language, "extraConfig.costModels." + e.getKey(), w49));
       }
     }
     return out;
@@ -210,9 +232,11 @@ public final class GenesisParamInputs {
 
   static GenesisPParams.Dijkstra dijkstra(String json) {
     DijkstraGenesis d = DijkstraGenesis.parse(json);
-    if (d.prototype() != LeiosPrototype.W42 || d.leios().isEmpty() || d.w41().isEmpty()) {
+    if ((d.prototype() != LeiosPrototype.W42 && d.prototype() != LeiosPrototype.W49)
+        || d.leios().isEmpty()
+        || d.w41().isEmpty()) {
       throw new IllegalArgumentException(
-          "dijkstra-genesis is not a 24-key W42 document (" + d.topLevelKeys() + " keys)");
+          "dijkstra-genesis is not a 24-key W42/W49 document (" + d.topLevelKeys() + " keys)");
     }
     Map<?, ?> m = object(DiagnosticsJson.parse(json), "dijkstra-genesis");
     DijkstraGenesis.LeiosGenesisParams l = d.leios().get();
@@ -269,22 +293,27 @@ public final class GenesisParamInputs {
     throw new IllegalArgumentException(what + " must be a non-negative integer, got " + o);
   }
 
-  private static long[] costModel(Object o, int language, String what) {
+  private static long[] costModel(Object o, int language, String what, boolean w49) {
     if (o instanceof List<?>) {
       return vector(o, what);
     }
     if (o instanceof Map<?, ?> m) {
-      return namedCostModel(m, language, what);
+      return namedCostModel(m, language, what, w49);
     }
     throw new IllegalArgumentException(what + " must be an array or object of integers, got " + o);
   }
 
-  private static long[] namedCostModel(Map<?, ?> m, int language, String what) {
-    int legacyCount =
+  private static long[] namedCostModel(Map<?, ?> m, int language, String what, boolean w49) {
+    int expectedCount =
         switch (language) {
           case CostModels.PLUTUS_V1 -> 166;
           case CostModels.PLUTUS_V2 -> 175;
-          case CostModels.PLUTUS_V3, CostModels.PLUTUS_V4 -> 251;
+          case CostModels.PLUTUS_V3 -> 251;
+          // costModelInitParamCount PlutusV4: 251 below rc-2026w49, 369 from the re-tagged
+          // ledger (cardano-ledger 7e72138b4). The dijkstra-genesis document's generation
+          // decides, the same source as the array form.
+          case CostModels.PLUTUS_V4 ->
+              DijkstraGenesis.W41GenesisParams.plutusV4CostModelParams(w49);
           default ->
               throw new IllegalArgumentException(
                   what + ": unknown cost-model language " + language);
@@ -301,8 +330,8 @@ public final class GenesisParamInputs {
     // file, not a new shape — the count pins the flat vector order, so it stays exact.
     int orderCount = CostModelParamOrder.names(plutusLang).size();
     int count;
-    if (m.size() == legacyCount) {
-      count = legacyCount;
+    if (m.size() == expectedCount) {
+      count = expectedCount;
     } else if (m.size() == orderCount) {
       count = orderCount;
     } else {
@@ -311,7 +340,7 @@ public final class GenesisParamInputs {
               + ": Number of parameters supplied "
               + m.size()
               + " does not match the expected number of "
-              + legacyCount
+              + expectedCount
               + " or "
               + orderCount);
     }

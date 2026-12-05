@@ -60,6 +60,8 @@ import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetchServer;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotifyServer;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower;
+import com.zw3rk.bean.network.protocols.leios.demo.LeiosVoteMalformedException;
+import com.zw3rk.bean.network.protocols.leios.demo.LeiosVoteUncompressedSignatureException;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import com.zw3rk.bean.node.bench.StageTimer;
 import com.zw3rk.bean.observability.trace.TraceEvents;
@@ -285,6 +287,56 @@ public final class NodeFollower {
     return false;
   }
 
+  /** The {@link PeerThreadFailures} role a LeiosNotify protocol violation is counted under. */
+  static final String DEMO_EB_VIOLATION_ROLE = "consume-demo-leios-eb-violation";
+
+  /**
+   * Run the demo-wire EB/vote consumer of one connection. These LeiosNotify protocol violations
+   * close the whole connection, counted under {@link #DEMO_EB_VIOLATION_ROLE} and logged, as
+   * upstream does (rc-2026w47 {@code throwIO LeiosNotifyMalformedVote}, {@code
+   * NodeToNode.hs:745-751} at d91b35575) and as bean's standing follower and offer intake do: an
+   * in-window vote whose signature is not a G1 point ({@link LeiosVoteMalformedException}), a vote
+   * signature without the compression flag ({@link LeiosVoteUncompressedSignatureException}), and
+   * a message out of the W41 discipline or an EB body that fails its check ({@link
+   * ProtocolException}). Other decoder failures (a wrong field length or arity, a CBOR error) are
+   * plain {@code IllegalStateException}s that cannot be told from a local fault here; they keep the
+   * old behaviour on this path (upstream would close for them too).
+   *
+   * <p>Anything else ends this consumer only, as the catch here always did. Its comment and the
+   * commit that added it (785439f9b, B3.4b) name the case it guards: the connection dropping under
+   * the consumer, which surfaces as a {@code MuxException} from {@code receiveItem} once the mux
+   * closes; the consumer then ends quietly with the connection the other threads already lost.
+   * Tearing down a live connection for a non-protocol fault is not its job. (Production does not
+   * reach this today: {@link #followBearerOpensDemoLeios} is always {@code false}, #165.)
+   */
+  static void consumeDemoLeiosEb(Mux mux, Runnable consumer) {
+    try {
+      consumer.run();
+    } catch (RuntimeException ended) {
+      if (isLeiosNotifyViolation(ended)) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "🌿 LeiosNotify protocol violation from "
+                + mux.peerLabel()
+                + " ("
+                + ended.getClass().getSimpleName()
+                + ": "
+                + ended.getMessage()
+                + ") — closing the connection, as upstream does");
+        PeerThreadFailures.connectionFailedQuietly(
+            DEMO_EB_VIOLATION_ROLE, mux.peerLabel(), ended, mux);
+      }
+      // Otherwise the connection dropped: end the consumer with it, like the servers above.
+    }
+  }
+
+  /** Whether {@code e} is a LeiosNotify protocol violation that ends the peer's connection. */
+  static boolean isLeiosNotifyViolation(Throwable e) {
+    return e instanceof LeiosVoteMalformedException
+        || e instanceof LeiosVoteUncompressedSignatureException
+        || e instanceof ProtocolException;
+  }
+
   /**
    * Durable single-peer follow: over one reconnecting connection, resume from our stored tip,
    * persist every block the peer rolls forward, reorg on a RollBackward, and reconnect after {@link
@@ -381,6 +433,11 @@ public final class NodeFollower {
     AsyncForgeTelemetry followLog = new AsyncForgeTelemetry();
     try {
       while (running.getAsBoolean()) {
+        // A stray interrupt status must not fail the next connect (an interruptible channel
+        // closes on it): absorb it first (see reconnectBackoff).
+        if (!StrayInterrupt.absorbPending(SINGLE_PEER_FOLLOW_NAME, running.getAsBoolean())) {
+          return;
+        }
         forkReorg.reset();
         // Per-connection progress, logged on disconnect: how long this connection lived and how
         // many
@@ -593,19 +650,17 @@ public final class NodeFollower {
                 .uncaughtExceptionHandler(
                     PeerThreadFailures.endsConnection("consume-demo-leios-eb", mux))
                 .start(
-                    () -> {
-                      try {
-                        LeiosEbFollower.followInto(
-                            mux.channel(DemoLeiosNotify.MINI_PROTOCOL_ID),
-                            mux.channel(DemoLeiosFetch.MINI_PROTOCOL_ID),
-                            demoLeiosStore,
-                            Integer.MAX_VALUE,
-                            p.demoWire(),
-                            p.maxEbTxBytesAt());
-                      } catch (RuntimeException ignored) {
-                        // connection dropped — end the consumer with it, like the servers above.
-                      }
-                    });
+                    () ->
+                        consumeDemoLeiosEb(
+                            mux,
+                            () ->
+                                LeiosEbFollower.followInto(
+                                    mux.channel(DemoLeiosNotify.MINI_PROTOCOL_ID),
+                                    mux.channel(DemoLeiosFetch.MINI_PROTOCOL_ID),
+                                    demoLeiosStore,
+                                    Integer.MAX_VALUE,
+                                    p.demoWire(),
+                                    p.maxEbTxBytesAt())));
           }
 
           ChainSyncClient chainSync = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
@@ -941,23 +996,44 @@ public final class NodeFollower {
                           + rollBackward.point()
                           + ") — resyncing");
                 }
-                if (rolled && ledger != null && !rollBackward.point().isOrigin()) {
-                  ledger.rollbackTo(
-                      new LedgerPoint(rollBackward.point().slotNo(), rollBackward.point().hash()));
-                }
                 // A-HIGH-05: rewind the Praos HEADER state with the other two stores. The monitor's
                 // η/opcert state is what the producer forges with (liveEpochNonce); leaving it at
                 // the rolled-off tip kept those blocks' VRF contributions in the nonces AND made
                 // check()'s forward-only guard skip the replacement branch's headers entirely (they
                 // sit at or below the old tip slot) — a silently wrong η and leadership schedule.
+                //
+                // S4b follow-up (fold-l0): the rewind runs BEFORE the ledger rollback, so the tip
+                // the rollback publishes already carries the rewound η — otherwise the adopted
+                // tip would name the pre-rewind η until the next adoption (the forge's η arm reads
+                // tip().epochNonceFor). If the rewind throws, the ledger is still rolled back
+                // below, so the stores stay mutually consistent for the resync, exactly as before.
                 if (rolled) {
-                  rewindHeaderStateOnRollback(headerMonitor, rollBackward.point());
-                  // A-MED-14: the rolled-off blocks are no longer canonical, so un-observe their
-                  // Leios header format — else a reorged-away run of 12-field headers keeps the
-                  // detector's v2 verdict latched and the producer forges born-orphan headers.
-                  rollbackAdoptedHeaderFormat(
-                      leiosHeaderDetector,
-                      tipBeforeRollback - chainDb.tip().map(b -> b.blockNo()).orElse(-1L));
+                  try {
+                    rewindHeaderStateOnRollback(headerMonitor, rollBackward.point());
+                    // A-MED-14: the rolled-off blocks are no longer canonical, so un-observe
+                    // their Leios header format — else a reorged-away run of 12-field headers
+                    // keeps the detector's v2 verdict latched and the producer forges
+                    // born-orphan headers.
+                    rollbackAdoptedHeaderFormat(
+                        leiosHeaderDetector,
+                        tipBeforeRollback - chainDb.tip().map(b -> b.blockNo()).orElse(-1L));
+                  } catch (RuntimeException rewindFailed) {
+                    // Fable R2 nit: catch RuntimeException, not just the declared
+                    // ProtocolException, so an unchecked throw from the rewind or the
+                    // detector rollback still leaves the stores mutually consistent
+                    // (both non-throwing by inspection; this makes the "exactly as
+                    // before" claim literally true).
+                    if (ledger != null && !rollBackward.point().isOrigin()) {
+                      ledger.rollbackTo(
+                          new LedgerPoint(
+                              rollBackward.point().slotNo(), rollBackward.point().hash()));
+                    }
+                    throw rewindFailed;
+                  }
+                }
+                if (rolled && ledger != null && !rollBackward.point().isOrigin()) {
+                  ledger.rollbackTo(
+                      new LedgerPoint(rollBackward.point().slotNo(), rollBackward.point().hash()));
                 }
                 // Re-sync the window to the rolled-back tip so it does not request past it.
                 received = chainDb.tip().map(b -> b.blockNo()).orElse(received);
@@ -1021,7 +1097,7 @@ public final class NodeFollower {
                   reconnectBackoffMillis,
                   disconnect),
               disconnect); // full trace for an unexpected (non-drop) failure
-          sleep(reconnectBackoffMillis); // transient failure: reconnect after a backoff
+          reconnectBackoff(reconnectBackoffMillis, running); // transient failure: back off
         } finally {
           // #124: end the stall watchdog with the connection (the mux is now closed) so it never
           // force-closes the NEXT connection's mux. The watchdog also self-exits on
@@ -1397,8 +1473,9 @@ public final class NodeFollower {
             mempool.revalidate();
           }
           // bean.block.Adopted for each switched-in block comes from the chain store's adoption
-          // seam (FullNodeMain#openChainDb), not from here.
-          traceSinglePeerReorg(r, hdr);
+          // seam (FullNodeMain#openChainDb), not from here. Round 11 item 2: the
+          // ChainDB.AddBlockEvent line was already emitted post-commit (ReorgCoordinator), so
+          // there is nothing left to trace here.
           // #168 (LX2): the reorg made this network block canonical — observe its header format
           // too.
           // A-MED-14: it also rolled OUR blocks (the private fork this reorg escapes) off the
@@ -2190,20 +2267,6 @@ public final class NodeFollower {
   }
 
   /**
-   * {@code SwitchedToAFork} after a single-peer reorg switched. Any other result, including a
-   * refused adopt, emits nothing for that tip.
-   */
-  static void traceSinglePeerReorg(SinglePeerForkReorg.Result result, BlockHeader header) {
-    if (result != SinglePeerForkReorg.Result.SWITCHED || header == null) {
-      return;
-    }
-    LocliTraceHookup.emit(
-        () ->
-            TraceEvents.switchedToAFork(
-                LocliTraceHookup.hex(header.headerHash()) + "@" + header.slot()));
-  }
-
-  /**
    * Rewind the ledger sink to this block's parent after a failed apply, so it never leads the chain
    * store (A1/STATE-01). The parent point is {@code (prevSlot, prevHash)}, resolved by hash from
    * the chain store (after a {@code linked} rollback the parent is the tip; for the re-apply of an
@@ -2388,11 +2451,32 @@ public final class NodeFollower {
     }
   }
 
-  private static void sleep(long millis) {
-    try {
-      Thread.sleep(millis);
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
+  /** The single-peer follow, as {@link StrayInterrupt} counts it (it runs on {@code main}). */
+  static final String SINGLE_PEER_FOLLOW_NAME = "single-peer follow";
+
+  /**
+   * The reconnect back-off: wait {@code millis} unless the node stops. Nothing in bean interrupts
+   * the follow to stop it (it stops through {@code running}). This used to set the interrupt status
+   * again and return, so every later back-off returned at once and every interruptible connect on
+   * the thread failed: the follow redialled back to back (2026-11-21 postmortem, "Exposure"). A
+   * stray interrupt is absorbed now (cleared, counted, logged) and the rest of the back-off is
+   * still waited; when {@code running} is false the wait ends at once.
+   */
+  static void reconnectBackoff(long millis, BooleanSupplier running) {
+    long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(millis);
+    while (true) {
+      long leftNanos = deadline - System.nanoTime();
+      if (leftNanos <= 0) {
+        return;
+      }
+      try {
+        java.util.concurrent.TimeUnit.NANOSECONDS.sleep(leftNanos);
+        return;
+      } catch (InterruptedException e) {
+        if (!StrayInterrupt.absorb(SINGLE_PEER_FOLLOW_NAME, running.getAsBoolean())) {
+          return; // stopping: the status stays set and the follow loop exits on `running`
+        }
+      }
     }
   }
 

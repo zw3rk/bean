@@ -219,21 +219,27 @@ final class BootConfigStage {
     GenesisInjectionHolder genesisInjection =
         GenesisInjectionHolder.forBoot(
             shelleyGenesisJson,
-            shelleyGenesisFile == null
-                ? null
-                : shelleyGenesisFile.toAbsolutePath().getParent());
+            shelleyGenesisFile == null ? null : shelleyGenesisFile.toAbsolutePath().getParent());
     // Fail-closed typo guard, once, up front: an unrecognised label on a public Cardano magic is
     // a mistyped public network name, and later seams (target resolution, schedule derivation,
     // snapshot overlay) each assume a previous stage already refused it. Running the guard here —
     // right after the genesis loads, before target resolution and storage — covers explicit
     // --target, seed, snapshot and peerless boots in one place; the seam calls stay as defence
     // in depth.
-    shelleyGenesis.ifPresent(genesis -> FullNodeMain.refuseUnknownLabelOnPublicMagic(network, genesis));
+    shelleyGenesis.ifPresent(
+        genesis -> FullNodeMain.refuseUnknownLabelOnPublicMagic(network, genesis));
+    // WB-11: a fork-scheduled boot whose schedule is malformed never starts: the wrapper
+    // refuses the same combinations before the JVM starts (exit 2), and the dry run re-checks
+    // them, so reaching here means the operator bypassed both. Fail closed instead of degrading
+    // to a forge that would stamp the wrong era. A coherent earlier-born schedule (no birth
+    // era, not malformed) proceeds degraded, mirroring the wrapper.
+    refuseMalformedSchedule(nodeConfig.keys(), nodeConfig.loaded(), shelleyGenesis);
     // WHICH LEIOS WIRE THIS NODE SPEAKS, taken from the network's own configuration rather than
     // from a flag that can drift from it: dijkstra-genesis.json sits next to the shelley genesis.
-    // 24 top-level keys is W42, and any other count is refused.
+    // A 24-key document is W42 with refInputsCostPerMultiAssetPolicy and W49 with
+    // refInputsCostPerMultiAssetByte (the rc-2026w49 rename); any other count is refused.
     // -Dcardano.bean.leios.prototype
-    // may only assert that count; a contradiction refuses boot.
+    // may only assert that reading; a contradiction refuses boot.
     //
     // LF2 (gate G4): only a process that runs the Dijkstra era (--leios) reads it. Without the flag
     // nothing is taken from it: readers see NONE, and the reference-script caps stay Conway's
@@ -269,23 +275,44 @@ final class BootConfigStage {
                   () ->
                       new IllegalArgumentException(
                           "--leios requires dijkstra-genesis.json beside the shelley genesis:"
-                              + " 24 top-level keys is W42"));
+                              + " a 24-key document is W42 (refInputsCostPerMultiAssetPolicy)"
+                              + " or W49 (refInputsCostPerMultiAssetByte)"));
       LeiosPrototype.requireAssertionAgrees(leiosPrototype);
-      // Under W42 the era decides the forged header shape (the 12-field header w42 left unchanged).
-      // A v1 mode that contradicts it stops the boot here.
+      // Under W42+ the era decides the forged header shape (the 12-field header w42 left
+      // unchanged, which W49 keeps). A v1 mode that contradicts it stops the boot here.
       cfg.leiosHeaderMode().requireConsistentWith(leiosPrototype);
-      // A 24-key genesis is W42. arm() accepts it.
+      // A 24-key genesis is W42 or W49. arm() accepts either.
       LeiosPrototype.arm(leiosPrototype);
+      // The N2N handshake ceiling follows the generation: W49 offers and accepts
+      // NodeToNodeV_17 with the peras version-data field at V17 (the rc-2026w49 pin's
+      // minPerasVersion); every other generation stays on 16 with the field at V16.
+      boolean w49 = leiosPrototype == LeiosPrototype.W49;
+      com.zw3rk.bean.network.protocols.handshake.HandshakeClient.useMaxNegotiableVersion(
+          w49 ? 17 : 16);
+      com.zw3rk.bean.network.protocols.handshake.Handshake.usePerasSupportFromVersion(
+          w49 ? 17 : 16);
       if (leiosPrototype.atLeast(LeiosPrototype.W42)) {
         // Entries 46-53 from the genesis. Not spliced into the served array: a from-genesis
         // boot still serves its Conway parameters, and a 46-entry array stays 46 entries.
+        // The W49 rename changed only the genesis key (entry 52 is the per-multi-asset-byte
+        // basis under W49, the per-policy one under W42), so the served entries are read alike.
         com.zw3rk.bean.ledger.conway.DijkstraW41Parameters.installInitialEntries(
-            dijkstraGenesis.orElseThrow().w42ParameterEntries());
+            dijkstraGenesis.orElseThrow().parameterEntries());
       }
+      // W42 and W49 share the header bytes (the leios-main respin changes the header hash and
+      // the BLS certificate formats, not the header encoding), so both decode identically under
+      // the rc-2026w41 rules ({@code isLeiosRules}); the armed rules still name the exact
+      // generation, because a Dijkstra header's identity hash differs: whole-header under W41,
+      // body-and-signature under W49. Arming W49 (and only W49) flips {@code
+      // BlockHeader#headerHash},
+      // {@code HeaderFacts} and {@code EraHeaderPoint#fromSegwitHeader} to the W49 identity
+      // together.
       com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec.useRules(
-          leiosPrototype.atLeast(LeiosPrototype.W42)
-              ? com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec.Rules.W41
-              : com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec.Rules.UP_TO_W36);
+          leiosPrototype.atLeast(LeiosPrototype.W49)
+              ? com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec.Rules.W49
+              : leiosPrototype.atLeast(LeiosPrototype.W42)
+                  ? com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec.Rules.W41
+                  : com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec.Rules.UP_TO_W36);
       // D-POP: the tag-19 proof-of-possession check every LedgerValidator in this process runs —
       // mempool admission, block apply, forge retention, dry-run — and every
       // DijkstraLedgerValidator without its own. ledger-conway cannot depend on the BLS binding, so
@@ -307,8 +334,7 @@ final class BootConfigStage {
       if (DIJKSTRA_INTAKE_METRICS.compareAndSet(false, true)) {
         com.zw3rk.bean.node.perf.MetricsSections.shared()
             .register(
-                "dijkstra-intake",
-                com.zw3rk.bean.network.protocols.era.DijkstraIntake::prometheus);
+                "dijkstra-intake", com.zw3rk.bean.network.protocols.era.DijkstraIntake::prometheus);
       }
     }
     // An enacted parameter change dropped for want of a wide enough served array is otherwise
@@ -316,13 +342,11 @@ final class BootConfigStage {
     // M5: the KES wire-only count is the evidence for flipping -Dcardano.bean.kesCanonicalOnly.
     if (KES_WIRE_ONLY_METRICS.compareAndSet(false, true)) {
       com.zw3rk.bean.node.perf.MetricsSections.shared()
-          .register(
-              "kes-wire-only", com.zw3rk.bean.consensus.HeaderValidator::prometheus);
+          .register("kes-wire-only", com.zw3rk.bean.consensus.HeaderValidator::prometheus);
     }
     if (ENACT_SKIPPED_METRICS.compareAndSet(false, true)) {
       com.zw3rk.bean.node.perf.MetricsSections.shared()
-          .register(
-              "enact-skipped-update-keys", com.zw3rk.bean.ledger.conway.Enact::prometheus);
+          .register("enact-skipped-update-keys", com.zw3rk.bean.ledger.conway.Enact::prometheus);
     }
     // S_RB and the slot length have no Leios-genesis key: the maximum ranking-block body is the
     // shelley genesis maxBlockBodySize, and the period lengths are MILLISECONDS that only the
@@ -404,7 +428,8 @@ final class BootConfigStage {
 
     // Peerless boot: a custom --network label (a devnet workbench label) with no --target resolves
     // to a magic-only target whose magic is the shelley genesis networkMagic — no upstream to dial
-    // (FollowStage parks instead of self-dialling). Named networks resolve to their relay exactly as
+    // (FollowStage parks instead of self-dialling). Named networks resolve to their relay exactly
+    // as
     // before; an unknown label with no genesis to take the magic from still refuses fail-closed.
     NetworkTarget target =
         targetSpec != null
@@ -432,7 +457,8 @@ final class BootConfigStage {
     // w44 (rc-2026w44 publishes TxSubmissionLogicV2): which tx-submission inbound logic every
     // responder runs, from the network's node config (read once above), overridable by
     // --txsub-logic / -Dcardano.bean.txsub.logic; upstream's default V1 when the key is absent.
-    // Installed before any responder starts; the boot line names the version and its source. The configured roots — --peers, --target, and the --relay
+    // Installed before any responder starts; the boot line names the version and its source. The
+    // configured roots — --peers, --target, and the --relay
     // backhaul links to our own relays — are V2's local roots (fast tier). A peerless target has
     // no host, so it is not a root.
     java.util.List<String> txSubmissionRoots = new java.util.ArrayList<>(configuredRoots);
@@ -529,5 +555,25 @@ final class BootConfigStage {
         vrfKeyBinding,
         com.zw3rk.bean.node.sync.SyncTimers.fromSystemProperty(),
         nodeConfig);
+  }
+
+  /**
+   * WB-11 (Fable-B1-N3): the JVM-level twin of the wrapper's schedule refusal. A fork-scheduled
+   * boot whose schedule is malformed throws instead of starting; an unscheduled boot, an unloaded
+   * config, and a coherent earlier-born schedule all pass through. Package-visible for unit testing
+   * the boot refusal without starting the node.
+   */
+  static void refuseMalformedSchedule(
+      java.util.Map<?, ?> configKeys,
+      boolean configLoaded,
+      java.util.Optional<ShelleyGenesis> shelleyGenesis) {
+    if (shelleyGenesis.isPresent() && configLoaded) {
+      com.zw3rk.bean.node.genesis.BirthEra.Verdict birth =
+          com.zw3rk.bean.node.genesis.BirthEra.infer(
+              configKeys, shelleyGenesis.get().protocolMajor());
+      if (com.zw3rk.bean.node.genesis.BirthEra.isScheduled(configKeys) && birth.malformed()) {
+        throw new IllegalArgumentException("refusing to boot: " + birth.refusal());
+      }
+    }
   }
 }

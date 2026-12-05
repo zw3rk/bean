@@ -79,7 +79,8 @@ public final class LeiosNotifyConsumer {
     notify.send(
         switch (wire) {
           case W36 -> REQUEST_NEXT_W36;
-          case W41, W42 -> REQUEST_NEXT_W41;
+          // W49 keeps the W41 RequestNext encoding ([3]).
+          case W41, W42, W49 -> REQUEST_NEXT_W41;
         });
   }
 
@@ -94,7 +95,8 @@ public final class LeiosNotifyConsumer {
   public static DemoLeiosNotify reply(byte[] item, WireGeneration wire) {
     return switch (wire) {
       case W36 -> DemoLeiosNotify.decode(item);
-      case W41, W42 -> busyReply(DemoLeiosNotify.decode(item, wire), false);
+      // W49 decodes on its own frozen table (votes held to 1..16).
+      case W41, W42, W49 -> busyReply(DemoLeiosNotify.decode(item, wire), false);
     };
   }
 

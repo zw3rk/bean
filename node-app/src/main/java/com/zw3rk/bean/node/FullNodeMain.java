@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.consensus.ConsensusConstants;
+import com.zw3rk.bean.consensus.HeaderValidator;
 import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
@@ -57,10 +58,12 @@ import com.zw3rk.bean.node.perf.jfr.BlockAdoptionEvents;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
 import com.zw3rk.bean.node.relay.LoggingChainReader;
 import com.zw3rk.bean.node.relay.MempoolTxConsumer;
+import com.zw3rk.bean.node.sync.ValidationTimers;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ChainExtension;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
@@ -69,6 +72,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * cardano-bean as a <b>full node</b>: connect to the network, follow the chain into the ChainDb,
@@ -355,6 +359,67 @@ public final class FullNodeMain {
     return v;
   }
 
+  /**
+   * F4 system property (opt-in admission back-pressure): when {@code true} a full mempool never
+   * evicts and never refuses for space — an admission that would exceed capacity waits until
+   * space frees (block drain or revalidation removal) and then re-judges. Default OFF
+   * (today's evict/refuse behaviour byte for byte). Wired into the mempool at boot (see {@code
+   * MempoolBoot}); the N2N ingest gate ({@link
+   * com.zw3rk.bean.node.relay.MempoolTxConsumer#configuredCapacityBackpressure()}) and the
+   * N2C submit path both honour it by waiting rather than shedding.
+   */
+  static final String MEMPOOL_CAPACITY_BACKPRESSURE_PROP =
+      "cardano.bean.mempool.capacityBackpressure";
+
+  /**
+   * Resolve the F4 capacity-back-pressure flag, honoring {@link
+   * #MEMPOOL_CAPACITY_BACKPRESSURE_PROP}. Returns {@code false} (today's evict/refuse behaviour,
+   * byte for byte) when the property is unset/blank; otherwise parses it as a boolean. Pure
+   * (no logging): the single resolver both the boot path and the per-tx N2N ingest gate call —
+   * L2 — with the boot log owned by {@code MempoolBoot}.
+   */
+  public static boolean overriddenMempoolCapacityBackpressure() {
+    String override = System.getProperty(MEMPOOL_CAPACITY_BACKPRESSURE_PROP);
+    if (override == null || override.isBlank()) {
+      return false;
+    }
+    return Boolean.parseBoolean(override.trim());
+  }
+
+  /**
+   * M3 system property (back-pressure park budget): how long one parked admission waits for
+   * space in total, across wakes. {@code 0} (the default: unset, blank, or explicit) means no
+   * time limit — the park ends only on a wake (re-judge) or shutdown, which matches upstream's
+   * blocking {@code addTxs}. Wired into the mempool at boot (see {@code MempoolBoot}); a set
+   * budget ends the park with a {@code RESOURCE} reject naming the timeout.
+   */
+  static final String MEMPOOL_BACKPRESSURE_WAIT_MILLIS_PROP =
+      "cardano.bean.mempool.backpressureWaitMillis";
+
+  /**
+   * Resolve the F4 back-pressure park budget, honoring {@link
+   * #MEMPOOL_BACKPRESSURE_WAIT_MILLIS_PROP}. Returns {@code 0} (no time limit) when the property
+   * is unset/blank or explicitly {@code 0}; otherwise parses it as millis, failing loudly on a
+   * negative or non-numeric value.
+   */
+  static long overriddenMempoolBackpressureWaitMillis() {
+    String override = System.getProperty(MEMPOOL_BACKPRESSURE_WAIT_MILLIS_PROP);
+    if (override == null || override.isBlank()) {
+      return 0;
+    }
+    long v = Long.parseLong(override.trim());
+    if (v < 0) {
+      throw new IllegalArgumentException(
+          MEMPOOL_BACKPRESSURE_WAIT_MILLIS_PROP + " must be non-negative, got " + v);
+    }
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "🧪 mempool back-pressure park budget: %d ms via -D%s",
+            v, MEMPOOL_BACKPRESSURE_WAIT_MILLIS_PROP));
+    return v;
+  }
+
   /** {@code -Dcardano.bean.leios.vote.validate}: selects the vote-time closure check's mode. */
   static final String VOTE_VALIDATE_PROP = "cardano.bean.leios.vote.validate";
 
@@ -387,9 +452,6 @@ public final class FullNodeMain {
     return LeiosVoteClosureCheck.Mode.MONITOR;
   }
 
-  /** Origin point for a snapshot-less (from-genesis) net — the follow + UTxO start at slot 0. */
-  static final LedgerPoint GENESIS_POINT = new LedgerPoint(0, new byte[32]);
-
   /** One named, failure-capable step of the ordered node shutdown (A-MED-22). */
   record ShutdownStep(String what, Runnable action) {}
 
@@ -412,12 +474,144 @@ public final class FullNodeMain {
   static int runIsolatedShutdownSteps(List<ShutdownStep> steps) {
     int failed = 0;
     for (ShutdownStep step : steps) {
+      // Round-2 C: entry/exit with elapsed ms on every unbounded close step. On a mainnet
+      // SIGINT that hangs past the 90 s checkpoint phase, the entry line without its exit names
+      // the stuck close (ChainDb.close's settler close-drain included in its elapsed time).
+      long startNanos = System.nanoTime();
+      LOG.log(System.Logger.Level.INFO, "shutdown step starting (" + step.what() + ")");
       try {
         step.action().run();
       } catch (RuntimeException | Error e) {
         failed++;
         LOG.log(System.Logger.Level.WARNING, "shutdown step failed (" + step.what() + "): " + e);
+      } finally {
+        LOG.log(
+            System.Logger.Level.INFO,
+            "shutdown step done ("
+                + step.what()
+                + ") in "
+                + ((System.nanoTime() - startNanos) / 1_000_000L)
+                + " ms");
       }
+    }
+    return failed;
+  }
+
+  /**
+   * The bound for one checkpoint step of the {@code node-shutdown} hook. Matches {@link
+   * com.zw3rk.bean.diagnostics.checkpoint.SettledLedgerCheckpointer#SHUTDOWN_WAIT}: long enough for
+   * a periodic pass still folding to get out of the way, short enough that the checkpoint phase
+   * cannot hold SIGINT past the grace window the way an unbounded monitor wait did after a full
+   * ledger fold (180 s, then 600 s unhonoured, SIGKILL rc=137).
+   */
+  static final Duration SHUTDOWN_STEP_TIMEOUT = Duration.ofSeconds(30);
+
+  /**
+   * Run the ordered shutdown steps with per-step isolation <b>and</b> a per-step time bound: a step
+   * that throws is counted like in {@link #runIsolatedShutdownSteps}, and a step still running past
+   * {@code perStepTimeout} is interrupted, counted, and abandoned so the steps after it still run.
+   * Abandoning is safe only for checkpoint steps — every checkpoint file is an atomic tmp+rename
+   * publish, so a torn re-write is impossible and the bundle on disk stays the last complete one
+   * (the same guarantee the ledger checkpointer's bounded wait documents). Never use this for the
+   * store closes: those are durability, they run unbounded in {@link #runIsolatedShutdownSteps}.
+   *
+   * <p>A timed-out worker is interrupted exactly once, and the interrupt flag is its abandonment
+   * signal: an interrupt does not free a worker parked on an intrinsic-monitor entry, so it lingers
+   * as a daemon until the monitor frees. {@link SettledNonceCheckpointer#sealAtSettledTip} reads that
+   * flag and abandons its late η write instead of rewriting the third file after the overlay/ledger
+   * steps already ran past it (round-2 A). The hook thread itself never blocks past one bound, which
+   * is what honours SIGINT.
+   *
+   * <p>Worst case against the 180 s grace (round-2 C): all six bounded steps can each take the
+   * full 30 s bound — 6 × 30 s = 180 s in the pathological case where every step times out, before
+   * the unbounded store closes even start. In practice the three checkpoint re-writes (seal,
+   * overlay, ledger) are the ones that can take the full bound (90 s), while the signer/metrics
+   * pre-steps are non-blocking stop/close calls that return at once. The unbounded store closes
+   * follow: they are durability and the admitted residual risk — a mainnet SIGINT that hangs past
+   * 90 s with no {@code shutdown step timed out} WARN is in the close phase (entry/exit lines from
+   * {@link #runIsolatedShutdownSteps} name the stuck close), not the checkpoint phase, provided the
+   * pre-steps returned at once as usual.
+   *
+   * @param perStepTimeout how long one step may run; must be positive.
+   * @return the number of steps that failed or timed out (0 on a fully clean run).
+   */
+  static int runBoundedShutdownSteps(List<ShutdownStep> steps, Duration perStepTimeout) {
+    if (perStepTimeout.isNegative() || perStepTimeout.isZero()) {
+      throw new IllegalArgumentException("shutdown step bound must be positive");
+    }
+    int failed = 0;
+    boolean hookInterrupted = false;
+    for (ShutdownStep step : steps) {
+      // Round-2 C-gap: entry line matching runIsolatedShutdownSteps, so a stuck bounded
+      // step is named by its entry even when its exit never arrives.
+      long stepStartNanos = System.nanoTime();
+      LOG.log(System.Logger.Level.INFO, "shutdown step starting (" + step.what() + ")");
+      AtomicReference<Throwable> thrown = new AtomicReference<>();
+      Thread worker =
+          new Thread(
+              () -> {
+                try {
+                  step.action().run();
+                } catch (RuntimeException | Error e) {
+                  thrown.set(e);
+                }
+              },
+              "shutdown-" + step.what());
+      worker.setDaemon(true);
+      long deadlineNanos = System.nanoTime() + perStepTimeout.toNanos();
+      worker.start();
+      boolean done = false;
+      // Round-2 B: an interrupt of the hook thread re-joins with the REMAINING budget instead of
+      // abandoning the step. The old code marked a running — or already finished — step failed on
+      // the first interrupt and left the flag set so every later join threw at once.
+      while (!done) {
+        long remainingNanos = deadlineNanos - System.nanoTime();
+        if (remainingNanos <= 0) {
+          break;
+        }
+        try {
+          worker.join(
+              remainingNanos / 1_000_000L, (int) (remainingNanos % 1_000_000L));
+          done = !worker.isAlive();
+          // join returns when the worker died (done) or the remaining budget elapsed (still
+          // alive: timed out). Either way the join did not throw, so there is nothing to re-join:
+          // leave the loop and count below.
+          break;
+        } catch (InterruptedException interrupted) {
+          hookInterrupted = true;
+          Thread.interrupted(); // clear so the re-join below can block; re-asserted after the loop
+        }
+      }
+      if (!done) {
+        failed++;
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "shutdown step timed out ("
+                + step.what()
+                + ") after "
+                + perStepTimeout.toMillis()
+                + " ms; the stop goes on and the bundle on disk stays the last one written");
+        worker.interrupt();
+      } else if (thrown.get() != null) {
+        failed++;
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "shutdown step failed (" + step.what() + "): " + thrown.get());
+      }
+      // Round-2 C-gap: exit line with elapsed ms on every bounded step, matching
+      // runIsolatedShutdownSteps. Emitted for success, failure, and timeout alike (a
+      // timeout already logged its WARN above); the entry without its exit names the
+      // step the hook abandoned.
+      LOG.log(
+          System.Logger.Level.INFO,
+          "shutdown step done ("
+              + step.what()
+              + ") in "
+              + ((System.nanoTime() - stepStartNanos) / 1_000_000L)
+              + " ms");
+    }
+    if (hookInterrupted) {
+      Thread.currentThread().interrupt();
     }
     return failed;
   }
@@ -568,6 +762,8 @@ public final class FullNodeMain {
     hooks.onStage("config");
     BootConfigStage.BootConfig bootConfig = BootConfigStage.resolve(args);
     final NodeConfig cfg = bootConfig.cfg();
+    // A pruning node needs TRUST ledger checkpoints; set them before StorageStage reads them.
+    HistoryRetention.implyAndLogLedgerCheckpoints(cfg.historyRetention());
     final NetworkTarget target = bootConfig.target();
     // Install before StorageStage opens relay clients; close even if boot aborts.
     // A peerless target has no host. List.of rejects null, and a null host is not an egress root.
@@ -621,7 +817,9 @@ public final class FullNodeMain {
         LocalServicesStage.start(bootConfig, bootStorage);
     final LocalStateQueryDispatcher queries = localServices.queries();
     final N2cCertRbStats n2cCertRbStats = N2cCertRbStats.exported();
-    try (NodeToClientServer localClient =
+    // Closed last, on every way out of the boot: see stopsTheBootOnExit.
+    try (AutoCloseable bootStopped = stopsTheBootOnExit(localServices.running());
+        NodeToClientServer localClient =
             new NodeToClientServer(
                 socket,
                 target.magic(),
@@ -671,12 +869,18 @@ public final class FullNodeMain {
       LedgerStage.LedgerContext ledgerContext =
           LedgerStage.build(bootConfig, bootStorage, localServices, serving);
       // w44 egress: the pool tier's address index follows the ledger's big-ledger pools.
+      // S4c (fold-l0 §1.1: FullNodeMain:875 → atTip().readCore): the relay projection reads
+      // the adopted tip through the LiveLedger — same tracker state, same monitor (M1).
       if (ledgerContext.ledgerStateTracker() != null) {
         final var egressTracker = ledgerContext.ledgerStateTracker();
+        final var egressGate =
+            com.zw3rk.bean.node.localclient.LedgerReadGate.overLive(
+                ledgerContext.liveLedger()::get,
+                com.zw3rk.bean.node.localclient.LedgerReadGate.over(
+                    egressTracker, egressTracker::ledgerState));
         egress.startPoolRelays(
             () ->
-                com.zw3rk.bean.node.p2p.LedgerPeerSource.poolRelays(
-                    egressTracker.ledgerState()),
+                egressGate.read(com.zw3rk.bean.node.p2p.LedgerPeerSource::poolRelays),
             new com.zw3rk.bean.network.protocols.peerselection.SystemDnsResolver());
       }
       hooks.onStage("peer-selection");
@@ -692,6 +896,21 @@ public final class FullNodeMain {
       FollowSinkStage.FollowSinks followSinks =
           FollowSinkStage.compose(
               bootConfig, bootStorage, ledgerContext, peerSelection, armedValidation, foldSinks);
+      // HC21: past-point LocalStateQuery acquires (or their shadow) need every sink composed.
+      PastPointWiring.bind(
+          localServices.queries(),
+          localServices.snapshotQueryState() != null
+              ? localServices.snapshotQueryState()
+              : localServices.chainQueryState(),
+          bootStorage.reader(),
+          ledgerContext.ledgerStateTracker(),
+          ledgerContext.governanceTracker(),
+          foldSinks.multiForkSink(),
+          bootStorage.chainDb(),
+          followSinks.localAdoptionSink(),
+          bootConfig.securityParamK(),
+          // S4c: the LiveLedger FollowSinkStage just built (read at acquire time).
+          ledgerContext.liveLedger()::get);
       hooks.onStage("production");
       ProductionStage.Production production =
           ProductionStage.start(
@@ -728,8 +947,22 @@ public final class FullNodeMain {
                   peerSelection,
                   foldSinks,
                   followSinks,
-                  production));
+                  production),
+          localServices.running()::get);
     }
+  }
+
+  /**
+   * Clears {@code running} when the boot leaves {@link #runWithEgress}, by any path. Every loop the
+   * boot starts runs on {@code running} (the forge loop, the σ-drift monitor, the status loops, the
+   * follows). A normal return comes only after the node stopped ({@code running} is already false).
+   * A boot that unwinds with an exception left it true: in production the JVM ends right after
+   * ({@link #runMain} exits with 1, or {@link NodeFatal} halts), so nothing outlived it, but an
+   * in-process driver kept every one of those loops running — the boot-harness JVM accumulated a
+   * forge loop and a σ-drift monitor per boot (found by the t6 flake fix, {@code b4a5d9ed2}).
+   */
+  static AutoCloseable stopsTheBootOnExit(java.util.concurrent.atomic.AtomicBoolean running) {
+    return () -> running.set(false);
   }
 
   /**
@@ -774,6 +1007,24 @@ public final class FullNodeMain {
     } catch (Throwable unhandled) {
       NodeFatal.fail(Thread.currentThread().getName() + " (follow)", unhandled);
       throw unhandled;
+    }
+  }
+
+  /**
+   * As {@link #followOnMain(FollowLoop)}, and a follow that RETURNS while {@code running} still
+   * holds halts the node too. Every follow (multi-peer, single-peer, peerless) returns only once
+   * {@code running} is false; returning earlier would end {@code main} while the metrics server's
+   * non-daemon thread keeps an unsupervised JVM up with no follow (the stray-interrupt exits of
+   * 2026-11-21 were exactly that). The follows now absorb a stray interrupt ({@link
+   * StrayInterrupt}); this is the backstop for any other early return.
+   */
+  static void followOnMain(FollowLoop follow, java.util.function.BooleanSupplier running)
+      throws Exception {
+    followOnMain(follow);
+    if (running.getAsBoolean()) {
+      NodeFatal.fail(
+          Thread.currentThread().getName() + " (follow)",
+          new IllegalStateException("the follow returned while the node is still running"));
     }
   }
 
@@ -1071,6 +1322,11 @@ public final class FullNodeMain {
     // logged and then surfaces as an actionable error at the first VRF/BLS operation.
     NativeCrypto.installLibsodiumVrf();
     NativeCrypto.installLibsodiumBls();
+    // Default-off from-genesis validation-cost split: when armed with
+    // -Dcardano.bean.validation.timers=true, every header the follow path validates attributes
+    // its VRF/KES/opcert/leader sub-checks to the timers' hdr.* phases. Off, setProbe(null) leaves
+    // the validator paying one volatile read per header and no clock.
+    HeaderValidator.setProbe(ValidationTimers.fromSystemProperty().headerProbe());
   }
 
   /**
@@ -1622,8 +1878,8 @@ public final class FullNodeMain {
    * <ul>
    *   <li><b>Empty chain</b> ({@code chainTip == null}) → {@link Mempool#ORIGIN}, but only when
    *       every <em>present</em> derived component is also empty. A component sitting at {@link
-   *       #GENESIS_POINT} counts as empty: on a snapshot-less boot the live UTxO LSM reports its
-   *       construction base (slot 0, zero hash) having folded nothing, while a resumed overlay
+   *       LedgerPoint#GENESIS} counts as empty: on a snapshot-less boot the live UTxO LSM reports
+   *       its construction base (slot 0, zero hash) having folded nothing, while a resumed overlay
    *       that folded anything has advanced past that base. Derived state that has folded
    *       something the chain store does not have is a disagreement, not a fresh node. ORIGIN
    *       rather than {@code null} because the gate reads {@code null} as "unknown" and would keep
@@ -1647,8 +1903,9 @@ public final class FullNodeMain {
       com.zw3rk.bean.ledger.conway.LedgerPoint utxoPoint) {
     if (chainTip == null) {
       boolean trackerEmpty =
-          !trackerPresent || trackerPoint == null || GENESIS_POINT.equals(trackerPoint);
-      boolean utxoEmpty = !utxoPresent || utxoPoint == null || GENESIS_POINT.equals(utxoPoint);
+          !trackerPresent || trackerPoint == null || LedgerPoint.GENESIS.equals(trackerPoint);
+      boolean utxoEmpty =
+          !utxoPresent || utxoPoint == null || LedgerPoint.GENESIS.equals(utxoPoint);
       return trackerEmpty && utxoEmpty ? Mempool.ORIGIN : null;
     }
     boolean trackerAgrees = !trackerPresent || chainTip.equals(trackerPoint);
@@ -1797,6 +2054,34 @@ public final class FullNodeMain {
       Optional<LedgerCheckpointResume.Validated> resume,
       java.util.OptionalLong genesisGovActionLifetime,
       int undoDepthK) {
+    return buildLedgerStateTracker(
+        snapshotStateBytes,
+        snapshotUtxo,
+        network,
+        magic,
+        shelleyGenesis,
+        genesisInjection,
+        resume,
+        genesisGovActionLifetime,
+        undoDepthK,
+        null);
+  }
+
+  /**
+   * As above, with the incremental-stake seed replaced by {@code incrementalStakeSeed} when it is
+   * non-null (CKD: the settled checkpointer's tracker shares the live tracker's entries).
+   */
+  static LedgerStateTracker buildLedgerStateTracker(
+      byte[] snapshotStateBytes,
+      LiveUtxo snapshotUtxo,
+      String network,
+      long magic,
+      Optional<ShelleyGenesis> shelleyGenesis,
+      ShelleyGenesisInjection genesisInjection,
+      Optional<LedgerCheckpointResume.Validated> resume,
+      java.util.OptionalLong genesisGovActionLifetime,
+      int undoDepthK,
+      java.util.function.Consumer<com.zw3rk.bean.ledger.conway.LedgerState> incrementalStakeSeed) {
     // NDC-B15: the undo log must be at least as deep as the governance tracker's history (2160 on
     // every network — on preview where k = 432 a retirement-only branch at depth (432, 2160]
     // otherwise loses its certificate history while governance and UTxO history are retained).
@@ -1846,7 +2131,8 @@ public final class FullNodeMain {
             snapshotRewardSlotCoeffInverse(snapshotStateBytes, shelleyGenesis),
             MAX_LOVELACE_SUPPLY,
             undoDepthK,
-            genesisK);
+            genesisK,
+            incrementalStakeSeed);
     if (tracker != null && shelleyGenesis.isPresent()) {
       // HC18: the genesis k, not the floored undo depth above — an epoch whose last block lies
       // inside ceiling (4k / f) has no reward update.

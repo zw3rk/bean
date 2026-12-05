@@ -40,6 +40,9 @@ public final class LocliForgeCapture {
   /** Trace-off: no emitter, so the production listener's supplier does not run. */
   public void uninstall() {
     LocliTraceHookup.clearInstalledForTests();
+    // The BlockContext tip supplier is process-global: a test that sets it must not leak it
+    // into a test that expects no BlockContext lines. Production sets it once and never clears.
+    ProducerWiring.setBlockContextTip(null);
   }
 
   /** Drops lines already written. The installed emitter keeps appending here. */

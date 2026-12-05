@@ -23,6 +23,7 @@ import com.zw3rk.bean.consensus.ForgeTelemetrySink;
 import com.zw3rk.bean.consensus.ForgeTrace;
 import com.zw3rk.bean.consensus.SelectView;
 import com.zw3rk.bean.consensus.SlotClock;
+import com.zw3rk.bean.consensus.ledger.LiveLedger;
 import com.zw3rk.bean.consensus.leios.DijkstraBlock;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
@@ -48,7 +49,6 @@ import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.network.mux.NodeFatal;
-import com.zw3rk.bean.observability.trace.TraceEvents;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.node.forge.BlockProducer;
@@ -59,6 +59,7 @@ import com.zw3rk.bean.node.forge.LeadershipScheduleProvider;
 import com.zw3rk.bean.node.forge.PoolKeys;
 import com.zw3rk.bean.node.forge.ProducerService;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
+import com.zw3rk.bean.observability.trace.TraceEvents;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.nio.file.Path;
@@ -74,9 +75,10 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * Block-production wiring for {@link FullNodeMain}: starts one {@link ProducerService} per pool
  * (live η + per-pool σ + diffusion + latency) and the σ-drift monitor. Extracted to keep the
- * composition root small (rule 16 / tech-debt #64).
+ * composition root small (rule 16 / tech-debt #64). Public for the forge package's schedule-skipped
+ * trace seam ({@link #emitForgeSlotContext}) and the tip it renders.
  */
-final class ProducerWiring {
+public final class ProducerWiring {
 
   private static final System.Logger LOG = System.getLogger(ProducerWiring.class.getName());
 
@@ -99,8 +101,8 @@ final class ProducerWiring {
       new java.util.concurrent.atomic.AtomicBoolean();
 
   /** Outcomes of the E27 wait for the mempool to reconcile at the selected tip. */
-  private static final com.zw3rk.bean.node.forge.ForgeReconcileWait.Stats
-      RECONCILE_WAIT_STATS = new com.zw3rk.bean.node.forge.ForgeReconcileWait.Stats();
+  private static final com.zw3rk.bean.node.forge.ForgeReconcileWait.Stats RECONCILE_WAIT_STATS =
+      new com.zw3rk.bean.node.forge.ForgeReconcileWait.Stats();
 
   private static final java.util.concurrent.atomic.AtomicBoolean EB_COMPOSITION_METRICS =
       new java.util.concurrent.atomic.AtomicBoolean();
@@ -208,19 +210,31 @@ final class ProducerWiring {
   }
 
   /**
-   * The protocol major bean forges at — the same resolution {@link #startBlockProducer} does, after
-   * the public-network override guard has run: an allowed explicit {@code --protocol-major}
-   * override wins, else it is detected from the snapshot's enacted pparams, else the devnet
-   * default. Extracted so the WP1 run-provenance row can report the identical value without
-   * re-implementing the rule.
+   * The forge's startup protocol major — the same resolution {@link #startBlockProducer} starts
+   * from, after the public-network override guard has run: an allowed explicit {@code
+   * --protocol-major} override wins; else the snapshot's enacted pparams; else, on a snapshot-less
+   * from-genesis boot, the shelley-genesis major (the chain's enacted ledger version, e.g. 8 on a
+   * Conway-born workbench chain); else the devnet default. Extracted so the WP1 run-provenance row
+   * can report the identical value without re-implementing the rule.
+   *
+   * <p>WB-11: this is the startup value only. The live forge follows {@link
+   * #forgeProtocolMajorSupplier} — the served pparams when a snapshot query state exists, else this
+   * startup value frozen (a from-genesis boot has no served source yet, so the major it starts with
+   * is the major it stamps until one exists).
    */
-  static int resolveForgeProtocolMajor(int protocolMajorArg, byte[] snapshotStateBytes) {
+  static int resolveForgeProtocolMajor(
+      int protocolMajorArg,
+      byte[] snapshotStateBytes,
+      java.util.Optional<com.zw3rk.bean.node.genesis.ShelleyGenesis> shelleyGenesis) {
     if (protocolMajorArg >= 0) {
       return protocolMajorArg;
     }
     if (snapshotStateBytes != null) {
       return (int)
           Enact.protocolVersionOf(SnapshotLoader.rawProtocolParams(snapshotStateBytes)).major();
+    }
+    if (shelleyGenesis.isPresent()) {
+      return shelleyGenesis.get().protocolMajor();
     }
     return ForgeServeMain.forgeProtocolMajor();
   }
@@ -299,9 +313,7 @@ final class ProducerWiring {
           java.util.Optional<com.zw3rk.bean.node.genesis.ShelleyGenesis> shelleyGenesis,
           Mempool mempool) {
     com.zw3rk.bean.ledger.conway.ProtocolParams scalars =
-        shelleyGenesis
-            .map(com.zw3rk.bean.node.genesis.ShelleyGenesis::protocolParams)
-            .orElse(null);
+        shelleyGenesis.map(com.zw3rk.bean.node.genesis.ShelleyGenesis::protocolParams).orElse(null);
     if (scalars == null) {
       return () -> null;
     }
@@ -402,8 +414,8 @@ final class ProducerWiring {
    * E15 (e): the sink that feeds the pending wait's build reserve from the forge loop's measured
    * build+append time. A forge that reused a pre-built body took only the sign+append part, so its
    * time says nothing about what a cache-miss build costs; feeding it would pull the reserve down
-   * to the 150 ms floor just before a miss needs more. Only builds the pre-build did not serve
-   * (any status but {@code hit}) update the reserve.
+   * to the 150 ms floor just before a miss needs more. Only builds the pre-build did not serve (any
+   * status but {@code hit}) update the reserve.
    */
   static java.util.function.LongConsumer buildReserveSink(
       java.util.concurrent.atomic.AtomicLong reserveNanos,
@@ -519,8 +531,8 @@ final class ProducerWiring {
        */
       private ForgeLoop.Verdict decide(
           long slot, Optional<StoredBlock> tip, boolean mayWait, ForgeLoop.Verdict known) {
-        // The inner gate is optional — with the partition veto off and no caught-up gate wired there
-        // may be none at all, and "no gate" means forge on the tip that was read.
+        // The inner gate is optional — with the partition veto off and no caught-up gate wired
+        // there may be none at all, and "no gate" means forge on the tip that was read.
         ForgeLoop.Verdict verdict =
             known != null
                 ? known
@@ -531,8 +543,9 @@ final class ProducerWiring {
           }
           return verdict;
         }
-        // An absent tip is the empty chain, not an unknown one: Mempool.ORIGIN says so explicitly, so
-        // a genesis producer stays forgeable while a genuinely unreconciled mempool (null) does not.
+        // An absent tip is the empty chain, not an unknown one: Mempool.ORIGIN says so
+        // explicitly, so a genesis producer stays forgeable while a genuinely unreconciled
+        // mempool (null) does not.
         LedgerPoint selected =
             verdict.tip().map(t -> new LedgerPoint(t.slotNo(), t.hash())).orElse(Mempool.ORIGIN);
         if (mempool.revalidatedAtMatches(selected)) {
@@ -551,8 +564,7 @@ final class ProducerWiring {
             // (bounded), then re-judge ONCE, without waiting again. Re-judge against the tip as it
             // is now: if it moved during the wait the verdict for the old tip is stale, and the
             // #133 contract lets the gate hand ForgeLoop a fresher tip to build on.
-            com.zw3rk.bean.node.forge.ForgeReconcileWait.await(
-                reconcileWait, slot, verdict.tip());
+            com.zw3rk.bean.node.forge.ForgeReconcileWait.await(reconcileWait, slot, verdict.tip());
             Optional<StoredBlock> fresh = reconcileWait.tip().get();
             if (sameBlock(fresh, verdict.tip())) {
               return decide(slot, tip, false, verdict);
@@ -614,24 +626,70 @@ final class ProducerWiring {
   }
 
   /**
-   * One forge clock for every pool. The payload is built inside {@link LocliTraceHookup#emit}, so
-   * a trace-off process pays a volatile read and does not allocate the event. Slot-only leadership
-   * check: the utxo/density overload would overwrite MachPerf.
+   * The chain tip supplier for {@code Forge.Loop.BlockContext}: the live {@link
+   * com.zw3rk.bean.storage.ChainDb#tip()} read at tick time. Set once where the forge trace is
+   * installed (the producer wiring owns the chain handle); null until then, and a null supplier
+   * emits no {@code BlockContext} — uninstalled paths (pure relay, tests without a chain) stay
+   * silent while an installed-but-empty chain renders the upstream genesis form.
+   */
+  private static volatile java.util.function.Supplier<Optional<StoredBlock>> blockContextTip;
+
+  /**
+   * Production/test seam: the tip {@link #blockContextTip} reads (null clears it). Public so the
+   * forge-package schedule tests can pin the tip the skipped-slot trio renders.
+   */
+  public static void setBlockContextTip(java.util.function.Supplier<Optional<StoredBlock>> tip) {
+    blockContextTip = tip;
+  }
+
+  /**
+   * F2: the per-slot forge context trio — {@code BlockContext} (the live chain tip, rendered {@code
+   * "<hex>@<slot>"} with {@code tipBlockNo} one past the header block number, {@code "genesis
+   * (origin)"}/0 on the empty chain), then {@code LedgerState}, then {@code LedgerView} — in
+   * upstream's order, with the same factories the {@code ForgeLoop} leadership callback uses, so
+   * both paths render byte-identical lines. The tip read is the lock-free {@code chainDb::tip}
+   * installed where the forge trace is; with the trace off the whole trio costs four volatile reads
+   * (the hookup's emit guards) and builds nothing.
+   */
+  public static void emitForgeSlotContext(long slot) {
+    java.util.function.Supplier<Optional<StoredBlock>> tipOf = blockContextTip;
+    if (tipOf != null) {
+      LocliTraceHookup.emit(
+          () -> {
+            Optional<StoredBlock> tip = tipOf.get();
+            if (tip.isEmpty()) {
+              return TraceEvents.forgeBlockContext(slot, "genesis (origin)", 0L);
+            }
+            StoredBlock t = tip.get();
+            return TraceEvents.forgeBlockContext(
+                slot, LocliTraceHookup.hex(t.hash()) + "@" + t.slotNo(), t.blockNo() + 1L);
+          });
+    }
+    LocliTraceHookup.emit(() -> TraceEvents.forgeLedgerState(slot));
+    LocliTraceHookup.emit(() -> TraceEvents.forgeLedgerView(slot));
+  }
+
+  /**
+   * One forge clock for every pool. The payload is built inside {@link LocliTraceHookup#emit}, so a
+   * trace-off process pays a volatile read and does not allocate the event. Slot-only leadership
+   * check: the utxo/density overload would overwrite MachPerf. The per-slot context trio follows
+   * the upstream order (check, context, ledger state, ledger view, verdict); {@code BlockContext}
+   * renders the live tip exactly like the reference ({@code "<hex>@<slot>"}, {@code tipBlockNo} one
+   * past the header block number, {@code "genesis (origin)"}/0 on the empty chain).
    */
   private static final ForgeTrace LOCLI_FORGE_TRACE =
       new ForgeTrace() {
         @Override
         public void leadershipCheckStarted(long slot) {
           LocliTraceHookup.emit(() -> TraceEvents.forgeStartLeadershipCheck(slot));
+          emitForgeSlotContext(slot);
         }
 
         @Override
         public void leadershipDecided(long slot, boolean led) {
           LocliTraceHookup.emit(
               () ->
-                  led
-                      ? TraceEvents.forgeNodeIsLeader(slot)
-                      : TraceEvents.forgeNodeNotLeader(slot));
+                  led ? TraceEvents.forgeNodeIsLeader(slot) : TraceEvents.forgeNodeNotLeader(slot));
         }
 
         @Override
@@ -660,6 +718,23 @@ final class ProducerWiring {
         public void didntAdopt(long slot, byte[] hash) {
           LocliTraceHookup.emit(() -> TraceEvents.didntAdoptBlock(slot));
         }
+
+        @Override
+        public void tickedLedgerState(long slot, Optional<StoredBlock> prevTip) {
+          LocliTraceHookup.emit(() -> TraceEvents.forgeTickedLedgerState(slot, prevPoint(prevTip)));
+        }
+
+        @Override
+        public void mempoolSnapshot(
+            long slot, Optional<StoredBlock> prevTip, ForgeTrace.MempoolSyncPoint sync) {
+          LocliTraceHookup.emit(
+              () ->
+                  TraceEvents.forgingMempoolSnapshot(
+                      slot,
+                      prevPoint(prevTip),
+                      sync.tipHash().length == 0 ? "genesis" : LocliTraceHookup.hex(sync.tipHash()),
+                      sync.judgedSlot()));
+        }
       };
 
   /** The listener installed on every pool loop. */
@@ -668,15 +743,48 @@ final class ProducerWiring {
   }
 
   /**
+   * The forge predecessor point in upstream's {@code renderPointForDetails} form: {@code
+   * "<hex>@<slot>"} on a real parent, {@code "genesis (origin)"} on a genesis child — the same form
+   * the {@code BlockContext} tip uses.
+   */
+  static String prevPoint(Optional<StoredBlock> prevTip) {
+    if (prevTip.isEmpty()) {
+      return "genesis (origin)";
+    }
+    StoredBlock t = prevTip.get();
+    return LocliTraceHookup.hex(t.hash()) + "@" + t.slotNo();
+  }
+
+  /**
+   * The live mempool sync point for the {@code ForgingMempoolSnapshot} trace: the point the held
+   * set was reconciled with and the slot it was judged for (the ticked successor of that tip,
+   * {@code 0} at origin — upstream's {@code isTip}/{@code isSlotNo}). Empty when the point is
+   * unknown (an adopt is racing the forge); the forge then traces neither this nor the
+   * ticked-ledger line for the attempt.
+   */
+  static Optional<ForgeTrace.MempoolSyncPoint> mempoolSyncPoint(Mempool mempool) {
+    if (mempool == null) {
+      return Optional.empty();
+    }
+    LedgerPoint at = mempool.revalidatedAt();
+    if (at == null) {
+      return Optional.empty();
+    }
+    byte[] hash = at.hash();
+    if (hash == null || hash.length == 0) {
+      return Optional.of(ForgeTrace.MempoolSyncPoint.origin());
+    }
+    return Optional.of(new ForgeTrace.MempoolSyncPoint(hash, at.slot(), at.slot() + 1));
+  }
+
+  /**
    * The trace form of a forged block's parent hash. Null on a genesis child (ForgeLoop passes
    * {@code null} when there is no parent tip) becomes the locli {@code "GenesisHash"} sentinel —
-   * and crucially never throws: this runs inside the forge's bookkeeping pass, where a throw
-   * aborts the remaining adoption work and wedges the chain (live: virgin-chain deadlock).
+   * and crucially never throws: this runs inside the forge's bookkeeping pass, where a throw aborts
+   * the remaining adoption work and wedges the chain (live: virgin-chain deadlock).
    */
   static String prevHashHex(byte[] prevHash) {
-    return prevHash == null
-        ? "GenesisHash"
-        : com.zw3rk.bean.node.LocliTraceHookup.hex(prevHash);
+    return prevHash == null ? "GenesisHash" : com.zw3rk.bean.node.LocliTraceHookup.hex(prevHash);
   }
 
   /**
@@ -695,15 +803,7 @@ final class ProducerWiring {
       long waitMs,
       com.zw3rk.bean.node.forge.ForgePendingWait.Stats stats) {
     return pendingWaitGatePerPool(
-        inner,
-        chainDb,
-        candidate,
-        slotRemainingNanos,
-        buildNanos,
-        readiness,
-        waitMs,
-        stats,
-        false);
+        inner, chainDb, candidate, slotRemainingNanos, buildNanos, readiness, waitMs, stats, false);
   }
 
   static java.util.function.Supplier<ForgeLoop.ForgeableGate> pendingWaitGatePerPool(
@@ -735,8 +835,7 @@ final class ProducerWiring {
    * Null (nothing to wait for) without a mempool; a mempool without full validation is always
    * ready, matching the gate.
    */
-  static com.zw3rk.bean.node.forge.ForgePendingWait.Readiness mempoolReadiness(
-      Mempool mempool) {
+  static com.zw3rk.bean.node.forge.ForgePendingWait.Readiness mempoolReadiness(Mempool mempool) {
     if (mempool == null) {
       return null;
     }
@@ -1313,10 +1412,10 @@ final class ProducerWiring {
   }
 
   /**
-   * As above, sharing {@code parentOnlyMemo} (sizes of transactions whose inputs all resolve in
-   * the parent UTxO, see {@link LedgerValidator.BlockRefScriptTally#sizeOf(Transaction, Map)})
-   * with {@link #retainWithinEbRefScriptBudget} so a build resolves each input once. One memo per
-   * body build, one parent state.
+   * As above, sharing {@code parentOnlyMemo} (sizes of transactions whose inputs all resolve in the
+   * parent UTxO, see {@link LedgerValidator.BlockRefScriptTally#sizeOf(Transaction, Map)}) with
+   * {@link #retainWithinEbRefScriptBudget} so a build resolves each input once. One memo per body
+   * build, one parent state.
    */
   static List<Mempool.Tx> retainWithinRefScriptBudget(
       List<Mempool.Tx> candidates,
@@ -1767,8 +1866,8 @@ final class ProducerWiring {
     private java.util.function.BooleanSupplier cancelSignal;
 
     /**
-     * A speculative build that was told to stop, or a certifying pre-build whose slot was taken:
-     * it declines at this checkpoint (nothing is cached).
+     * A speculative build that was told to stop, or a certifying pre-build whose slot was taken: it
+     * declines at this checkpoint (nothing is cached).
      */
     boolean stopSpeculation() {
       if ((speculative != null && cancelled)
@@ -1919,8 +2018,7 @@ final class ProducerWiring {
     }
 
     /** A pre-build whose candidates are the optimistic set of the pending parent H (item 3). */
-    static BodyCtx prebuildSpeculative(
-        com.zw3rk.bean.node.forge.OptimisticSet.Result optimistic) {
+    static BodyCtx prebuildSpeculative(com.zw3rk.bean.node.forge.OptimisticSet.Result optimistic) {
       BodyCtx ctx = prebuild();
       ctx.speculative = optimistic;
       return ctx;
@@ -1986,9 +2084,9 @@ final class ProducerWiring {
    */
   interface CertifyingEb {
     /**
-     * The share, its {@link com.zw3rk.bean.node.forge.ForgeCertifyingEbBudget budget} counted
-     * from {@code budgetFrom} (null: from now); {@code prebuiltStatus} (may be null) tags the tick
-     * line with why the certifying pre-build was not used.
+     * The share, its {@link com.zw3rk.bean.node.forge.ForgeCertifyingEbBudget budget} counted from
+     * {@code budgetFrom} (null: from now); {@code prebuiltStatus} (may be null) tags the tick line
+     * with why the certifying pre-build was not used.
      */
     CertifyingShare share(
         long slot,
@@ -2012,9 +2110,7 @@ final class ProducerWiring {
      * null when the slot is not one the builder would pack for (see {@code prebuildCompute}).
      */
     CertifyingPrebuilt prebuild(
-        long slot,
-        List<Mempool.Tx> certifiedClosure,
-        java.util.function.BooleanSupplier cancelled);
+        long slot, List<Mempool.Tx> certifiedClosure, java.util.function.BooleanSupplier cancelled);
 
     /** As above, never cancelled. */
     default CertifyingPrebuilt prebuild(long slot, List<Mempool.Tx> certifiedClosure) {
@@ -2235,9 +2331,9 @@ final class ProducerWiring {
   }
 
   /**
-   * The production forge-body supplier with pre-building. {@code prebuild().prebuild(slot)} runs the
-   * body computation for a known upcoming leader slot ahead of its boundary; {@code supplier} then
-   * returns that body at the slot when {@link com.zw3rk.bean.node.forge.ForgeBodyKey} still
+   * The production forge-body supplier with pre-building. {@code prebuild().prebuild(slot)} runs
+   * the body computation for a known upcoming leader slot ahead of its boundary; {@code supplier}
+   * then returns that body at the slot when {@link com.zw3rk.bean.node.forge.ForgeBodyKey} still
    * matches and otherwise computes fresh, exactly as {@link #productionForgeBodySupplier}. With
    * {@code prebuildMs <= 0} it IS that supplier. A poison bench does not disable the pre-build:
    * {@code isBenched} is judged at the target slot the pre-build already receives, and the bench's
@@ -2372,11 +2468,10 @@ final class ProducerWiring {
    * As above, with {@code sharedPrebuild} (ZD180): the pre-build another pool of this producer
    * already owns. The pre-build trigger arms only the first elected pool, but the forger is the
    * first pool that SUCCEEDS; a body is pool-independent (only the header differs), so every pool
-   * of a producer reads one cache, keyed by {@link
-   * com.zw3rk.bean.node.forge.ForgeBodyKey} (slot, tip, mempool point, ...), and a failure of
-   * the first pool no longer forfeits the pre-build. This pool still has its own supplier, EB
-   * holder and telemetry; it adds no re-arm watcher and no speculative shadow (the owner has
-   * them). Null builds a private pre-build, exactly as before.
+   * of a producer reads one cache, keyed by {@link com.zw3rk.bean.node.forge.ForgeBodyKey} (slot,
+   * tip, mempool point, ...), and a failure of the first pool no longer forfeits the pre-build.
+   * This pool still has its own supplier, EB holder and telemetry; it adds no re-arm watcher and no
+   * speculative shadow (the owner has them). Null builds a private pre-build, exactly as before.
    */
   static ForgeBody productionForgeBody(
       Mempool mempool,
@@ -2420,9 +2515,9 @@ final class ProducerWiring {
   }
 
   /**
-   * As above, with {@code sharedShadow}: the speculative shadow the first pool owns. The shadow
-   * is armed by the shared pre-build for EVERY pool's leader slot, so it must be resolved by the
-   * pool that forges that slot: this pool wraps its supplier with {@code cancel()} and {@code
+   * As above, with {@code sharedShadow}: the speculative shadow the first pool owns. The shadow is
+   * armed by the shared pre-build for EVERY pool's leader slot, so it must be resolved by the pool
+   * that forges that slot: this pool wraps its supplier with {@code cancel()} and {@code
    * atSlot(...)} on the shared shadow, over its own EB overflow, and builds no second shadow.
    */
   static ForgeBody productionForgeBody(
@@ -2544,36 +2639,34 @@ final class ProducerWiring {
     // Item 3, shadow only: the speculative build on the pending parent. Off unless the property
     // says shadow (or on, which is not wired to forge and so also only compares).
     final SpeculativeShadow.Mode specMode =
-        mempool == null || shared
-            ? SpeculativeShadow.Mode.OFF
-            : SpeculativeShadow.configuredMode();
+        mempool == null || shared ? SpeculativeShadow.Mode.OFF : SpeculativeShadow.configuredMode();
     final boolean ownsShadow = sharedShadow == null && specMode != SpeculativeShadow.Mode.OFF;
     final SpeculativeShadow shadow =
         sharedShadow != null
             ? sharedShadow
             : specMode == SpeculativeShadow.Mode.OFF
-            ? null
-            : new SpeculativeShadow(
-                specMode,
-                mempool,
-                builder,
-                slot ->
-                    forgeBodyKey(
-                        mempool,
-                        liveLimits,
-                        protocolMajor,
-                        leiosCertSource,
-                        ebRefScriptCap,
-                        tipId,
-                        reservationToken,
-                        poisonBench,
-                        slot),
-                tipId,
-                ebPrebuilder,
-                SPECULATIVE_STATS,
-                prebuild::submitSpeculative, // M1: the pool's shared pre-build executor
-                null,
-                com.zw3rk.bean.node.forge.PendingParentFeed.shared());
+                ? null
+                : new SpeculativeShadow(
+                    specMode,
+                    mempool,
+                    builder,
+                    slot ->
+                        forgeBodyKey(
+                            mempool,
+                            liveLimits,
+                            protocolMajor,
+                            leiosCertSource,
+                            ebRefScriptCap,
+                            tipId,
+                            reservationToken,
+                            poisonBench,
+                            slot),
+                    tipId,
+                    ebPrebuilder,
+                    SPECULATIVE_STATS,
+                    prebuild::submitSpeculative, // M1: the pool's shared pre-build executor
+                    null,
+                    com.zw3rk.bean.node.forge.PendingParentFeed.shared());
     final com.zw3rk.bean.node.forge.PendingParentFeed feed =
         !ownsShadow ? null : com.zw3rk.bean.node.forge.PendingParentFeed.shared();
     if (ownsShadow) {
@@ -2643,15 +2736,12 @@ final class ProducerWiring {
               List<Mempool.Tx> closure,
               java.time.Instant budgetFrom,
               String prebuiltStatus) {
-            return certifyingEbShare(
-                builder, slot, closure, telemetry, budgetFrom, prebuiltStatus);
+            return certifyingEbShare(builder, slot, closure, telemetry, budgetFrom, prebuiltStatus);
           }
 
           @Override
           public CertifyingPrebuilt prebuild(
-              long slot,
-              List<Mempool.Tx> closure,
-              java.util.function.BooleanSupplier cancelled) {
+              long slot, List<Mempool.Tx> closure, java.util.function.BooleanSupplier cancelled) {
             return prebuildCertifyingCompute(mempool, builder, slot, closure, cancelled);
           }
 
@@ -2662,8 +2752,7 @@ final class ProducerWiring {
 
           @Override
           public com.zw3rk.bean.node.forge.ForgeBodyKey keyAt(long slot) {
-            com.zw3rk.bean.node.forge.ForgeBodyKey key =
-                mempool == null ? null : keyOf.apply(slot);
+            com.zw3rk.bean.node.forge.ForgeBodyKey key = mempool == null ? null : keyOf.apply(slot);
             return key == null ? null : key.forEbOnly();
           }
         };
@@ -2785,7 +2874,7 @@ final class ProducerWiring {
         major,
         state == null ? null : state.pparams(),
         liveLimits.get(),
-        extraBodyBytesForForge(major, leiosCertSource, slot),
+        extraBodyBytesForForge(forgeEraMajor(major, state), leiosCertSource, slot),
         ebRefScriptCap == null ? -1L : ebRefScriptCap.applyAsLong(slot),
         new com.zw3rk.bean.node.forge.ForgeBodyKey.Ident(
             reservationToken == null ? null : reservationToken.get()),
@@ -2836,6 +2925,7 @@ final class ProducerWiring {
       }
       java.util.Set<Credential> withdrawing = new java.util.LinkedHashSet<>();
       java.util.List<TickedLedgerView.VrfQuery> vrfQueries = new java.util.ArrayList<>();
+      java.util.List<TickedLedgerView.BlsQuery> blsQueries = new java.util.ArrayList<>();
       for (Transaction tx : txs) {
         for (Transaction.Withdrawal w : tx.withdrawalEntries()) {
           Credential c = Addresses.rewardAccountCredential(w.rewardAccount());
@@ -2856,6 +2946,7 @@ final class ProducerWiring {
                 new TickedLedgerView.VrfQuery(
                     HexFormat.of().formatHex(registration.vrfKeyHash()),
                     HexFormat.of().formatHex(registration.poolId())));
+            TickedLedgerView.blsQueryFor(registration).ifPresent(blsQueries::add);
           }
         }
       }
@@ -2867,7 +2958,14 @@ final class ProducerWiring {
       java.util.Optional<TickedLedgerView> opt =
           tickedSource.tickedView(
               new TickedLedgerView.Request(
-                  slot, dijkstraBlock, withdrawing, certCredentials, poolIds, vrfQueries));
+                  slot,
+                  dijkstraBlock,
+                  withdrawing,
+                  certCredentials,
+                  poolIds,
+                  vrfQueries,
+                  blsQueries,
+                  List.of()));
       if (opt.isEmpty()) {
         return null;
       }
@@ -3033,457 +3131,519 @@ final class ProducerWiring {
     // source with the tracker), so a hit is a wiring bug.
     final java.util.concurrent.atomic.AtomicBoolean warnedEpochUnknown =
         new java.util.concurrent.atomic.AtomicBoolean();
-    final BodyBuilder core = (slot, ctx) -> {
-      final ForgePhaseTimers.Phases ph = ForgePhaseTimers.current();
-      boolean armed = mempool != null && mempool.isFullValidationEnabled();
-      // Copied with the epoch. A later bump means a pparams rebuild armed or committed, and this
-      // list was validated under the previous parameters — packing it would sign a stale tx.
-      long forgeEpoch = mempool == null ? 0L : mempool.forgeViewEpoch();
-      // Plan item 1: the facts generation, read BEFORE the snapshot and any lookup, so a fact this
-      // build records under it can never outlive a rollback, rebuild or tip change that follows.
-      final long factsGeneration = mempool == null ? 0L : mempool.forgeFactsGeneration();
-      List<Mempool.Tx> heldSnapshot = mempool == null ? List.of() : mempool.forgeSnapshot();
-      ph.mark("snapshot");
-      int held = heldSnapshot.size();
-      if (ctx.certifyingOverBudget()) {
-        // The certify decision and the closure decode before this build may have spent it.
-        return certifyingEbOverBudget(ctx, slot, held, mempool, "snapshot");
-      }
-      ForgeTelemetrySink sink = ctx.sink();
-      if (!armed) {
-        if (!ctx.live()) {
-          ctx.abort();
-          return List.of();
-        }
-        if (mempool != null
-            && (warnedRelaxed == null || warnedRelaxed.compareAndSet(false, true))) {
-          sink.submit(
-              () ->
-                  LOG.log(
-                      System.Logger.Level.WARNING,
-                      "⚒️  WARNING: mempool is not full-validation backed; forging empty block/EB"
-                          + " bodies until live UTxO + pparams validation is armed"));
-        }
-        ctx.ebOut().set(List.of());
-        submitForgeBodyTelemetry(ctx, slot, false, held, 0, 0, 0, held > 0, mempool);
-        return List.of();
-      }
-      if (heldSnapshot.isEmpty()) {
-        ctx.deferEmptyBodyState(s -> lastBoundaryEmpty.set(-1L));
-        ctx.deferEmptyBodyState(s -> consecutiveEpochUnknown.set(0L));
-        ctx.ebOut().set(List.of());
-        submitForgeBodyTelemetry(ctx, slot, true, 0, 0, 0, 0, false, mempool);
-        return List.of();
-      }
-      // H-10: an EB reservation is non-destructive, so its transactions remain in the mempool
-      // snapshot. Exclude them from the ordinary RB candidate list before packing; otherwise the
-      // same tx is both referenced by the EB and confirmed directly by its announcing RB. The
-      // predicate reads the notifier's immutable published reservation view and never takes its
-      // monitor (T22). Stream-to-list preserves the immutable mempool arrival order.
-      List<Mempool.Tx> forgeSnapshot = heldSnapshot;
-      if (reservedTx != null) {
-        forgeSnapshot =
-            heldSnapshot.stream()
-                .filter(tx -> !reservedTx.test(tx.transaction().txId(), slot))
-                .toList();
-      }
-      ph.mark("reservedFilter");
-      // Item 3: a speculative build packs the optimistic set of the pending parent H. The ancestor
-      // view for the withholding fixpoint drops the transactions H itself includes, so their
-      // descendants (whose parents' outputs exist once H is adopted) are not withheld with them.
-      // A certifying RB's EB rebases the same way onto the certified closure, which the RB applies
-      // before this EB: its own transactions leave, and their descendants stay.
-      List<Mempool.Tx> withholdBase = heldSnapshot;
-      final com.zw3rk.bean.node.forge.OptimisticSet.Result spec =
-          ctx.speculative != null
-              ? ctx.speculative
-              : ctx.certifiedClosure != null
-                  ? com.zw3rk.bean.node.forge.OptimisticSet.rebaseOnto(
-                      heldSnapshot, ctx.certifiedClosure)
-                  : null;
-      if (spec != null) {
-        final HexFormat hex = HexFormat.of();
-        forgeSnapshot =
-            forgeSnapshot.stream()
-                .filter(tx -> !spec.excluded().contains(hex.formatHex(tx.transaction().txId())))
-                .toList();
-        withholdBase =
-            heldSnapshot.stream()
-                .filter(tx -> !spec.included().contains(hex.formatHex(tx.transaction().txId())))
-                .toList();
-      }
-      ph.mark("rebase"); // the speculative or certifying rebase and its two filters (else ~0)
-      if (ctx.certifyingOverBudget()) {
-        return certifyingEbOverBudget(ctx, slot, held, mempool, "rebase");
-      }
-      // Poison bench (opt-in, the 2026-08-28 orphan-run containment): exclude riders the network
-      // has repeatedly refused. Before the packer AND before the EB overflow split, so a benched
-      // tx leaves neither via the RB body nor via bean's own announced EB. Benched txs remain in
-      // the mempool (still relayed, still revalidated) and every bench expires — see
-      // ForgePoisonBench.
-      if (poisonBench != null) {
-        List<Mempool.Tx> unbenched =
-            forgeSnapshot.stream()
-                .filter(tx -> !poisonBench.isBenched(tx.transaction().txId(), slot))
-                .toList();
-        int excluded = forgeSnapshot.size() - unbenched.size();
-        if (excluded > 0) {
-          sink.submit(
-              () ->
-                  LOG.log(
-                      System.Logger.Level.INFO,
-                      String.format(
-                          "⛔ [forge-poison] slot %d: excluded %d benched tx(s) from the body",
-                          slot, excluded)));
-        }
-        forgeSnapshot = unbenched;
-      }
-      ph.mark("poisonFilter");
-      // BEAN-AR-20260818-04: the interval must contain THIS slot. Nothing between admission and the
-      // forge re-checks it (revalidate runs on adoption events only), so a short-TTL transaction
-      // held
-      // across a quiet window is otherwise signed into a block every stock node rejects.
-      forgeSnapshot = retainValidAtForgeSlot(forgeSnapshot, slot, sink);
-      ph.mark("validAtSlot");
-      // M-FORGEDEP: every filter above can withhold a PARENT whose child it keeps. Judged against
-      // the unfiltered held set, such a child is withheld too — before packing AND before the EB
-      // overflow split, so it rides neither the RB body nor bean's own announced EB.
-      forgeSnapshot = withholdDescendantsOfWithheld(withholdBase, forgeSnapshot, slot, sink);
-      ph.mark("descendants");
-      if (forgeSnapshot.isEmpty()) {
-        ctx.deferEmptyBodyState(s -> lastBoundaryEmpty.set(-1L)); // every transaction filtered: not a repeated boundary body
-        ctx.deferEmptyBodyState(s -> consecutiveEpochUnknown.set(0L));
-        ctx.ebOut().set(List.of());
-        submitForgeBodyTelemetry(ctx, slot, true, held, 0, 0, 0, false, mempool);
-        return List.of();
-      }
-      // FORGE-REFSCRIPT-BUDGET: the body may resolve at most maxRefScriptSizePerBlock bytes of
-      // reference scripts. Budget the RB body only — what it leaves stays in the EB overflow share
-      // below — and withhold any child whose parent fell past the budget (M-FORGEDEP).
-      // Recheck immediately before packing. The list above may have been copied before the rebuild.
-      int major = protocolMajor.getAsInt();
-      if (major == ForgeProtocolMajorSource.UNAVAILABLE) {
-        ctx.ebOut().set(List.of()); // T3: no major was ever read; the forge loop refuses the slot
-        return List.of();
-      }
-      // X45: for this slot, so a declared treasury is judged in the block's own epoch.
-      Mempool.ForgeValidationState parentState = mempool.forgeValidationState(slot);
-      if (!ctx.live() && parentState != null) {
-        parentState = parentState.withRefusals(ctx.scratch); // counted at the slot, on a hit
-      }
-      ph.mark("forgeState");
-      if (ctx.stopSpeculation()) {
-        return List.of();
-      }
-      if (ctx.certifyingOverBudget()) {
-        return certifyingEbOverBudget(ctx, slot, held, mempool, "forgeState");
-      }
-      if (mempool.forgeViewEpoch() != forgeEpoch || mempool.forgeRebuildPending()) {
-        ctx.ebOut().set(List.of());
-        submitForgeBodyTelemetry(ctx, slot, true, held, 0, 0, 0, false, mempool);
-        return List.of();
-      }
-      // NDC-B22: the first block of an epoch, forged before any block of that epoch was applied.
-      // Upstream ticks the ledger to the slot (NEWEPOCH: reward update, pool reap, deposit returns,
-      // enacted withdrawals, RATIFY) and re-applies the mempool against it (ouroboros-consensus
-      // 0ce94ef21, NodeKernel.hs:672-701); bean's held set and every forge re-check read the
-      // parent's state. No per-rule list is complete by construction, so the block carries no
-      // transaction: the body is empty, nothing is dropped from the mempool, the self-adoption of
-      // this block crosses the boundary, and the next led slot packs what the post-boundary
-      // revalidation keeps (#204 path, Mempool.revalidateIncremental). The EB overflow is emptied
-      // too: no EB is announced from E-1 verdicts (header field 11 nil).
-      if (Mempool.ledgerBoundaryAhead(parentState)
-          && Mempool.epochUnknownOnWiredSource(parentState)) {
-        if (!ctx.live()) {
-          ctx.abort(); // counters and warnings of this path belong to the slot
-          return List.of();
-        }
-        if (ctx.ebOnly()) {
-          return noCertifyingEb(ctx, slot, held, mempool); // the RB body is not this build's
-        }
-        // NDC-B22 fail closed: a source is wired but reports no epoch (the ledger tracker was
-        // never seeded, or the slot-to-epoch map has none for this slot). The rule cannot be
-        // evaluated, so the block carries no transaction and announces no EB, exactly as when the
-        // ledger is behind. Unreachable on a producer that booted through the guarded wiring; a
-        // hit is a wiring bug.
-        ctx.ebOut().set(List.of());
-        long emptied = mempool.registrationRefusals().noteEpochUnknownEmptyBody();
-        ctx.defer(s -> lastBoundaryEmpty.set(-1L)); // a different empty body: not a repeated boundary one
-        final long consecutive = consecutiveEpochUnknown.incrementAndGet();
-        final long forgeEpochNow = parentState.forgeEpoch();
-        final long ledgerEpochNow = parentState.ledgerEpoch();
-        final int heldNow = held;
-        if (ForgeEmptyBodyStatus.warnEpochUnknown(consecutive)) {
-          sink.submit(
-              () ->
-                  LOG.log(
-                      System.Logger.Level.WARNING,
-                      String.format(
-                          "⚒️  WARNING: "
-                              + ForgeEmptyBodyStatus.LOG_TAG
-                              + " slot %d: an epoch is unknown on a wired source (forge epoch"
-                              + " %s, ledger epoch %s): forging an EMPTY body and announcing no EB,"
-                              + " %d held tx(s) stay in the mempool (NDC-B22 fail closed,"
-                              + " epochUnknownEmpty=%d, consecutive=%d; logged at the first and"
-                              + " every %dth consecutive one, the counter keeps counting)",
-                          slot,
-                          forgeEpochNow == Mempool.ForgeValidationState.EPOCH_UNKNOWN
-                              ? "UNKNOWN"
-                              : Long.toString(forgeEpochNow),
-                          ledgerEpochNow == Mempool.ForgeValidationState.EPOCH_UNKNOWN
-                              ? "UNKNOWN"
-                              : Long.toString(ledgerEpochNow),
-                          heldNow,
-                          emptied,
-                          consecutive,
-                          ForgeEmptyBodyStatus.EPOCH_UNKNOWN_WARN_EVERY)));
-        }
-        submitForgeBodyTelemetry(ctx, slot, true, held, 0, 0, 0, false, mempool);
-        return List.of();
-      }
-      // P2-B: speculative TICK at a single epoch boundary. When a ticked source is wired,
-      // the forge judges against the state after the transition (upstream ouroboros-consensus
-      // NodeKernel.hs:672-701: applyChainTick, then getSnapshotFor) instead of failing closed
-      // to an NDC-B22 empty body. Any failure falls through to the exact empty-body path below.
-      RewardAccountView tickedRewardView = null;
-      if (Mempool.ledgerBoundaryAhead(parentState)) {
-        if (!ctx.live()) {
-          ctx.abort();
-          return List.of();
-        }
-        if (ctx.ebOnly()) {
-          return noCertifyingEb(ctx, slot, held, mempool); // the RB body is not this build's
-        }
-        boolean speculated = false;
-        if (tickedSource != null
-            && parentState != null
-            && parentState.forgeEpoch() == parentState.ledgerEpoch() + 1
-            && !ctx.ebOnly()) {
-          SpeculativeTickOutcome outcome =
-              trySpeculativeTick(slot, forgeSnapshot, parentState, tickedSource, rulesForSlot, major);
-          if (outcome != null) {
-            parentState = outcome.parentState();
-            forgeSnapshot = outcome.forgeSnapshot();
-            tickedRewardView = outcome.rewardAccounts();
-            speculated = true;
-            if (ctx.live()) {
-              ctx.deferEmptyBodyState(s -> lastBoundaryEmpty.set(-1L));
-              ctx.deferEmptyBodyState(s -> consecutiveEpochUnknown.set(0L));
+
+    final BodyBuilder core =
+        (slot, ctx) -> {
+          final ForgePhaseTimers.Phases ph = ForgePhaseTimers.current();
+          boolean armed = mempool != null && mempool.isFullValidationEnabled();
+          // Copied with the epoch. A later bump means a pparams rebuild armed or committed, and
+          // this
+          // list was validated under the previous parameters — packing it would sign a stale tx.
+          long forgeEpoch = mempool == null ? 0L : mempool.forgeViewEpoch();
+          // Plan item 1: the facts generation, read BEFORE the snapshot and any lookup, so a fact
+          // this
+          // build records under it can never outlive a rollback, rebuild or tip change that
+          // follows.
+          final long factsGeneration = mempool == null ? 0L : mempool.forgeFactsGeneration();
+          List<Mempool.Tx> heldSnapshot = mempool == null ? List.of() : mempool.forgeSnapshot();
+          ph.mark("snapshot");
+          int held = heldSnapshot.size();
+          if (ctx.certifyingOverBudget()) {
+            // The certify decision and the closure decode before this build may have spent it.
+            return certifyingEbOverBudget(ctx, slot, held, mempool, "snapshot");
+          }
+          ForgeTelemetrySink sink = ctx.sink();
+          if (!armed) {
+            if (!ctx.live()) {
+              ctx.abort();
+              return List.of();
+            }
+            if (mempool != null
+                && (warnedRelaxed == null || warnedRelaxed.compareAndSet(false, true))) {
+              sink.submit(
+                  () ->
+                      LOG.log(
+                          System.Logger.Level.WARNING,
+                          "⚒️  WARNING: mempool is not full-validation backed; forging empty"
+                              + " block/EB bodies until live UTxO + pparams validation is armed"));
+            }
+            ctx.ebOut().set(List.of());
+            submitForgeBodyTelemetry(ctx, slot, false, held, 0, 0, 0, held > 0, mempool);
+            return List.of();
+          }
+          if (heldSnapshot.isEmpty()) {
+            ctx.deferEmptyBodyState(s -> lastBoundaryEmpty.set(-1L));
+            ctx.deferEmptyBodyState(s -> consecutiveEpochUnknown.set(0L));
+            ctx.ebOut().set(List.of());
+            submitForgeBodyTelemetry(ctx, slot, true, 0, 0, 0, 0, false, mempool);
+            return List.of();
+          }
+          // H-10: an EB reservation is non-destructive, so its transactions remain in the mempool
+          // snapshot. Exclude them from the ordinary RB candidate list before packing; otherwise
+          // the
+          // same tx is both referenced by the EB and confirmed directly by its announcing RB. The
+          // predicate reads the notifier's immutable published reservation view and never takes its
+          // monitor (T22). Stream-to-list preserves the immutable mempool arrival order.
+          List<Mempool.Tx> forgeSnapshot = heldSnapshot;
+          if (reservedTx != null) {
+            forgeSnapshot =
+                heldSnapshot.stream()
+                    .filter(tx -> !reservedTx.test(tx.transaction().txId(), slot))
+                    .toList();
+          }
+          ph.mark("reservedFilter");
+          // Item 3: a speculative build packs the optimistic set of the pending parent H. The
+          // ancestor
+          // view for the withholding fixpoint drops the transactions H itself includes, so their
+          // descendants (whose parents' outputs exist once H is adopted) are not withheld with
+          // them.
+          // A certifying RB's EB rebases the same way onto the certified closure, which the RB
+          // applies
+          // before this EB: its own transactions leave, and their descendants stay.
+          List<Mempool.Tx> withholdBase = heldSnapshot;
+          final com.zw3rk.bean.node.forge.OptimisticSet.Result spec =
+              ctx.speculative != null
+                  ? ctx.speculative
+                  : ctx.certifiedClosure != null
+                      ? com.zw3rk.bean.node.forge.OptimisticSet.rebaseOnto(
+                          heldSnapshot, ctx.certifiedClosure)
+                      : null;
+          if (spec != null) {
+            final HexFormat hex = HexFormat.of();
+            forgeSnapshot =
+                forgeSnapshot.stream()
+                    .filter(tx -> !spec.excluded().contains(hex.formatHex(tx.transaction().txId())))
+                    .toList();
+            withholdBase =
+                heldSnapshot.stream()
+                    .filter(tx -> !spec.included().contains(hex.formatHex(tx.transaction().txId())))
+                    .toList();
+          }
+          ph.mark("rebase"); // the speculative or certifying rebase and its two filters (else ~0)
+          if (ctx.certifyingOverBudget()) {
+            return certifyingEbOverBudget(ctx, slot, held, mempool, "rebase");
+          }
+          // Poison bench (opt-in, the 2026-08-28 orphan-run containment): exclude riders the
+          // network
+          // has repeatedly refused. Before the packer AND before the EB overflow split, so a
+          // benched
+          // tx leaves neither via the RB body nor via bean's own announced EB. Benched txs remain
+          // in
+          // the mempool (still relayed, still revalidated) and every bench expires — see
+          // ForgePoisonBench.
+          if (poisonBench != null) {
+            List<Mempool.Tx> unbenched =
+                forgeSnapshot.stream()
+                    .filter(tx -> !poisonBench.isBenched(tx.transaction().txId(), slot))
+                    .toList();
+            int excluded = forgeSnapshot.size() - unbenched.size();
+            if (excluded > 0) {
+              sink.submit(
+                  () ->
+                      LOG.log(
+                          System.Logger.Level.INFO,
+                          String.format(
+                              "⛔ [forge-poison] slot %d: excluded %d benched tx(s) from the body",
+                              slot, excluded)));
+            }
+            forgeSnapshot = unbenched;
+          }
+          ph.mark("poisonFilter");
+          // BEAN-AR-20260818-04: the interval must contain THIS slot. Nothing between admission and
+          // the
+          // forge re-checks it (revalidate runs on adoption events only), so a short-TTL
+          // transaction
+          // held
+          // across a quiet window is otherwise signed into a block every stock node rejects.
+          forgeSnapshot = retainValidAtForgeSlot(forgeSnapshot, slot, sink);
+          ph.mark("validAtSlot");
+          // M-FORGEDEP: every filter above can withhold a PARENT whose child it keeps. Judged
+          // against
+          // the unfiltered held set, such a child is withheld too — before packing AND before the
+          // EB
+          // overflow split, so it rides neither the RB body nor bean's own announced EB.
+          forgeSnapshot = withholdDescendantsOfWithheld(withholdBase, forgeSnapshot, slot, sink);
+          ph.mark("descendants");
+          if (forgeSnapshot.isEmpty()) {
+            ctx.deferEmptyBodyState(
+                s ->
+                    lastBoundaryEmpty.set(
+                        -1L)); // every transaction filtered: not a repeated boundary body
+            ctx.deferEmptyBodyState(s -> consecutiveEpochUnknown.set(0L));
+            ctx.ebOut().set(List.of());
+            submitForgeBodyTelemetry(ctx, slot, true, held, 0, 0, 0, false, mempool);
+            return List.of();
+          }
+          // FORGE-REFSCRIPT-BUDGET: the body may resolve at most maxRefScriptSizePerBlock bytes of
+          // reference scripts. Budget the RB body only — what it leaves stays in the EB overflow
+          // share below — and withhold any child whose parent fell past the budget (M-FORGEDEP).
+          // Recheck immediately before packing. The list above may have been copied before the
+          // rebuild.
+          int major = protocolMajor.getAsInt();
+          if (major == ForgeProtocolMajorSource.UNAVAILABLE) {
+            ctx.ebOut()
+                .set(List.of()); // T3: no major was ever read; the forge loop refuses the slot
+            return List.of();
+          }
+          // X45: for this slot, so a declared treasury is judged in the block's own epoch.
+          Mempool.ForgeValidationState parentState = mempool.forgeValidationState(slot);
+          if (!ctx.live() && parentState != null) {
+            parentState = parentState.withRefusals(ctx.scratch); // counted at the slot, on a hit
+          }
+          ph.mark("forgeState");
+          if (ctx.stopSpeculation()) {
+            return List.of();
+          }
+          if (ctx.certifyingOverBudget()) {
+            return certifyingEbOverBudget(ctx, slot, held, mempool, "forgeState");
+          }
+          if (mempool.forgeViewEpoch() != forgeEpoch || mempool.forgeRebuildPending()) {
+            ctx.ebOut().set(List.of());
+            submitForgeBodyTelemetry(ctx, slot, true, held, 0, 0, 0, false, mempool);
+            return List.of();
+          }
+          // NDC-B22: the first block of an epoch, forged before any block of that epoch was
+          // applied.
+          // Upstream ticks the ledger to the slot (NEWEPOCH: reward update, pool reap, deposit
+          // returns,
+          // enacted withdrawals, RATIFY) and re-applies the mempool against it (ouroboros-consensus
+          // 0ce94ef21, NodeKernel.hs:672-701); bean's held set and every forge re-check read the
+          // parent's state. No per-rule list is complete by construction, so the block carries no
+          // transaction: the body is empty, nothing is dropped from the mempool, the self-adoption
+          // of
+          // this block crosses the boundary, and the next led slot packs what the post-boundary
+          // revalidation keeps (#204 path, Mempool.revalidateIncremental). The EB overflow is
+          // emptied
+          // too: no EB is announced from E-1 verdicts (header field 11 nil).
+          if (Mempool.ledgerBoundaryAhead(parentState)
+              && Mempool.epochUnknownOnWiredSource(parentState)) {
+            if (!ctx.live()) {
+              ctx.abort(); // counters and warnings of this path belong to the slot
+              return List.of();
+            }
+            if (ctx.ebOnly()) {
+              return noCertifyingEb(ctx, slot, held, mempool); // the RB body is not this build's
+            }
+            // NDC-B22 fail closed: a source is wired but reports no epoch (the ledger tracker was
+            // never seeded, or the slot-to-epoch map has none for this slot). The rule cannot be
+            // evaluated, so the block carries no transaction and announces no EB, exactly as when
+            // the
+            // ledger is behind. Unreachable on a producer that booted through the guarded wiring; a
+            // hit is a wiring bug.
+            ctx.ebOut().set(List.of());
+            long emptied = mempool.registrationRefusals().noteEpochUnknownEmptyBody();
+            ctx.defer(
+                s ->
+                    lastBoundaryEmpty.set(
+                        -1L)); // a different empty body: not a repeated boundary one
+            final long consecutive = consecutiveEpochUnknown.incrementAndGet();
+            final long forgeEpochNow = parentState.forgeEpoch();
+            final long ledgerEpochNow = parentState.ledgerEpoch();
+            final int heldNow = held;
+            if (ForgeEmptyBodyStatus.warnEpochUnknown(consecutive)) {
+              sink.submit(
+                  () ->
+                      LOG.log(
+                          System.Logger.Level.WARNING,
+                          String.format(
+                              "⚒️  WARNING: "
+                                  + ForgeEmptyBodyStatus.LOG_TAG
+                                  + " slot %d: an epoch is unknown on a wired source (forge epoch"
+                                  + " %s, ledger epoch %s): forging an EMPTY body and announcing no"
+                                  + " EB, %d held tx(s) stay in the mempool (NDC-B22 fail closed,"
+                                  + " epochUnknownEmpty=%d, consecutive=%d; logged at the first and"
+                                  + " every %dth consecutive one, the counter keeps counting)",
+                              slot,
+                              forgeEpochNow == Mempool.ForgeValidationState.EPOCH_UNKNOWN
+                                  ? "UNKNOWN"
+                                  : Long.toString(forgeEpochNow),
+                              ledgerEpochNow == Mempool.ForgeValidationState.EPOCH_UNKNOWN
+                                  ? "UNKNOWN"
+                                  : Long.toString(ledgerEpochNow),
+                              heldNow,
+                              emptied,
+                              consecutive,
+                              ForgeEmptyBodyStatus.EPOCH_UNKNOWN_WARN_EVERY)));
+            }
+            submitForgeBodyTelemetry(ctx, slot, true, held, 0, 0, 0, false, mempool);
+            return List.of();
+          }
+          // P2-B: speculative TICK at a single epoch boundary. When a ticked source is wired,
+          // the forge judges against the state after the transition (upstream ouroboros-consensus
+          // NodeKernel.hs:672-701: applyChainTick, then getSnapshotFor) instead of failing closed
+          // to an NDC-B22 empty body. Any failure falls through to the exact empty-body path below.
+          RewardAccountView tickedRewardView = null;
+          if (Mempool.ledgerBoundaryAhead(parentState)) {
+            if (!ctx.live()) {
+              ctx.abort();
+              return List.of();
+            }
+            if (ctx.ebOnly()) {
+              return noCertifyingEb(ctx, slot, held, mempool); // the RB body is not this build's
+            }
+            boolean speculated = false;
+            if (tickedSource != null
+                && parentState != null
+                && parentState.forgeEpoch() == parentState.ledgerEpoch() + 1
+                && !ctx.ebOnly()) {
+              SpeculativeTickOutcome outcome =
+                  trySpeculativeTick(
+                      slot, forgeSnapshot, parentState, tickedSource, rulesForSlot, major);
+              if (outcome != null) {
+                parentState = outcome.parentState();
+                forgeSnapshot = outcome.forgeSnapshot();
+                tickedRewardView = outcome.rewardAccounts();
+                speculated = true;
+                if (ctx.live()) {
+                  ctx.deferEmptyBodyState(s -> lastBoundaryEmpty.set(-1L));
+                  ctx.deferEmptyBodyState(s -> consecutiveEpochUnknown.set(0L));
+                }
+              }
+            }
+            if (!speculated) {
+              ctx.ebOut().set(List.of());
+            long emptied = mempool.registrationRefusals().noteBoundaryEmptyBody();
+            ctx.defer(
+                s ->
+                    consecutiveEpochUnknown.set(
+                        0L)); // a different empty body: ends an epoch-unknown run
+            final long forgeEpochNow = parentState.forgeEpoch();
+            final long ledgerEpochNow = parentState.ledgerEpoch();
+            final int heldNow = held;
+            boolean repeat = lastBoundaryEmpty.getAndSet(ledgerEpochNow) == ledgerEpochNow;
+            sink.submit(
+                () ->
+                    LOG.log(
+                        repeat ? System.Logger.Level.WARNING : System.Logger.Level.INFO,
+                        String.format(
+                            "⚒️  "
+                                + ForgeEmptyBodyStatus.LOG_TAG
+                                + " slot %d is in epoch %d but the ledger has only reached epoch"
+                                + " %d: forging an EMPTY body; %d held tx(s) stay in the mempool"
+                                + " and are re-judged after the boundary; no EB announced (NDC-B22,"
+                                + " boundaryEmpty=%d)%s",
+                            slot,
+                            forgeEpochNow,
+                            ledgerEpochNow,
+                            heldNow,
+                            emptied,
+                            repeat
+                                ? " — SECOND consecutive empty body for the same ledger epoch:"
+                                    + " bean's own crossing block did not advance the ledger"
+                                    + " (displaced by a reorg, or the SIGMA sink is not folding)"
+                                : "")));
+              submitForgeBodyTelemetry(ctx, slot, true, held, 0, 0, 0, false, mempool);
+              return List.of();
             }
           }
-        }
-        if (!speculated) {
-          ctx.ebOut().set(List.of());
-        long emptied = mempool.registrationRefusals().noteBoundaryEmptyBody();
-        ctx.defer(s -> consecutiveEpochUnknown.set(0L)); // a different empty body: ends an epoch-unknown run
-        final long forgeEpochNow = parentState.forgeEpoch();
-        final long ledgerEpochNow = parentState.ledgerEpoch();
-        final int heldNow = held;
-        boolean repeat = lastBoundaryEmpty.getAndSet(ledgerEpochNow) == ledgerEpochNow;
-        sink.submit(
-            () ->
-                LOG.log(
-                    repeat ? System.Logger.Level.WARNING : System.Logger.Level.INFO,
-                    String.format(
-                        "⚒️  "
-                            + ForgeEmptyBodyStatus.LOG_TAG
-                            + " slot %d is in epoch %d but the ledger has only reached epoch %d:"
-                            + " forging an EMPTY body; %d held tx(s) stay in the mempool and are"
-                            + " re-judged after the boundary; no EB announced (NDC-B22,"
-                            + " boundaryEmpty=%d)%s",
-                        slot,
-                        forgeEpochNow,
-                        ledgerEpochNow,
-                        heldNow,
-                        emptied,
-                        repeat
-                            ? " — SECOND consecutive empty body for the same ledger epoch: bean's"
-                                + " own crossing block did not advance the ledger (displaced by a"
-                                + " reorg, or the SIGMA sink is not folding)"
-                            : "")));
-        submitForgeBodyTelemetry(ctx, slot, true, held, 0, 0, 0, false, mempool);
-        return List.of();
-        }
-      }
-      if (parentState != null
-          && (parentState.forgeEpoch() < 0 || parentState.ledgerEpoch() < 0)) {
-        final boolean mapKnown = parentState.forgeEpoch() >= 0;
-        final boolean sourceKnown = parentState.ledgerEpoch() >= 0;
-        // The once-per-process flag is taken where the line is emitted: at the slot, on a hit.
-        ctx.defer(
-            s -> {
-              if (warnedEpochUnknown.compareAndSet(false, true)) {
-                s.submit(
-                    () ->
-                        LOG.log(
-                            System.Logger.Level.WARNING,
-                            String.format(
-                                "⚒️  WARNING: forge epoch or ledger epoch unknown on an armed"
-                                    + " mempool: the NDC-B22 empty-body rule is inert (map=%b,"
-                                    + " source=%b)",
-                                mapKnown, sourceKnown)));
-              }
-            });
-      }
-      // WS76 F5: the first block of an epoch whose rules differ from the ones the held set was
-      // judged under (its tip's) carries only what the new rules accept. Upstream ticks the ledger
-      // to the forging slot and re-applies the mempool against it before packing
-      // (ouroboros-consensus release-ouroboros-consensus-4.2.0.0, NodeKernel.hs:675-707,
-      // getSnapshotFor); the held set itself only moves when the crossing block is applied.
-      BlockValidator.Rules ticked = rulesForSlot == null ? null : rulesForSlot.apply(slot);
-      ph.mark("rulesForSlot"); // the NDC-B22/epoch checks above and the rules-for-slot lookup
-      if (ctx.stopSpeculation()) {
-        return List.of();
-      }
-      if (ctx.certifyingOverBudget()) {
-        return certifyingEbOverBudget(ctx, slot, held, mempool, "rulesForSlot");
-      }
-      if (ticked != null
-          && ticked.params() != null
-          && parentState != null
-          && (ticked.major() != parentState.protocolMajor()
-              || !java.util.Objects.equals(ticked.params(), parentState.pparams()))) {
-        List<Mempool.Tx> rejudged =
-            mempool.forgeSnapshotUnder(slot, ticked.params(), ticked.major());
-        if (rejudged == null) {
-          ctx.ebOut().set(List.of());
-          submitForgeBodyTelemetry(ctx, slot, true, held, 0, 0, 0, false, mempool);
-          return List.of(); // no ticked view to judge against: sign no transaction
-        }
-        forgeSnapshot = retainRejudged(forgeSnapshot, rejudged, slot, ticked.major(), sink);
-        forgeSnapshot = withholdDescendantsOfWithheld(withholdBase, forgeSnapshot, slot, sink);
-        parentState = parentState.under(ticked.params(), ticked.major());
-        major = ticked.major();
-        ph.mark("rejudge");
-      }
-      // One memo per build, shared by the RB and EB walks: a tx whose inputs all resolve in the
-      // parent UTxO measures the same in both, so each such input is looked up once.
-      final Map<LedgerValidator.BlockRefScriptTally.TxIdKey, Long> refScriptMemo =
-          new java.util.HashMap<>();
-      final RefScriptFacts refFacts = refScriptFacts(mempool, parentState, factsGeneration);
-      // A certifying RB carries no transactions: nothing is body-packed, so the EB share below is
-      // the whole candidate list, cut by the same EB caps as on any other RB.
-      List<Mempool.Tx> bodyCandidates =
-          ctx.ebOnly()
-              ? List.of()
-              : retainWithinRefScriptBudget(
-                  forgeSnapshot, major, parentState, slot, sink, refScriptMemo, refFacts);
-      ph.mark("refScriptBudget");
-      if (ctx.stopSpeculation()) {
-        return List.of();
-      }
-      bodyCandidates = withholdDescendantsOfWithheld(withholdBase, bodyCandidates, slot, sink);
-      ph.mark("descendants");
-      // The budget walk is long enough for a pparams rebuild to arm. The snapshot above was copied
-      // under the previous epoch; packing it would sign a stale body (WS23).
-      if (mempool.forgeViewEpoch() != forgeEpoch || mempool.forgeRebuildPending()) {
-        ctx.ebOut().set(List.of());
-        submitForgeBodyTelemetry(ctx, slot, true, held, 0, 0, 0, false, mempool);
-        return List.of();
-      }
-      if (ctx.stopSpeculation()) {
-        return List.of(); // the last checkpoint before the pack and the re-judge
-      }
-      if (ctx.certifyingOverBudget()) {
-        return certifyingEbOverBudget(ctx, slot, held, mempool, "descendants");
-      }
-      // E15 (a): the re-judge's lines go through the slot's sink: a pre-build records them and a
-      // hit applies them once at the slot, instead of emitting them ~400 ms early (twice on a
-      // miss).
-      final java.util.function.BiConsumer<System.Logger.Level, String> retainLog =
-          (level, msg) -> ctx.defer(s -> s.submit(() -> LOG.log(level, msg)));
-      Rechecked rechecked =
-          packForForgeRecheckedReporting(
-              heldSnapshot,
-              bodyCandidates,
-              liveLimits.get(),
-              extraBodyBytesForForge(major, leiosCertSource, slot),
-              bodyFormatForForge(major),
-              tickedRewardView != null ? tickedRewardView : mempool.rewardAccountsView(),
-              parentState,
-              retainLog);
-      BlockPacker.Packed<Mempool.Tx> packed = rechecked.packed();
-      ctx.selected = packed.selected();
-      // NDC fix5 (L4/R6): what the pre-sign re-check took out of the body is not "left for size"
-      // and must not ride bean's own EB (stock voters judge the EB against the same state that made
-      // the re-check drop it), nor may anything that spends its outputs.
-      ph.mark("packTail"); // the gap between the pack call returning and the share
-      List<Mempool.Tx> overflow =
-          ebOverflowShare(
-              excluding(forgeSnapshot, rechecked.droppedByRecheck()), packed.selected());
-      overflow =
-          withholdDescendantsOf(
-              new java.util.HashSet<>(rechecked.droppedByRecheck()), overflow, slot, sink);
-      ph.mark("ebShare");
-      if (ctx.certifyingOverBudget()) {
-        return certifyingEbOverBudget(ctx, slot, held, mempool, "ebShare");
-      }
-      // DIJKSTRA-REFSCRIPT-CAPS: the EB has its own reference-script cap (key 48). Only the tail
-      // that fits rides the EB; the rest waits for a later block or EB. A certifying RB's EB
-      // follows the certified closure, not a body: the closure's outputs resolve (a reference
-      // script it creates counts for the EB transaction that reads it) but its bytes do not count.
-      if (ebRefScriptCap != null) {
-        overflow =
-            retainWithinEbRefScriptBudget(
-                overflow,
-                ctx.ebOnly() ? ctx.certifiedClosure : packed.selected(),
-                major,
-                parentState,
-                ebRefScriptCap.applyAsLong(slot),
-                slot,
-                sink,
-                refScriptMemo,
-                refFacts);
-      }
-      ph.mark("ebRefScriptCap");
-      if (ctx.certifyingOverBudget()) {
-        return certifyingEbOverBudget(ctx, slot, held, mempool, "ebRefScriptCap");
-      }
-      overflow = capEbOverflow(overflow, slot, sink, r -> ctx.defer(s -> r.run()));
-      ph.mark("ebCompose");
-      if (ctx.certifyingOverBudget()) {
-        // The last check: only the EB reservation and forge, signing and append follow.
-        return certifyingEbOverBudget(ctx, slot, held, mempool, "ebCompose");
-      }
-      // packForForgeRechecked and the EB cap run after the pre-pack check. A rebuild that arms
-      // inside either one has already moved the epoch; do not sign that body or its overflow.
-      if (mempool.forgeViewEpoch() != forgeEpoch || mempool.forgeRebuildPending()) {
-        ctx.ebOut().set(List.of());
-        submitForgeBodyTelemetry(ctx, slot, true, held, 0, 0, 0, false, mempool);
-        return List.of();
-      }
-      ctx.ebOut().set(overflow);
-      submitForgeBodyTelemetry(
-          ctx,
-          slot,
-          true,
-          held,
-          packed.rawTxs().size(),
-          packed.bodySize(),
-          overflow.size(),
-          false,
-          mempool);
-      ctx.deferEmptyBodyState(s -> lastBoundaryEmpty.set(-1L)); // a body was packed: the next empty one is not a repeat
-      ctx.deferEmptyBodyState(s -> consecutiveEpochUnknown.set(0L));
-      int dropped = packed.droppedForSize() + packed.droppedForExUnits();
-      if (dropped > 0) {
-        sink.submit(
-            () ->
-                LOG.log(
-                    System.Logger.Level.INFO,
-                    String.format(
-                        "⚒️  packed %d/%d tx(s), body=%d bytes, exUnits=[%d,%d], dropped size=%d,"
-                            + " exUnits=%d",
-                        packed.rawTxs().size(),
-                        heldSnapshot.size(),
-                        packed.bodySize(),
-                        packed.exUnitsMem(),
-                        packed.exUnitsSteps(),
-                        packed.droppedForSize(),
-                        packed.droppedForExUnits())));
-      }
-      return packed.rawTxs();
-    };
+          if (parentState != null
+              && (parentState.forgeEpoch() < 0 || parentState.ledgerEpoch() < 0)) {
+            final boolean mapKnown = parentState.forgeEpoch() >= 0;
+            final boolean sourceKnown = parentState.ledgerEpoch() >= 0;
+            // The once-per-process flag is taken where the line is emitted: at the slot, on a hit.
+            ctx.defer(
+                s -> {
+                  if (warnedEpochUnknown.compareAndSet(false, true)) {
+                    s.submit(
+                        () ->
+                            LOG.log(
+                                System.Logger.Level.WARNING,
+                                String.format(
+                                    "⚒️  WARNING: forge epoch or ledger epoch unknown on an armed"
+                                        + " mempool: the NDC-B22 empty-body rule is inert (map=%b,"
+                                        + " source=%b)",
+                                    mapKnown, sourceKnown)));
+                  }
+                });
+          }
+          // WS76 F5: the first block of an epoch whose rules differ from the ones the held set was
+          // judged under (its tip's) carries only what the new rules accept. Upstream ticks the
+          // ledger
+          // to the forging slot and re-applies the mempool against it before packing
+          // (ouroboros-consensus release-ouroboros-consensus-4.2.0.0, NodeKernel.hs:675-707,
+          // getSnapshotFor); the held set itself only moves when the crossing block is applied.
+          BlockValidator.Rules ticked = rulesForSlot == null ? null : rulesForSlot.apply(slot);
+          ph.mark("rulesForSlot"); // the NDC-B22/epoch checks above and the rules-for-slot lookup
+          if (ctx.stopSpeculation()) {
+            return List.of();
+          }
+          if (ctx.certifyingOverBudget()) {
+            return certifyingEbOverBudget(ctx, slot, held, mempool, "rulesForSlot");
+          }
+          if (ticked != null
+              && ticked.params() != null
+              && parentState != null
+              && (ticked.major() != parentState.protocolMajor()
+                  || !java.util.Objects.equals(ticked.params(), parentState.pparams()))) {
+            List<Mempool.Tx> rejudged =
+                mempool.forgeSnapshotUnder(slot, ticked.params(), ticked.major());
+            if (rejudged == null) {
+              ctx.ebOut().set(List.of());
+              submitForgeBodyTelemetry(ctx, slot, true, held, 0, 0, 0, false, mempool);
+              return List.of(); // no ticked view to judge against: sign no transaction
+            }
+            forgeSnapshot = retainRejudged(forgeSnapshot, rejudged, slot, ticked.major(), sink);
+            forgeSnapshot = withholdDescendantsOfWithheld(withholdBase, forgeSnapshot, slot, sink);
+            parentState = parentState.under(ticked.params(), ticked.major());
+            major = ticked.major();
+            ph.mark("rejudge");
+          }
+          // One memo per build, shared by the RB and EB walks: a tx whose inputs all resolve in the
+          // parent UTxO measures the same in both, so each such input is looked up once.
+          final Map<LedgerValidator.BlockRefScriptTally.TxIdKey, Long> refScriptMemo =
+              new java.util.HashMap<>();
+          final RefScriptFacts refFacts = refScriptFacts(mempool, parentState, factsGeneration);
+          // WB-11: the ref-script budget reads the judging era, never the stamp. The per-block cap
+          // binds on a Conway-born chain at any enacted major (unconditional in Conway's BBODY
+          // rule), so it reads max(floor, enacted); the tally counting inside stays PV-gated (>10
+          // grows the UTxO). The forge STAMP (a --protocol-major override) must not leak in here:
+          // an override of 12 on a Conway birth would run Dijkstra tally rules over a Conway block
+          // the ledger judges at major 8. parentState carries the enacted major; without a parent
+          // state the budget returns its candidates unchanged, so the fallback never tallies.
+          // Astra-B1-N2: one consistent parent snapshot, not a live mempool read beside it (equal
+          // today — the floor is armed once at boot — so no behaviour change).
+          final int refScriptBudgetMajor =
+              Math.max(
+                  parentState == null ? mempool.decodeFloorMajor() : parentState.eraFloorMajor(),
+                  parentState == null ? major : parentState.protocolMajor());
+          // A certifying RB carries no transactions: nothing is body-packed, so the EB share below
+          // is
+          // the whole candidate list, cut by the same EB caps as on any other RB.
+          List<Mempool.Tx> bodyCandidates =
+              ctx.ebOnly()
+                  ? List.of()
+                  : retainWithinRefScriptBudget(
+                      forgeSnapshot,
+                      refScriptBudgetMajor,
+                      parentState,
+                      slot,
+                      sink,
+                      refScriptMemo,
+                      refFacts);
+          ph.mark("refScriptBudget");
+          if (ctx.stopSpeculation()) {
+            return List.of();
+          }
+          bodyCandidates = withholdDescendantsOfWithheld(withholdBase, bodyCandidates, slot, sink);
+          ph.mark("descendants");
+          // The budget walk is long enough for a pparams rebuild to arm. The snapshot above was
+          // copied under the previous epoch; packing it would sign a stale body (WS23).
+          if (mempool.forgeViewEpoch() != forgeEpoch || mempool.forgeRebuildPending()) {
+            ctx.ebOut().set(List.of());
+            submitForgeBodyTelemetry(ctx, slot, true, held, 0, 0, 0, false, mempool);
+            return List.of();
+          }
+          if (ctx.stopSpeculation()) {
+            return List.of(); // the last checkpoint before the pack and the re-judge
+          }
+          if (ctx.certifyingOverBudget()) {
+            return certifyingEbOverBudget(ctx, slot, held, mempool, "descendants");
+          }
+          // E15 (a): the re-judge's lines go through the slot's sink: a pre-build records them and
+          // a
+          // hit applies them once at the slot, instead of emitting them ~400 ms early (twice on a
+          // miss).
+          final java.util.function.BiConsumer<System.Logger.Level, String> retainLog =
+              (level, msg) -> ctx.defer(s -> s.submit(() -> LOG.log(level, msg)));
+          Rechecked rechecked =
+              packForForgeRecheckedReporting(
+                  heldSnapshot,
+                  bodyCandidates,
+                  liveLimits.get(),
+                  extraBodyBytesForForge(forgeEraMajor(major, parentState), leiosCertSource, slot),
+                  bodyFormatForForge(forgeEraMajor(major, parentState)),
+                  tickedRewardView != null ? tickedRewardView : mempool.rewardAccountsView(),
+                  parentState,
+                  retainLog);
+          BlockPacker.Packed<Mempool.Tx> packed = rechecked.packed();
+          ctx.selected = packed.selected();
+          // NDC fix5 (L4/R6): what the pre-sign re-check took out of the body is not "left for
+          // size"
+          // and must not ride bean's own EB (stock voters judge the EB against the same state that
+          // made
+          // the re-check drop it), nor may anything that spends its outputs.
+          ph.mark("packTail"); // the gap between the pack call returning and the share
+          List<Mempool.Tx> overflow =
+              ebOverflowShare(
+                  excluding(forgeSnapshot, rechecked.droppedByRecheck()), packed.selected());
+          overflow =
+              withholdDescendantsOf(
+                  new java.util.HashSet<>(rechecked.droppedByRecheck()), overflow, slot, sink);
+          ph.mark("ebShare");
+          if (ctx.certifyingOverBudget()) {
+            return certifyingEbOverBudget(ctx, slot, held, mempool, "ebShare");
+          }
+          // DIJKSTRA-REFSCRIPT-CAPS: the EB has its own reference-script cap (key 48). Only the
+          // tail
+          // that fits rides the EB; the rest waits for a later block or EB. A certifying RB's EB
+          // follows the certified closure, not a body: the closure's outputs resolve (a reference
+          // script it creates counts for the EB transaction that reads it) but its bytes do not
+          // count.
+          if (ebRefScriptCap != null) {
+            overflow =
+                retainWithinEbRefScriptBudget(
+                    overflow,
+                    ctx.ebOnly() ? ctx.certifiedClosure : packed.selected(),
+                    refScriptBudgetMajor,
+                    parentState,
+                    ebRefScriptCap.applyAsLong(slot),
+                    slot,
+                    sink,
+                    refScriptMemo,
+                    refFacts);
+          }
+          ph.mark("ebRefScriptCap");
+          if (ctx.certifyingOverBudget()) {
+            return certifyingEbOverBudget(ctx, slot, held, mempool, "ebRefScriptCap");
+          }
+          overflow = capEbOverflow(overflow, slot, sink, r -> ctx.defer(s -> r.run()));
+          ph.mark("ebCompose");
+          if (ctx.certifyingOverBudget()) {
+            // The last check: only the EB reservation and forge, signing and append follow.
+            return certifyingEbOverBudget(ctx, slot, held, mempool, "ebCompose");
+          }
+          // packForForgeRechecked and the EB cap run after the pre-pack check. A rebuild that arms
+          // inside either one has already moved the epoch; do not sign that body or its overflow.
+          if (mempool.forgeViewEpoch() != forgeEpoch || mempool.forgeRebuildPending()) {
+            ctx.ebOut().set(List.of());
+            submitForgeBodyTelemetry(ctx, slot, true, held, 0, 0, 0, false, mempool);
+            return List.of();
+          }
+          ctx.ebOut().set(overflow);
+          submitForgeBodyTelemetry(
+              ctx,
+              slot,
+              true,
+              held,
+              packed.rawTxs().size(),
+              packed.bodySize(),
+              overflow.size(),
+              false,
+              mempool);
+          ctx.deferEmptyBodyState(
+              s ->
+                  lastBoundaryEmpty.set(
+                      -1L)); // a body was packed: the next empty one is not a repeat
+          ctx.deferEmptyBodyState(s -> consecutiveEpochUnknown.set(0L));
+          int dropped = packed.droppedForSize() + packed.droppedForExUnits();
+          if (dropped > 0) {
+            sink.submit(
+                () ->
+                    LOG.log(
+                        System.Logger.Level.INFO,
+                        String.format(
+                            "⚒️  packed %d/%d tx(s), body=%d bytes, exUnits=[%d,%d], dropped"
+                                + " size=%d, exUnits=%d",
+                            packed.rawTxs().size(),
+                            heldSnapshot.size(),
+                            packed.bodySize(),
+                            packed.exUnitsMem(),
+                            packed.exUnitsSteps(),
+                            packed.droppedForSize(),
+                            packed.droppedForExUnits())));
+          }
+          return packed.rawTxs();
+        };
     // Default-off phase timers: one line per body build (see ForgePhaseTimers); disabled, the
     // wrapper adds no clock read.
     return (slot, ctx) -> {
@@ -3533,8 +3693,7 @@ final class ProducerWiring {
         && !overflow.isEmpty()) {
       final int candidates = overflow.size();
       final long sizeEbTx = com.zw3rk.bean.node.forge.ForgeEbComposition.bytesCeilingAt(slot);
-      final long refs =
-          com.zw3rk.bean.node.forge.ForgeEbComposition.referencesCapacityAt(slot);
+      final long refs = com.zw3rk.bean.node.forge.ForgeEbComposition.referencesCapacityAt(slot);
       sink.submit(
           () ->
               LOG.log(
@@ -3582,8 +3741,7 @@ final class ProducerWiring {
             .register("forge-eb-size", range::prometheus);
       }
     }
-    final long maxBytes =
-        com.zw3rk.bean.node.forge.ForgeEbSizeRange.minCap(fixedBytes, drawn);
+    final long maxBytes = com.zw3rk.bean.node.forge.ForgeEbSizeRange.minCap(fixedBytes, drawn);
     if (drawn > 0) {
       final com.zw3rk.bean.node.forge.ForgeEbSizeRange appliedRange = range;
       record.accept(() -> appliedRange.noteApplied(slot, maxBytes));
@@ -3620,8 +3778,7 @@ final class ProducerWiring {
       txCap = txCap <= 0 ? hardMaxTxs : Math.min(txCap, hardMaxTxs);
       // A joint point's byte target is the EB's drawn byte limit.
       final long byteCap =
-          com.zw3rk.bean.node.forge.ForgeEbSizeRange.minCap(
-              byteCeiling, compDraw.targetBytes());
+          com.zw3rk.bean.node.forge.ForgeEbSizeRange.minCap(byteCeiling, compDraw.targetBytes());
       if (jointMode) {
         drawn = compDraw.targetBytes();
       }
@@ -3743,15 +3900,13 @@ final class ProducerWiring {
         com.zw3rk.bean.node.forge.ForgeEbCapacityScale.scaled(leios::sizeEbTxAt));
     com.zw3rk.bean.node.forge.ForgeEbComposition.setReferencesCapacitySource(
         com.zw3rk.bean.node.forge.ForgeEbCapacityScale.scaled(leios::ebReferencesCapacityAt));
-    com.zw3rk.bean.node.forge.ForgeEbCap.setBlockInclusionSource(
-        leios::forgeServesBlockInclusion);
+    com.zw3rk.bean.node.forge.ForgeEbCap.setBlockInclusionSource(leios::forgeServesBlockInclusion);
   }
 
   /** {@code -Dcardano.bean.forge.ebAdaptive.upstream.trace}: per-sample and per-forge lines. */
   private static final boolean UPSTREAM_TRACE =
       Boolean.getBoolean(
-          com.zw3rk.bean.node.forge.LeiosAdaptiveEndorsements.Config.OVERRIDE_PREFIX
-              + "trace");
+          com.zw3rk.bean.node.forge.LeiosAdaptiveEndorsements.Config.OVERRIDE_PREFIX + "trace");
 
   /** The process's w44 adaptive-endorsements driver, once resolved (null when off). */
   private static final java.util.concurrent.atomic.AtomicReference<
@@ -3763,16 +3918,13 @@ final class ProducerWiring {
 
   /**
    * rc-2026w44 adaptive endorsements: resolve the effective EB sizing ({@link
-   * com.zw3rk.bean.node.forge.ForgeEbSizing}: the network's node config by default, explicit
-   * flags win), state it on one boot line (a WARNING when flags override the network), and start
-   * the upstream controller in apply or shadow mode. In apply its scale reaches every EB capacity
-   * component through {@link com.zw3rk.bean.node.forge.ForgeEbCapacityScale}. Once per
-   * process.
+   * com.zw3rk.bean.node.forge.ForgeEbSizing}: the network's node config by default, explicit flags
+   * win), state it on one boot line (a WARNING when flags override the network), and start the
+   * upstream controller in apply or shadow mode. In apply its scale reaches every EB capacity
+   * component through {@link com.zw3rk.bean.node.forge.ForgeEbCapacityScale}. Once per process.
    */
   static void installUpstreamAdaptive(
-      com.zw3rk.bean.node.leios.LeiosProducerService leios,
-      ChainDb chainDb,
-      SlotClock slotClock) {
+      com.zw3rk.bean.node.leios.LeiosProducerService leios, ChainDb chainDb, SlotClock slotClock) {
     if (!UPSTREAM_RESOLVED.compareAndSet(false, true)) {
       com.zw3rk.bean.node.leios.LeiosAdaptiveEndorsementsDriver d = UPSTREAM_ADAPTIVE.get();
       if (d != null) {
@@ -3815,8 +3967,7 @@ final class ProducerWiring {
               }
 
               @Override
-              public Optional<com.zw3rk.bean.node.leios.LeiosAdaptiveEndorsementsDriver.Tip>
-                  tip() {
+              public Optional<com.zw3rk.bean.node.leios.LeiosAdaptiveEndorsementsDriver.Tip> tip() {
                 return chainDb
                     .tip()
                     .map(
@@ -3889,8 +4040,9 @@ final class ProducerWiring {
 
   /**
    * E35: install the adaptive EB cap controller and feed it our own EBs' outcomes. Shadow by
-   * default (logs the cap it would use, applies nothing); {@code -Dcardano.bean.forge.ebAdaptive=off}
-   * installs nothing. Once per process: a second producer reuses the first controller.
+   * default (logs the cap it would use, applies nothing); {@code
+   * -Dcardano.bean.forge.ebAdaptive=off} installs nothing. Once per process: a second producer
+   * reuses the first controller.
    */
   static void installEbAdaptive(
       com.zw3rk.bean.node.leios.LeiosProducerService leios,
@@ -3938,8 +4090,7 @@ final class ProducerWiring {
         com.zw3rk.bean.node.forge.ForgeEbNetworkStats.installed();
     if (netStats == null) {
       com.zw3rk.bean.node.forge.ForgeEbNetworkStats.Config netConfig =
-          com.zw3rk.bean.node.forge.ForgeEbNetworkStats.Config.fromProperties(
-              System::getProperty);
+          com.zw3rk.bean.node.forge.ForgeEbNetworkStats.Config.fromProperties(System::getProperty);
       if (netConfig.enabled()) {
         netStats =
             new com.zw3rk.bean.node.forge.ForgeEbNetworkStats(
@@ -4006,9 +4157,9 @@ final class ProducerWiring {
 
   /**
    * A certifying RB's EB build that spent its {@link
-   * com.zw3rk.bean.node.forge.ForgeCertifyingEbBudget budget}: it announces no EB, so the RB
-   * forges cert-only now instead of risking the one-shot certificate on a later forge. The
-   * candidates stay in the mempool for the next RB or EB. {@code after} names the last phase run.
+   * com.zw3rk.bean.node.forge.ForgeCertifyingEbBudget budget}: it announces no EB, so the RB forges
+   * cert-only now instead of risking the one-shot certificate on a later forge. The candidates stay
+   * in the mempool for the next RB or EB. {@code after} names the last phase run.
    */
   private static List<RawTx> certifyingEbOverBudget(
       BodyCtx ctx, long slot, int held, Mempool mempool, String after) {
@@ -4111,6 +4262,18 @@ final class ProducerWiring {
     return (long) leiosCert.length + DijkstraBlock.absentPerasCertSegment().length;
   }
 
+  /**
+   * The major the forge actually forges at: the birth-era floor when one is armed (birth wins
+   * shape — a Conway birth stamped 12 still forges the Conway arm), else the forge stamp. Sizing
+   * the pack for the stamp over-reserves on a stamped-12 Conway birth (harmless — {@code
+   * maxBlockBodySize} refuses the overshoot — but a lost slot), so both pack call sites resolve
+   * through here.
+   */
+  static int forgeEraMajor(
+      int stampMajor, com.zw3rk.bean.ledger.conway.Mempool.ForgeValidationState state) {
+    return state != null && state.eraFloorMajor() > 0 ? state.eraFloorMajor() : stampMajor;
+  }
+
   static long liveMaxBlockBodySize(java.util.function.Supplier<byte[]> servedPParams) {
     return liveMaxBlockBodySize(servedPParams, null);
   }
@@ -4187,10 +4350,20 @@ final class ProducerWiring {
   static java.util.function.BooleanSupplier composeSigmaReadiness(
       java.util.function.BooleanSupplier inner,
       com.zw3rk.bean.consensus.runtime.LedgerStateTracker tracker) {
+    return composeSigmaReadiness(inner, tracker == null ? null : tracker::sigmaDependentStateReady);
+  }
+
+  /**
+   * S4b (fold-l0): the quarantine gate over an explicit σ-readiness source — the adopted tip's
+   * {@code sigmaReady} in production. A null source enforces no quarantine (a boot with no stateful
+   * stack), as a null tracker did.
+   */
+  static java.util.function.BooleanSupplier composeSigmaReadiness(
+      java.util.function.BooleanSupplier inner, java.util.function.BooleanSupplier sigmaReady) {
     java.util.concurrent.atomic.AtomicBoolean warned =
         new java.util.concurrent.atomic.AtomicBoolean(false);
     return () -> {
-      if (tracker != null && !tracker.sigmaDependentStateReady()) {
+      if (sigmaReady != null && !sigmaReady.getAsBoolean()) {
         if (warned.compareAndSet(false, true)) {
           LOG.log(
               System.Logger.Level.WARNING,
@@ -4349,11 +4522,12 @@ final class ProducerWiring {
    *
    * <p><b>Fix.</b> MONITOR never blocks — it <em>always</em> forges on the tip {@code forgeSlot}
    * read; only <em>where/when</em> the "would FORGE/SKIP" line is written changes, never the
-   * decision. The {@link ForgeSyncGate#forgeAction height-only ForgeAction} it logs (the same the
-   * inline gate computed) and the {@code lag} string are built <em>inside</em> the submitted task,
-   * so neither the formatting nor the flush sits in the {@code forge_gate} stage. This mirrors #164
-   * (the 🎲 decision log) and #141 (the ⚒️ forge log), which moved their writes off the forge
-   * thread the same way.
+   * decision. The {@link ForgeSyncGate#forgeAction ForgeAction} it logs — the ENFORCE-equivalent
+   * verdict (height-only lag axis plus the equal-height VRF tiebreak under the abandon policy, so
+   * the soak telemetry calibrates exactly what ENFORCE will do) — and the {@code lag} string are
+   * built <em>inside</em> the submitted task, so neither the formatting nor the flush sits in the
+   * {@code forge_gate} stage. This mirrors #164 (the 🎲 decision log) and #141 (the ⚒️ forge log),
+   * which moved their writes off the forge thread the same way.
    *
    * <p>Extracted (and sink-parameterised) from the vetoGate lambda so it is unit-testable: a test
    * drives it with a recording {@link ForgeTelemetrySink}, asserts the verdict is the
@@ -4367,17 +4541,45 @@ final class ProducerWiring {
       Optional<StoredBlock> tip,
       long wallClockSlot,
       long nowMillis,
-      long forgeMaxSlotsBehind,
+      long staleTipThreshold,
+      double activeSlotsPerSecond,
       long bestCandidateBlockNo,
       boolean following,
+      java.util.function.Supplier<SelectView> ourTipView,
+      java.util.function.Supplier<ForgeSyncGate.BestCandidateTip> bestCandidate,
+      boolean abandonOwnForkAtEqualHeight,
+      ChainOrder order,
       ForgeTelemetrySink telemetry) {
     long tipSlot = tip.map(StoredBlock::slotNo).orElse(Long.MIN_VALUE);
     long tipBlk = tip.map(StoredBlock::blockNo).orElse(Long.MIN_VALUE);
     // Defer the ForgeAction compute + the synchronized System.err.printf (format + flush) to the
     // async drain, so the forge_gate stage carries none of it. The captured primitives make the
     // logged decision reflect the forge-time state; monitor never blocks (always forgeOn(tip)).
+    // The suppliers below are evaluated INSIDE the deferred task (never on the forge path): the
+    // SelectView projection decodes the already-captured tip header, and the best-candidate
+    // snapshot is the torn-free follower view — no chainDb re-read, so the logged verdict is the
+    // forge-time one ENFORCE would have taken.
     telemetry.submit(
         () -> {
+          // The ENFORCE-equivalent fork choice: height-only, plus the equal-height VRF tiebreak
+          // under the abandon policy (mirrors LateForgeSpinner.awaitForgeableTip). Without it
+          // MONITOR would log FORGE on an equal-height fork ENFORCE would skip, and the recount
+          // would under-count the fork axis wherever --abandon-equal-height-fork is on.
+          boolean forkChoiceOk = ForgeSyncGate.onBestValidatedChain(tipBlk, bestCandidateBlockNo);
+          if (forkChoiceOk
+              && abandonOwnForkAtEqualHeight
+              && ourTipView != null
+              && bestCandidate != null
+              && order != null) {
+            ForgeSyncGate.BestCandidateTip best = bestCandidate.get();
+            SelectView ours = ourTipView.get();
+            if (best != null
+                && ours != null
+                && best.view() != null
+                && best.view().blockNo() == tipBlk) {
+              forkChoiceOk = ForgeSyncGate.onBestValidatedChain(ours, best, true, order);
+            }
+          }
           ForgeSyncGate.ForgeAction action =
               ForgeSyncGate.forgeAction(
                   tipSlot,
@@ -4386,16 +4588,53 @@ final class ProducerWiring {
                   wallClockSlot,
                   nowMillis,
                   nowMillis,
-                  forgeMaxSlotsBehind,
+                  staleTipThreshold,
                   bestCandidateBlockNo,
-                  following);
-          String lag = tipSlot == Long.MIN_VALUE ? "no-tip" : (wallClockSlot - tipSlot) + " slots";
+                  following,
+                  forkChoiceOk);
+          // Stale-tip redesign 2026-11-28: the dashboard / vetocompare script parses the
+          // "[forge-veto monitor]" prefix; the lag-axis inputs ride along as fields. lag=-1 and
+          // p_no_block=n/a when there is no tip. peer_tip_ahead is the validated-candidate
+          // evidence — the real stale-fork signal on a low-density net, where a large lag alone
+          // is ordinary Poisson spacing. peer_ahead_blocks is the signed distance
+          // (best − ours; n/a when either height is unknown) so recounts can read exactly how
+          // far ahead the peer was — vetoge2 vetoes only at +2 or more (one above is a fair
+          // slot battle our forge can still win).
+          String lagProse =
+              tipSlot == Long.MIN_VALUE ? "no-tip" : (wallClockSlot - tipSlot) + " slots";
+          long lag = tipSlot == Long.MIN_VALUE ? -1 : wallClockSlot - tipSlot;
+          String pNoBlock =
+              tipSlot == Long.MIN_VALUE
+                  ? "n/a"
+                  : String.format(
+                      java.util.Locale.ROOT,
+                      "%.4g",
+                      ForgeSyncGate.noBlockProbability(lag, activeSlotsPerSecond));
+          boolean peerTipAhead =
+              bestCandidateBlockNo != Long.MIN_VALUE
+                  && (tipBlk == Long.MIN_VALUE || tipBlk < bestCandidateBlockNo);
+          long peerAheadBlocks =
+              (tipBlk == Long.MIN_VALUE || bestCandidateBlockNo == Long.MIN_VALUE)
+                  ? Long.MIN_VALUE
+                  : bestCandidateBlockNo - tipBlk;
+          String peerAheadStr =
+              peerAheadBlocks == Long.MIN_VALUE ? "n/a" : Long.toString(peerAheadBlocks);
           LOG.log(
               System.Logger.Level.WARNING,
               String.format(
-                  "⚒️  [forge-veto monitor] leader slot %d: tip %s behind wall-clock — would %s"
+                  java.util.Locale.ROOT,
+                  "⚒️  [forge-veto monitor] leader slot %d: tip %s behind wall-clock"
+                      + " (lag=%d threshold=%d p_no_block=%s peer_tip_ahead=%b"
+                      + " peer_ahead_blocks=%s) — would %s"
                       + " (forging anyway)",
-                  leaderSlot, lag, action));
+                  leaderSlot,
+                  lagProse,
+                  lag,
+                  staleTipThreshold,
+                  pNoBlock,
+                  peerTipAhead,
+                  peerAheadStr,
+                  action));
         });
     return ForgeLoop.Verdict.forgeOn(tip);
   }
@@ -4433,6 +4672,34 @@ final class ProducerWiring {
     } catch (RuntimeException e) {
       return null; // never break the forge thread on a tip-decode edge case ⇒ fail open
     }
+  }
+
+  /**
+   * The forge-time own-tip projection for the MONITOR log: decodes the already-captured tip header
+   * (never a chainDb re-read — the async drain may run after the tip advanced, and the forge path
+   * must not carry the decode). Fail-open {@code null}, as in {@link #safeTipView}.
+   */
+  private static SelectView vetoOwnTipView(Optional<StoredBlock> tip) {
+    if (tip.isEmpty()) {
+      return null;
+    }
+    try {
+      return SelectView.from(BlockHeader.decode(tip.get().header()));
+    } catch (RuntimeException e) {
+      return null; // never break the telemetry drain on a tip-decode edge case ⇒ fail open
+    }
+  }
+
+  /**
+   * Stale-tip redesign 2026-11-28: the chain's active-slot coefficient as the veto density — the
+   * exact genesis rational ({@code 0.05 → 1/20}, as cardano-node parses it), never a bean constant.
+   * The one f the validators also use ({@code ProductionStage} K-FPARAM), so the lag threshold the
+   * producer actually enforces ({@link ForgeSyncGate#resolveStaleTipThreshold} via the call site
+   * below) follows the genesis f. Extracted so the praos→f wiring is unit-testable.
+   */
+  static double vetoActiveSlots(PraosParams praos) {
+    return praos.activeSlotCoeff().numerator().doubleValue()
+        / praos.activeSlotCoeff().denominator().doubleValue();
   }
 
   /**
@@ -4475,6 +4742,20 @@ final class ProducerWiring {
    */
   static BlockProducer.FollowEpochNonce resolveFollowEpochNonce(
       BlockProducer.FollowEpochNonce override, HeaderMonitor headerMonitor, boolean fromGenesis) {
+    return resolveFollowEpochNonce(override, headerMonitor, fromGenesis, null);
+  }
+
+  /**
+   * S4b (fold-l0): {@link #resolveFollowEpochNonce(BlockProducer.FollowEpochNonce, HeaderMonitor,
+   * boolean)} with the adopted tip's η snapshot for the single-peer snapshot arm. The override
+   * (multi-peer) and from-genesis (self-maintained) arms are unchanged (Q5/N4); without a {@link
+   * LiveLedger} the arm keeps today's monitor snapshot.
+   */
+  static BlockProducer.FollowEpochNonce resolveFollowEpochNonce(
+      BlockProducer.FollowEpochNonce override,
+      HeaderMonitor headerMonitor,
+      boolean fromGenesis,
+      LiveLedger live) {
     if (override != null) {
       return override;
     }
@@ -4483,7 +4764,12 @@ final class ProducerWiring {
     }
     // ZD56 sibling: the immediate next epoch is served once its η is frozen, like
     // LiveEpochNonce.forEpoch (FOLLOW-6) — else the first slots of E+1 are forfeited (#137).
-    // One snapshot: the reads cannot straddle a boundary tick (ZD56 torn read).
+    // One snapshot per adoption (S4b): the tip's η snapshot applies the same freeze rule the
+    // monitor snapshot below does, resolved once per adopted block instead of per forge slot,
+    // so the read cannot straddle a boundary tick (ZD56 torn read).
+    if (live != null) {
+      return epoch -> live.tip().epochNonceFor(epoch).orElse(null);
+    }
     return epoch -> headerMonitor.epochSnapshot().forEpoch(epoch);
   }
 
@@ -4600,6 +4886,10 @@ final class ProducerWiring {
       TipEvents tipEvents,
       NodeConfig.ForgeVetoMode forgeVetoMode,
       long forgeMaxSlotsBehind,
+      // Stale-tip redesign 2026-11-28: whether the operator explicitly set the K above (else the
+      // lag threshold is derived from f + forgeVetoStalePBound).
+      boolean forgeMaxSlotsBehindSet,
+      double forgeVetoStalePBound,
       long forgeLateSpinMillis,
       // leios-512 fix #1: the INDEPENDENT AHEAD-on-a-private-fork veto — its own rollout mode plus
       // the delivery-drought view it reads at forge-time (the last genuine peer-delivery stamp,
@@ -4608,6 +4898,12 @@ final class ProducerWiring {
       NodeConfig.ForgeVetoMode aheadForkVetoMode,
       java.util.function.Supplier<ForgeSyncGate.DeliveryDroughtView> deliveryDrought,
       java.util.function.DoubleSupplier activeSlotsPerSecond,
+      // Forge-on-partition guard (b): the INDEPENDENT bounded no-delivery veto — its own rollout
+      // mode plus the suppression window (millis). Reads the same delivery-drought view (stamp +
+      // baseline); unlike the ahead-fork veto it needs no peer-ahead evidence and unlike the
+      // partition veto no confirmed reconnect failure — a pure delivery-clock bound. Default OFF.
+      NodeConfig.ForgeVetoMode noDeliveryVetoMode,
+      long noDeliveryVetoWindowMillis,
       // FAD-11: when the producer relies on an owned public relay, skip leader slots until the
       // startup health gate proves the relay fan-out carries this producer's current tip.
       java.util.function.BooleanSupplier relayHealthReady,
@@ -4639,7 +4935,14 @@ final class ProducerWiring {
       com.zw3rk.bean.consensus.ForgeLoop.BlockPushSink blockPushSink,
       java.util.function.BooleanSupplier running,
       // WS76 F5: the rules of a forging slot's epoch (BlockValidator::rulesForSlot), or null.
-      java.util.function.LongFunction<BlockValidator.Rules> forgeRulesForSlot) {}
+      java.util.function.LongFunction<BlockValidator.Rules> forgeRulesForSlot,
+      // S4b (fold-l0): the LiveLedger for the forge's η/σ reads (null ⇒ the tracker/monitor
+      // arms below, as today).
+      LiveLedger liveLedger,
+      // WB-11: the schedule's birth era (empty when no fork schedule is configured or no
+      // shelley genesis is loaded). The forge shapes its blocks by this era, not by the
+      // stamped ledger major.
+      java.util.Optional<com.zw3rk.bean.network.protocols.era.Era> birthEra) {}
 
   /**
    * DEF-5 escalation (owner decision 2026-08-24): the pool-start loop below isolates one broken key
@@ -4666,6 +4969,26 @@ final class ProducerWiring {
   }
 
   /**
+   * WB-11: the schedule's birth era for the forge, when the boot is fork-scheduled: the staged node
+   * config's {@code Test*HardForkAtEpoch} schedule ({@link com.zw3rk.bean.node.genesis.BirthEra} —
+   * the same rule the wrapper enforces) judged against the loaded shelley genesis major. Empty on
+   * every other boot — no shelley genesis (a snapshot net), no schedule (the legacy rule judges the
+   * stamped major alone, as before), or a refused combination (a scheduled refusal aborts the boot
+   * in {@link BootConfigStage}, so the forge never sees it). Never throws.
+   */
+  static Optional<Era> birthEraFor(
+      NodeConfigFile nodeConfig, Optional<ShelleyGenesis> shelleyGenesis) {
+    if (shelleyGenesis.isEmpty()
+        || !com.zw3rk.bean.node.genesis.BirthEra.isScheduled(
+            nodeConfig.loaded() ? nodeConfig.keys() : null)) {
+      return Optional.empty();
+    }
+    return com.zw3rk.bean.node.genesis.BirthEra.infer(
+            nodeConfig.loaded() ? nodeConfig.keys() : null, shelleyGenesis.get().protocolMajor())
+        .birth();
+  }
+
+  /**
    * CON-14: this pool's live relative stake σ for an epoch, memoized per epoch — but only once the
    * epoch is settled.
    *
@@ -4674,20 +4997,18 @@ final class ProducerWiring {
    * settlement frontier — and a boundary-crossing reorg can still replace that {@code mark}.
    * Memoizing that first non-empty answer froze a re-orgable snapshot for the rest of the epoch. So
    * an answer is cached only when {@code epoch <= distributions.leadershipSettledEpoch()} (the
-   * {@link com.zw3rk.bean.ledger.conway.PoolDistributionSource} contract: settled ⇒
-   * immutable). An unsettled epoch serves its LIVE answer every slot without caching it — returning
-   * {@code null} there would starve the producer (the forge-time {@code sigmaForEpoch} maps an
-   * unavailable result to {@code Ratio.ZERO}) whenever an epoch is unsettled. Unavailable
-   * distributions are never memoized; absent pools and present zero-stake members remain distinct.
-   * The frontier is read BEFORE the answer (the {@code
-   * SettledDistributionCache} rule in {@code CatchUpParityComposition}): an epoch settled now was
-   * settled when the answer was computed.
+   * {@link com.zw3rk.bean.ledger.conway.PoolDistributionSource} contract: settled ⇒ immutable). An
+   * unsettled epoch serves its LIVE answer every slot without caching it — returning {@code null}
+   * there would starve the producer (the forge-time {@code sigmaForEpoch} maps an unavailable
+   * result to {@code Ratio.ZERO}) whenever an epoch is unsettled. Unavailable distributions are
+   * never memoized; absent pools and present zero-stake members remain distinct. The frontier is
+   * read BEFORE the answer (the {@code SettledDistributionCache} rule in {@code
+   * CatchUpParityComposition}): an epoch settled now was settled when the answer was computed.
    *
    * <p>Package-private as a test seam ({@code Regression_con14_sigma_memoizer_settlement_gate}).
    */
   static java.util.function.LongFunction<Ratio> memoizedSigmaForPool(
-      com.zw3rk.bean.ledger.conway.PoolDistributionSource distributions,
-      String beanPoolIdHex) {
+      com.zw3rk.bean.ledger.conway.PoolDistributionSource distributions, String beanPoolIdHex) {
     return new com.zw3rk.bean.node.forge.PoolStakeLookup(distributions, beanPoolIdHex)::liveSigma;
   }
 
@@ -4711,6 +5032,7 @@ final class ProducerWiring {
     var target = spec.target();
     var chainDb = spec.chainDb();
     var tracker = spec.tracker();
+    var liveLedger = spec.liveLedger();
     var headerMonitor = spec.headerMonitor();
     var snapshotStateBytes = spec.snapshotStateBytes();
     var shelleyGenesis = spec.shelleyGenesis();
@@ -4736,10 +5058,20 @@ final class ProducerWiring {
     var tipEvents = spec.tipEvents();
     var forgeVetoMode = spec.forgeVetoMode();
     var forgeMaxSlotsBehind = spec.forgeMaxSlotsBehind();
+    // Stale-tip redesign 2026-11-28: the EFFECTIVE lag threshold — the operator's explicit K when
+    // set, else derived from the chain's own f (praos, from genesis — never a bean constant) and
+    // the configured probability bound. One rule for MONITOR and ENFORCE alike, so the soak
+    // telemetry calibrates exactly what ENFORCE will do ("count first, then flip").
+    double vetoF = vetoActiveSlots(praos);
+    var staleTipThreshold =
+        ForgeSyncGate.resolveStaleTipThreshold(
+            forgeMaxSlotsBehind, spec.forgeMaxSlotsBehindSet(), vetoF, spec.forgeVetoStalePBound());
     var forgeLateSpinMillis = spec.forgeLateSpinMillis();
     var aheadForkVetoMode = spec.aheadForkVetoMode();
     var deliveryDrought = spec.deliveryDrought();
     var activeSlotsPerSecond = spec.activeSlotsPerSecond();
+    var noDeliveryVetoMode = spec.noDeliveryVetoMode();
+    var noDeliveryVetoWindowMillis = spec.noDeliveryVetoWindowMillis();
     var relayHealthReady = spec.relayHealthReady();
     var leios = spec.leios();
     var leiosHeaderMode = spec.leiosHeaderMode();
@@ -4747,6 +5079,7 @@ final class ProducerWiring {
     var announceBuffer = spec.announceBuffer();
     var blockPushSink = spec.blockPushSink();
     var running = spec.running();
+    var birthEra = spec.birthEra();
 
     java.util.List<Path> keyDirs =
         poolKeysDirs.isEmpty() ? List.of(Path.of("wallet", network)) : poolKeysDirs;
@@ -4761,21 +5094,27 @@ final class ProducerWiring {
     // The startup value is only the fallback/run-provenance value. The forge loop below receives a
     // live supplier over served pparams so a mid-run enactment changes the stamped header major on
     // the next forge; an explicit --protocol-major remains a loud devnet/test override.
-    int protocolMajor;
-    if (protocolMajorArg >= 0) {
-      protocolMajor = protocolMajorArg;
-    } else if (snapshotStateBytes != null) {
-      protocolMajor =
-          (int)
-              Enact.protocolVersionOf(SnapshotLoader.rawProtocolParams(snapshotStateBytes)).major();
-      LOG.log(
-          System.Logger.Level.INFO,
-          String.format(
-              "⚒️  --producer: forge protocol major %d detected from the snapshot's enacted pparams"
-                  + " (not tracked across a mid-run hard-fork enactment — see comment)",
-              protocolMajor));
-    } else {
-      protocolMajor = ForgeServeMain.forgeProtocolMajor();
+    // WB-11: resolved by resolveForgeProtocolMajor (override, else snapshot, else the
+    // shelley-genesis major on a from-genesis boot, else the devnet default) so the
+    // run-provenance row reports the identical value.
+    int protocolMajor =
+        resolveForgeProtocolMajor(protocolMajorArg, snapshotStateBytes, shelleyGenesis);
+    if (protocolMajorArg < 0) {
+      if (snapshotStateBytes != null) {
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "⚒️  --producer: forge protocol major %d detected from the snapshot's enacted"
+                    + " pparams (not tracked across a mid-run hard-fork enactment — see comment)",
+                protocolMajor));
+      } else if (shelleyGenesis.isPresent()) {
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "⚒️  --producer: forge protocol major %d from the shelley genesis (from-genesis"
+                    + " boot: the chain's enacted ledger version)",
+                protocolMajor));
+      }
     }
     java.util.concurrent.atomic.AtomicBoolean warnedProtocolMajorOverride =
         new java.util.concurrent.atomic.AtomicBoolean(false);
@@ -4846,7 +5185,7 @@ final class ProducerWiring {
     // snapshot-less devnet seed condition (reused for the consensus seed block further below).
     boolean fromGenesis = snapshotStateBytes == null && shelleyGenesis.isPresent();
     BlockProducer.FollowEpochNonce followEpochNonce =
-        resolveFollowEpochNonce(overrideEpochNonce, headerMonitor, fromGenesis);
+        resolveFollowEpochNonce(overrideEpochNonce, headerMonitor, fromGenesis, liveLedger);
     // G3 enforce-prep: gate forging on the current tip being one bean's header validation accepted.
     // Shared across pools (it depends only on the tip + the monitor). Logs once per divergent tip
     // (throttled by hash). In enforce mode it returns false ⇒ the producer skips the slot rather
@@ -4865,12 +5204,12 @@ final class ProducerWiring {
     // and fork choice can never disagree. Immutable — shared freely across the forge threads.
     final ChainOrder forgeChainOrder = ChainOrder.conway();
     // -Dcardano.bean.forge.waitForPendingMs (default 400; 0 = off): at a led slot wait that long for
-    // a validated-but-unadopted block, then forge on the newest tip. On, a strictly higher peer
-    // chain no longer skips the slot (TIP_TOO_STALE); off, the skip is as before.
+    // a validated-but-unadopted block, then forge on the newest tip. Since vetoge2 one above
+    // never skips the slot (fair slot battle) with the wait on or off; two or more above still
+    // skips (TIP_TOO_STALE) either way.
     final long pendingWaitMs = com.zw3rk.bean.node.forge.ForgePendingWait.configuredWaitMs();
     // -Dcardano.bean.forge.reconcileWait=<ms> (default 0 = off): see ForgeReconcileWait.
-    final long reconcileWaitMs =
-        com.zw3rk.bean.node.forge.ForgeReconcileWait.configuredWaitMs();
+    final long reconcileWaitMs = com.zw3rk.bean.node.forge.ForgeReconcileWait.configuredWaitMs();
     java.util.function.Supplier<ForgeGateVerdicts.Verdict> chainGate =
         () -> {
           // #142/#137: the legacy CHAIN-LEVEL skips (the caught-up gate + the #101 fork-choice
@@ -4937,8 +5276,10 @@ final class ProducerWiring {
                     abandonOwnForkAtEqualHeight,
                     forgeChainOrder,
                     following,
-                    // A strictly higher validated chain is a pending block: the leader-only
+                    // A validated chain ahead of ours is a pending block: the leader-only
                     // ForgePendingWait gate waits for it, then forges on the newest tip.
+                    // (Since vetoge2 one above never skips anyway; the wait still helps
+                    // adoption catch up before the forge.)
                     pendingWaitMs > 0);
             if (skip == ForgeSyncGate.LegacySkip.BEHIND_NETWORK) {
               long netTip = Math.min(networkTipSlot.getAsLong(), wallClockSlot);
@@ -5031,6 +5372,59 @@ final class ProducerWiring {
               }
             }
           }
+          // Forge-on-partition guard (b): the bounded no-delivery veto (INDEPENDENT of
+          // --forge-veto-ahead-fork: gated by its own --forge-no-delivery-veto, default OFF).
+          // Suppress a leader slot once no network-delivered block has landed for the window —
+          // the pure delivery-clock bound that fires behind-or-level too, where the ahead-fork
+          // veto (needs bean ahead of every peer) and the partition veto (needs a confirmed
+          // reconnect failure) stay quiet. Runs per slot, before leadership, like the ahead
+          // veto above.
+          if (noDeliveryVetoMode != NodeConfig.ForgeVetoMode.OFF) {
+            ForgeSyncGate.DeliveryDroughtView noDeliveryView = deliveryDrought.get();
+            // F1: drive the veto from the delivery-ANCHORED clock (reset only on a genuine
+            // network delivery), never the follower's rebased working stamp — the working stamp
+            // is re-armed on every partition-watch fire / stall reconnect, so a veto read from
+            // it never trips. F3: liveness is presence + recency (peers connected NOW, or a tip
+            // observed within the window), never the sticky ever-observed flag.
+            MultiPeerFollower.NetworkDeliveryStamp noDeliveryStamp =
+                ForgeSyncGate.noDeliveryVetoStamp(noDeliveryView);
+            long noDeliveryNow = System.currentTimeMillis();
+            long noDeliverySlot = forgeSlotClock.currentSlot(Clock.systemUTC());
+            ForgeSyncGate.NoDeliveryVetoDecision noDelivery =
+                ForgeSyncGate.noDeliveryVetoDecision(
+                    noDeliveryVetoMode,
+                    noDeliveryView != null && noDeliveryView.deliveryBaselineSeen(),
+                    noDeliveryView == null ? -1 : noDeliveryView.connectedPeerCount(),
+                    networkTipObservedAtMillis.getAsLong(),
+                    noDeliveryStamp == null ? Long.MIN_VALUE : noDeliveryStamp.atMillis(),
+                    noDeliveryNow,
+                    noDeliveryVetoWindowMillis);
+            if (noDelivery != ForgeSyncGate.NoDeliveryVetoDecision.FORGE) {
+              boolean noDeliveryEnforce = noDelivery == ForgeSyncGate.NoDeliveryVetoDecision.VETO;
+              long w = lastSyncWarnSlot.get();
+              if (dueForSyncWarn(w, noDeliverySlot)
+                  && lastSyncWarnSlot.compareAndSet(w, noDeliverySlot)) {
+                LOG.log(
+                    System.Logger.Level.WARNING,
+                    String.format(
+                        java.util.Locale.ROOT,
+                        "⛔ forge-gate veto [no-delivery-veto %s] slot %d: no network-delivered"
+                            + " block for %ds (window %ds) — %s",
+                        noDeliveryEnforce ? "ENFORCE" : "MONITOR",
+                        noDeliverySlot,
+                        noDeliveryStamp == null
+                            ? -1L
+                            : (noDeliveryNow - noDeliveryStamp.atMillis()) / 1000,
+                        noDeliveryVetoWindowMillis / 1000,
+                        noDeliveryEnforce
+                            ? "not forging while it holds, so a stale tip cannot orphan"
+                            : "would not forge; forging anyway (monitor)"));
+              }
+              if (noDeliveryEnforce) {
+                return ForgeGateVerdicts.Verdict.NO_DELIVERY_VETO;
+              }
+            }
+          }
           // Hard-fork safety (new-era refuse): stop forging once the ENACTED protocol major moves
           // into an era bean cannot PRODUCE blocks for. The ceiling is era-aware and derived from
           // the Era registry (Era.highestForgeableProtocolMajor) — NOT a hard-coded constant — so a
@@ -5064,7 +5458,8 @@ final class ProducerWiring {
             return ForgeGateVerdicts.Verdict.RELAY_HEALTH;
           }
           if (headerMonitor == null) {
-            return ForgeGateVerdicts.Verdict.PASS; // no header monitor (e.g. the --peers path) ⇒ no tip verdict to consult
+            return ForgeGateVerdicts.Verdict
+                .PASS; // no header monitor (e.g. the --peers path) ⇒ no tip verdict to consult
           }
           var tip = chainDb.tip();
           if (tip.isEmpty() || !headerMonitor.headerDiverged(tip.get().hash())) {
@@ -5100,7 +5495,15 @@ final class ProducerWiring {
           GATE_VERDICTS.count(v);
           return v == ForgeGateVerdicts.Verdict.PASS;
         };
-    java.util.function.BooleanSupplier mayForge = composeSigmaReadiness(chainMayForge, tracker);
+    // S4b (fold-l0 §1.1: ProducerWiring:3977 → tip().sigmaReady()): the forge's σ quarantine
+    // gate reads the adopted tip's readiness — the same value the publisher reads from the
+    // tracker under the ordering lock — with no ordering lock on the forge thread (M1). Without
+    // a LiveLedger (a boot with no stateful stack) the gate keeps today's tracker read.
+    java.util.function.BooleanSupplier sigmaReady =
+        liveLedger != null
+            ? () -> liveLedger.tip().sigmaReady()
+            : (tracker == null ? null : tracker::sigmaDependentStateReady);
+    java.util.function.BooleanSupplier mayForge = composeSigmaReadiness(chainMayForge, sigmaReady);
     // #137 event-driven forge veto: the leader-only forgeable gate installed on each pool's
     // ForgeLoop (consulted inside forgeSlot, AFTER leadership + the KES window — so it runs only
     // when bean actually leads this slot, the one point that knows it). OFF ⇒ null (no gate; the
@@ -5139,9 +5542,18 @@ final class ProducerWiring {
                     tip,
                     wall,
                     System.currentTimeMillis(),
-                    forgeMaxSlotsBehind,
+                    staleTipThreshold,
+                    vetoF,
                     bestCandidateBlockNo.getAsLong(),
                     following,
+                    // ENFORCE-equivalence (Nit 2): the deferred task projects the own-tip
+                    // SelectView
+                    // from the already-captured tip header and reads the torn-free candidate — the
+                    // same inputs the ENFORCE spin consults, evaluated off the forge path.
+                    () -> vetoOwnTipView(tip),
+                    bestCandidateView,
+                    abandonOwnForkAtEqualHeight,
+                    forgeChainOrder,
                     monitorForgeVetoTelemetry.get());
               }
               // ENFORCE: event-driven bounded spin (may block ≤W, woken by a fresh adoption). The
@@ -5152,7 +5564,7 @@ final class ProducerWiring {
               LateForgeSpinner.Result r =
                   LateForgeSpinner.awaitForgeableTip(
                       leaderSlot,
-                      forgeMaxSlotsBehind,
+                      staleTipThreshold,
                       forgeLateSpinMillis,
                       () -> forgeSlotClock.currentSlot(Clock.systemUTC()),
                       System::currentTimeMillis,
@@ -5250,7 +5662,8 @@ final class ProducerWiring {
               + " will be taken with an EMPTY body rather than skipped (outside a reorg, or in a"
               + " forward-only adoption).");
     }
-    // The longest recent build+append, fed by every pool's ForgeLoop: sizes the wait's build reserve.
+    // The longest recent build+append, fed by every pool's ForgeLoop: sizes the wait's build
+    // reserve.
     final java.util.concurrent.atomic.AtomicLong lastBuildNanos =
         new java.util.concurrent.atomic.AtomicLong();
     // Outermost: wait for a known pending block first, so every inner gate (partition veto,
@@ -5272,7 +5685,8 @@ final class ProducerWiring {
       com.zw3rk.bean.node.perf.MetricsSections.shared()
           .register("forge-reconcile-wait", RECONCILE_WAIT_STATS::prometheus);
     }
-    // ZD73: the pending wait's once-per-slot latch lives in each wrap() instance, so every pool gets
+    // ZD73: the pending wait's once-per-slot latch lives in each wrap() instance, so every pool
+    // gets
     // its own wrap of the one shared inner gate; a shared instance let a second elected pool's
     // only consult for a slot skip the wait and forge a sibling on the pre-adoption tip.
     final ForgeLoop.ForgeableGate innerForgeableGate =
@@ -5458,8 +5872,8 @@ final class ProducerWiring {
     // parameters its mempool runs on (the network's, followed per epoch: FromGenesisParamFollower),
     // or the shelley-genesis scalars before the mempool is armed (the respin announcing RB carries
     // a FULL normal body).
-    final java.util.function.Supplier<com.zw3rk.bean.ledger.conway.ProtocolParams>
-        genesisPParams = fromGenesisForgeParams(shelleyGenesis, mempool);
+    final java.util.function.Supplier<com.zw3rk.bean.ledger.conway.ProtocolParams> genesisPParams =
+        fromGenesisForgeParams(shelleyGenesis, mempool);
     // H1 (count first, then flip): no script-bearing tx in a from-genesis ranking block unless
     // -Dcardano.bean.fromgenesis.rbPlutus=true; they go to the EB overflow, as before.
     final boolean rbPlutus = fromGenesisRbPlutusAllowed();
@@ -5485,8 +5899,7 @@ final class ProducerWiring {
           .register("forge-speculative", SPECULATIVE_STATS::prometheus);
     }
     if (mempool != null && EMPTY_BODY_METRICS.compareAndSet(false, true)) {
-      ForgeEmptyBodyStatus.register(
-          com.zw3rk.bean.node.perf.MetricsSections.shared(), mempool);
+      ForgeEmptyBodyStatus.register(com.zw3rk.bean.node.perf.MetricsSections.shared(), mempool);
     }
     int started = 0;
     java.util.List<String> watchedPools = new java.util.ArrayList<>(); // σ-drift monitor (#35)
@@ -5497,8 +5910,7 @@ final class ProducerWiring {
     // ZD180: the first pool's pre-build (and its certifying variant) serves every pool of this
     // producer: the trigger arms the first elected pool, but the forger is the first one to
     // succeed, and the body is pool-independent.
-    final java.util.concurrent.atomic.AtomicReference<
-            com.zw3rk.bean.node.forge.ForgeBodyPrebuild>
+    final java.util.concurrent.atomic.AtomicReference<com.zw3rk.bean.node.forge.ForgeBodyPrebuild>
         sharedPrebuild = new java.util.concurrent.atomic.AtomicReference<>();
     // The first pool's speculative shadow is armed for every pool's slot (via the shared
     // pre-build), so every pool resolves it at its own slot; null when the shadow is off.
@@ -5529,8 +5941,13 @@ final class ProducerWiring {
         // after a restart), a query for a not-yet-reached epoch returns an EMPTY distribution. The
         // unavailable result is not cached, while an available distribution pins membership and
         // σ only once the epoch is settled (CON-14).
+        // S4b (fold-l0 §1.1: ProducerWiring:5458-5462 → PoolDistributionSource): the σ lookup
+        // reads the adopted tip's distributions through the LiveLedger — the same tracker
+        // source underneath (TrackerLiveLedger delegates poolDistributionForEpoch), with no
+        // ordering lock on the forge thread (M1).
         com.zw3rk.bean.node.forge.PoolStakeLookup stakeLookup =
-            new com.zw3rk.bean.node.forge.PoolStakeLookup(tracker, beanPoolId);
+            new com.zw3rk.bean.node.forge.PoolStakeLookup(
+                liveLedger != null ? liveLedger : tracker, beanPoolId);
         java.util.function.LongFunction<Ratio> memoizedSigma = stakeLookup::liveSigma;
         java.util.function.LongFunction<Boolean> zeroStakeMembership =
             stakeLookup::memberFromLastLookup;
@@ -5607,11 +6024,7 @@ final class ProducerWiring {
                     : com.zw3rk.bean.node.forge.ForgeEbCapacityScale.scaled(
                         leios::ebRefScriptCapAt),
                 spec.forgeRulesForSlot(),
-                () ->
-                    chainDb
-                        .tip()
-                        .map(t -> HexFormat.of().formatHex(t.hash()))
-                        .orElse(null),
+                () -> chainDb.tip().map(t -> HexFormat.of().formatHex(t.hash())).orElse(null),
                 leios == null ? null : leios::reservationViewToken,
                 com.zw3rk.bean.node.forge.ForgeBodyPrebuild.configuredPrebuildMs(),
                 PREBUILD_STATS,
@@ -5746,7 +6159,8 @@ final class ProducerWiring {
                     () -> liveMaxBlockBodySize(servedPParams, genesisPParams.get()),
                     leiosHeaderMode,
                     leiosHeaderDetector,
-                    forgeBody.prebuild()));
+                    forgeBody.prebuild(),
+                    birthEra));
         // magic-164 respin (one-shot certify): a v2 (12-field-header) Dijkstra forge extending an
         // announcing RB embeds the assembled [bitfield, aggregate] cert per the one-shot rule —
         // parent announced ∧ gap met ∧ closure held ∧ 3/4 cert ready (certifyFor). The same source
@@ -5948,7 +6362,8 @@ final class ProducerWiring {
           pp.loop().setBlockPushSink(blockPushSink);
         }
       }
-      // A led slot re-forged on a moved tip re-asks the same chain-level check the producer ran once
+      // A led slot re-forged on a moved tip re-asks the same chain-level check the producer ran
+      // once
       // for the slot (caught-up / fork choice / readiness), now against the new tip.
       if (mayForge != null) {
         for (ProducerService.PoolProducer pp : poolProducers) {
@@ -5956,8 +6371,23 @@ final class ProducerWiring {
         }
       }
       ForgeTrace forgeTrace = locliForgeTrace();
+      // The BlockContext tip is the same chain handle the forge reads: one live read per slot,
+      // rendered "<hex>@<slot>" with tipBlockNo one past the header block number.
+      setBlockContextTip(chainDb::tip);
+      // The LedgerMetrics sampler: one daemon thread on a producer (relays sample nothing,
+      // upstream's relay frequency 0), one line per slot ~700 ms past its start — but only when
+      // the locli trace is installed (StorageStage installs before production starts, so the
+      // holder is final here). A trace-off producer takes no sampler thread and no per-slot
+      // live-state locks at all.
+      if (LocliTraceHookup.installed() != null) {
+        com.zw3rk.bean.node.forge.LedgerMetricsSampler.start(
+            forgeSlotClock, chainDb, mempool, tracker, running);
+      }
       for (ProducerService.PoolProducer pp : poolProducers) {
         pp.loop().setForgeTrace(forgeTrace);
+        // The live mempool sync point for the ForgingMempoolSnapshot trace, read per forge
+        // attempt after the body snapshot.
+        pp.loop().setMempoolSyncPointSupplier(() -> mempoolSyncPoint(mempool));
         pp.loop()
             .setBuildNanosSink(
                 buildReserveSink(

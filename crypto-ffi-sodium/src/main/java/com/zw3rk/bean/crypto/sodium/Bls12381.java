@@ -92,6 +92,8 @@ public final class Bls12381 {
       P1_COMPRESS,
       P1_AFFINE_COMPRESS,
       P1_AFFINE_SERIALIZE,
+      P1_AFFINE_UNSERIALIZE,
+      P1_AFFINE_IS_INF,
       P1_FROM_AFFINE,
       P1_TO_AFFINE,
       P1_ADD,
@@ -106,6 +108,8 @@ public final class Bls12381 {
       P2_COMPRESS,
       P2_AFFINE_COMPRESS,
       P2_AFFINE_SERIALIZE,
+      P2_AFFINE_UNSERIALIZE,
+      P2_AFFINE_IS_INF,
       P2_FROM_AFFINE,
       P2_TO_AFFINE,
       P2_ADD,
@@ -144,6 +148,15 @@ public final class Bls12381 {
           bindVoid("blst_p1_affine_compress", ValueLayout.ADDRESS, ValueLayout.ADDRESS);
       P1_AFFINE_SERIALIZE =
           bindVoid("blst_p1_affine_serialize", ValueLayout.ADDRESS, ValueLayout.ADDRESS);
+      P1_AFFINE_UNSERIALIZE =
+          bind(
+              "blst_p1_deserialize",
+              FunctionDescriptor.of(
+                  ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+      P1_AFFINE_IS_INF =
+          bind(
+              "blst_p1_affine_is_inf",
+              FunctionDescriptor.of(ValueLayout.JAVA_BOOLEAN, ValueLayout.ADDRESS));
       P1_FROM_AFFINE = bindVoid("blst_p1_from_affine", ValueLayout.ADDRESS, ValueLayout.ADDRESS);
       P1_TO_AFFINE = bindVoid("blst_p1_to_affine", ValueLayout.ADDRESS, ValueLayout.ADDRESS);
       P1_ADD =
@@ -196,6 +209,15 @@ public final class Bls12381 {
           bindVoid("blst_p2_affine_compress", ValueLayout.ADDRESS, ValueLayout.ADDRESS);
       P2_AFFINE_SERIALIZE =
           bindVoid("blst_p2_affine_serialize", ValueLayout.ADDRESS, ValueLayout.ADDRESS);
+      P2_AFFINE_UNSERIALIZE =
+          bind(
+              "blst_p2_deserialize",
+              FunctionDescriptor.of(
+                  ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+      P2_AFFINE_IS_INF =
+          bind(
+              "blst_p2_affine_is_inf",
+              FunctionDescriptor.of(ValueLayout.JAVA_BOOLEAN, ValueLayout.ADDRESS));
       P2_FROM_AFFINE = bindVoid("blst_p2_from_affine", ValueLayout.ADDRESS, ValueLayout.ADDRESS);
       P2_TO_AFFINE = bindVoid("blst_p2_to_affine", ValueLayout.ADDRESS, ValueLayout.ADDRESS);
       P2_ADD =
@@ -408,6 +430,47 @@ public final class Bls12381 {
   }
 
   /**
+   * Compress a 96-byte uncompressed G1 point ({@code blst_p1_affine_serialize} output — {@code x ‖
+   * y}, big-endian, the form the rc-2026w49 ledger carries pool proofs of possession in) to the
+   * canonical 48-byte compressed point. Deserialization checks the encoding names an on-curve
+   * point; the point at infinity is rejected and subgroup membership is then checked explicitly —
+   * the decode half of cardano-base's {@code rawDecodeFixedSized} for {@code PossessionProofDSIGN}
+   * (infinity rejection) plus the subgroup check verification performs.
+   */
+  public static byte[] g1CompressSerialized(byte[] bytes) {
+    // One decoder for the W49 uncompressed forms: the fully-validating g1CompressUnserialized
+    // (on-curve,
+    // non-infinity, subgroup). Kept as the wire-side name.
+    return g1CompressUnserialized(bytes);
+  }
+
+  /**
+   * Whether {@code bytes} is a 48-byte compressed G1 point in the prime-order subgroup: exactly
+   * cardano-base's {@code blsUncompress} for a signature ({@code blst_p1_uncompress}, then {@code
+   * blst_p1_affine_in_g1}; {@code EllipticCurve/BLS12_381/Internal.hs:949-960} at c1e1ed8d7, the
+   * revision ouroboros-consensus d91b35575 pins), which is what upstream's {@code
+   * rawDecodeFixedSized} for {@code SigDSIGN} runs. The identity is accepted, as there. No
+   * compression round-trip, no cache entry, no exception on the reject path: a relay calls it once
+   * per vote it forwards.
+   */
+  public static boolean g1IsSubgroupPoint(byte[] bytes) {
+    if (bytes == null || bytes.length != COMP_G1) {
+      return false;
+    }
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment in = arena.allocate(COMP_G1);
+      MemorySegment.copy(bytes, 0, in, ValueLayout.JAVA_BYTE, 0, COMP_G1);
+      MemorySegment affine = arena.allocate(P1_AFFINE);
+      if ((int) P1_UNCOMPRESS.invokeExact(affine, in) != BLST_SUCCESS) {
+        return false;
+      }
+      return (boolean) P1_AFFINE_IN_G1.invokeExact(affine);
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_G1_isSubgroupPoint", t);
+    }
+  }
+
+  /**
    * Validate a 48-byte compressed G1 signature (length, non-identity, on-curve, subgroup — {@link
    * #checkedG1Affine}) and return its 96-byte uncompressed serialization in a single arena — the
    * fused validate-then-serialize behind {@code hashSigs}, without the intermediate compressed
@@ -604,6 +667,21 @@ public final class Bls12381 {
   }
 
   /**
+   * Compress a 192-byte uncompressed G2 point ({@code blst_p2_affine_serialize} output — {@code x ‖
+   * y} over Fp2, big-endian, the form the rc-2026w49 ledger carries pool keys in) to the canonical
+   * 96-byte compressed point. Deserialization checks the encoding names an on-curve point; subgroup
+   * membership is then checked explicitly, exactly as {@link #g2Uncompress} validates the 96-byte
+   * form.
+   */
+  public static byte[] g2CompressSerialized(byte[] bytes) {
+    // One decoder for the W49 uncompressed forms: the fully-validating g2CompressUnserialized
+    // (on-curve,
+    // non-infinity, subgroup). Kept as the wire-side name; it now also refuses the point
+    // at infinity, as cardano-base's 192-byte verkey decode does (BLS12_381/Internal.hs:467-479).
+    return g2CompressUnserialized(bytes);
+  }
+
+  /**
    * Serialize a G2 element to its <b>192-byte uncompressed</b> form ({@code
    * blst_p2_affine_serialize} — {@code x ‖ y} over Fp2, big-endian). Input is the canonical 96-byte
    * compressed point. This is the {@code PublicKey::serialize()} blst-rust produces; the Leios
@@ -617,6 +695,95 @@ public final class Bls12381 {
       return out.toArray(ValueLayout.JAVA_BYTE);
     } catch (Throwable t) {
       throw rethrow("bls12_381_G2_serialize", t);
+    }
+  }
+
+  /**
+   * Decode a 192-byte <b>uncompressed</b> G2 point (cardano-ledger <a
+   * href="https://github.com/IntersectMBO/cardano-ledger/pull/6290">#6290</a> {@code
+   * decodeUncheckedPoint}): the point must be on the curve and must not be infinity; subgroup
+   * membership is NOT checked here — verification checks it (the W49 pool-registration rule runs
+   * the proof of possession before the key is ever used). Returns the canonical 192-byte
+   * serialization.
+   */
+  public static byte[] g2UnserializeUnchecked(byte[] bytes) {
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment affine = unserializeG2Raw(arena, bytes);
+      if ((boolean) P2_AFFINE_IS_INF.invokeExact(affine)) {
+        throw new IllegalArgumentException(
+            "bls12_381_G2_unserialize: point is the identity (point at infinity)");
+      }
+      MemorySegment out = arena.allocate(UNCOMP_G2);
+      P2_AFFINE_SERIALIZE.invokeExact(out, affine);
+      return out.toArray(ValueLayout.JAVA_BYTE);
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_G2_unserialize", t);
+    }
+  }
+
+  /**
+   * Decode a 96-byte <b>uncompressed</b> G1 point (the W49 {@code bls_possession_proof}): on-curve
+   * and non-infinity, no subgroup check — the W49 counterpart of {@link #g2UnserializeUnchecked}.
+   * Returns the canonical 96-byte serialization.
+   */
+  public static byte[] g1UnserializeUnchecked(byte[] bytes) {
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment affine = unserializeG1Raw(arena, bytes);
+      if ((boolean) P1_AFFINE_IS_INF.invokeExact(affine)) {
+        throw new IllegalArgumentException(
+            "bls12_381_G1_unserialize: point is the identity (point at infinity)");
+      }
+      MemorySegment out = arena.allocate(UNCOMP_G1);
+      P1_AFFINE_SERIALIZE.invokeExact(out, affine);
+      return out.toArray(ValueLayout.JAVA_BYTE);
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_G1_unserialize", t);
+    }
+  }
+
+  /**
+   * Compress a 192-byte uncompressed G2 point to its canonical 96-byte form, checking on-curve,
+   * non-infinity AND subgroup membership — the fully-validating bridge the W49 proof-of-possession
+   * verification uses before running the existing compressed pairing path.
+   */
+  public static byte[] g2CompressUnserialized(byte[] bytes) {
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment affine = unserializeG2Raw(arena, bytes);
+      if ((boolean) P2_AFFINE_IS_INF.invokeExact(affine)) {
+        throw new IllegalArgumentException(
+            "bls12_381_G2_unserialize: point is the identity (point at infinity)");
+      }
+      if (!(boolean) P2_AFFINE_IN_G2.invokeExact(affine)) {
+        throw new IllegalArgumentException("bls12_381_G2_unserialize: point not in subgroup G2");
+      }
+      MemorySegment out = arena.allocate(COMP_G2);
+      P2_AFFINE_COMPRESS.invokeExact(out, affine);
+      return out.toArray(ValueLayout.JAVA_BYTE);
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_G2_unserialize", t);
+    }
+  }
+
+  /**
+   * Compress a 96-byte uncompressed G1 point to its canonical 48-byte form, checking on-curve,
+   * non-infinity AND subgroup membership — the W49 counterpart of {@link #g2CompressUnserialized},
+   * for {@code bls_possession_proof} values.
+   */
+  public static byte[] g1CompressUnserialized(byte[] bytes) {
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment affine = unserializeG1Raw(arena, bytes);
+      if ((boolean) P1_AFFINE_IS_INF.invokeExact(affine)) {
+        throw new IllegalArgumentException(
+            "bls12_381_G1_unserialize: point is the identity (point at infinity)");
+      }
+      if (!(boolean) P1_AFFINE_IN_G1.invokeExact(affine)) {
+        throw new IllegalArgumentException("bls12_381_G1_unserialize: point not in subgroup G1");
+      }
+      MemorySegment out = arena.allocate(COMP_G1);
+      P1_AFFINE_COMPRESS.invokeExact(out, affine);
+      return out.toArray(ValueLayout.JAVA_BYTE);
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_G1_unserialize", t);
     }
   }
 
@@ -1283,6 +1450,26 @@ public final class Bls12381 {
     int err = (int) P2_UNCOMPRESS.invokeExact(affine, in);
     if (err != BLST_SUCCESS)
       throw new IllegalArgumentException("bls12_381 G2 uncompress failed (blst error " + err + ")");
+    return affine;
+  }
+
+  private static MemorySegment unserializeG1Raw(Arena arena, byte[] bytes) throws Throwable {
+    MemorySegment in = bytesIn(arena, bytes, UNCOMP_G1, "G1");
+    MemorySegment affine = arena.allocate(P1_AFFINE);
+    int err = (int) P1_AFFINE_UNSERIALIZE.invokeExact(affine, in);
+    if (err != BLST_SUCCESS)
+      throw new IllegalArgumentException(
+          "bls12_381 G1 unserialize failed (blst error " + err + ")");
+    return affine;
+  }
+
+  private static MemorySegment unserializeG2Raw(Arena arena, byte[] bytes) throws Throwable {
+    MemorySegment in = bytesIn(arena, bytes, UNCOMP_G2, "G2");
+    MemorySegment affine = arena.allocate(P2_AFFINE);
+    int err = (int) P2_AFFINE_UNSERIALIZE.invokeExact(affine, in);
+    if (err != BLST_SUCCESS)
+      throw new IllegalArgumentException(
+          "bls12_381 G2 unserialize failed (blst error " + err + ")");
     return affine;
   }
 

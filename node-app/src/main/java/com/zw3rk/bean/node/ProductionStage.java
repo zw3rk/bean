@@ -71,6 +71,19 @@ final class ProductionStage {
   private ProductionStage() {}
 
   /**
+   * rc-2026w47 (ouroboros-consensus #2534): relay a peer's vote only while its announcing RB is
+   * among the newest 8 blocks of our chain ({@code LeiosVotable.LEIOS_VOTE_WINDOW}), and only once.
+   * Without it a vote the bounded dedup gate had forgotten was relayed again, which fed the vote
+   * storm. A relayed vote's signature must also decode as a G1 point in the subgroup, as the peers'
+   * decoders require. The tally still sees every vote (rc-2026w46 counts any point).
+   */
+  static void relayVotesInWindow(LeiosRelayStore store, ChainDb chainDb) {
+    store.setVotable(
+        com.zw3rk.bean.node.leios.LeiosChainVoteWindow.of(chainDb),
+        com.zw3rk.bean.crypto.BlsVote::isSignaturePoint);
+  }
+
+  /**
    * w44 egress: hand the demo store's first-held closures to the egress credit (inert unless a
    * scheduled egress policy is installed). Package-visible for the wiring regression.
    */
@@ -113,15 +126,13 @@ final class ProductionStage {
       RelayServer relay)
       throws Exception {
     final PendingHeaderBuffer announceBuffer = bootStorage.announceBuffer();
-    final com.zw3rk.bean.node.relay.RelayBlockPushFeed blockPushFeed =
-        bootStorage.blockPushFeed();
+    final com.zw3rk.bean.node.relay.RelayBlockPushFeed blockPushFeed = bootStorage.blockPushFeed();
     final NodeConfig cfg = bootConfig.cfg();
     final ChainDb chainDb = bootStorage.chainDb();
     final LeiosClosureDivergence closureDivergence = foldSinks.closureDivergence();
     final com.zw3rk.bean.node.leios.LeiosClosureFetchJournal closureFetchJournal =
         foldSinks.closureFetchJournal();
-    final com.zw3rk.bean.node.leios.LeiosClosureRepair closureRepair =
-        foldSinks.closureRepair();
+    final com.zw3rk.bean.node.leios.LeiosClosureRepair closureRepair = foldSinks.closureRepair();
     final com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSources closureSources =
         foldSinks.closureSources();
     final LeiosEbValidatingGate concreteEbGate = foldSinks.concreteEbGate();
@@ -200,7 +211,15 @@ final class ProductionStage {
     // mode: a pure relay/follower forges nothing, so it writes no restart row. Best effort.
     ProducerService.recordRestart(producerMode, network, BuildVersion.gitShort());
     recordForgeRunProvenance(
-        cfg, producerMode, network, snapshotStateBytes, poolKeysDirs, listenPort, peers);
+        cfg,
+        producerMode,
+        network,
+        snapshotStateBytes,
+        poolKeysDirs,
+        listenPort,
+        peers,
+        shelleyGenesis,
+        ProducerWiring.birthEraFor(bootConfig.nodeConfig(), shelleyGenesis));
 
     // M9 T2 (--leios-produce): build the live Leios producer service when a forging node opts in.
     // It owns the EB forge / vote / aggregate / cert-embed loop (LeiosProducerService). DEFAULT
@@ -228,7 +247,9 @@ final class ProductionStage {
                 // cannot drift from the chain the node follows and forges.
                 leiosEpochs,
                 leiosMaxKeyAgeEpochs(shelleyGenesis),
-                leiosParamsForEpoch)
+                leiosParamsForEpoch,
+                // S4c: the adopted tip's BLS-key joins (same monitor, M1).
+                () -> followSinks.liveLedger())
             : null;
     // DIJKSTRA-REFSCRIPT-CAPS: the forge's EB overflow share stops at the governed
     // maxRefScriptSizePerEndorserBlock (key 48) in force; ungoverned (w35) stays uncapped.
@@ -365,7 +386,12 @@ final class ProductionStage {
     // committee from poolDistributionForEpoch when it advances.
     if (leiosProducer != null && ledgerStateTracker != null) {
       startLeiosCommitteeRefresher(
-          ledgerStateTracker, leiosProducer, running::get, leiosMaxKeyAgeEpochs(shelleyGenesis));
+          ledgerStateTracker,
+          leiosProducer,
+          running::get,
+          leiosMaxKeyAgeEpochs(shelleyGenesis),
+          // S4c: the adopted tip's BLS-key joins (the epoch poll moves in S4d).
+          () -> followSinks.liveLedger());
     }
     // #116 demo wire (--leios-wire demo): the demo-servable store for the magic-164 prototype's
     // DemoLeiosNotify(18)/DemoLeiosFetch(19). A PRODUCER routes its forged EBs into it
@@ -382,12 +408,27 @@ final class ProductionStage {
       localServices.demoObserverDrain().set(() -> leiosProducer.drainDemoObserver(10_000));
     }
     if (demoLeiosStore != null) {
+      relayVotesInWindow(demoLeiosStore, chainDb);
       // LF4 (rc-2026w41): an rc-2026w41 subscriber is offered an EB only while its slot is at least
       // --leios-min-offer-lead above our immutable tip. The durable immutable tip is a cheap
       // lock-free read and never ahead of the live one, so it errs towards offering. A w36
       // subscriber reads neither.
+      // rc-2026w49 has no offer lead (LeiosOfferDiscipline.effectiveMinOfferLead): 0 there,
+      // whatever --leios-min-offer-lead says, as upstream ignores LeiosMinOfferLead.
+      long minOfferLead =
+          com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferDiscipline.effectiveMinOfferLead(
+              demoWire, cfg.leiosMinOfferLead());
+      if (minOfferLead != cfg.leiosMinOfferLead()) {
+        LOG.log(
+            System.Logger.Level.INFO,
+            "🌿 leios offers: no offer lead on "
+                + demoWire
+                + " (upstream ignores LeiosMinOfferLead); the configured "
+                + cfg.leiosMinOfferLead()
+                + " slots do not apply");
+      }
       demoLeiosStore.setOfferLead(
-          () -> chainDb.immutable().tipSlot().orElse(0L), cfg.leiosMinOfferLead());
+          () -> chainDb.immutable().tipSlot().orElse(0L), minOfferLead);
       // w44 egress: an EB closure first held (fetched or forged) refills the egress credit by its
       // bytes while its announcement is fresh (LeiosDemoLogic.hs:1112-1132). Inert unscheduled.
       egressClosures(demoLeiosStore, FollowSinkStage.egressOnsetMillis(bootConfig));
@@ -552,9 +593,13 @@ final class ProductionStage {
               // mutation).
               singlePeerForkReorg,
               // #137 event-driven forge veto: the shared tip bus + rollout mode + tunables K/W.
+              // Stale-tip redesign 2026-11-28: + the K-explicit bit and the probability bound P —
+              // the effective lag threshold is derived from f + P unless K was explicitly set.
               tipEvents,
               cfg.forgeVetoMode(),
               cfg.forgeMaxSlotsBehind(),
+              cfg.forgeMaxSlotsBehindSet(),
+              cfg.forgeVetoStalePBound(),
               cfg.forgeLateSpinMillis(),
               // leios-512 fix #1: the independent ahead-fork veto mode + the follower-sourced,
               // self-forge-excluding delivery-drought signal (stamp + net density). Null / 0.0 when
@@ -567,6 +612,8 @@ final class ProductionStage {
                 MultiPeerFollower f = followerRef.get();
                 return f != null ? f.activeSlotsPerSecond() : 0.0;
               },
+              cfg.noDeliveryVetoMode(),
+              cfg.noDeliveryVetoWindowMillis(),
               relayHealthReady::get,
               leiosProducer, // M9 T2: EB forge on each RB + the on-chain cert source (null ⇒ off)
               // #168 (LX2): --leios-header-mode (auto|v1|v2) + the shared network-format detector.
@@ -587,7 +634,13 @@ final class ProductionStage {
               // from-genesis boot, where the validator is a MONITOR and must never feed the forge
               // (review of B5: it would re-judge the held mempool and size the body at a default
               // major).
-              forgeRulesSource(bootStorage.blockValidator(), bootStorage.fromGenesisMempoolBase())));
+              forgeRulesSource(bootStorage.blockValidator(), bootStorage.fromGenesisMempoolBase()),
+              // S4b (fold-l0): the forge's η/σ read the adopted tip (null on a boot with no
+              // stateful stack ⇒ the tracker/monitor arms, as today).
+              followSinks.liveLedger(),
+              // WB-11: the schedule's birth era shapes the forged blocks (empty ⇒ the legacy
+              // rule judges the stamped major alone).
+              ProducerWiring.birthEraFor(bootConfig.nodeConfig(), shelleyGenesis)));
     }
     return new Production(demoLeiosStore, leiosProducer, liveEpochNonce, tipEvents);
   }

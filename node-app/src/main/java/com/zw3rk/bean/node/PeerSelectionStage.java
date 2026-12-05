@@ -21,6 +21,7 @@ import static com.zw3rk.bean.node.PeerDiscoveryWiring.serveInboundPeerSharing;
 
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
+import com.zw3rk.bean.node.localclient.LedgerReadGate;
 import java.nio.file.Path;
 import java.util.List;
 
@@ -139,16 +140,27 @@ final class PeerSelectionStage {
       // preview/preprod default). leios (magic-164) sets it so the σ-under-credited sqrt sample
       // cannot collapse the multi-peer follow to a single hub.
       final int ledgerPeerMinDistinct = cfg.ledgerPeerMinDistinct();
+      // S4c (fold-l0 §1.1: PeerSelectionStage:147 → atTip().readCore): the relay sample's
+      // ledger projection reads the adopted tip through the LiveLedger — same tracker state,
+      // same monitor, no ordering lock (M1). Only the pure pool-relay projection runs inside
+      // the read; DNS resolution stays outside it, exactly as today.
+      final LedgerReadGate peerLedgerGate =
+          LedgerReadGate.overLive(
+              ledgerContext.liveLedger()::get,
+              LedgerReadGate.over(tracker, tracker::ledgerState));
       ledgerPeerSupplier =
           () -> {
+            java.util.List<com.zw3rk.bean.network.protocols.peerselection.LedgerPeers.PoolRelays>
+                ledgerPools =
+                    peerLedgerGate.read(
+                        ls -> com.zw3rk.bean.node.p2p.LedgerPeerSource.poolRelays(ls, ownPoolIds));
             com.zw3rk.bean.node.p2p.GovernorPeerProvider.GovernorPeers gp =
                 com.zw3rk.bean.node.p2p.GovernorPeerProvider.governorPeers(
                     roots,
-                    tracker.ledgerState(),
+                    ledgerPools,
                     dns,
                     peerTarget,
                     bigLedgerTarget,
-                    ownPoolIds,
                     rng,
                     ledgerPeerMinDistinct);
             cachedGovernorPeers.set(gp); // expose this cycle's backbone to setBigLedgerView

@@ -23,10 +23,13 @@ import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Sha3;
 import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.CostModels;
 import com.zw3rk.bean.ledger.conway.GenesisDelegations;
 import com.zw3rk.bean.ledger.conway.HardForkPParams;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.LedgerStateCheckpointCodec;
+import com.zw3rk.bean.plutus.uplc.CostModelParamOrder;
+import com.zw3rk.bean.plutus.uplc.CostModelParamOrder.PlutusLanguage;
 import com.zw3rk.bean.ledger.conway.Pots;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Ratio;
@@ -175,13 +178,21 @@ final class LedgerAccountingGenesisSeed {
   static ShelleyParams parseShelley(String json) {
     Map<String, Object> genesis = asObject(JsonParser.parse(json), "shelley-genesis");
     Map<String, Object> protocol = obj(genesis, "protocolParams");
+    // A genesis whose protocol version is Babbage's (7) or later starts in an era without d: from
+    // Babbage the parameter is gone and reads as minBound, 0 (cardano-ledger a8202cd7f3
+    // eras/babbage/impl/src/Cardano/Ledger/Babbage/PParams.hs:199, Conway/PParams.hs:857), whatever
+    // the Shelley document says. The reward update of its first epochs must not see the genesis d.
+    Ratio d =
+        longField(obj(protocol, "protocolVersion"), "major") >= 7
+            ? Ratio.ZERO
+            : decentralisation(protocol);
     RewardParams rewardParams =
         new RewardParams(
             expansionShare(protocol, "rho"),
             expansionShare(protocol, "tau"),
             pledgeInfluence(protocol),
             longField(protocol, "nOpt"),
-            decentralisation(protocol));
+            d);
     return new ShelleyParams(
         longField(genesis, "maxLovelaceSupply"),
         longField(genesis, "epochLength"),
@@ -298,7 +309,7 @@ final class LedgerAccountingGenesisSeed {
     Map<String, Object> blockUnits = obj(genesis, "maxBlockExUnits");
     return new HardForkPParams.AlonzoGenesisParams(
         longField(genesis, "lovelacePerUTxOWord"),
-        HardForkPParams.emptyCostModels(),
+        alonzoGenesisCostModels(genesis),
         ratioObject(obj(prices, "prMem")),
         ratioObject(obj(prices, "prSteps")),
         word64Field(transactionUnits, "exUnitsMem"),
@@ -308,6 +319,107 @@ final class LedgerAccountingGenesisSeed {
         longField(genesis, "maxValueSize"),
         longField(genesis, "collateralPercentage"),
         longField(genesis, "maxCollateralInputs"));
+  }
+
+  /**
+   * The Alonzo genesis cost-model seed. This network-era genesis format deploys PlutusV1; named
+   * objects are flattened in the shared canonical ParamName order, while a flat vector is already
+   * in wire order. The result is the same CBOR cost_models map consumed by the ledger array.
+   */
+  private static byte[] alonzoGenesisCostModels(Map<String, Object> genesis) {
+    Object rawModels = genesis.get("costModels");
+    if (rawModels == null) {
+      return HardForkPParams.emptyCostModels();
+    }
+    Map<String, Object> models = asObject(rawModels, "alonzo-genesis field 'costModels'");
+    for (String language : models.keySet()) {
+      if (!language.equals("PlutusV1")) {
+        throw new IllegalArgumentException(
+            "alonzo-genesis: unsupported cost-model language '" + language + "'");
+      }
+    }
+    Object rawV1 = models.get("PlutusV1");
+    if (rawV1 == null) {
+      return new CostModels(Map.of()).encodeCbor();
+    }
+    long[] vector = flattenAlonzoV1(rawV1);
+    return new CostModels(Map.of(CostModels.PLUTUS_V1, vector)).encodeCbor();
+  }
+
+  /**
+   * Parameters in a PlutusV1 genesis model: {@code costModelInitParamCount PlutusV1} at
+   * cardano-ledger {@code a8202cd7f3} (Conway CDDL {@code 0 : [ 166* int ]}). Upstream reads the
+   * genesis model strictly ({@code parseCostModels False [PlutusV1]}), so both the flat-vector
+   * and the named-object form must carry exactly this many — unlike an enacted flat list, which
+   * may activate only a prefix.
+   */
+  private static final int PLUTUS_V1_GENESIS_PARAM_COUNT = 166;
+
+  private static long[] flattenAlonzoV1(Object raw) {
+    List<String> order = CostModelParamOrder.names(PlutusLanguage.PLUTUS_V1);
+    if (raw instanceof List<?> list) {
+      requirePlutusV1ParamCount(list.size());
+      long[] values = new long[list.size()];
+      for (int i = 0; i < values.length; i++) {
+        values[i] = exactGenesisInteger(list.get(i), "costModels.PlutusV1[" + i + "]");
+      }
+      return values;
+    }
+    Map<String, Object> named = asObject(raw, "alonzo-genesis costModels.PlutusV1");
+    requirePlutusV1ParamCount(named.size());
+    long[] values = new long[named.size()];
+    int next = 0;
+    for (String canonical : order) {
+      String lookup = canonical;
+      if (canonical.startsWith("blake2b_256-")) {
+        lookup = "blake2b-" + canonical.substring("blake2b_256-".length());
+      } else if (canonical.startsWith("verifyEd25519Signature-")) {
+        lookup = "verifySignature-" + canonical.substring("verifyEd25519Signature-".length());
+      }
+      Object value = named.get(lookup);
+      if (value != null) {
+        if (next == values.length) {
+          throw new IllegalArgumentException(
+              "alonzo-genesis costModels.PlutusV1 has extra entries");
+        }
+        values[next++] = exactGenesisInteger(value, "costModels.PlutusV1." + lookup);
+      }
+    }
+    if (next != values.length) {
+      throw new IllegalArgumentException(
+          "alonzo-genesis costModels.PlutusV1 has "
+              + (values.length - next)
+              + " unknown or duplicate parameter name(s)");
+    }
+    return values;
+  }
+
+  private static void requirePlutusV1ParamCount(int supplied) {
+    if (supplied != PLUTUS_V1_GENESIS_PARAM_COUNT) {
+      throw new IllegalArgumentException(
+          "alonzo-genesis costModels.PlutusV1 has "
+              + supplied
+              + " parameters, expected "
+              + PLUTUS_V1_GENESIS_PARAM_COUNT);
+    }
+  }
+
+  private static long exactGenesisInteger(Object value, String what) {
+    if (!(value instanceof Number number)) {
+      throw new IllegalArgumentException("alonzo-genesis: expected integer for " + what);
+    }
+    try {
+      if (number instanceof BigDecimal decimal) {
+        return decimal.toBigIntegerExact().longValueExact();
+      }
+      if (number instanceof Long integer) {
+        return integer;
+      }
+      throw new ArithmeticException("unexpected JSON number type " + number.getClass().getName());
+    } catch (ArithmeticException outOfRange) {
+      throw new IllegalArgumentException(
+          "alonzo-genesis: integer out of range for " + what, outOfRange);
+    }
   }
 
   static HardForkPParams.ConwayGenesisParams conwayGenesisParams(String conwayJson) {
@@ -408,7 +520,10 @@ final class LedgerAccountingGenesisSeed {
 
   /**
    * As {@link #parseByronGenesisUtxo(String, OptionalLong)}; with {@code keepZeroOutputs} a balance
-   * of zero lovelace is an output too, as it is in the genesis UTxO upstream (X17 (d)).
+   * of zero lovelace is an output too, as it is in the Byron-era genesis UTxO upstream
+   * ({@code fromBalances} inserts every balance; X17 (d)). Past the Byron→Shelley boundary the
+   * reference drops them ({@code translateUTxOByronToShelley}), so {@link #seed} removes
+   * them (E4 pins no Byron zeros ever).
    */
   static Map<InputRef, Long> parseByronGenesisUtxo(
       String json, OptionalLong networkMagic, boolean keepZeroOutputs) {
@@ -438,6 +553,58 @@ final class LedgerAccountingGenesisSeed {
       addGenesisEntry(liveUtxo, deriveByronAvvmAddress(redeemPublicKey, networkMagic), coin);
     }
     return immutableLiveUtxo(liveUtxo);
+  }
+
+  /**
+   * The inputs of the Byron genesis outputs whose address is a redeem (AVVM) address, {@code
+   * isBootstrapRedeemer} (cardano-ledger {@code a8202cd7f3} {@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs}): the start of the redeem stash the
+   * Byron-to-Shelley translation takes ({@link LedgerAccountingPreConwayState}). Zero-valued
+   * entries are included as {@link #parseByronGenesisUtxo(String, OptionalLong, boolean)} includes
+   * them with {@code keepZeroOutputs}; the caller intersects with the UTxO it keeps.
+   */
+  static java.util.Set<com.zw3rk.bean.ledger.conway.Transaction.Input> byronGenesisRedeemInputs(
+      String json, OptionalLong networkMagic) {
+    Map<String, Object> genesis = asObject(JsonParser.parse(json), "byron-genesis");
+    java.util.Set<com.zw3rk.bean.ledger.conway.Transaction.Input> redeem =
+        new java.util.HashSet<>();
+    List<byte[]> addresses = new ArrayList<>();
+    for (String key : optionalObject(genesis, "nonAvvmBalances").keySet()) {
+      addresses.add(decodeByronAddress(key));
+    }
+    for (String key : optionalObject(genesis, "avvmDistr").keySet()) {
+      addresses.add(deriveByronAvvmAddress(Base64.getUrlDecoder().decode(key), networkMagic));
+    }
+    for (byte[] address : addresses) {
+      if (isRedeemAddress(address)) {
+        redeem.add(
+            new com.zw3rk.bean.ledger.conway.Transaction.Input(Blake2b.hash256(address), 0L));
+      }
+    }
+    return java.util.Set.copyOf(redeem);
+  }
+
+  /** The genesis redeem outputs the fold keeps in its UTxO: the start of the redeem stash. */
+  private static java.util.Set<com.zw3rk.bean.ledger.conway.Transaction.Input> redeemStashOf(
+      String byronJson,
+      LedgerAccountingProvider.RequiresNetworkMagic requiresNetworkMagic,
+      long protocolMagic,
+      Map<InputRef, Long> liveUtxo) {
+    java.util.Set<com.zw3rk.bean.ledger.conway.Transaction.Input> kept = new java.util.HashSet<>();
+    for (com.zw3rk.bean.ledger.conway.Transaction.Input input :
+        byronGenesisRedeemInputs(byronJson, networkMagic(requiresNetworkMagic, protocolMagic))) {
+      if (liveUtxo.containsKey(new InputRef(input.txId(), input.index()))) {
+        kept.add(input);
+      }
+    }
+    return java.util.Set.copyOf(kept);
+  }
+
+  /** Whether {@code address} is a CRC-valid Byron address of type {@code ATRedeem} (2). */
+  static boolean isRedeemAddress(byte[] address) {
+    return Addresses.decodePaymentAddress(address)
+            instanceof Addresses.PaymentAddress.Bootstrap bootstrap
+        && bootstrap.addressType() == 2;
   }
 
   /**
@@ -476,8 +643,8 @@ final class LedgerAccountingGenesisSeed {
    * <p><b>Not modelled.</b> The pseudo input hashes the address as the genesis spells it. That is
    * {@code serialiseAddr} of the decoded address for every address written the way the ledger
    * writes it; a pointer address or a Byron address in another spelling of the same value would
-   * hash differently upstream. A fund of zero lovelace is an output upstream; it is left out here
-   * unless the zero-output switch is on, as a Byron balance of zero is (X17 d): it holds nothing
+   * hash differently upstream. A fund of zero lovelace is an output upstream and is kept here
+   * unless the zero-output switch is turned off (WB-27; X17 d): it holds nothing
    * and takes nothing from the reserves. One address spelled twice is one output (the later pair)
    * and both coins leave the reserves (X17 e). The stake of these outputs and the genesis staking
    * blocks are seeded by {@link LedgerAccountingGenesisStaking} (X17 c).
@@ -801,13 +968,19 @@ final class LedgerAccountingGenesisSeed {
   static final String KEEP_ZERO_OUTPUTS_PROPERTY = "cardano.bean.genesis.seed.zeroOutputs";
 
   /**
-   * X17 (d), count-first: whether a zero-lovelace genesis output is kept. Off by default, so the
-   * seeded UTxO is the one every earlier build produced; the seed counts and logs the outputs it
-   * drops, and the switch flips once a digest comparison against a stock node's snapshot shows
-   * zero disagreements on preview and preprod.
+   * X17 (d), count-first: whether a zero-lovelace genesis output is kept. On by default, so the
+   * seeded UTxO is the one the reference produces: {@code registerInitialFunds} inserts every
+   * initial-funds pair, including zero-coin stuffed outputs (WB-27). The switch stays as an escape
+   * hatch restoring the pre-WB-27 <em>accounting</em> seed; the live base seed keeps zero funds
+   * unconditionally. Byron zero balances are still never kept past the Byron→Shelley boundary
+   * (see {@link #seed}), whatever this default is.
    */
   static boolean keepZeroOutputsByDefault() {
-    return Boolean.getBoolean(KEEP_ZERO_OUTPUTS_PROPERTY);
+    String property = System.getProperty(KEEP_ZERO_OUTPUTS_PROPERTY);
+    if (property == null) {
+      return true;
+    }
+    return Boolean.parseBoolean(property);
   }
 
   /**
@@ -837,26 +1010,34 @@ final class LedgerAccountingGenesisSeed {
     Map<InputRef, Long> liveUtxo =
         parseByronGenesisUtxo(byronJson, networkMagic(requiresNetworkMagic, protocolMagic), true);
     long zeroOutputs = liveUtxo.values().stream().filter(coin -> coin == 0L).count();
-    if (!keepZeroOutputs && zeroOutputs > 0L) {
-      liveUtxo = withoutZeroOutputs(liveUtxo);
-    }
+    // WB-27: the reference drops zero Byron balances at the Byron→Shelley boundary
+    // (translateUTxOByronToShelley keeps only positive balances), and this seed never models a
+    // live Byron era — E4 pins no Byron zeros ever — so remove them here, whatever
+    // keepZeroOutputs says. The Shelley zero funds below stay governed by the switch.
+    liveUtxo = withoutZeroOutputs(liveUtxo);
     // What leaves the reserves: every output, and every coin of a fund an address repeats (X17 e).
     long genesisUtxoLovelace = sumLiveUtxo(liveUtxo);
     InitialFunds funds = null;
     if (epochSchedule.transitionEpoch() == 0L) {
+      // WB-27: the merge below models the Byron→Shelley boundary, where the reference adds
+      // every Shelley fund (registerInitialFunds keeps zero-coin funds). The Shelley zero
+      // funds stay governed by the switch (on by default).
       funds = parseShelleyInitialFunds(shelleyJson, genesisDirectory, keepZeroOutputs);
       zeroOutputs += funds.zeroOutputsDropped();
       liveUtxo = withShelleyInitialFunds(liveUtxo, funds.outputs());
       genesisUtxoLovelace = Math.addExact(genesisUtxoLovelace, funds.totalCoins());
     }
     if (!keepZeroOutputs && zeroOutputs > 0L) {
+      // The switch is off: the parse above already dropped the Shelley zero funds, restoring
+      // the pre-WB-27 seed; only the count is reported here.
       LOG.log(
           System.Logger.Level.INFO,
           "genesis seed: left out "
               + zeroOutputs
-              + " zero-lovelace genesis output(s), which upstream keeps; -D"
+              + " zero-lovelace genesis output(s) (Shelley zero funds, which upstream keeps,"
+              + " and Byron zero balances, which upstream drops at the boundary); -D"
               + KEEP_ZERO_OUTPUTS_PROPERTY
-              + "=true keeps them");
+              + "=true keeps the Shelley ones");
     }
     byte[] rawProtocol = assembleShelleyPParamsArray(shelleyJson);
     PreConwayConfig preConwayConfig = parsePreConwayConfig(shelleyJson);
@@ -871,7 +1052,8 @@ final class LedgerAccountingGenesisSeed {
             preConwayConfig.genesisDelegations(),
             alonzo,
             conway,
-            epochSchedule);
+            epochSchedule,
+            redeemStashOf(byronJson, requiresNetworkMagic, protocolMagic, liveUtxo));
 
     LedgerState ledger = new LedgerState();
     seed(ledger, shelley, genesisUtxoLovelace);

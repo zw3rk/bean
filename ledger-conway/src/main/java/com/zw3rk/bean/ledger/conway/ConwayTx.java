@@ -185,7 +185,9 @@ public final class ConwayTx {
             word64RatioTerms(rulesVersion),
             // The era-neutral entries pass 9: the era is unknown there (a Conway transaction may
             // carry tag 0/1), so only a caller that knows it is Dijkstra gets the refusal.
-            protocolMajor >= TxEnvelope.DIJKSTRA_DECODER_VERSION),
+            protocolMajor >= TxEnvelope.DIJKSTRA_DECODER_VERSION,
+            ConwayOutputCodec.POST_CONWAY_ADDRESS_VERSION,
+            Integer.MAX_VALUE),
         decodeWitnessSet(envelope.witnessSet(), protocolMajor),
         envelope.body(),
         envelope.witnessSet(),
@@ -613,7 +615,15 @@ public final class ConwayTx {
    * bodies) pass the decoder version to the overload below.
    */
   public static Transaction decodeBody(byte[] body, boolean preConway, BodyLevel level) {
-    return decodeBody(body, preConway, level, Governance.Rules.LENIENT, false, false);
+    return decodeBody(
+        body,
+        preConway,
+        level,
+        Governance.Rules.LENIENT,
+        false,
+        false,
+        ConwayOutputCodec.outputAddressVersion(preConway, TxEnvelope.CONWAY_DECODER_VERSION, false),
+        Integer.MAX_VALUE);
   }
 
   /**
@@ -624,9 +634,20 @@ public final class ConwayTx {
    * {@code Natural} below decoder version 12, a {@code Word32} from it; the major is at most 13 in
    * both). {@code preConway} decides the {@code Url} and {@code DnsName} bound (64 bytes before
    * decoder version 9, else 128).
+   *
+   * <p>For a pre-Conway body {@code decoderVersion} may be its era's own version (the block arm's,
+   * {@code TxPartGrammar.decoderVersionOfBlockArm}: 2 Shelley .. 5 Alonzo, 7 Babbage), or 9 when
+   * the era is not known; every rule above reads those alike (they change at 12 only). The outputs'
+   * addresses read it: a Babbage body (7) is judged at version 7 when {@code
+   * cardano.bean.ledger.babbageOutputsAtV7} is on ({@code ConwayOutputCodec#outputAddressVersion}).
    */
   public static Transaction decodeBody(
       byte[] body, boolean preConway, BodyLevel level, int decoderVersion) {
+    // The Alonzo and Babbage SparseKeyed TxBody decoders reject fields from later eras.
+    int maxBodyKey = Integer.MAX_VALUE;
+    if (preConway && decoderVersion >= 5 && decoderVersion < TxEnvelope.CONWAY_DECODER_VERSION) {
+      maxBodyKey = decoderVersion < 7 ? 15 : 18;
+    }
     return decodeBody(
         body,
         preConway,
@@ -635,7 +656,10 @@ public final class ConwayTx {
         word64RatioTerms(decoderVersion),
         // This entry is called with the version of a known era (the block arm, the tip's major):
         // 12 is Dijkstra, whose certificate decoder refuses tags 0 and 1.
-        decoderVersion >= TxEnvelope.DIJKSTRA_DECODER_VERSION);
+        decoderVersion >= TxEnvelope.DIJKSTRA_DECODER_VERSION,
+        // A pre-Conway body's outputs are read at its era's version when the caller knows it.
+        ConwayOutputCodec.outputAddressVersion(preConway, decoderVersion),
+        maxBodyKey);
   }
 
   /**
@@ -656,10 +680,20 @@ public final class ConwayTx {
       BodyLevel level,
       Governance.Rules rules,
       boolean word64RatioTerms,
-      boolean dijkstraEra) {
+      boolean dijkstraEra,
+      int outputAddressVersion,
+      int maxBodyKey) {
     if (BODY_DUMP_ON_FAILURE) {
       try {
-        return decodeBody0(body, preConway, level, rules, word64RatioTerms, dijkstraEra);
+        return decodeBody0(
+            body,
+            preConway,
+            level,
+            rules,
+            word64RatioTerms,
+            dijkstraEra,
+            outputAddressVersion,
+            maxBodyKey);
       } catch (RuntimeException failed) {
         // MEASUREMENT ONLY, failure path only. A wire shape we cannot decode stops the follow
         // dead, and the exception alone names the field but not the BYTES -- which is exactly what
@@ -682,7 +716,15 @@ public final class ConwayTx {
         throw failed;
       }
     }
-    return decodeBody0(body, preConway, level, rules, word64RatioTerms, dijkstraEra);
+    return decodeBody0(
+        body,
+        preConway,
+        level,
+        rules,
+        word64RatioTerms,
+        dijkstraEra,
+        outputAddressVersion,
+        maxBodyKey);
   }
 
   /**
@@ -788,7 +830,9 @@ public final class ConwayTx {
       BodyLevel level,
       Governance.Rules rules,
       boolean word64RatioTerms,
-      boolean dijkstraEra) {
+      boolean dijkstraEra,
+      int outputAddressVersion,
+      int maxBodyKey) {
     // WS75: read the body through TxPartGrammar.normalize (a record framed header-first, valid
     // below decoder version 12, becomes a definite one); the transaction id stays Blake2b-256 of
     // the verbatim body below.
@@ -836,12 +880,18 @@ public final class ConwayTx {
     forEachMapEntryNoDuplicateKeys(
         r,
         key -> {
+          if (key > maxBodyKey) {
+            throw new IllegalStateException(
+                "transaction_body key " + key + " is not valid in this era");
+          }
           if (key >= 0 && key <= 2) {
             state.required[key] = true;
           }
           switch (key) {
             case 0 -> inputs.addAll(decodeInputs(r, preConway));
-            case 1 -> outputs.addAll(decodeOutputs(r, preConway, !word64RatioTerms));
+            case 1 ->
+                outputs.addAll(
+                    decodeOutputs(r, preConway, outputAddressVersion, !word64RatioTerms));
             case 2 -> {
               // Coin is decoded as Word64 (Coin.hs:108-112, Conway/TxBody.hs:226); a value >= 2^63
               // is kept as raw 64 bits and treated as unsigned by LedgerValidator and
@@ -936,7 +986,7 @@ public final class ConwayTx {
             case 16 ->
                 state.collateralReturn =
                     ConwayOutputCodec.decodeSizedOutput(
-                        r, preConway, !word64RatioTerms); // collateral return
+                        r, preConway, outputAddressVersion, !word64RatioTerms); // collateral return
             // total_collateral: a Coin, decoded through Word64 with no version gate (cardano-ledger
             // a8202cd7f3, Conway/TxBody.hs:235; Coin.hs:108-112; Dijkstra at d93c6546,
             // Dijkstra/TxBody.hs:406-408). A value of 2^63 or more is kept as its raw 64 bits --
@@ -1166,9 +1216,10 @@ public final class ConwayTx {
 
   /**
    * Whether a {@code required_signers} element may be a credential array (Q9): the verdict reader
-   * of a Dijkstra transaction (decoder version 12, {@link Governance.Rules#verdict}), or the re-read of an admitted or stored body ({@link
-   * Governance.Rules#LENIENT}), which takes the widest form of each field. The verdict reader below
-   * version 12 (Shelley to Conway) reads key hashes only.
+   * of a Dijkstra transaction (decoder version 12, {@link Governance.Rules#verdict}), or the
+   * re-read of an admitted or stored body ({@link Governance.Rules#LENIENT}), which takes the
+   * widest form of each field. The verdict reader below version 12 (Shelley to Conway) reads key
+   * hashes only.
    */
   private static boolean guardCredentials(Governance.Rules rules) {
     return !rules.verdict() || rules.word64RatioTerms(); // decoder version 12 and later
@@ -1635,8 +1686,9 @@ public final class ConwayTx {
               // bls_key_registration_cert = (19, pool_keyhash, bls_pubkey, bls_possession_proof)
               // — the dedicated Leios voting-key registration (cardano-ledger#6048), Dijkstra-only
               // upstream. Shelley..Babbage never carried it, so reject it there the way tags 5/6
-              // are rejected from Conway on. From Conway on it is ACCEPTED unconditionally; see
-              // decodeLeiosKeyRegistration for why there is no Conway/Dijkstra gate here.
+              // are rejected from Conway on. From Conway on it is accepted below W49; at W49 the
+              // tag does not exist (cardano-ledger #6290 moved the key into pool_params) and
+              // decodeLeiosKeyRegistration refuses it outright.
               // NB it did NOT ship in prototype-2026w36 either — see MAX_CERTIFICATE_TAG. No
               // network produces this certificate, so this arm is unreachable in practice.
               if (preConway) {
@@ -1770,6 +1822,12 @@ public final class ConwayTx {
    * block, so with {@code exactSize} (the verdict reader) such a certificate fails the decode. It
    * used to be logged and skipped while the rest of the transaction applied. Without {@code
    * exactSize}, the re-read of an admitted or stored body, the tolerance above is kept.
+   *
+   * <p><b>W49.</b> The {@code leios-main} line has no tag-19 certificate (cardano-ledger <a
+   * href="https://github.com/IntersectMBO/cardano-ledger/pull/6290">#6290</a> moved the key into
+   * {@code pool_params}), so a W49-armed process refuses the tag outright: {@code exactSize} fails
+   * the decode, the tolerant re-read warns past it, and in neither case does a key or a proof reach
+   * ledger state.
    */
   private static void decodeLeiosKeyRegistration(
       CborReader r, long rest, List<byte[]> witnesses, List<Cert> certs, boolean exactSize) {
@@ -1783,9 +1841,28 @@ public final class ConwayTx {
         fields.add(bytes(r.readRawItem()));
       }
     }
+    // W49 (leios-main) has no tag-19 certificate: the BLS key moves into pool_params
+    // (dijkstra.cddl:488, cardano-ledger #6290), and the tag-19 rule is gone with the certificate.
+    // A W49 process refuses the tag outright — exactSize (admission) fails the decode, the tolerant
+    // re-read warns past it — so no tag-19 key or proof can reach ledger state on a W49 network.
+    if (LeiosPrototype.active().atLeast(LeiosPrototype.W49)) {
+      if (exactSize) {
+        throw new IllegalStateException(
+            "bls_key_registration_cert (tag 19) does not exist on W49 networks (cardano-ledger"
+                + " #6290 moved the BLS key into pool_params): refusing "
+                + fields.size()
+                + " field(s)");
+      }
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "tolerated a bls_key_registration_cert (tag 19) on a W49 network: the tag does not"
+              + " exist there (cardano-ledger #6290) — decoded past it so the follow continues,"
+              + " but the key does NOT reach ledger state.");
+      return;
+    }
     byte[] poolId = byteStringOfSize(fields, 0, 28);
-    byte[] blsPubKey = byteStringOfSize(fields, 1, PoolParameters.LEIOS_PUBKEY_SIZE);
-    byte[] blsPop = byteStringOfSize(fields, 2, PoolParameters.LEIOS_POSSESSION_PROOF_SIZE);
+    byte[] blsPubKey = byteStringOfSize(fields, 1, PoolParameters.leiosPubkeySize());
+    byte[] blsPop = byteStringOfSize(fields, 2, PoolParameters.leiosPossessionProofSize());
     if (poolId != null) {
       // The pool cold key authorises, exactly as for tags 3/4: a bare 28-byte pool key-hash added
       // to `witnesses`, NOT addCredWitness — upstream's getScriptWitnessDijkstraTxCert returns
@@ -1885,6 +1962,24 @@ public final class ConwayTx {
     }
     RecordFraming.end(r, fields, arity);
     return drep;
+  }
+
+  /**
+   * The relays of a stored pool registration, decoded from the verbatim {@code [* relay]} array it
+   * was registered with, as the same lossless {@link Cert.PoolRelay} values the certificate decode
+   * builds. For {@link PoolParamsFingerprint}.
+   */
+  static List<Cert.PoolRelay> decodeWireRelays(byte[] rawRelays) {
+    CborReader r = new CborReader(java.lang.foreign.MemorySegment.ofArray(rawRelays));
+    List<Cert.PoolRelay> relays = new ArrayList<>();
+    StrictCborReader.forEachItem(r, () -> relays.add(decodeRelay(r, false)));
+    return relays;
+  }
+
+  /** The metadata of a stored pool registration ({@code [url, hash] / null}), or {@code null}. */
+  static Cert.PoolRegister.MetadataRef decodeRawMetadata(byte[] rawMetadata) {
+    return readPoolMetadata(
+        new CborReader(java.lang.foreign.MemorySegment.ofArray(rawMetadata)), false);
   }
 
   /**
@@ -2475,13 +2570,14 @@ public final class ConwayTx {
   }
 
   private static List<Transaction.Output> decodeOutputs(
-      CborReader r, boolean preConway, boolean allowEmptyMultiAssetTop) {
+      CborReader r, boolean preConway, int addressVersion, boolean allowEmptyMultiAssetTop) {
     List<Transaction.Output> outputs = new ArrayList<>();
     forEachItem(
         r,
         () ->
             outputs.add(
-                ConwayOutputCodec.decodeSizedOutput(r, preConway, allowEmptyMultiAssetTop)));
+                ConwayOutputCodec.decodeSizedOutput(
+                    r, preConway, addressVersion, allowEmptyMultiAssetTop)));
     return outputs;
   }
 

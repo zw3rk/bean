@@ -23,11 +23,13 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.era.Era;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.util.Arrays;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
@@ -542,6 +544,22 @@ final class LocalStateQueryDispatcherTest {
     assertArrayEquals(hex("81 81 00"), d.answer(hex("82 00 82 00 82 06 82 18 1f 80")));
   }
 
+  // ----- DebugEpochState (tag 8, GetCBOR): `query leadership-schedule --next`'s epoch-state
+  // read. Fail-closed: the splice serves bound state and refuses — naming the first missing
+  // input — instead of fabricating a partial epoch state.
+
+  @Test
+  void debugEpochStateRefusesWithoutLiveAssembly() {
+    // GetCBOR [9, [8]] (DebugEpochState, arity 1, no arg).
+    DebugEpochStateSplice.Unservable failure =
+        assertThrows(
+            DebugEpochStateSplice.Unservable.class,
+            () -> preview.answer(hex("82 00 82 00 82 06 82 09 81 08")));
+    assertTrue(
+        failure.getMessage().contains("DebugEpochState not servable: "),
+        "names the missing input, was: " + failure.getMessage());
+  }
+
   // ----- kes-period-info fix: GetEpochNo (tag 1), GetUTxOWhole (tag 7), GetGenesisConfig (tag 11),
   // GetCBOR(DebugChainDepState) (tag 9→13) — the queries `query kes-period-info` /
   // `query leadership-schedule` need that a previous unsupported-query fallback (MsgFailure, wire-
@@ -596,24 +614,28 @@ final class LocalStateQueryDispatcherTest {
     // GetStakeSnapshots' bare-bytestring wrapping (both already live-verified without the tag);
     // live-verified with a real cardano-cli 10.15.1 (a first attempt without the tag got "expected
     // tag" at the wrapper). PraosState's Util.Versioned wire form: [0, [lastSlot, ocertCounters,
-    // evolvingNonce, candidateNonce, epochNonce, previousEpochNonce, labNonce,
-    // lastEpochBlockNonce]]. `preview` here is the default (GENESIS) NodeQueryState, which has no
-    // op-cert-counter source bound, so ocertCounters is correctly the empty map ("no blocks minted
-    // so far" IS true for a fresh/unsynced node) — see ocertCountersReturnsTheStateMap below for the
-    // real, populated case a chain-following node serves. lastSlot/nonces are similarly unused
-    // Origin/NeutralNonce placeholders (see LocalStateQueryDispatcher#protocolState).
+    // evolvingNonce, candidateNonce, epochNonce, labNonce, lastEpochBlockNonce]] — the
+    // pre-previousEpochNonce 7-field form (ouroboros-consensus-protocol 0.10.0.0
+    // Protocol/Praos.hs:246-260; cardano-cli 10.x rejects the 8-field form with "Size mismatch
+    // ... Expected 7, but found 8"). `preview` here is the default (GENESIS) NodeQueryState, which
+    // has no op-cert-counter or nonce source bound, so ocertCounters is correctly the empty map
+    // ("no blocks minted so far" IS true for a fresh/unsynced node) — see
+    // ocertCountersReturnsTheStateMap below for populated counters and
+    // protocolStateServesBoundChainNonces for populated nonces on a chain-following node.
+    // lastSlot/nonces are similarly unused Origin/NeutralNonce placeholders here (see
+    // LocalStateQueryDispatcher#protocolState).
     byte[] out = preview.answer(hex("82 00 82 00 82 06 82 09 81 0d"));
     CborReader r = new CborReader(MemorySegment.ofArray(out));
     assertEquals(1, r.readArrayHeader()); // current-era success envelope
     CborReader inner = new CborReader(r.readCborInCbor()); // GetCBOR's Serialised wrapping, tag 24
     assertEquals(2, inner.readArrayHeader()); // Util.Versioned [version, payload]
     assertEquals(0, inner.readUInt());
-    assertEquals(8, inner.readArrayHeader()); // PraosState's 8 fields
+    assertEquals(7, inner.readArrayHeader()); // PraosState's 7 fields
     assertEquals(1, inner.readArrayHeader()); // praosStateLastSlot = WithOrigin Origin
     assertEquals(0, inner.readUInt());
     assertEquals(0, inner.readMapHeader()); // praosStateOCertCounters = {}
-    for (int i = 0; i < 6; i++) {
-      assertEquals(1, inner.readArrayHeader()); // the 6 Nonce fields = NeutralNonce
+    for (int i = 0; i < 5; i++) {
+      assertEquals(1, inner.readArrayHeader()); // the 5 Nonce fields = NeutralNonce
       assertEquals(0, inner.readUInt());
     }
   }
@@ -640,15 +662,186 @@ final class LocalStateQueryDispatcherTest {
     CborReader inner = new CborReader(r.readCborInCbor()); // GetCBOR's Serialised wrapping, tag 24
     assertEquals(2, inner.readArrayHeader()); // Util.Versioned [version, payload]
     assertEquals(0, inner.readUInt());
-    assertEquals(8, inner.readArrayHeader()); // PraosState's 8 fields
+    assertEquals(7, inner.readArrayHeader()); // PraosState's 7 fields
     assertEquals(1, inner.readArrayHeader()); // praosStateLastSlot = WithOrigin Origin
     assertEquals(0, inner.readUInt());
     // praosStateOCertCounters = the state's map, verbatim (not the empty default).
     assertArrayEquals(mapCbor, inner.readRawItem().toArray(ValueLayout.JAVA_BYTE));
-    for (int i = 0; i < 6; i++) {
-      assertEquals(1, inner.readArrayHeader()); // the 6 Nonce fields = NeutralNonce
+    for (int i = 0; i < 5; i++) {
+      assertEquals(1, inner.readArrayHeader()); // the 5 Nonce fields = NeutralNonce
       assertEquals(0, inner.readUInt());
     }
+  }
+
+  @Test
+  void protocolStateServesBoundChainNonces() {
+    // A chain-following node binds its settled PraosNonces: each field is [1, bstr32] in the
+    // 0.10.0.0 order (evolving, candidate, epoch, lab, lastEpochBlock) — this is what `query
+    // leadership-schedule --current` decodes the epoch nonce from. Red before the wiring: all
+    // NeutralNonce placeholders even with a bound source.
+    byte[] evolving = new byte[32];
+    byte[] candidate = new byte[32];
+    byte[] epoch = new byte[32];
+    byte[] lab = new byte[32];
+    byte[] lastEpochBlock = new byte[32];
+    Arrays.fill(evolving, (byte) 0x11);
+    Arrays.fill(candidate, (byte) 0x22);
+    Arrays.fill(epoch, (byte) 0x33);
+    Arrays.fill(lab, (byte) 0x44);
+    Arrays.fill(lastEpochBlock, (byte) 0x55);
+    com.zw3rk.bean.ledger.conway.PraosNonces nonces =
+        new com.zw3rk.bean.ledger.conway.PraosNonces(
+            new com.zw3rk.bean.ledger.conway.Nonce(epoch),
+            new com.zw3rk.bean.ledger.conway.Nonce(evolving),
+            new com.zw3rk.bean.ledger.conway.Nonce(candidate),
+            new com.zw3rk.bean.ledger.conway.Nonce(lab),
+            new com.zw3rk.bean.ledger.conway.Nonce(lastEpochBlock));
+    NodeQueryState synced =
+        new NodeQueryState() {
+          @Override
+          public com.zw3rk.bean.ledger.conway.PraosNonces chainNonces() {
+            return nonces;
+          }
+        };
+    LocalStateQueryDispatcher d = new LocalStateQueryDispatcher(2, synced);
+    byte[] out = d.answer(hex("82 00 82 00 82 06 82 09 81 0d"));
+    CborReader r = new CborReader(MemorySegment.ofArray(out));
+    assertEquals(1, r.readArrayHeader()); // current-era success envelope
+    CborReader inner = new CborReader(r.readCborInCbor()); // GetCBOR's Serialised wrapping, tag 24
+    assertEquals(2, inner.readArrayHeader()); // Util.Versioned [version, payload]
+    assertEquals(0, inner.readUInt());
+    assertEquals(7, inner.readArrayHeader()); // PraosState's 7 fields
+    assertEquals(1, inner.readArrayHeader()); // praosStateLastSlot = WithOrigin Origin
+    assertEquals(0, inner.readUInt());
+    assertEquals(0, inner.readMapHeader()); // praosStateOCertCounters = {} (unbound here)
+    assertNonce(inner, evolving);
+    assertNonce(inner, candidate);
+    assertNonce(inner, epoch);
+    assertNonce(inner, lab);
+    assertNonce(inner, lastEpochBlock);
+  }
+
+  private static void assertNonce(CborReader r, byte[] expected) {
+    assertEquals(2, r.readArrayHeader(), "a valued Nonce is [1, bstr32]");
+    assertEquals(1, r.readUInt());
+    assertArrayEquals(
+        expected, r.readByteString().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE));
+  }
+
+  @Test
+  void protocolStateServesMonitorBoundChainNonces() {
+    // The snapshot/single-peer follow has no SettledNonceCheckpointer, so the boot binds the
+    // header monitor's live PraosState onto the REAL chain query state (LocalServicesStage).
+    // Before that wiring the state stayed unbound and every nonce answered NeutralNonce, which
+    // makes `leadership-schedule --next` refuse with "Candidate nonce is still evolving".
+    // This pins the receiving end: a bound ChainNodeQueryState (not a stub) serves [1, bstr32].
+    byte[] evolving = new byte[32];
+    byte[] candidate = new byte[32];
+    Arrays.fill(evolving, (byte) 0x11);
+    Arrays.fill(candidate, (byte) 0x22);
+    com.zw3rk.bean.ledger.conway.PraosNonces nonces =
+        new com.zw3rk.bean.ledger.conway.PraosNonces(
+            new com.zw3rk.bean.ledger.conway.Nonce(new byte[32]),
+            new com.zw3rk.bean.ledger.conway.Nonce(evolving),
+            new com.zw3rk.bean.ledger.conway.Nonce(candidate),
+            new com.zw3rk.bean.ledger.conway.Nonce(new byte[32]),
+            new com.zw3rk.bean.ledger.conway.Nonce(new byte[32]));
+    ChainNodeQueryState chain =
+        new ChainNodeQueryState(
+            new ChainReader() {
+              @Override
+              public Tip tip() {
+                return new Tip(Point.ORIGIN, 0);
+              }
+
+              @Override
+              public Optional<Point> findIntersect(java.util.List<Point> points) {
+                return Optional.empty();
+              }
+
+              @Override
+              public Optional<
+                      ChainReader.ServedHeader>
+                  nextHeader(Point cursor) {
+                return Optional.empty();
+              }
+
+              @Override
+              public Optional<byte[]> block(Point point) {
+                return Optional.empty();
+              }
+            });
+    chain.bindPraosNonces(() -> nonces);
+    LocalStateQueryDispatcher d = new LocalStateQueryDispatcher(2, chain);
+    byte[] out = d.answer(hex("82 00 82 00 82 06 82 09 81 0d"));
+    CborReader r = new CborReader(MemorySegment.ofArray(out));
+    assertEquals(1, r.readArrayHeader()); // current-era success envelope
+    CborReader inner = new CborReader(r.readCborInCbor()); // GetCBOR's Serialised wrapping, tag 24
+    assertEquals(2, inner.readArrayHeader()); // Util.Versioned [version, payload]
+    assertEquals(0, inner.readUInt());
+    assertEquals(7, inner.readArrayHeader()); // PraosState's 7 fields
+    assertEquals(1, inner.readArrayHeader()); // praosStateLastSlot = WithOrigin Origin
+    assertEquals(0, inner.readUInt());
+    assertEquals(0, inner.readMapHeader()); // ocert counters stay empty here
+    assertNonce(inner, evolving);
+    assertNonce(inner, candidate);
+  }
+
+  @Test
+  void protocolStateServesMonitorBoundSnapshotNonces() {
+    // The snapshot boot (N2cWiring) serves N2C from the SnapshotNodeQueryState, NOT the chain
+    // state — the chain state is null there, so a bind aimed only at the chain state never
+    // executes and --next keeps refusing. This pins the serving end: the snapshot state must
+    // carry the monitor bind too (LocalServicesStage binds whichever state is non-null).
+    byte[] evolving = new byte[32];
+    byte[] candidate = new byte[32];
+    Arrays.fill(evolving, (byte) 0x33);
+    Arrays.fill(candidate, (byte) 0x44);
+    com.zw3rk.bean.ledger.conway.PraosNonces nonces =
+        new com.zw3rk.bean.ledger.conway.PraosNonces(
+            new com.zw3rk.bean.ledger.conway.Nonce(new byte[32]),
+            new com.zw3rk.bean.ledger.conway.Nonce(evolving),
+            new com.zw3rk.bean.ledger.conway.Nonce(candidate),
+            new com.zw3rk.bean.ledger.conway.Nonce(new byte[32]),
+            new com.zw3rk.bean.ledger.conway.Nonce(new byte[32]));
+    SnapshotNodeQueryState snap =
+        new SnapshotNodeQueryState(
+            (byte[]) null,
+            new ChainReader() {
+              @Override
+              public Tip tip() {
+                return new Tip(Point.ORIGIN, 0);
+              }
+
+              @Override
+              public Optional<Point> findIntersect(java.util.List<Point> points) {
+                return Optional.empty();
+              }
+
+              @Override
+              public Optional<ChainReader.ServedHeader> nextHeader(Point cursor) {
+                return Optional.empty();
+              }
+
+              @Override
+              public Optional<byte[]> block(Point point) {
+                return Optional.empty();
+              }
+            });
+    snap.bindPraosNonces(() -> nonces);
+    LocalStateQueryDispatcher d = new LocalStateQueryDispatcher(2, snap);
+    byte[] out = d.answer(hex("82 00 82 00 82 06 82 09 81 0d"));
+    CborReader r = new CborReader(MemorySegment.ofArray(out));
+    assertEquals(1, r.readArrayHeader()); // current-era success envelope
+    CborReader inner = new CborReader(r.readCborInCbor()); // GetCBOR's Serialised wrapping, tag 24
+    assertEquals(2, inner.readArrayHeader()); // Util.Versioned [version, payload]
+    assertEquals(0, inner.readUInt());
+    assertEquals(7, inner.readArrayHeader()); // PraosState's 7 fields
+    assertEquals(1, inner.readArrayHeader()); // praosStateLastSlot = WithOrigin Origin
+    assertEquals(0, inner.readUInt());
+    assertEquals(0, inner.readMapHeader()); // ocert counters stay empty here
+    assertNonce(inner, evolving);
+    assertNonce(inner, candidate);
   }
 
   @Test
@@ -661,7 +854,11 @@ final class LocalStateQueryDispatcherTest {
     byte[] out = mainnet.answer(hex("82 00 82 00 82 06 81 0b"));
     CborReader r = new CborReader(MemorySegment.ofArray(out));
     assertEquals(1, r.readArrayHeader()); // current-era success envelope [1, …]
-    assertEquals(15, r.readArrayHeader()); // LegacyShelleyGenesis's 15 fields
+    // 15 fields: at every N2C version this node negotiates (V16..V23) upstream serves the
+    // 15-field codec — LegacyShelleyGenesis below Shelley V13, encodeShelleyGenesisNoExtraConfig
+    // at V13..V15; the 16-field ledger ToCBOR (with sgExtraConfig) starts at Shelley V16
+    // (N2C V24+), beyond this node's handshake ceiling.
+    assertEquals(15, r.readArrayHeader());
 
     // sgSystemStart: the exact bytes GetSystemStart answers for mainnet — real Byron genesis
     // 2017-09-23T21:44:51Z (see systemStartIsMainnetByronGenesisWithTimeOfDay).

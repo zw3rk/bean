@@ -560,44 +560,32 @@ final class StakingQueryCodec {
    * {@code GetStakeDistribution2} result = {@code PoolDistr = [ map<poolId,IndividualPoolStake>,
    * pdTotalActiveStake ]} (cardano-ledger {@code PoolDistr}, current 2-field form), where {@code
    * IndividualPoolStake = [ individualPoolStake(#6.30([num,den])), individualTotalPoolStake(coin),
-   * individualPoolStakeVrf(b32), ?individualPoolStakeBls(BlsKey) ]}. The deployed Leios ledger —
-   * cardano-ledger {@code d93c654699c8f10c883a625168f65dd387abc695 libs/cardano-ledger-core/src/
-   * Cardano/Ledger/State/PoolDistr.hs:84-98} (verified directly, {@code git show
-   * d93c6546:…/PoolDistr.hs} in {@code /Users/angerman/Projects/iohk/cardano-ledger}; unchanged
-   * w38a→w39, {@code reports/WS100.md} P1) — gives the trailing BLS field NO era/version gate at
-   * all; the shape depends only on whether {@code individualPoolStakeBls} is {@code SJust}:
+   * individualPoolStakeVrf(b32), ?individualPoolStakeBls(BlsKey) ]}, version-gated (cardano-ledger
+   * {@code a8202cd7f3 libs/cardano-ledger-core/src/Cardano/Ledger/State/PoolDistr.hs:89-96},
+   * verified directly via {@code git show}):
    *
    * <pre>
-   *   -- BlsKey is only supported from version 12 (Dijkstra), but for backwards
-   *   -- compatibility the fourth field is left optional.
+   *   -- BlsKey is only supported from version 12 (Dijkstra), so the record grows a
+   *   -- fourth field exactly at the era boundary that introduces it.
    *   instance EncCBOR IndividualPoolStake where
    *     encCBOR (IndividualPoolStake stake stakeCoin vrf blsKey) =
-   *       mconcat $
-   *         [ encodeListLen $ case blsKey of
-   *             SJust _ -> 4
-   *             SNothing -> 3
-   *         , encCBOR stake
-   *         , encCBOR stakeCoin
-   *         , encCBOR vrf
-   *         ]
-   *           &lt;&gt; [ encCBOR blsKey | SJust _ &lt;- [blsKey] ]
+   *       mconcat
+   *         [ ifEncodingVersionAtLeast (natVersion @12) (encodeListLen 4) (encodeListLen 3)
+   *         , encCBOR stake, encCBOR stakeCoin, encCBOR vrf
+   *         , ifEncodingVersionAtLeast (natVersion @12) (encCBOR blsKey) mempty ]
    * </pre>
    *
-   * {@code SNothing} contributes NO 4th item whatsoever (not even an empty array). {@code SJust x}
-   * appends {@code encCBOR (SJust x)}, i.e. {@code StrictMaybe}'s own {@code EncCBOR} ({@code
-   * encodeStrictMaybe}, confirmed at {@code libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/
-   * Encoding/EncCBOR.hs:313-314} delegating to {@code .../Encoder.hs:331-333}): {@code SJust x ->
-   * encodeListLen 1 <> encCBOR x} (a one-element array wrapping {@code x}) — a different wrapping
-   * from {@code StakePoolParams}'s own {@code leios_key}, which is a bare CDDL optional field
-   * (simply omitted, never wrapped). Pool-id keys in unsigned lexicographic ({@code Ord}) order.
+   * {@code SJust x} appends {@code encCBOR (SJust x)}, i.e. {@code StrictMaybe}'s own {@code EncCBOR}
+   * ({@code encodeStrictMaybe}, {@code libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/
+   * Encoding/Encoder.hs:331-333}): {@code SJust x -> encodeListLen 1 <> encCBOR x} (a one-element
+   * array wrapping {@code x}) — a different wrapping from {@code StakePoolParams}'s own {@code
+   * leios_key}, which is a bare CDDL optional field (simply omitted, never wrapped). {@code
+   * SNothing} at version ≥ 12 contributes {@code encodeListLen 0} ({@code 80}); below 12 there is
+   * no 4th item at all. Pool-id keys in unsigned lexicographic ({@code Ord}) order.
    *
-   * <p>Independently confirmed against the consensus golden at the pin the Leios node runs ({@code
-   * 7db3f7c0 …/golden/cardano/QueryVersion3/CardanoNodeToClientVersion19/
-   * Result_Dijkstra_StakeDistribution2}): a keyless pool there is the 3-element {@code 83 …} form.
-   * The same golden at the earlier, now-stale pin {@code 27fa649f} (regenerated before the ledger's
-   * {@code cb39a293e3}/{@code ffd8e72184}/{@code 0e901a4d5a} PoolDistr change landed) is the
-   * 4-element {@code 84 … 80 …} form — the WRONG shape bean emitted before WS101 (see {@code
-   * Regression_ws101_pooldistr_d93c6546_form}).
+   * <p>The earlier presence-only rule (ledger {@code d93c6546}, WS87/WS101: keyless pools 3 fields
+   * at every version) is superseded at this pin: what the Dijkstra client decodes ({@code
+   * LC.fromEraCBOR @DijkstraEra}, decoder version 12) is the 4-field form for EVERY pool.
    *
    * <p>This is cardano-ledger {@code poolsByTotalStakeFraction}: each pool's relative stake is
    * {@code activeStake / circulation} (a Haskell {@code Rational}, hence reduced to lowest terms by
@@ -613,33 +601,29 @@ final class StakingQueryCodec {
   }
 
   /**
-   * As {@link #encodePoolDistr(List, long)}. The upstream encoder (WS101, above) has no era gate at
-   * all — the 4-vs-3-field shape is decided purely by a pool's own BLS-key presence. Bean keeps
-   * {@code dijkstra} as its own, deliberately more conservative gate on TOP of that rule: a
-   * pre-Dijkstra caller ({@code dijkstra=false}, including the no-arg overload above) always gets
-   * the 3-field form, even if a BLS key somehow ended up on a pool's record (defensive; no
-   * Conway-era pool can actually register one). Only when {@code dijkstra=true} does the real,
-   * unconditional {@code SJust}-vs-{@code SNothing} rule apply.
+   * As {@link #encodePoolDistr(List, long, boolean)}, with an explicit trailing {@code
+   * pdTotalActiveStake} instead of the pools' own summed active stake. Upstream's {@code
+   * querySetSnapshotStakePoolDistr} (cardano-ledger {@code a8202cd7f3} {@code Api/State/Query.hs:827-833})
+   * restricts the served map to the queried pool set but keeps the <em>full</em> total — a filtered
+   * {@code GetPoolDistr2} reply carries the unfiltered total, and per-pool ratios stay computed
+   * against the unfiltered denominator.
    *
-   * @param circulation {@code maxLovelaceSupply − reserves} — the shared ratio denominator
-   * @param dijkstra whether the caller is Dijkstra-aware; {@code false} forces the 3-field form
-   *     unconditionally (bean's own back-compat gate, not from upstream), {@code true} applies
-   *     upstream's real, era-independent {@code blsKey}-presence rule (WS101)
+   * @param denominator the shared ratio denominator: the network circulation for the live tag-37
+   *     distribution, the snapshot's {@code totalActiveStake} for the tag-36 set-snapshot
+   *     distribution
    */
   static byte[] encodePoolDistr(
-      List<IndividualPoolStake> pools, long circulation, boolean dijkstra) {
+      List<IndividualPoolStake> pools, long denominator, boolean dijkstra, long totalActiveStake) {
     List<IndividualPoolStake> sorted = new ArrayList<>(pools);
     sorted.sort(Comparator.comparing(IndividualPoolStake::poolId, UNSIGNED_BYTES));
-    long pdTotalActiveStake = 0;
     CborWriter w =
         new CborWriter((int) Math.min(1 << 20, 16L + (long) sorted.size() * 128L))
             .writeArrayHeader(2);
     writeMapHeader(w, sorted.size());
     for (IndividualPoolStake p : sorted) {
-      pdTotalActiveStake += p.activeStake();
-      // relative stake = activeStake / circulation, reduced to lowest terms (Haskell Rational).
+      // relative stake = activeStake / denominator, reduced to lowest terms (Haskell Rational).
       long num = p.activeStake();
-      long den = circulation;
+      long den = denominator;
       if (num == 0) {
         den = 1; // 0 % anything normalises to 0 % 1
       } else {
@@ -647,17 +631,26 @@ final class StakingQueryCodec {
         num /= g;
         den /= g;
       }
-      // d93c6546 PoolDistr.hs:89-91: list length is 4 only for SJust, 3 for SNothing — no era
-      // check. Bean's own dijkstra=false gate (above) forces 3 regardless of blsKey presence.
-      boolean withBls = dijkstra && p.blsKey().isPresent();
-      w.writeBytes(p.poolId()).writeArrayHeader(withBls ? 4 : 3);
+      // Row shape is era-version-gated (cardano-ledger a8202cd7f3 PoolDistr.hs:89-96 and
+      // Api/State/Query.hs:787-801: `ifEncodingVersionAtLeast (natVersion @12)`): below 12
+      // (Conway, ProtVerLow 9) every row is 3 fields and a registered key is dropped; at 12
+      // (Dijkstra, ProtVerLow 12) every row is 4 fields, with SNothing as `80`
+      // (StrictMaybe's own EncCBOR: SNothing -> encodeListLen 0, SJust x -> encodeListLen 1 <>
+      // encCBOR x). Bean's `dijkstra` flag selects that encoder version (Conway vs Dijkstra
+      // QueryIfCurrent era arm), matching what LC.toEraCBOR/@era (and the client's
+      // LC.fromEraCBOR/@era decode) uses.
+      w.writeBytes(p.poolId()).writeArrayHeader(dijkstra ? 4 : 3);
       w.writeTag(30).writeArrayHeader(2).writeUInt(num).writeUInt(den); // #6.30([num, den])
       w.writeUInt(p.activeStake()).writeBytes(p.vrf());
-      if (withBls) {
-        // d93c6546 PoolDistr.hs:96-98 <> StrictMaybe's own EncCBOR: SJust x = encodeListLen 1 <>
-        // encCBOR x -- a 1-element array around the raw [bstr96, bstr48] BlsKey bytes already
-        // held, verbatim. SNothing contributes NOTHING (no 4th item, not even an empty array).
-        w.writeArrayHeader(1).writeEncoded(p.blsKey().get());
+      if (dijkstra) {
+        if (p.blsKey().isPresent()) {
+          // SJust x = encodeListLen 1 <> encCBOR x -- a 1-element array around the raw
+          // [bstr96, bstr48] BlsKey bytes already held, verbatim.
+          w.writeArrayHeader(1).writeEncoded(p.blsKey().get());
+        } else {
+          // SNothing contributes an empty array (encodeListLen 0 = 0x80).
+          w.writeArrayHeader(0);
+        }
       }
     }
     finishVarLen(w, sorted.size());
@@ -666,8 +659,30 @@ final class StakingQueryCodec {
     // golden/dijkstra/cbor/querySetSnapshotStakePoolDistr.cbor (`82 a0 01`). A zero sum cannot
     // be encoded; writing 0 is what `dijkstra query stake-distribution` rejects with
     // "Encountered zero while trying to construct a NonZero value".
-    w.writeUInt(pdTotalActiveStake == 0 ? 1 : pdTotalActiveStake);
+    w.writeUInt(totalActiveStake == 0 ? 1 : totalActiveStake);
     return w.toByteArray();
+  }
+
+  /**
+   * As {@link #encodePoolDistr(List, long)}. The row shape follows upstream's era-version gate
+   * (cardano-ledger {@code a8202cd7f3} {@code PoolDistr.hs:89-96}: below version 12 every row is 3
+   * fields; at 12 every row is 4 fields). Bean's {@code dijkstra} flag selects that encoder
+   * version: a pre-Dijkstra caller ({@code dijkstra=false}, including the no-arg overload above)
+   * always gets the 3-field form (a registered key is dropped, as the version-12 encoder would
+   * never see one — no Conway-era pool can register a BLS key). Only when {@code dijkstra=true}
+   * does the 4-field form apply, with a keyless pool's {@code SNothing} as {@code 80}.
+   *
+   * @param circulation {@code maxLovelaceSupply − reserves} — the shared ratio denominator
+   * @param dijkstra whether the caller is Dijkstra-aware; {@code false} selects the pre-12
+   *     3-field row form, {@code true} the version-12 4-field form
+   */
+  static byte[] encodePoolDistr(
+      List<IndividualPoolStake> pools, long circulation, boolean dijkstra) {
+    long pdTotalActiveStake = 0;
+    for (IndividualPoolStake p : pools) {
+      pdTotalActiveStake += p.activeStake();
+    }
+    return encodePoolDistr(pools, circulation, dijkstra, pdTotalActiveStake);
   }
 
   /** Euclid's GCD of two non-negative longs (for reducing a Haskell {@code Rational}). */
@@ -678,6 +693,60 @@ final class StakingQueryCodec {
       a = t;
     }
     return a;
+  }
+
+  /**
+   * The <em>deprecated</em> {@code GetStakeDistribution} (tag 5) result: the ouroboros-consensus
+   * <em>copy</em> {@code PoolDistr} (the pre-ledger-#4324 copy at {@code ouroboros-consensus-
+   * cardano/src/shelley/Ouroboros/Consensus/Shelley/Ledger/Query/Types.hs} at the {@code 0ce94ef21}
+   * pin), i.e. a BARE map {@code poolId → [individualPoolStake, individualPoolStakeVrf]} with NO
+   * trailing total — a different result type (and codec) from {@code GetStakeDistribution2} (tag
+   * 37), whose result is the ledger {@code SL.PoolDistr} 2-list {@code [map, pdTotalActiveStake]}
+   * ({@link #encodePoolDistr}).
+   *
+   * <p>Upstream shape ({@code Query/Types.hs}): {@code IndividualPoolStake} is the 2-field record
+   * ({@code individualPoolStake :: Rational}, {@code individualPoolStakeVrf}) at {@code :32-37}
+   * with {@code encodeListLen 2 <> encCBOR stake <> encCBOR vrf} at {@code :46-52}, and {@code
+   * PoolDistr} is the newtype over the bare {@code Map} at {@code :63-67} (encoding derived, so
+   * just the map).
+   *
+   * <p>The query association ({@code Shelley/Ledger/Query.hs:164-165} vs {@code :365-366})
+   * confirms the split: {@code GetStakeDistribution :: ... (PoolDistr (ProtoCrypto proto))} (the
+   * copy) versus {@code GetStakeDistribution2 :: ... SL.PoolDistr} (the ledger type). Verified
+   * against a stock cardano-node 11.0.1 oracle: its tag-5 reply inner bytes are {@code a3 ...}
+   * (bare map, 2-field values), which cardano-cli 10.11.1.0 parses while it rejects the tag-37
+   * {@code 82 ...} shape with {@code DeserialiseFailure 3 "expected map len or indef"} (see
+   * {@code Regression_n2c37_1_tag5_legacy_pool_distr_shape}).
+   *
+   * <p>Same row semantics as {@link #encodePoolDistr(List, long)}: keys in unsigned-lexicographic
+   * ({@code Ord}) order, each relative stake {@code activeStake / circulation} reduced to lowest
+   * terms (the Haskell {@code Rational} normal form; {@code 0} stake is {@code 0 % 1}). The BLS
+   * key plays no role here (the copy predates it). The map header follows the same
+   * definite-≤-23/indefinite convention as {@code encodeMap}.
+   *
+   * @param circulation {@code maxLovelaceSupply − reserves} — the shared ratio denominator
+   */
+  static byte[] encodeLegacyPoolDistr(List<IndividualPoolStake> pools, long circulation) {
+    List<IndividualPoolStake> sorted = new ArrayList<>(pools);
+    sorted.sort(Comparator.comparing(IndividualPoolStake::poolId, UNSIGNED_BYTES));
+    CborWriter w = new CborWriter((int) Math.min(1 << 20, 8L + (long) sorted.size() * 96L));
+    writeMapHeader(w, sorted.size());
+    for (IndividualPoolStake p : sorted) {
+      long num = p.activeStake();
+      long den = circulation;
+      if (num == 0) {
+        den = 1; // 0 % anything normalises to 0 % 1
+      } else {
+        long g = gcd(num, den);
+        num /= g;
+        den /= g;
+      }
+      w.writeBytes(p.poolId()).writeArrayHeader(2);
+      w.writeTag(30).writeArrayHeader(2).writeUInt(num).writeUInt(den); // #6.30([num, den])
+      w.writeBytes(p.vrf());
+    }
+    finishVarLen(w, sorted.size());
+    return w.toByteArray();
   }
 
   // ---- I5: GetFilteredVoteDelegatees (tag 28) + GetProposals (tag 31)

@@ -237,9 +237,13 @@ final class Regression_p4_drep_deregistration_judged_at_the_tip {
   }
 
   /**
-   * (+) A followed block is not judged by this rule. Verdicts on blocks stay logged only, and a
-   * tightening there needs a history replay first: bean's DRep record has gaps a canonical block
-   * must never be refused over.
+   * (+) A followed block carrying a deregistration that claims no refund is not judged by this
+   * rule. Verdicts on blocks stay logged only, and a tightening there needs a history replay
+   * first: bean's DRep record has gaps a canonical block must never be refused over. A
+   * refund-claiming deregistration is different: Audit Wave B2 (S2-1) enforces it on the block
+   * path too, because conservation would otherwise pay the refund out of a deposit nobody holds
+   * (see {@code BlockNonexistentDeregistrationRefundTest}) — so this neighbour claims a zero
+   * refund, where there is nothing to pay out.
    */
   @Test
   void aFollowedBlockIsNotJudgedByThisRule() {
@@ -248,9 +252,12 @@ final class Regression_p4_drep_deregistration_judged_at_the_tip {
     utxo.put(in, UtxoEntry.ofCoin(INPUT));
     LedgerValidator blockPath = new LedgerValidator(utxo, PP);
     blockPath.setCertState(CertState.EMPTY);
+    Certificates certs =
+        new Certificates(
+            0, 0, false, 0, 0, List.of(new Cert.UnRegDRep(DREP, 0)));
     ConwayBlockBody.BlockTransaction inBlock =
         new ConwayBlockBody.BlockTransaction(
-            unregDRep(10, in), filled(10, 0), noWits(), filled(10, 0), null, true);
+            tx(10, in, INPUT - FEE, certs), filled(10, 0), noWits(), filled(10, 0), null, true);
 
     blockPath.beginBlock();
     assertDoesNotThrow(() -> blockPath.applyBlockTransaction(inBlock));

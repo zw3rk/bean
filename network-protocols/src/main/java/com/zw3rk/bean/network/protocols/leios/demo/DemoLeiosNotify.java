@@ -94,6 +94,13 @@ public sealed interface DemoLeiosNotify {
   int MAX_VOTES = LeiosResourceLimits.MAX_VOTES_PER_MESSAGE;
 
   /**
+   * Frozen per-batch vote cap: {@code maxLeiosVotesPerMessage = 16} (leiosnotify.cddl {@code
+   * msgLeiosVotes = [7, [1*16 vote]]} at ouroboros-consensus {@code b7e5a9447}). A batch carries
+   * at least one vote.
+   */
+  int MAX_VOTES_W49 = 16;
+
+  /**
    * The 12-field Dijkstra {@code header_body}: the 10 Praos fields + {@code leios_certified} and
    * {@code leios_announcement}. Mirrors {@code BlockHeader}'s own (private) constant — an interface
    * cannot hold a private field, hence the exported name.
@@ -320,6 +327,14 @@ public sealed interface DemoLeiosNotify {
         m.point().encode(w);
       }
       case Votes m -> {
+        if (wire.atLeast(WireGeneration.W49)
+            && (m.votes().isEmpty() || m.votes().size() > MAX_VOTES_W49)) {
+          // Frozen shape: [1*16 vote]. The pre-freeze wire also encoded the empty and
+          // oversized batches.
+          throw new IllegalArgumentException(
+              "LeiosNotify MsgLeiosVotes on the W49 wire carries 1..16 votes, got "
+                  + m.votes().size());
+        }
         w.writeArrayHeader(2).writeUInt(key);
         w.writeArrayHeader(m.votes().size());
         for (Vote v : m.votes()) {
@@ -371,7 +386,8 @@ public sealed interface DemoLeiosNotify {
             case Canceled ignored ->
                 throw new IllegalArgumentException("LeiosNotify MsgCanceled has no W36 encoding");
           };
-      case W41, W42 ->
+      // W49 keeps the W41 numbers (leiosnotify.cddl at ouroboros-consensus b7e5a9447).
+      case W41, W42, W49 ->
           switch (m) {
             case Done ignored -> 0;
             case Quit ignored -> 1;
@@ -405,6 +421,37 @@ public sealed interface DemoLeiosNotify {
     return switch (wire) {
       case W36 -> decodeW36(r);
       case W41, W42 -> decodeW41(r);
+      case W49 -> decodeW49(r);
+    };
+  }
+
+  /**
+   * W49 LeiosNotify (ouroboros-leios {@code b7e5a9447}, leiosnotify.cddl): the W41 tag table with
+   * one frozen gate — {@code MsgLeiosVotes} carries 1..16 votes ({@code [1*16 vote]}, {@code
+   * maxLeiosVotesPerMessage = 16}). The empty and oversized batches the pre-freeze wire decoded
+   * are refused.
+   */
+  private static DemoLeiosNotify decodeW49(DemoCbor r) {
+    long length = r.readArrayLen();
+    long key = r.readUInt();
+    if (length != w41Length(key)) {
+      throw new IllegalStateException(
+          "unexpected LeiosNotify key (" + key + ", length " + length + ") on the W49 wire");
+    }
+    return switch ((int) key) {
+      case 0 -> new Done();
+      case 1 -> new Quit();
+      case 2 -> new Canceled();
+      case 3 -> new RequestNext();
+      case 4 -> readAnnouncement(r, false);
+      case 5 -> {
+        DemoPoint p = DemoPoint.decode(r);
+        long sz = r.readUInt();
+        yield new BlockOffer(p, requireWord32EbSize(sz));
+      }
+      case 6 -> new BlockTxsOffer(DemoPoint.decode(r));
+      case 7 -> readVotesW49(r);
+      default -> throw new IllegalStateException("unexpected LeiosNotify key " + key);
     };
   }
 
@@ -498,9 +545,35 @@ public sealed interface DemoLeiosNotify {
     return new BlockAnnouncement(announcedEb(rbHeader), rbHeader);
   }
 
+  /** The compression flag: the top bit of a compressed G1 point's first byte (ZCash encoding). */
+  int COMPRESSION_FLAG = 0x80;
+
+  /** Messages refused at decode for a signature without the compression flag (tests/ops). */
+  static long uncompressedSignaturesRefused() {
+    return VoteDecodeCounters.UNCOMPRESSED_SIGNATURES_REFUSED.get();
+  }
+
   /** The {@code [* vote]} payload of {@code MsgLeiosVotes}, the same at every generation. */
   private static Votes readVotes(DemoCbor r) {
-    long n = requireDeclaredCount(r.readArrayLen(), MAX_VOTES, "LeiosNotify vote");
+    return readVotes(r, MAX_VOTES);
+  }
+
+  /**
+   * The frozen W49 {@code MsgLeiosVotes}: {@code [7, [1*16 vote]]} (leiosnotify.cddl) — the batch
+   * is non-empty here, while the pre-freeze decoders below keep accepting the empty batch they
+   * always decoded.
+   */
+  private static Votes readVotesW49(DemoCbor r) {
+    Votes votes = readVotes(r, MAX_VOTES_W49);
+    if (votes.votes().isEmpty()) {
+      throw new IllegalStateException("LeiosNotify MsgLeiosVotes carries no votes");
+    }
+    return votes;
+  }
+
+  /** {@link #readVotes(DemoCbor)} with an explicit per-batch cap (0..cap). */
+  private static Votes readVotes(DemoCbor r, int maxVotes) {
+    long n = requireDeclaredCount(r.readArrayLen(), maxVotes, "LeiosNotify vote");
     List<Vote> votes = new ArrayList<>((int) n);
     for (long i = 0; i < n; i++) {
       long arity = r.readArrayLen();
@@ -522,6 +595,16 @@ public sealed interface DemoLeiosNotify {
       if (sig.length != 48) {
         throw new IllegalStateException(
             "LeiosNotify vote signature must be 48 bytes, got " + sig.length);
+      }
+      if ((sig[0] & COMPRESSION_FLAG) == 0) {
+        // rc-2026w47 refuses this at decode (mkLeiosSignatureBytes, LeiosDemoTypes.hs:1362-1366,
+        // 1398 at d91b35575: "LeiosVote: not a compressed signature"); rc-2026w46 refuses it too,
+        // its decodeFixedSized unpacking the point (cardano-base c1e1ed8d7 blsUncompress,
+        // BLST_BAD_ENCODING). Both are a decode failure of the whole message, which ends the
+        // session; so does this, exactly as the 48-byte length check above does. Only the flag
+        // is checked here: a flagged non-point decodes under w47, so bean decodes it too.
+        VoteDecodeCounters.UNCOMPRESSED_SIGNATURES_REFUSED.incrementAndGet();
+        throw new LeiosVoteUncompressedSignatureException();
       }
       votes.add(new Vote(rbHash, (int) rawVoterId, sig));
     }

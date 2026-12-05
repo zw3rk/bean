@@ -21,15 +21,19 @@ import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoView;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.DelegationCerts.DRep;
+import com.zw3rk.bean.node.CommitteeMembership;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
 import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.ledger.conway.PParamsScalars;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.StakeSnapshots;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Tip;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -76,6 +80,9 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
   private volatile int cachedProtocolMajor;
   private final ChainReader reader;
   private final SnapshotUtxoView utxo; // null when no UTxO table was supplied
+  // DEBUG-EPOCHSTATE (tag 8): the whole snapshot bytes (frozen-section decodes). Set once at
+  // construction; never copied by atPoint (a past-point acquire refuses tag 8).
+  private volatile byte[] snapshotBytes;
 
   // The network id (0 testnet / 1 mainnet) that fixes the reward-account address header in the
   // GetStakePoolParams/GetPoolState replies. Defaults to testnet (Preview/Preprod); FullNodeMain
@@ -150,6 +157,37 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
   // same reason as ledgerGate (built after this query-state in FullNodeMain); null until
   // bound (then the query answers the empty map, as an unsynced node does).
   private volatile Supplier<Map<String, Long>> ocertCountersSource;
+  private volatile Supplier<PraosNonces> praosNoncesSource;
+
+  // R6/F5: refuse GetCBOR(DebugEpochState) (tag 8) on a producing node unless the operator opted
+  // in with --allow-debug-epoch-state. The gather holds the ledger tracker lock for its whole
+  // duration, stalling block application — a forge stall the producer must take deliberately,
+  // never by accident. Set once from the boot's producer mode + opt-in; a past-point copy
+  // (atPoint) re-arms it below, since a pinned session on a producer refuses tag 8 the same way.
+  private volatile boolean refuseDebugEpochState;
+
+  // DEBUG-EPOCHSTATE (tag 8) live inputs, all tip-bound. Deliberately NOT copied by atPoint: a
+  // past-point acquire must refuse tag 8, never serve the tip's committee/enactment state. Null
+  // until bound (then tag 8 refuses with the missing source named).
+  private volatile Supplier<
+          Map<
+              com.zw3rk.bean.ledger.conway.Credential,
+              Optional<com.zw3rk.bean.ledger.conway.Credential>>>
+      committeeHotAuthsSource;
+  private volatile Supplier<Map<com.zw3rk.bean.ledger.conway.Credential, byte[]>>
+      committeeAnchorsSource;
+  private volatile java.util.function.BooleanSupplier committeeAnchorsKnownSource;
+  private volatile Supplier<com.zw3rk.bean.node.RatifyMonitor.EnactedChain> enactedChainSource;
+  private volatile Supplier<Optional<com.zw3rk.bean.node.RatifyMonitor.ConstitutionInForce>>
+      constitutionSource;
+  private volatile LongFunction<
+          Optional<com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs>>
+      pulsingInputsSource;
+  private volatile java.util.function.LongFunction<
+          Map<com.zw3rk.bean.ledger.conway.Credential, Long>>
+      enactedWithdrawalsSource;
+  private volatile java.util.function.LongFunction<Optional<CommitteeMembership>>
+      committeeMembershipSource;
 
   /** Without a UTxO — pparams + tip only (e.g. when only the {@code state} file is given). */
   public SnapshotNodeQueryState(byte[] snapshotState, ChainReader reader) {
@@ -171,6 +209,22 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
         utxo,
         reader,
         true);
+    // DEBUG-EPOCHSTATE (tag 8): retain the snapshot bytes for the splice's frozen-section
+    // decodes. Deliberately NOT copied by atPoint: a past-point acquire must refuse tag 8,
+    // never serve the tip's snapshot at a past point.
+    this.snapshotBytes = snapshotState;
+    // DEBUG-EPOCHSTATE gate 10 (R1): seed the previous parameters from the snapshot's
+    // cgsPrevPParams (field 4). Undecodable (or no snapshot) stays unknown, never a guess.
+    if (snapshotState != null) {
+      try {
+        SnapshotGovStateLoader.decodePrevPParams(SnapshotLoader.rawConwayGovState(snapshotState))
+            .ifPresent(prev -> bootPrevPParams = prev);
+      } catch (RuntimeException unreadable) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "snapshot cgsPrevPParams unreadable; previous parameters unknown: " + unreadable);
+      }
+    }
   }
 
   /**
@@ -199,15 +253,165 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
   }
 
   /**
-   * Replace the served protocol parameters with the result of an enactment (e.g. {@link
-   * com.zw3rk.bean.ledger.conway.Enact#applyHardFork} for an observed protocol-version bump,
-   * or {@code applyParameterChange} for a ratified change). The new bytes must be the full Conway
-   * {@code PParams} positional-array CBOR, as served. Called from the follow thread; the volatile
-   * field makes it visible to query threads.
+   * Replace the served protocol parameters at boot: the array in force at the resume point (a TRUST
+   * resume's one-shot or freeze hand-over, WS46 / WS49), or a test's starting array. The new bytes
+   * must be the full Conway {@code PParams} positional-array CBOR, as served. HC21 F5: it is the
+   * array for every point a past-point acquire can name until the next folded enactment ({@link
+   * #enactInEpoch}): the retained window starts at the resume point. A folded enactment must use
+   * {@link #enactInEpoch}, which knows the epoch it puts the array in force for.
    */
   public void enact(byte[] newProtocolParams) {
+    enactInEpoch(Long.MIN_VALUE, newProtocolParams);
+  }
+
+  /**
+   * Replace the served protocol parameters with the result of an enactment folded for {@code epoch}
+   * (e.g. {@link com.zw3rk.bean.ledger.conway.Enact#applyHardFork} for an observed protocol-version
+   * bump, or {@code applyParameterChange} for a ratified change), or put the parent epoch's array
+   * back when a rollback undoes the boundary into {@code epoch}. The new bytes must be the full
+   * Conway {@code PParams} positional-array CBOR, as served. Called from the follow thread; the
+   * volatile field makes it visible to query threads.
+   *
+   * @param epoch the epoch the array is in force from (the enact sink's {@code effectiveEpoch}), or
+   *     {@link Long#MIN_VALUE} for the whole retained window ({@link #enact})
+   */
+  public void enactInEpoch(long epoch, byte[] newProtocolParams) {
+    byte[] prior = rawPParams;
     this.rawPParams = newProtocolParams.clone();
     this.cachedProtocolMajor = decodeProtocolMajor(newProtocolParams);
+    if (epoch == Long.MIN_VALUE && !Arrays.equals(prior, rawPParams)) {
+      // DEBUG-EPOCHSTATE gate 10 (R1): a boot/TRUST hand-over to a different array moved the
+      // resume past the snapshot, so the snapshot's field 4 is no longer the previous array —
+      // unknown, never a guess. A re-affirmation (same array) keeps the boot seed.
+      bootPrevPParams = null;
+    }
+    recordEnacted(epoch, prior, rawPParams);
+  }
+
+  /**
+   * DEBUG-EPOCHSTATE gate 10 (R1): the snapshot's {@code cgsPrevPParams} (field 4) verbatim — the
+   * previous array until the first folded enactment supersedes the boot array (from then on the
+   * derivation below reads the recorded window). Null when the snapshot carries none decodable,
+   * on a from-genesis boot, or after a boot hand-over to a different array moved the resume past
+   * the snapshot: unknown, never a guess. Volatile like the served blob (follow thread seeds and
+   * clears; query threads read).
+   */
+  private volatile byte[] bootPrevPParams;
+
+  /**
+   * HC21: the served parameters per epoch they came into force in, for an acquire at a past point.
+   * Keyed by the epoch the enact sink names (F5: not the chain store's tip, which can lead the fold
+   * by an epoch during catch-up); {@link #HISTORY_EPOCHS} newest kept (the acquire window, k
+   * blocks, spans at most two epochs). Guarded by itself.
+   */
+  private final java.util.TreeMap<Long, byte[]> enactedByEpoch = new java.util.TreeMap<>();
+
+  private static final int HISTORY_EPOCHS = 4;
+
+  private void recordEnacted(long epoch, byte[] prior, byte[] enacted) {
+    synchronized (enactedByEpoch) {
+      if (epoch == Long.MIN_VALUE) {
+        // A boot hand-over: in force for the whole window (F5: the snapshot file's array is not
+        // what the epoch before the restart tip was under).
+        enactedByEpoch.clear();
+      } else if (enactedByEpoch.isEmpty() && prior != null) {
+        enactedByEpoch.put(Long.MIN_VALUE, prior); // in force before the first recorded boundary
+      }
+      // A later key cannot outlive a write for an earlier epoch: on the forward path keys only
+      // grow, and a rollback restore for this epoch undid every boundary after it.
+      enactedByEpoch.tailMap(epoch, false).clear();
+      enactedByEpoch.put(epoch, enacted);
+      while (enactedByEpoch.size() > HISTORY_EPOCHS) {
+        enactedByEpoch.pollFirstEntry();
+      }
+    }
+  }
+
+  @Override
+  public byte[] protocolParametersInEpoch(long epoch) {
+    synchronized (enactedByEpoch) {
+      Map.Entry<Long, byte[]> e = enactedByEpoch.floorEntry(epoch);
+      return e != null ? e.getValue() : rawPParams;
+    }
+  }
+
+  /**
+   * DEBUG-EPOCHSTATE gate 10 (R1): the {@code cgsPrevPParams} array in force at {@code epoch} —
+   * the array the boundary that installed the then-current array superseded — or {@code null} when
+   * unknown (undecodable snapshot, from-genesis boot, resume past the snapshot, or an evicted
+   * history bottom). Derived from the rollback-truncated {@link #enactedByEpoch} window: the
+   * current array's first window key determines the previous entry; below the window's bottom the
+   * boot-seeded snapshot field answers, and below a bottom the window already evicted nothing
+   * does. Never fabricated: every path either names a recorded array or answers null.
+   */
+  public byte[] prevProtocolParamsInEpoch(long epoch) {
+    synchronized (enactedByEpoch) {
+      Map.Entry<Long, byte[]> curEntry = enactedByEpoch.floorEntry(epoch);
+      byte[] cur = curEntry != null ? curEntry.getValue() : rawPParams;
+      Long first = null;
+      for (Map.Entry<Long, byte[]> e : enactedByEpoch.entrySet()) {
+        if (e.getKey() > epoch) {
+          break;
+        }
+        if (Arrays.equals(e.getValue(), cur)) {
+          first = e.getKey();
+          break;
+        }
+      }
+      if (first == null) {
+        // No recorded installation at or before the epoch: sound only when nothing was ever
+        // recorded (the boot array is still current, so its predecessor is the boot seed). A
+        // non-empty window whose bottom lies past the epoch lost its predecessor to eviction.
+        return enactedByEpoch.isEmpty() ? bootPrevPParams : null;
+      }
+      Map.Entry<Long, byte[]> prev = enactedByEpoch.lowerEntry(first);
+      if (prev != null) {
+        return prev.getValue();
+      }
+      // Below the window's bottom: sound only when the bottom is the boot hand-over, whose
+      // predecessor is the boot-seeded snapshot field. An evicted bottom answers unknown.
+      return first == Long.MIN_VALUE ? bootPrevPParams : null;
+    }
+  }
+
+  /** HC21: the epoch of {@code slot} on this network, if the schedule is bound. */
+  public java.util.OptionalLong epochOfSlot(long slot) {
+    java.util.function.LongUnaryOperator toEpoch = slotToEpoch;
+    return toEpoch == null
+        ? java.util.OptionalLong.empty()
+        : java.util.OptionalLong.of(toEpoch.applyAsLong(slot));
+  }
+
+  /**
+   * HC21: a copy of this query state that answers from {@code sources}: the same encoders and
+   * bindings, with the tip, protocol parameters, UTxO, ledger and governance pinned at the point.
+   */
+  @Override
+  public NodeQueryState atPoint(PointSources sources) {
+    SnapshotNodeQueryState at =
+        new SnapshotNodeQueryState(
+            sources.protocolParameters(), sources.utxo(), sources.reader(), true);
+    at.ledgerBind.resolve();
+    at.networkId = networkId;
+    at.maxLovelaceSupply = maxLovelaceSupply;
+    at.ledgerGate = sources.ledgerGate();
+    at.leiosParamsForEpoch = leiosParamsForEpoch;
+    at.leiosMaxKeyAgeEpochs = leiosMaxKeyAgeEpochs;
+    at.voteDelegationSource = sources.voteDelegation();
+    at.snapshotProposalsRaw = snapshotProposalsRaw;
+    at.liveGovStateSource = sources.govState();
+    at.snapshotPulserRaw = snapshotPulserRaw;
+    at.snapshotEpoch = snapshotEpoch;
+    at.pulserProposalsSource = pulserProposalsSource;
+    at.slotToEpoch = slotToEpoch;
+    // R6/F7: a past copy binds NEITHER the live op-cert counters NOR the live Praos nonces (both
+    // stay null, as on an unbound node): serving the live η against a past epoch would print a
+    // wrong schedule, so tag-13 answers NeutralNonce here and the CLI refuses — fail-closed. The
+    // same tear the pinned-tip session would otherwise read (tip at the point, η live).
+    // R6/F5: a pinned past-point session on a producer refuses tag 8 the same way (the pin does
+    // not lift the forge stall).
+    at.refuseDebugEpochState = refuseDebugEpochState;
+    return at;
   }
 
   @Override
@@ -338,10 +542,286 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
     this.ocertCountersSource = source;
   }
 
+  /**
+   * DEBUG-EPOCHSTATE (tag 8) live inputs: the committee authorizations (cold → hot or the resigned
+   * marker) folded off the chain. Unbound, tag 8 refuses.
+   */
+  public void bindCommitteeHotAuthorizations(
+      Supplier<Map<com.zw3rk.bean.ledger.conway.Credential,
+              Optional<com.zw3rk.bean.ledger.conway.Credential>>>
+          source) {
+    this.committeeHotAuthsSource = source;
+  }
+
+  /**
+   * DEBUG-EPOCHSTATE (tag 8) live inputs: the resignation-anchor bytes per cold credential that
+   * resigned WITH an anchor. Unbound (or unknown — see {@link #bindCommitteeAnchorsKnown}), tag 8
+   * refuses rather than serving a partial committee map.
+   */
+  public void bindCommitteeResignationAnchors(
+      Supplier<Map<com.zw3rk.bean.ledger.conway.Credential, byte[]>> source) {
+    this.committeeAnchorsSource = source;
+  }
+
+  /**
+   * DEBUG-EPOCHSTATE (tag 8) live inputs: whether the bound resignation anchors are complete.
+   * False after a TRUST resume (the sidecar never carried anchors); tag 8 refuses while false.
+   * Defaults to false — fail-closed until the governance boot marks the fold complete.
+   */
+  public void bindCommitteeAnchorsKnown(java.util.function.BooleanSupplier source) {
+    this.committeeAnchorsKnownSource = source;
+  }
+
+  /**
+   * DEBUG-EPOCHSTATE (tag 8) live inputs: the RATIFY monitor's enacted chain (relation, version,
+   * guardrails) for the EnactState committee, constitution hash half and version gates. Unbound,
+   * tag 8 refuses.
+   */
+  public void bindEnactedChain(Supplier<com.zw3rk.bean.node.RatifyMonitor.EnactedChain> source) {
+    this.enactedChainSource = source;
+  }
+
+  /**
+   * DEBUG-EPOCHSTATE (tag 8) live inputs: the constitution in force (verbatim anchor plus
+   * guardrails hash), or empty when not known. Unbound or empty, tag 8 refuses.
+   */
+  public void bindConstitution(
+      Supplier<Optional<com.zw3rk.bean.node.RatifyMonitor.ConstitutionInForce>> source) {
+    this.constitutionSource = source;
+  }
+
+  /**
+   * DEBUG-EPOCHSTATE (tag 8) live inputs: the pulser inputs frozen for an epoch (the
+   * distributions the pulsing snapshot re-emits). Unbound or empty for the tip's epoch, tag 8
+   * refuses.
+   */
+  public void bindPulsingInputs(
+      java.util.function.LongFunction<
+              Optional<com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs>>
+          source) {
+    this.pulsingInputsSource = source;
+  }
+
+  /**
+   * DEBUG-EPOCHSTATE (tag 8) live inputs: the enacted treasury withdrawals per credential for an
+   * epoch. Unbound, tag 8 refuses.
+   */
+  public void bindEnactedWithdrawals(
+      java.util.function.LongFunction<Map<com.zw3rk.bean.ledger.conway.Credential, Long>> source) {
+    this.enactedWithdrawalsSource = source;
+  }
+
+  /**
+   * DEBUG-EPOCHSTATE (tag 8) live inputs: the enacted committee membership at the tip (members,
+   * quorum, presence and the boundary gates). Unbound or absent, tag 8 refuses.
+   */
+  public void bindCommitteeMembership(
+      java.util.function.LongFunction<Optional<CommitteeMembership>> source) {
+    this.committeeMembershipSource = source;
+  }
+
+  /** The tag-8 sources, for the splice. Null when unbound. */
+  Supplier<Map<com.zw3rk.bean.ledger.conway.Credential,
+          Optional<com.zw3rk.bean.ledger.conway.Credential>>>
+      tag8CommitteeHotAuths() {
+    return committeeHotAuthsSource;
+  }
+
+  /** The tag-8 sources, for the splice. Null when unbound. */
+  Supplier<Map<com.zw3rk.bean.ledger.conway.Credential, byte[]>> tag8CommitteeAnchors() {
+    return committeeAnchorsSource;
+  }
+
+  /** The tag-8 sources, for the splice. Null when unbound. */
+  java.util.function.BooleanSupplier tag8CommitteeAnchorsKnown() {
+    return committeeAnchorsKnownSource;
+  }
+
+  /** The tag-8 sources, for the splice. Null when unbound. */
+  Supplier<com.zw3rk.bean.node.RatifyMonitor.EnactedChain> tag8EnactedChain() {
+    return enactedChainSource;
+  }
+
+  /** The tag-8 sources, for the splice. Null when unbound. */
+  Supplier<Optional<com.zw3rk.bean.node.RatifyMonitor.ConstitutionInForce>> tag8Constitution() {
+    return constitutionSource;
+  }
+
+  /** The tag-8 sources, for the splice. Null when unbound. */
+  LongFunction<Optional<com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs>>
+      tag8PulsingInputs() {
+    return pulsingInputsSource;
+  }
+
+  /** The tag-8 sources, for the splice. Null when unbound. */
+  java.util.function.LongFunction<Map<com.zw3rk.bean.ledger.conway.Credential, Long>>
+      tag8EnactedWithdrawals() {
+    return enactedWithdrawalsSource;
+  }
+
+  /** The tag-8 sources, for the splice. Null when unbound. */
+  java.util.function.LongFunction<Optional<CommitteeMembership>> tag8CommitteeMembership() {
+    return committeeMembershipSource;
+  }
+
+  /** The tag-8 sources, for the splice: the snapshot's epoch (WS80 pulser binding). */
+  long tag8SnapshotEpoch() {
+    return snapshotEpoch;
+  }
+
+  /** The tag-8 sources, for the splice: the snapshot-tabled proposal items, or null. */
+  Map<GovActionId, byte[]> tag8SnapshotProposals() {
+    return snapshotProposalsRaw;
+  }
+
+  /** The tag-8 sources, for the splice: the live gov state, or null when unbound. */
+  Supplier<com.zw3rk.bean.ledger.conway.GovState> tag8LiveGovState() {
+    return liveGovStateSource;
+  }
+
+  /** The tag-8 sources, for the splice: the slot→epoch map, or null when unbound. */
+  java.util.function.LongUnaryOperator tag8SlotToEpoch() {
+    return slotToEpoch;
+  }
+
+  /**
+   * The tag-8 sources, for the splice: the per-epoch Leios parameter schedule, or null when
+   * unbound. The splice reads the in-force size (serve epoch) and the captured size (serve epoch
+   * − 1) off it for the Dijkstra snapshot wrappers.
+   */
+  java.util.function.LongFunction<com.zw3rk.bean.consensus.leios.LeiosParams>
+      tag8LeiosParamsForEpoch() {
+    return leiosParamsForEpoch;
+  }
+
+  /**
+   * The tag-8 sources, for the splice: the Leios key-age bound in epochs, or ≤ 0 when unbound.
+   * The splice stamps the Dijkstra mark snapshot's age bound with it.
+   */
+  long tag8LeiosMaxKeyAgeEpochs() {
+    return leiosMaxKeyAgeEpochs;
+  }
+
+  /** The tag-8 sources, for the splice: the network id (0 testnet / 1 mainnet). */
+  int tag8NetworkId() {
+    return networkId;
+  }
+
+  /** The tag-8 sources, for the splice: the live UTxO view, or null without a UTxO table. */
+  SnapshotUtxoView tag8Utxo() {
+    return utxo;
+  }
+
+  /** The tag-8 sources, for the splice: the vote-delegation source, or null when unbound. */
+  Supplier<VoteDelegationState> tag8VoteDelegation() {
+    return voteDelegationSource;
+  }
+
+  /**
+   * The tag-8 sources, for the splice: one tabled proposal's {@code GovActionState}, re-serialised
+   * from its verbatim procedure and epochs plus its live votes (the same bytes {@link
+   * #proposalsCbor} serves for a post-snapshot proposal). Throws the splice's refuse error when
+   * the proposal has no procedure on record.
+   */
+  byte[] tag8GovActionItem(
+      GovActionId id, com.zw3rk.bean.ledger.conway.GovState liveGov) {
+    Optional<com.zw3rk.bean.ledger.conway.GovState.ProposalMeta> meta =
+        liveGov.proposalMeta(id).or(() -> snapshotMeta(id));
+    if (meta.isEmpty()) {
+      throw new DebugEpochStateSplice.Unservable(
+          "proposal "
+              + HexFormat.of().formatHex(id.txId())
+              + "#"
+              + id.index()
+              + " has no procedure on record");
+    }
+    return buildGovActionState(id, meta.get(), liveGov);
+  }
+
+  /** The tag-8 sources, for the splice: the whole snapshot bytes (for snapshot decodes). */
+  byte[] tag8SnapshotBytes() {
+    return snapshotBytes;
+  }
+
+  /** The tag-8 sources, for the splice: the tip slot the query acquires at. */
+  long tag8TipSlot() {
+    return tip()
+        .map(t -> t.point().slotNo())
+        .orElseThrow(() -> new DebugEpochStateSplice.Unservable("node tip is not bound"));
+  }
+
+  /**
+   * The tag-8 sources, for the splice: run a projection under the one ledger-gate hold the
+   * whole query needs. Throws the splice's refuse error when no ledger is bound.
+   */
+  <R> R tag8Read(java.util.function.Function<LedgerState, R> projection) {
+    LedgerReadGate gate = ledgerGate;
+    if (gate == null) {
+      throw new DebugEpochStateSplice.Unservable("no ledger bound");
+    }
+    return gate.read(projection);
+  }
+
   @Override
   public byte[] ocertCountersCbor() {
     Supplier<Map<String, Long>> src = ocertCountersSource;
     return src == null ? null : StakingQueryCodec.encodeOcertCounters(src.get());
+  }
+
+  /**
+   * Bind the read handle onto the live Praos nonce state (the multi-peer follow's {@code
+   * SettledNonceCheckpointer}), enabling {@code GetCBOR(DebugChainDepState)}'s nonce fields.
+   * Called once from the follow boot alongside {@link #bindOcertCounters}; a {@code null} source
+   * leaves the query answering {@code NeutralNonce} placeholders.
+   */
+  public void bindPraosNonces(Supplier<PraosNonces> source) {
+    this.praosNoncesSource = source;
+  }
+
+  @Override
+  public PraosNonces chainNonces() {
+    Supplier<PraosNonces> src = praosNoncesSource;
+    return src == null ? null : src.get();
+  }
+
+  /**
+   * R6/F5: arm (or disarm) the producer tag-8 refusal. Called once from the boot with {@code
+   * producerMode && !allowDebugEpochState}: a producing node then refuses tag 8 fail-closed
+   * instead of stalling block application under the tracker lock for the gather's whole duration.
+   */
+  public void setRefuseDebugEpochState(boolean refuse) {
+    this.refuseDebugEpochState = refuse;
+  }
+
+  /** Whether tag 8 is currently refused on this state (the producer default-refusal). */
+  public boolean refusesDebugEpochState() {
+    return refuseDebugEpochState;
+  }
+
+  @Override
+  public byte[] debugEpochStateCbor(boolean dijkstra) {
+    if (refuseDebugEpochState) {
+      throw new DebugEpochStateSplice.Unservable(
+          "tag 8 refused on a producing node: the gather would stall block application under the"
+              + " ledger tracker lock. Restart with --allow-debug-epoch-state to serve it anyway"
+              + " (never on a block-producing mainnet node).");
+    }
+    return DebugEpochStateSplice.serve(this, tag8TipSlot(), dijkstra);
+  }
+
+  @Override
+  public boolean debugEpochStateStreamed(
+      boolean dijkstra,
+      java.io.OutputStream out,
+      java.util.function.BooleanSupplier clientOpen) {
+    if (refuseDebugEpochState) {
+      throw new DebugEpochStateSplice.Unservable(
+          "tag 8 refused on a producing node: the gather would stall block application under the"
+              + " ledger tracker lock. Restart with --allow-debug-epoch-state to serve it anyway"
+              + " (never on a block-producing mainnet node).");
+    }
+    DebugEpochStateSplice.serveStreamed(this, tag8TipSlot(), dijkstra, out, clientOpen);
+    return true;
   }
 
   /**
@@ -674,6 +1154,44 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
     // applyTransaction mutates in place (A-MED-24).
     long supply = maxLovelaceSupply;
     return gate.read(ls -> LedgerStakeQueries.stakeDistribution(ls, supply, dijkstra));
+  }
+
+  @Override
+  public byte[] stakeDistributionLegacyCbor() {
+    LedgerReadGate gate = ledgerGate;
+    if (gate == null) {
+      return null; // unsynced → bare empty map
+    }
+    // Same single-hold rationale as above: rows and circulation from one fold position.
+    long supply = maxLovelaceSupply;
+    return gate.read(ls -> LedgerStakeQueries.stakeDistributionLegacy(ls, supply));
+  }
+
+  @Override
+  public byte[] poolDistr2Cbor(byte[] maybePoolIdSetCbor, boolean dijkstra) {
+    LedgerReadGate gate = ledgerGate;
+    if (gate == null) {
+      return null; // unsynced → wrapped [{}, 1]
+    }
+    // Maybe(set<poolId>): null/empty filter ⇒ all pools, else the queried subset (pools absent
+    // from the set-snapshot distribution are omitted; the total stays the full snapshot one — see
+    // LedgerStakeQueries#poolDistr2). One hold of the fold's monitor, as above.
+    Set<String> filter = StakingQueryCodec.decodeMaybePoolIdSet(maybePoolIdSetCbor);
+    byte[] inner = gate.read(ls -> LedgerStakeQueries.poolDistr2(ls, dijkstra, filter));
+    return inner == null ? null : StakingQueryCodec.wrapCbor(inner);
+  }
+
+  @Override
+  public byte[] poolDistr1Cbor(byte[] maybePoolIdSetCbor) {
+    LedgerReadGate gate = ledgerGate;
+    if (gate == null) {
+      return null; // unsynced → wrapped bare empty map
+    }
+    // Same Maybe(set<poolId>) filter rule as GetPoolDistr2 (null/empty ⇒ all pools). One hold of
+    // the fold's monitor, as above.
+    Set<String> filter = StakingQueryCodec.decodeMaybePoolIdSet(maybePoolIdSetCbor);
+    byte[] inner = gate.read(ls -> LedgerStakeQueries.poolDistr1(ls, filter));
+    return inner == null ? null : StakingQueryCodec.wrapCbor(inner);
   }
 
   // ---- I5: GetFilteredVoteDelegatees (28) -----------------------------------------------------

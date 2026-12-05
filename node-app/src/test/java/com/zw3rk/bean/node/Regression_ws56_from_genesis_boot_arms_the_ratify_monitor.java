@@ -37,7 +37,7 @@ import org.junit.jupiter.params.provider.ValueSource;
  * σ-only warm rebuild could no longer make σ depend on restart history. WS56 made the rebuild fold
  * governance, σ and the monitor together ({@link
  * Regression_ws56_warm_rebuild_equals_the_cold_fold}), so the from-genesis arm of {@code
- * GovernanceBoot.buildRatifySeed} dates itself from {@code FullNodeMain.GENESIS_POINT} again (WS42
+ * GovernanceBoot.buildRatifySeed} dates itself from {@code LedgerPoint.GENESIS} again (WS42
  * / WS38 M2): upstream installs governance at the Conway translation from the Conway genesis
  * (cardano-ledger {@code a8202cd7f3} {@code Conway/Translation.hs:71-83}), and a from-genesis fold
  * has no earlier instant than the chain's origin.
@@ -56,7 +56,7 @@ final class Regression_ws56_from_genesis_boot_arms_the_ratify_monitor {
       GovernanceBoot.RatifySeed seed = node.wiring().ratifySeed();
       assertNotNull(seed, "a null base point must not blank the from-genesis RATIFY seed");
       assertEquals("conway-genesis", seed.origin());
-      assertEquals(0L, seed.bootstrapEpoch(), "dated from GENESIS_POINT: epoch 0");
+      assertEquals(0L, seed.bootstrapEpoch(), "dated from LedgerPoint.GENESIS: epoch 0");
     }
   }
 

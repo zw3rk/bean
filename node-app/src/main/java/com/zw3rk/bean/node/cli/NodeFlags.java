@@ -161,13 +161,21 @@ public final class NodeFlags {
           of(STORAGE, "--history-retention", "WINDOW", "archival (keep everything)",
               "Bound the on-disk block store by deleting settled segments older than WINDOW:"
                   + " months, days, hours, epochs or slots (for example 6months), or none. The"
-                  + " window is relative to the frontier and rounded up to a chunk boundary."),
+                  + " window is relative to the frontier and rounded up to a chunk boundary. Any"
+                  + " value but none turns on TRUST ledger checkpoints"
+                  + " (cardano.bean.ledger.checkpoint and .trust) unless they are set."),
           of(STORAGE, "--immutable-chunk", "SIZE", "512MB, also broken at epoch boundaries",
               "The block-store segment size: 512MB, 1GB, 1epoch, Nslots or Nh."),
           // PRODUCER
           of(PRODUCER, "--producer", null, "off",
               "Forge blocks as a stake pool on the validated tip, using the live eta and the"
                   + " pool's live sigma. Loads keys from --pool-keys. Requires --snapshot."),
+          of(PRODUCER, "--allow-debug-epoch-state", null, "off",
+              "Serve GetCBOR(DebugEpochState) (tag 8) even when running as a producer. A"
+                  + " producer refuses tag 8 by default: the gather holds the ledger tracker"
+                  + " lock for its whole duration and stalls block application. Pass this flag"
+                  + " only to take that stall deliberately (never on a block-producing mainnet"
+                  + " node)."),
           of(PRODUCER, "--pool-keys", "DIR[,DIR...]", "wallet/NETWORK",
               "Key directories, one per pool, comma-separated or the flag repeated. All pools"
                   + " share the chain database and follow, each with its own sigma, VRF key and"
@@ -212,10 +220,27 @@ public final class NodeFlags {
                   + " Separate from --forge-veto because that flag's legacy skips are active in"
                   + " off.")
               .env("BEAN_FORGE_VETO_AHEAD_FORK"),
+          of(PRODUCER, "--forge-no-delivery-veto", "off|monitor|enforce", "off",
+              "An independent veto that skips a leader slot once no network-delivered block"
+                  + " has landed for --forge-no-delivery-window-ms. monitor logs the"
+                  + " would-suppress decision but forges anyway.")
+              .env("BEAN_FORGE_NO_DELIVERY_VETO"),
+          of(PRODUCER, "--forge-no-delivery-window-ms", "MS", "300000",
+              "No network-delivered block for this long suppresses a leader slot under"
+                  + " --forge-no-delivery-veto (about 15 expected blocks at f=0.05).")
+              .env("BEAN_FORGE_NO_DELIVERY_WINDOW_MS"),
           of(PRODUCER, "--forge-max-slots-behind", "K", "45",
-              "Slots behind the wall clock past which the adopted tip is a guaranteed-orphan"
-                  + " parent. Range 0 to 1000000.")
+              "Explicit stale-tip lag threshold: a tip more than K slots behind wall-clock is"
+                  + " veto-eligible. Only takes effect when explicitly set; otherwise the"
+                  + " threshold is derived from the chain's active-slot coefficient and"
+                  + " --forge-veto-stale-p-bound. Range 0 to 1000000.")
               .env("BEAN_FORGE_MAX_SLOTS_BEHIND"),
+          of(PRODUCER, "--forge-veto-stale-p-bound", "P", "1e-4",
+              "Veto-eligibility probability bound: a tip L slots behind wall-clock is"
+                  + " veto-eligible only when P(no block in L slots) = (1-f)^L falls below P,"
+                  + " with f the chain's active-slot coefficient from genesis (f=0.05 gives a"
+                  + " 180-slot threshold). Must lie strictly inside (0,1).")
+              .env("BEAN_FORGE_VETO_STALE_P_BOUND"),
           of(PRODUCER, "--forge-late-spin-ms", "MS", "2000",
               "Milliseconds past the leader slot to wait for a fresh tip before skipping.")
               .env("BEAN_FORGE_LATE_SPIN_MS"),

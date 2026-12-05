@@ -158,7 +158,7 @@ Default: db/NETWORK.
 A Conway ledger snapshot state file. It supplies real protocol parameters over node\-to\-client and seeds the header validators, the UTxO and the producer's eta and sigma. Public networks verify the Mithril certificate chain first; see \-\-insecure\-snapshot.
 .TP
 \fB\-\-history\-retention\fR \fIWINDOW\fR
-Bound the on\-disk block store by deleting settled segments older than WINDOW: months, days, hours, epochs or slots (for example 6months), or none. The window is relative to the frontier and rounded up to a chunk boundary.
+Bound the on\-disk block store by deleting settled segments older than WINDOW: months, days, hours, epochs or slots (for example 6months), or none. The window is relative to the frontier and rounded up to a chunk boundary. Any value but none turns on TRUST ledger checkpoints (cardano.bean.ledger.checkpoint and .trust) unless they are set.
 .br
 Default: archival (keep everything).
 .TP
@@ -170,6 +170,11 @@ Default: 512MB, also broken at epoch boundaries.
 .TP
 \fB\-\-producer\fR
 Forge blocks as a stake pool on the validated tip, using the live eta and the pool's live sigma. Loads keys from \-\-pool\-keys. Requires \-\-snapshot.
+.br
+Default: off.
+.TP
+\fB\-\-allow\-debug\-epoch\-state\fR
+Serve GetCBOR(DebugEpochState) (tag 8) even when running as a producer. A producer refuses tag 8 by default: the gather holds the ledger tracker lock for its whole duration and stalls block application. Pass this flag only to take that stall deliberately (never on a block\-producing mainnet node).
 .br
 Default: off.
 .TP
@@ -239,12 +244,33 @@ Default: off.
 .br
 Environment: \fBBEAN_FORGE_VETO_AHEAD_FORK\fR.
 .TP
+\fB\-\-forge\-no\-delivery\-veto\fR \fIoff|monitor|enforce\fR
+An independent veto that skips a leader slot once no network\-delivered block has landed for \-\-forge\-no\-delivery\-window\-ms. monitor logs the would\-suppress decision but forges anyway.
+.br
+Default: off.
+.br
+Environment: \fBBEAN_FORGE_NO_DELIVERY_VETO\fR.
+.TP
+\fB\-\-forge\-no\-delivery\-window\-ms\fR \fIMS\fR
+No network\-delivered block for this long suppresses a leader slot under \-\-forge\-no\-delivery\-veto (about 15 expected blocks at f=0.05).
+.br
+Default: 300000.
+.br
+Environment: \fBBEAN_FORGE_NO_DELIVERY_WINDOW_MS\fR.
+.TP
 \fB\-\-forge\-max\-slots\-behind\fR \fIK\fR
-Slots behind the wall clock past which the adopted tip is a guaranteed\-orphan parent. Range 0 to 1000000.
+Explicit stale\-tip lag threshold: a tip more than K slots behind wall\-clock is veto\-eligible. Only takes effect when explicitly set; otherwise the threshold is derived from the chain's active\-slot coefficient and \-\-forge\-veto\-stale\-p\-bound. Range 0 to 1000000.
 .br
 Default: 45.
 .br
 Environment: \fBBEAN_FORGE_MAX_SLOTS_BEHIND\fR.
+.TP
+\fB\-\-forge\-veto\-stale\-p\-bound\fR \fIP\fR
+Veto\-eligibility probability bound: a tip L slots behind wall\-clock is veto\-eligible only when P(no block in L slots) = (1\-f)^L falls below P, with f the chain's active\-slot coefficient from genesis (f=0.05 gives a 180\-slot threshold). Must lie strictly inside (0,1).
+.br
+Default: 1e\-4.
+.br
+Environment: \fBBEAN_FORGE_VETO_STALE_P_BOUND\fR.
 .TP
 \fB\-\-forge\-late\-spin\-ms\fR \fIMS\fR
 Milliseconds past the leader slot to wait for a fresh tip before skipping.
@@ -415,8 +441,17 @@ Presets \fB\-\-forge\-veto\fR.
 \fBBEAN_FORGE_VETO_AHEAD_FORK\fR
 Presets \fB\-\-forge\-veto\-ahead\-fork\fR.
 .TP
+\fBBEAN_FORGE_NO_DELIVERY_VETO\fR
+Presets \fB\-\-forge\-no\-delivery\-veto\fR.
+.TP
+\fBBEAN_FORGE_NO_DELIVERY_WINDOW_MS\fR
+Presets \fB\-\-forge\-no\-delivery\-window\-ms\fR.
+.TP
 \fBBEAN_FORGE_MAX_SLOTS_BEHIND\fR
 Presets \fB\-\-forge\-max\-slots\-behind\fR.
+.TP
+\fBBEAN_FORGE_VETO_STALE_P_BOUND\fR
+Presets \fB\-\-forge\-veto\-stale\-p\-bound\fR.
 .TP
 \fBBEAN_FORGE_LATE_SPIN_MS\fR
 Presets \fB\-\-forge\-late\-spin\-ms\fR.
@@ -508,6 +543,12 @@ FROZEN\-in\-effect, (i). same reason
 LIVE (tool, once), (iii). the distribution\-bundle self\-check tool, not the live node's own path — no other reader of this key exists
 .SS LEDGER\-CONWAY
 .TP
+\fBcardano.bean.rewards.attribution\fR
+FROZEN, (iii). Default false: fill Result#shares, one entry per credited reward (~1.3 M on mainnet), and let the accounting fold write each pool's leader/member computed vs paid split (pool\-reward\-split.csv) to reconcile per\-pool totals with an indexer. Off allocates nothing. Diagnostic only.
+.TP
+\fBcardano.bean.ledger.pinSelfCheck\fR
+FROZEN, (iii). HC21, default false (tests turn it on): after each journaled block, check that a fresh pin at the block's start point reads exactly that state, and re\-check a bounded set of pins after every commit and rollback; a mismatch throws AssertionError. Test/verification harness only: it records the start state of every journaled block.
+.TP
 \fBcardano.bean.phase2.capture\fR
 LIVE, (iii). dev capture\-directory dump
 .TP
@@ -525,6 +566,12 @@ INSTANCE, (ii). I6, default off
 .TP
 \fBcardano.bean.mempool.atCapShedLeafFallback\fR
 INSTANCE, (ii). I8, default off
+.TP
+\fBcardano.bean.mempool.capacityBackpressure\fR
+LIVE, (ii). at\-cap admission policy: park submitters until space instead of evicting (upstream's blocking addTx); default off
+.TP
+\fBcardano.bean.mempool.backpressureWaitMillis\fR
+LIVE (boot\-time), (ii). park budget for capacity back\-pressure; default 0 = no time limit (as upstream), negative rejected at boot; only meaningful with capacityBackpressure on
 .TP
 \fBcardano.bean.phase2.enforce\fR
 INSTANCE (mutable), (ii). see also the 3 independent FullNodeMain reads of the same key below — 4 total readers of one key
@@ -571,8 +618,14 @@ INSTANCE (mutable), (ii). ISVALID\-GAPS item 4, Conway BBODY BodyRefScriptsSizeT
 \fBcardano.bean.outputAddress.blockEnforce\fR
 INSTANCE (mutable), (ii). L\-NET\-POINTER, the per\-era fromCborBothAddr address decode where it is stricter than the old shape check (header bits, trailing bytes from PV7, 32/16/16\-bit pointer from PV9); off by default, counted and logged; admission always enforces — enforcement rollout posture
 .TP
+\fBcardano.bean.ledger.babbageOutputsAtV7\fR
+LIVE (read once per Babbage body), (ii). Babbage outputs at decoder version 7: a Babbage block decoded by its era arm (TxPartGrammar.decoderVersionOfBlockArm(6) = 7; chunk replay, history scan, Babbage\-tagged mempool submission) has its outputs' addresses judged as upstream's fromCborRigorousBothAddr True (no trailing bytes, unbounded pointer) instead of the lenient 6; default true since the count\-first scan of real Babbage history was clean (0 disagreements: mainnet chunks 3347\-6188, PreProd 163\-3184, Preview 59\-12920), false restores the lenient reading; Alonzo and earlier, era\-unknown readers and stored outputs are unaffected
+.TP
 \fBcardano.bean.poolVrfDuplicate.blockEnforce\fR
 INSTANCE (mutable), (ii). WS47/WS53, upstream VRFKeyHashAlreadyRegistered (Shelley Pool.hs, protocol major ≥ 11) judged against the certificate fold; enforced at mempool admission and forge, off by default on the block path (counted and logged) — enforcement rollout posture
+.TP
+\fBcardano.bean.poolBlsDuplicate.blockEnforce\fR
+INSTANCE (mutable), (ii). W49, upstream BlsKeyAlreadyRegistered (Dijkstra Pool.hs:250\-268, cardano\-ledger #6226) judged against the certificate fold's BLS\-key maps plus the live tip ownership source; enforced at mempool admission and forge, off by default on the block path (counted and logged) — enforcement rollout posture
 .TP
 \fBcardano.bean.blockBodySize.blockEnforce\fR
 INSTANCE (mutable), (ii). D\-BSIZE, BBODY WrongBlockBodySizeBBODY: declared block_body_size vs the size of the body the header's hash commits; judged once per fetched block on the \-\-target and multi\-peer follow boundaries; off by default, counted and logged — enforcement rollout posture
@@ -676,7 +729,16 @@ LIVE (boot), (i). set by \-\-dns\-nonblocking; read once at composition time so 
 .TP
 \fBcardano.bean.leios.notify.rotate\fR
 LIVE, (ii). Leios\-only
+.TP
+\fBcardano.bean.leios.notify.diag\fR
+LIVE, (ii). Leios\-only
 .SS NODE\-APP
+.TP
+\fBcardano.bean.n2c.lsq.pastPoints\fR
+LIVE (boot), (i). HC21, default false: LocalStateQuery acquires of any point in the volatile window, answered at that point. Off keeps upstream\-compatible tip\-only acquires and records no typed priors. Set at launch only: the journal's typed priors and the resolver are fixed at boot. Flip only after a zero\-disagreement oracle (count first, then flip).
+.TP
+\fBcardano.bean.n2c.lsq.pastPointShadow\fR
+LIVE (boot), (iii). HC21, default false; ignored when pastPoints is on. Binds the resolver without serving: each granted tip acquire is pinned and compared with the live answer while the tip holds, exported as bean_lsq_pin_shadow_queries_total{result=…}. Captures are released when the tip moves or by a 5 s idle sweep. Evidence for the pastPoints flip.
 .TP
 \fBcardano.bean.follow.catchupFastPath\fR
 FROZEN (de\-frozen in this step), (i). see "Fix 2" below — its own javadoc names the class\-load hazard by name
@@ -701,6 +763,9 @@ LIVE (boot), (ii). F4 pinned Mithril roots. Default ON under the enforce posture
 .TP
 \fBcardano.bean.bootstrap\-witness.enforce\fR
 LIVE (boot), (ii). enforcement posture override
+.TP
+\fBcardano.bean.boot.timers\fR
+LIVE (once, boot), (ii). Default off. true emits one [boot\-timers] line (wall ms, RSS) per wrapped large\-UTxO boot phase; diagnostic only, no behaviour change.
 .TP
 \fBcardano.bean.stake.check\fR
 LIVE (boot), (iii). #159 σ\-exactness diagnostic, off by default
@@ -763,10 +828,19 @@ LIVE (boot, once), (i). the settled catch\-up stage over the settled residue of 
 LIVE (boot, once), (i). wall\-clock budget of the whole settled catch\-up stage, default 180. On expiry the stage ends at WARNING (bean_sync_fast_catchup_fallback_total{reason="budget"}), writes no nonce checkpoint, and the follower takes the rest
 .TP
 \fBcardano.bean.sync.timers\fR
-LIVE (boot, once), (iii). Default off; only the value true arms it. Per\-phase timers of the apply side of the sync path (fast\-sync plan W0): the boot replay (ParallelSettledReplay, SettledSinkReplay), one block through the composed core sink on the replay and on the follow, and the 60 s checkpoint loop. Logs one [sync\-timers] line per 1,000 applied blocks and one replay total line at the end of the boot replay. Every number is a marginal rate between two samples, per block, as wall ms/cpu ms/alloc KB: read, decode, apply and its parts utxo, governance (gov.undo, gov.gov\-state = GovState.applyAll, gov.vote\-delegation = VoteDelegationState.applyAll, gov.rest), gov\-enact, pv\-enact, sigma, mempool, ratify, apply.other; then off.checkpoint\-utxo and off.checkpoint\-ledger (wall ms of the checkpoint loop per applied block), gc\-pause and the 1\-minute load. Catch\-up phases (W0, second part), same line and units: multi\-peer follow follow.header\-intake, follow.header\-check, follow.body\-fetch, follow.body\-check, follow.gate, follow.reorg (and follow.store = follow.reorg less apply), recorded in MultiPeerFollower and ChainDbReorgExecutor; settled catch\-up stage stage.fetch\-wait, stage.decode, stage.body\-check, stage.header\-check, stage.confirm, stage.judge, stage.store\-fold (and stage.store), stage.handoff, recorded in SettledCatchUpStore and SettledCatchUpBoot; the parity drivers print settled\-span/tail total lines. Each call site pays one test of a null span when unset (Regression_fs_w0_*). Unset, nothing is installed: no wrapper in the sink fan\-out, no clock read; on the path of a block the replay driver tests one flag per batch of 256 blocks and the governance fold one reference per fold; the checkpoint loop tests the flag once for each of its two writes per minute. It changes no state (SyncTimersWiringTest).
+LIVE (boot, once), (iii). Default off; only the value true arms it. Per\-phase timers of the apply side of the sync path (fast\-sync plan W0): the boot replay (ParallelSettledReplay, SettledSinkReplay), one block through the composed core sink on the replay and on the follow, and the 60 s checkpoint loop. Logs one [sync\-timers] line per cardano.bean.sync.timers.sampleEvery applied blocks (default 1,000; round 11: =1 prints every block), one trailing line at shutdown (round 11 JVM hook), and one replay total line at the end of the boot replay. Every number is a marginal rate between two samples, per block, as wall ms/cpu ms/alloc KB: read, decode, apply and its parts utxo, governance (gov.undo, gov.gov\-state = GovState.applyAll, gov.vote\-delegation = VoteDelegationState.applyAll, gov.rest), gov\-enact, pv\-enact, sigma, mempool, ratify, apply.other; then off.checkpoint\-utxo and off.checkpoint\-ledger (wall ms of the checkpoint loop per applied block), gc\-pause and the 1\-minute load. Catch\-up phases (W0, second part), same line and units: multi\-peer follow follow.header\-intake, follow.header\-check, follow.body\-fetch, follow.body\-check, follow.handoff (round 11: fetch task to follow\-thread wait, wall only), follow.gate, follow.reorg (and follow.store = follow.reorg less apply), recorded in MultiPeerFollower and ChainDbReorgExecutor; settled catch\-up stage stage.fetch\-wait, stage.decode, stage.body\-check, stage.header\-check, stage.confirm, stage.judge, stage.store\-fold (and stage.store), stage.handoff, recorded in SettledCatchUpStore and SettledCatchUpBoot; the parity drivers print settled\-span/tail total lines. Each call site pays one test of a null span when unset (Regression_fs_w0_*). Unset, nothing is installed: no wrapper in the sink fan\-out, no clock read; on the path of a block the replay driver tests one flag per batch of 256 blocks and the governance fold one reference per fold; the checkpoint loop tests the flag once for each of its two writes per minute. It changes no state (SyncTimersWiringTest).
+.TP
+\fBcardano.bean.sync.timers.sampleEvery\fR
+LIVE (boot, once), (iii). Round 11: applied blocks between two [sync\-timers] lines, so =1 prints every block. Default 1,000 (unchanged); unset, blank or unparsable means the default; below 1 clamps to 1. Only read when cardano.bean.sync.timers=true; zero cost when the timers are off.
+.TP
+\fBcardano.bean.validation.timers\fR
+LIVE (boot, once; tool drivers read it at start), (iii). Default off; only the value true arms it. The from\-genesis validation\-cost split: per\-phase wall timers accumulated over a window of 1,000 applied blocks and logged as marginal ms per block ([validation\-timers] window), plus a trailing partial window and a total line at the end of the run (and at shutdown). One window carries block, transaction and script counts (Plutus witness\-set scripts by language, native scripts, evaluated redeemers). Phases: hdr.* (one header through HeaderValidator.verify: decode, vrf, kes, opcert, leader; recorded only where headers are validated — the follow path), body.* (one block through the validating fold: decode, witness\-vkey Ed25519 batch, witness\-rule including bootstrap verifies, native (no from\-genesis path judges native scripts yet: always zero), plutus phase\-2 evaluation, utxo transition, rules value conservation), chain.link (turbo batch continuity) and store.commit (batch append plus fsync). The phases of one level are sequential spans, so they sum to at most the window wall (except body.plutus in the parallel soak, which is summed worker time and can exceed wall). Each call site pays one null test when unset (ValidationTimersTest, ValidationTimersReplayTest, HeaderValidatorProbeTest).
 .TP
 \fBcardano.bean.follow.staleForkReanchor\fR
 LIVE (boot), (ii). Fix 1 rollout mode, gated on the no\-relay multi\-peer producer path
+.TP
+\fBcardano.bean.follow.crossingRejoin\fR
+INSTANCE (resolved once at construction, immutable thereafter per its own javadoc), (ii). Phase\-2c crossing\-rejoin rollout mode (forge\-on\-partition guard (a)), gated on the no\-relay multi\-peer producer abandon path: OFF (default) is byte\-identical to the pre\-2c path, MONITOR logs the would\-be rejoin without acting, ENFORCE rejoins at the crossing
 .TP
 \fBcardano.bean.forge.readiness.warnMillis\fR
 FROZEN, (iii). an observability warn\-threshold, not behaviour\-changing
@@ -822,6 +896,33 @@ LIVE, (i). from\-genesis catch\-up safety timeout
 \fBcardano.bean.sync.header.deadline.millis\fR
 LIVE, (i). "
 .TP
+\fBcardano.bean.sync.hedge.overdue\fR
+LIVE (boot, once), (i). overdue\-fetch hedge of the from\-genesis head unit. Default false (OFF; owner decision 2026\-11\-24: flip only after a long\-span A/B shows it faster); only the value true enables it. Enabled, the head unit's attempt is copied to another worker once it has run k x the median latency of the last 128 successful fetches; the first finisher deposits. A positive abPeriodSec selects the A/B schedule regardless of this key
+.TP
+\fBcardano.bean.sync.hedge.abPeriodSec\fR
+LIVE (boot, once), (iii). default 0 (no schedule). When positive, the run alternates OFF and ON arms every N seconds (OFF first), whatever the default or .overdue say: the one property an A/B needs. The unit timers' S rows carry the arm as hedge_on
+.TP
+\fBcardano.bean.sync.hedge.k\fR
+LIVE (boot, once), (i). default 3: overdue period = k x median fetch latency (floor .minMillis); each further copy waits one more period. Inert while the hedge is off
+.TP
+\fBcardano.bean.sync.hedge.minMillis\fR
+LIVE (boot, once), (i). default 10000: floor of the overdue period. Inert while the hedge is off
+.TP
+\fBcardano.bean.sync.hedge.maxCopies\fR
+LIVE (boot, once), (i). default 3: at most this many hedge copies of one head unit. Inert while the hedge is off
+.TP
+\fBcardano.bean.sync.hedge.*\fR
+LIVE (boot, once), (i). the five cardano.bean.sync.hedge. keys above (overdue, abPeriodSec, k, minMillis, maxCopies), read by prefix concatenation; the hedge is OFF by default
+.TP
+\fBcardano.bean.sync.unitTimers\fR
+LIVE (boot, once), (iii). default unset (off). A file path: times every from\-genesis unit fetch and every store wait (S row per wait, H row per overdue\-hedge copy). Diagnostic only
+.TP
+\fBcardano.bean.sync.checkpointEveryBlocks\fR
+LIVE (boot, once), (i). default 100000, minimum 1000: stored blocks between two fold checkpoints; a shorter interval bounds the store on a small disk
+.TP
+\fBcardano.bean.sync.epochProbe\fR
+LIVE (boot, once), (iii). default unset (off). A file path: writes the fold's UTxO at every epoch boundary. Diagnostic only
+.TP
 \fBcardano.bean.mempool.trace\fR
 FROZEN, (iii). 3rd independent copy
 .TP
@@ -872,10 +973,16 @@ INSTANCE, (ii). NDC fix5 (L2): default true. A point in an epoch whose RATIFY bo
 .SS NODE\-DIAGNOSTICS
 .TP
 \fBcardano.bean.ledger.checkpoint\fR
-LIVE, (iii). diagnostics\-package feature, opt\-in
+LIVE, (iii). Settled ledger checkpoints (VERIFY mode alone). Off by default; a non\-archival \-\-history\-retention sets it to true at boot unless the operator set this or .trust (HistoryRetention.implyLedgerCheckpoints, owner 2026\-11\-22)
 .TP
 \fBcardano.bean.ledger.checkpoint.trust\fR
-LIVE, (iii). "
+LIVE, (iii). With the switch above, TRUST: a restart resumes σ, governance, η and the UTxO overlay at the checkpoint. Implied with the switch by a non\-archival \-\-history\-retention, as above
+.TP
+\fBcardano.bean.ledger.checkpoint.shareStats\fR
+FROZEN, (iii). CKD instrumentation, default off: every 10 minutes, one line with both trackers' indexed outputs and how many of the settled tracker's entries are the live tracker's instances (measures the checkpointer dedupe; diagnostics only)
+.TP
+\fBcardano.bean.ledger.checkpoint.heapGauges\fR
+FROZEN, (iii). CKD instrumentation, default off: per\-structure size gauges for the settled tracker and checkpointer on /metrics (bean_checkpoint_*: live+settled indexed outputs, credentials, tabled proposals, DRep delegations, registered DReps, checkpointer resumable slot; scrape\-safe O(1) reads, diagnostics only)
 .TP
 \fBcardano.bean.mithril.verify.maxMetadataBytes\fR
 LIVE, (i). Z\-MITHRILOOM / IF\-MITH\-2: upper bound (default 64 MiB) on regular metadata/manifest/certificate\-chain files read during Mithril snapshot download and verification
@@ -1063,6 +1170,9 @@ LIVE, (i). Long ms, default 97000 (DEFAULT_IDLE_TIMEOUT_MILLIS); overrides the K
 .TP
 \fBcardano.bean.leios.closure.deferMillis\fR
 LIVE (once, boot), (i). Long ms, default LeiosClosurePuller.DEFER_MILLIS (2000): defer\-then\-pull wait of the closure ladder, read when the puller is built (LeiosEbFollower:622). Malformed values keep the default.
+.TP
+\fBcardano.bean.leios.closure.deferProbe\fR
+LIVE (once, first use), (iii). Boolean, default false: one ⏱️ closure\-defer line per bare EB offer (BlockTxsOffer arrival vs defer, winner path, wall\-clock closure latency). Diagnostic only.
 .TP
 \fBcardano.bean.leios.closure.offerExclusive\fR
 LIVE (once, boot), (i). Boolean, default false: once a closure offer exists for an EB, collapse the dial wave to the offering peer (no blind dials). Read once per racingDialer; opt\-in until measured.
@@ -1320,6 +1430,9 @@ See the audit document.
 \fBcardano.bean.multipeer.ledgerGate.timing\fR
 See the audit document.
 .TP
+\fBcardano.bean.multipeer.ledgerGate.ancestorDiag\fR
+LIVE (per held fork), (iii). Default false; boolean. When true, every fork the multi\-peer branch ledger gate cannot judge logs one ancestorDiag line naming exactly which ancestor lookup failed (wiring, accounts.lookupAt, governance.govStateAt, certs.certStateAt, utxo.handleAt, params.protocolParamsForEpoch, validator.forkForEpoch, params.uncertain, or the slot→epoch schedule via the branch context) and the retained range of every wired store at that moment (UTxO handle window, σ journal window, governance checkpoint window, recorded per\-epoch parameters). Diagnostic only: it never changes a verdict, a counter, or the verdict detail; unarmed, no carrier is allocated and no store range is read.
+.TP
 \fBcardano.bean.multipeer.ledgerGate\fR
 See the audit document.
 .TP
@@ -1343,6 +1456,18 @@ INSTANCE, (i). Operational kill switch, default true (only false disables). True
 .TP
 \fBcardano.bean.n2c.utxoScanLog\fR
 INSTANCE, (iii). Default false; boolean. When true, logs one INFO line per by\-address scan (answered, deferred, dropped\-closed, waiting, took). It is written outside the batcher lock. The backlog WARN (16 or more waiting, at most once a minute) is always on. Read once per SnapshotUtxoLsm at construction.
+.TP
+\fBcardano.bean.tag8.spoolDir\fR
+INSTANCE, (i). Unset/blank (default): the JVM temp dir. Set to a directory to spool the streamed tag\-8 UTxO scan there instead — the spool holds the whole packed UTxO (GB\-scale on mainnet), so it needs a volume with room. The directory must exist and be writable, or the scan refuses.
+.TP
+\fBcardano.bean.n2c.tag8timings\fR
+INSTANCE, (i). Default off (unset/anything\-but\-true). When true, the tag\-8 serve records a phase breakdown (gather vs UTxO scan vs finish/emit plus entry count and section bytes) and logs one line per serve; this is the B3 mainnet measurement instrumentation. When off, a serve takes one extra object allocation and no time calls.
+.TP
+\fBcardano.bean.n2c.maxDebugEpochStateBytes\fR
+INSTANCE, (i). The materialised tag\-8 UTxO section cap. Default: heap\-relative (max(16 MB, maxHeap/8), 256 MB ceiling). Override with an explicit byte count; clamped to [1, Integer.MAX_VALUE \- 8].
+.TP
+\fBcardano.bean.n2c.maxStreamedDebugEpochStateBytes\fR
+INSTANCE, (i). The streamed tag\-8 UTxO section cap. Default: 8 GiB. Override with an explicit byte count; clamped to [1, Long.MAX_VALUE].
 .TP
 \fBcardano.bean.param.refuseGenesisFallback\fR
 See the audit document.

@@ -509,6 +509,137 @@ final class LedgerStateCheckpointCodecTest {
         "pointerStakeActive == false must not emit v15");
   }
 
+  @Test
+  void drepAnchorsSurviveTheCheckpointRoundTrip() {
+    // DEBUG-EPOCHSTATE gate 1 / TRUST. Every snapshot boot seeds the recorded DRep anchors
+    // (LedgerAccountingSnapshotSeed), so a checkpoint cut from a live state carries them and the
+    // encoder writes v16. The reader must accept v16 — while it refused, every TRUST resume
+    // decoded only the governance slice, fell back to the SNAPSHOT seed, and wedged on the
+    // sigma-at-snapshot vs UTxO-at-checkpoint mismatch (#157/#149).
+    Credential d1 = key(0xD1);
+    Credential d2 = script(0xD2);
+    byte[] anchor1 =
+        new com.zw3rk.bean.cbor.CborWriter()
+            .writeArrayHeader(2)
+            .writeText("https://example.com/drep1.json")
+            .writeBytes(filled(32, 0xA1))
+            .toByteArray();
+    byte[] anchor2 =
+        new com.zw3rk.bean.cbor.CborWriter()
+            .writeArrayHeader(2)
+            .writeText("https://example.com/drep2.json")
+            .writeBytes(filled(32, 0xA2))
+            .toByteArray();
+    LedgerState orig = new LedgerState();
+    orig.seedDRepDeposits(Map.of(d1, 500_000_000L, d2, 500_000_000L));
+    orig.seedDRepAnchors(Map.of(d1, anchor1, d2, anchor2));
+    LedgerState.Snapshot snap = orig.snapshot();
+    assertAnchorsEqual(
+        Map.of(d1, anchor1, d2, anchor2), snap.drepAnchors(), "precondition: anchors recorded");
+
+    byte[] cbor = LedgerStateCheckpointCodec.encode(snap);
+    assertEquals(
+        LedgerStateCheckpointCodec.FORMAT_VERSION_V16,
+        checkpointVersion(cbor),
+        "a state with recorded DRep anchors writes v16");
+
+    LedgerState.Snapshot decoded = LedgerStateCheckpointCodec.decode(cbor);
+    assertAnchorsEqual(
+        Map.of(d1, anchor1, d2, anchor2),
+        decoded.drepAnchors(),
+        "the anchors must travel with the checkpoint");
+
+    // The encoding is deterministic: a decode/re-encode cycle is byte-identical.
+    assertArrayEquals(
+        cbor,
+        LedgerStateCheckpointCodec.encode(decoded),
+        "the v16 encoding must be byte-deterministic");
+
+    LedgerState restored = new LedgerState();
+    restored.restore(decoded);
+    assertAnchorsEqual(
+        Map.of(d1, anchor1, d2, anchor2),
+        restored.snapshot().drepAnchors(),
+        "restore() must reinstate the anchors, or the resume falls back to the seed");
+  }
+
+  /**
+   * Anchor maps compare by content: the values are verbatim CBOR item bytes, so two maps with
+   * independently-decoded arrays are equal only per-key.
+   */
+  private static void assertAnchorsEqual(
+      Map<Credential, byte[]> expected, Map<Credential, byte[]> actual, String what) {
+    assertEquals(expected.keySet(), actual.keySet(), what + ": anchor keys");
+    for (Map.Entry<Credential, byte[]> e : expected.entrySet()) {
+      assertArrayEquals(e.getValue(), actual.get(e.getKey()), what + ": anchor of " + e.getKey());
+    }
+  }
+
+  @Test
+  void emptyAnchorsKeepTheirOlderVersion() {
+    // The minimal-encoding rule: a state with no recorded anchor still writes its older version
+    // byte-identically, so an empty anchor map does not force v16.
+    LedgerState orig = buildRich();
+    assertTrue(
+        orig.snapshot().drepAnchors().isEmpty(), "precondition: the rich fixture has no anchors");
+    byte[] cbor = LedgerStateCheckpointCodec.encode(orig.snapshot());
+    assertTrue(
+        checkpointVersion(cbor) < LedgerStateCheckpointCodec.FORMAT_VERSION_V16,
+        "no anchors must not emit v16");
+    assertEquals(
+        Map.of(),
+        LedgerStateCheckpointCodec.decode(cbor).drepAnchors(),
+        "an older stream decodes with unknown anchors");
+  }
+
+  @Test
+  void aV15CheckpointStillDecodesWithUnknownAnchors() {
+    // Backward compatibility, the same property every prior bump kept: an existing on-disk
+    // checkpoint must still load. A v15 payload carries no anchor field and must read as unknown
+    // rather than failing.
+    LedgerState orig = new LedgerState();
+    Credential d1 = key(0xD1);
+    orig.seedDRepDeposits(Map.of(d1, 500_000_000L));
+    orig.seedDRepAnchors(
+        Map.of(
+            d1,
+            new com.zw3rk.bean.cbor.CborWriter()
+                .writeArrayHeader(2)
+                .writeText("https://example.com/drep1.json")
+                .writeBytes(filled(32, 0xA1))
+                .toByteArray()));
+    byte[] v16 = LedgerStateCheckpointCodec.encode(orig.snapshot());
+    byte[] v15 = dropTrailingField(v16, 15);
+
+    LedgerState.Snapshot decoded = LedgerStateCheckpointCodec.decode(v15);
+    assertEquals(Map.of(), decoded.drepAnchors(), "a v15 checkpoint has no anchors");
+    assertEquals(
+        orig.snapshot().drepDeposits(),
+        decoded.drepDeposits(),
+        "downgrading only drops the anchor field");
+  }
+
+  /**
+   * Re-frame a checkpoint encoding as its predecessor by dropping the trailing field: arity - 1,
+   * the older version word, every other payload item verbatim. Built by re-reading the stream
+   * rather than by hand-writing CBOR, so the fixture cannot drift away from what the encoder
+   * actually produces.
+   */
+  private static byte[] dropTrailingField(byte[] higher, int lowerVersion) {
+    com.zw3rk.bean.cbor.CborReader r =
+        new com.zw3rk.bean.cbor.CborReader(java.lang.foreign.MemorySegment.ofArray(higher));
+    long arity = r.readArrayHeader();
+    com.zw3rk.bean.cbor.CborWriter w = new com.zw3rk.bean.cbor.CborWriter();
+    w.writeArrayHeader(arity - 1).writeText(r.readTextString());
+    r.readUInt(); // the higher version word
+    w.writeUInt(lowerVersion);
+    // Copy every payload item except the last (the bump's field), verbatim.
+    for (long i = 0; i < arity - 3; i++) {
+      w.writeEncoded(com.zw3rk.bean.cbor.CborSegments.bytes(r.readRawItem()));
+    }
+    return w.toByteArray();
+  }
+
   /** The version word of a checkpoint stream: {@code [arity, magic, version, ...]}. */
   private static int checkpointVersion(byte[] cbor) {
     com.zw3rk.bean.cbor.CborReader r =

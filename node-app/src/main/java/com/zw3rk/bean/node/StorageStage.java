@@ -17,7 +17,6 @@
 package com.zw3rk.bean.node;
 
 import static com.zw3rk.bean.node.BootServices.logUtxoOverlayHealth;
-import static com.zw3rk.bean.node.FullNodeMain.GENESIS_POINT;
 import static com.zw3rk.bean.node.FullNodeMain.armFromGenesisMempool;
 import static com.zw3rk.bean.node.FullNodeMain.bootEpochSchedule;
 import static com.zw3rk.bean.node.FullNodeMain.openChainDb;
@@ -455,7 +454,7 @@ final class StorageStage {
             shelleyGenesisFile,
             bootConfig.genesisInjection(),
             basePoint,
-            GENESIS_POINT);
+            LedgerPoint.GENESIS);
     final RawUtxoStore rawUtxo = stores.rawUtxo();
     final LiveUtxo snapshotUtxo = stores.snapshotUtxo();
     // Whether the durable LSM overlay runs were reopened from a prior run's checkpoint (vs created
@@ -608,6 +607,23 @@ final class StorageStage {
             bootEpochSchedule(snapshotStateBytes != null, shelleyGenesis, network));
     snapshotPoint = overlayResume.snapshotPoint();
     final boolean sigmaResume = overlayResume.sigmaResume();
+    // R7/B1: the overlay kept at the validated settled checkpoint (TRUST resume, C > P) leaves
+    // the snapshot-seeded monitor behind: seed it at C from the validated #78 nonce checkpoint
+    // (LedgerCheckpointResume already proved nonceCk.point == settledPoint) and mark it folded
+    // to C, so the FinishStage replay folds only (C, tip] into a monitor that owns its range.
+    // Fail-closed: a missing/mismatched checkpoint leaves the monitor virgin and the replay's
+    // gap guard refuses with the existing message.
+    if (sigmaResume
+        && headerMonitor != null
+        && snapshotUtxo != null
+        && snapshotUtxo.currentPoint() != null) {
+      SnapshotBoot.seedMonitorAtResume(
+          headerMonitor,
+          snapshotUtxo.currentPoint(),
+          PraosNonceCheckpoint.readForResume(PraosNonceCheckpoint.defaultPath(dbDir)),
+          bootEpochSchedule(snapshotStateBytes != null, shelleyGenesis, network),
+          chainDb);
+    }
     if (blockValidator != null) {
       // C5-PP N4: this boot's fold re-derives every boundary after the point it folds from, and
       // with them the marks set there (a skip, a suspect tally): forget the restored ones.

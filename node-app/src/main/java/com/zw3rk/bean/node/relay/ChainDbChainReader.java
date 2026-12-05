@@ -201,10 +201,11 @@ public final class ChainDbChainReader implements ChainReader {
     // the origin is still the honest answer: it is an ancestor of every chain on that network, so
     // there is no unlinkable snapshot base that could make it a lie. This fires ONLY when the
     // reader is explicitly marked genesisRooted (the unauthenticated N2N server reader at a
-    // from-genesis boot) AND the store is empty: an empty snapshot-rooted or front-pruned store
-    // keeps refusing (genesisRooted is false there), and a non-empty store — pruned or not —
-    // never reaches this branch with a different answer than before.
-    if (genesisRooted && chainDb.size() == 0) {
+    // from-genesis boot) AND the store is empty (see isEmptyGenesisRooted): an empty
+    // snapshot-rooted or front-pruned store keeps refusing (genesisRooted is false there), and a
+    // non-empty store — pruned or not — never reaches this branch with a different answer than
+    // before. Round 11 item 1 shares this predicate with servesCursor and nextHeader.
+    if (isEmptyGenesisRooted()) {
       return Optional.of(Point.ORIGIN);
     }
     // Otherwise this is a snapshot-bootstrapped or front-pruned (ADR-0020) store that starts above
@@ -261,7 +262,16 @@ public final class ChainDbChainReader implements ChainReader {
     // snapshot base) as the block-after-origin — that header's prevHash is unlinkable, so an
     // origin-cursor peer would get a broken chain. The relayBackfill origin case was handled above;
     // a genesis-holding store falls through (next(null) = block 0, a genuine origin successor).
-    if (cursor.isOrigin() && !chainDb.holdsGenesis()) {
+    // Round 11 item 1: an EMPTY genesis-rooted store (from-genesis boot, no snapshot base, no
+    // pruning) also falls through — next(null) is empty at the tip, so the responder parks
+    // (AwaitReply) on the tip-change signal instead of ending the session, exactly as upstream
+    // does (chainSyncServerForFollower blocks when the follower is at the head). Same condition
+    // as findIntersect's liveness-hole-2 branch, so the three methods agree; every other reader
+    // keeps refusing. L1 (round-11 review): the emptiness check runs FIRST — holdsGenesis()
+    // and size() take the ChainDb monitor separately, and block 0 landing between them would read
+    // empty-then-nonempty (false although the origin is now serveable) and end the session.
+    // Emptiness observed first short-circuits true before the block can land.
+    if (cursor.isOrigin() && !isEmptyGenesisRooted() && !chainDb.holdsGenesis()) {
       return Optional.empty();
     }
     byte[] afterHash = cursor.isOrigin() ? null : cursor.hash();
@@ -384,16 +394,30 @@ public final class ChainDbChainReader implements ChainReader {
         .or(() -> Optional.of(Point.ORIGIN));
   }
 
+  /**
+   * Round 11 item 1: the empty-store half of the origin contract. True only for a reader explicitly
+   * marked genesisRooted (the unauthenticated N2N server reader on a from-genesis boot) while the
+   * store holds nothing — the exact condition under which {@link #findIntersect} answers ORIGIN.
+   * The origin is then serveable (at our tip: an ancestor of every chain on a genesis-rooted
+   * network), so the responder parks on the tip-change signal and rolls block 0 forward when it
+   * lands, as upstream does. A snapshot-seeded, front-pruned, backfill or non-empty store never
+   * takes this branch.
+   */
+  private boolean isEmptyGenesisRooted() {
+    return genesisRooted && chainDb.size() == 0;
+  }
+
   @Override
   public boolean servesCursor(Point cursor) {
     if (cursor.isOrigin()) {
       // A strict snapshot/front-pruned reader refuses origin in findIntersect/nextHeader and must
       // report the same fact here. Otherwise ChainSync mistakes the unservable origin for our tip,
-      // sends AwaitReply, and parks forever waiting for a successor it can never serve.
-      // Mirror findIntersect's liveness-hole-2 branch: on an EMPTY genesis-rooted store,
-      // holdsGenesis() is false (no block 0 yet), yet ORIGIN is the honest serveable tip to park on
-      // until block 0 arrives — refusing it here collapses every inbound ChainSync session at boot.
-      return relayBackfill || chainDb.holdsGenesis() || (genesisRooted && chainDb.size() == 0);
+      // sends AwaitReply, and parks forever waiting for a successor it can never serve. An empty
+      // genesis-rooted store is the one honest exception (see isEmptyGenesisRooted). L1
+      // (round-11 review): emptiness first — holdsGenesis() and size() take the monitor
+      // separately, so the old order could read empty-then-nonempty across a landing block 0
+      // (false, ending the session); emptiness observed first short-circuits true.
+      return relayBackfill || isEmptyGenesisRooted() || chainDb.holdsGenesis();
     }
     // Includes the opportunistic just-forged block before it reaches ChainDB.
     if (announceBuffer.isPresent() && announceBuffer.get().blockAtBorrowed(cursor).isPresent()) {

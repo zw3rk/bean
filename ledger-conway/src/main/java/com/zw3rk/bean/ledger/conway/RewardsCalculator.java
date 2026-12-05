@@ -18,10 +18,12 @@ package com.zw3rk.bean.ledger.conway;
 
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -54,13 +56,46 @@ public final class RewardsCalculator {
    * deltaReserves} touch ledger state. It exists so a caller (a per-pool lifetime-rewards
    * accumulator, task&nbsp;#76) can attribute rewards to pools monotonically without retaining the
    * delegation graph.
+   *
+   * <p>{@code availableRewards} is the epoch's spendable reward pot ({@code totalRewards −
+   * treasuryTax} = upstream {@code rewR}/{@code oldr}, {@code PulsingReward.hs:139-141, :251}):
+   * the NonMyopic {@code rewardPotNM} the next boundary's {@code updateNonMyopic} stores. {@code
+   * freshLikelihoods} is that call's {@code newLikelihoods} (pool-id hex → 100 log-weights,
+   * upstream {@code makeLikelihoods}, {@code PulsingReward.hs:164-176}): one entry per pool in
+   * the go-frozen universe, blockless pools from their leader probability alone. Both are inert
+   * to {@link LedgerState#applyRewardUpdate}; the NonMyopic fold consumes them.
    */
   public record Result(
       Map<Credential, Long> rewards,
       long deltaTreasury,
       long deltaReserves,
       long feesConsumed,
-      Map<String, Long> poolRewards) {
+      Map<String, Long> poolRewards,
+      List<Share> shares,
+      long availableRewards,
+      Map<String, List<Float>> freshLikelihoods) {
+
+    /** Without the per-share attribution ({@link #ATTRIBUTION_PROPERTY} off). */
+    public Result(
+        Map<Credential, Long> rewards,
+        long deltaTreasury,
+        long deltaReserves,
+        long feesConsumed,
+        Map<String, Long> poolRewards) {
+      this(rewards, deltaTreasury, deltaReserves, feesConsumed, poolRewards, List.of());
+    }
+
+    /** Without the NonMyopic fold inputs (a synthetic update: no boundary ran to compute them). */
+    public Result(
+        Map<Credential, Long> rewards,
+        long deltaTreasury,
+        long deltaReserves,
+        long feesConsumed,
+        Map<String, Long> poolRewards,
+        List<Share> shares) {
+      this(rewards, deltaTreasury, deltaReserves, feesConsumed, poolRewards, shares, 0L, Map.of());
+    }
+
     public long effectiveRewards() {
       return rewards.values().stream().mapToLong(Long::longValue).sum();
     }
@@ -74,6 +109,22 @@ public final class RewardsCalculator {
    * cardano-ledger-conway-1.22.1.0} {@code :154-155}).
    */
   public static final int FORGO_PREFILTER_MAJOR = 7;
+
+  /**
+   * One reward the update credits, attributed to the pool it is earned from: what {@link
+   * Result#poolRewards} sums per pool. A diagnostic for reconciling the per-pool split with an
+   * indexer's leader/member totals, which count only the rewards paid at the boundary.
+   */
+  public record Share(String poolId, Credential credential, boolean leader, long amount) {}
+
+  /**
+   * Default-off diagnostic: {@code -Dcardano.bean.rewards.attribution=true} fills {@link
+   * Result#shares} (one entry per credited reward, ~1.3 M on mainnet). Off, the list is empty and
+   * the calculation allocates nothing for it. Read once.
+   */
+  public static final String ATTRIBUTION_PROPERTY = "cardano.bean.rewards.attribution";
+
+  private static final boolean ATTRIBUTION = Boolean.getBoolean(ATTRIBUTION_PROPERTY);
 
   /**
    * The first protocol major that pays every reward a credential earns. Below it a credential is
@@ -257,11 +308,30 @@ public final class RewardsCalculator {
 
     Map<Credential, Long> rewards = HashMap.newHashMap(stakeDist.stake().size() + pools.size());
     // Per-pool rewards (pool-id hex → leader + member lovelace credited this epoch): accumulated in
+    // DEBUG-EPOCHSTATE live assembly: the NonMyopic fold's fresh likelihoods (upstream
+    // makeLikelihoods, PulsingReward.hs:164-176) over the same go-frozen universe and inputs the
+    // rewards use — every input is in hand here, so the fold never recomputes them. f =
+    // 1/slotCoeffInverse (Rewards.efficiency docs); sigma divides by the circulation
+    // (totalStake), exactly upstream's poolRelativeStake. A degenerate totalStake <= 0 (only a
+    // from-genesis approximate-reserves drift; impossible on a followed chain) yields sigma 0
+    // rather than upstream's NaN — the fold stays finite.
+    double slotCoeff = 1.0 / (double) slotCoeffInverse;
+    double decentralisation = rp.d().numerator().doubleValue() / rp.d().denominator().doubleValue();
+    Map<String, List<Float>> freshLikelihoods = HashMap.newHashMap(pools.size());
+    for (String poolId : pools.keySet()) {
+      long blocks = blocksByPool.getOrDefault(poolId, 0L);
+      double sigma =
+          totalStake <= 0 ? 0.0 : (double) poolStake.getOrDefault(poolId, 0L) / (double) totalStake;
+      freshLikelihoods.put(
+          poolId,
+          NonMyopicLikelihoods.makeLikelihood(blocks, sigma, slotCoeff, decentralisation, epochLength));
+    }
     // lock-step with `rewards` below under the very same gates, so it is an exact re-partition of
     // the credited rewards by pool (task #76). The pool identity is in hand at credit time (the
     // leader loop keys by pool; the member loop resolves each delegator's pool), so no delegation
     // graph needs to be retained.
     Map<String, Long> poolRewards = new HashMap<>(pools.size() * 2);
+    List<Share> shares = ATTRIBUTION ? new ArrayList<>() : null;
     // The per-pool member state, computed once per block-producing pool instead of once per
     // delegator below: memberRewardFromRate(rate, stake) == memberRewardExact(pot, ...) exactly.
     // The pot itself is kept as an exact BigInteger intermediate: on a well-formed ledger pots are
@@ -337,6 +407,9 @@ public final class RewardsCalculator {
           }
           rewards.merge(pp.rewardAccount(), leader, Long::sum);
           poolRewards.merge(poolId, leader, Long::sum); // task #76: attribute the leader share
+          if (shares != null) {
+            shares.add(new Share(poolId, pp.rewardAccount(), true, leader));
+          }
         }
       }
 
@@ -372,6 +445,9 @@ public final class RewardsCalculator {
           }
           rewards.merge(cred, member, Long::sum);
           poolRewards.merge(poolId, member, Long::sum); // task #76: attribute the member share
+          if (shares != null) {
+            shares.add(new Share(poolId, cred, false, member));
+          }
         }
       }
     } // !blocksByPool.isEmpty(): no block rewards to credit
@@ -380,6 +456,11 @@ public final class RewardsCalculator {
       for (Map.Entry<Credential, Kept> e : kept.entrySet()) {
         rewards.put(e.getKey(), e.getValue().amount());
         poolRewards.merge(e.getValue().poolId(), e.getValue().amount(), Long::sum);
+        if (shares != null) {
+          shares.add(
+              new Share(
+                  e.getValue().poolId(), e.getKey(), e.getValue().leader(), e.getValue().amount()));
+        }
       }
     }
 
@@ -406,7 +487,15 @@ public final class RewardsCalculator {
     // `incentives` term is NOT optional.
     long totalRewardsPaid = sum(rewards.values());
     long deltaReserves = incentives + totalRewardsPaid - availableRewards;
-    return new Result(rewards, treasuryTax, deltaReserves, feePot, poolRewards);
+    return new Result(
+        rewards,
+        treasuryTax,
+        deltaReserves,
+        feePot,
+        poolRewards,
+        shares == null ? List.of() : List.copyOf(shares),
+        availableRewards,
+        Map.copyOf(freshLikelihoods));
   }
 
   /**

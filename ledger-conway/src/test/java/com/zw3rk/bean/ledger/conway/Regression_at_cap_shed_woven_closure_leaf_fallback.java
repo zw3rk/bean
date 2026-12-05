@@ -72,6 +72,9 @@ final class Regression_at_cap_shed_woven_closure_leaf_fallback {
     Mempool mempool = new Mempool(base, null, -1, 1 << 26);
     mempool.setMaxTxCount(CAP);
     mempool.setAtCapShedOldest(true);
+    // Owner Decision 5B arms the I8 leaf fallback by default; the bounded-reject branch below
+    // pins the I6-without-I8 posture, so disarm it explicitly (re-armed later in this test).
+    mempool.setAtCapShedLeafFallback(false);
 
     // One chain of CAP transactions off baseA: the oldest root's dependent closure is the whole
     // pool (CAP > MAX_EVICTIONS), the exact woven shape the live flood produced.

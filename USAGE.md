@@ -968,8 +968,8 @@ lines fire on ordinary slots and are not missed leader slots. They read
 `... is behind a validated peer chain ...` (tip too stale) and `... loses to candidate block ...`
 (worse fork). Older builds logged these as `not leading slot S: ...`. Every evaluation is counted
 on `/metrics` as `bean_forge_gate_verdicts_total{verdict}` (`pass`, `behind_network`,
-`tip_too_stale`, `on_worse_fork`, `ahead_fork_veto`, `protocol_too_old`, `relay_health`,
-`header_diverged`).
+`tip_too_stale`, `on_worse_fork`, `ahead_fork_veto`, `no_delivery_veto`, `protocol_too_old`,
+`relay_health`, `header_diverged`).
 
 ## Ahead-fork forge veto (`--forge-veto-ahead-fork off|monitor|enforce`)
 
@@ -998,6 +998,29 @@ of every peer, no network block adopted for Ds while bean forged S (~E network b
 evidence: <a validated peer chain off ours advanced to block … | no peer tip above the last
 delivered height … | peers hold our blocks, no competing chain: blind tail …>`.
 The `[multipeer] PARTITION:` line carries the same `evidence:` field.
+
+## No-delivery forge veto (`--forge-no-delivery-veto off|monitor|enforce`)
+
+A per-slot forge-gate check (it runs before leadership; it is not a leadership verdict). It vetoes
+forging once no network-delivered block has landed for `--forge-no-delivery-window-ms`
+(`BEAN_FORGE_NO_DELIVERY_WINDOW_MS`, default 300000 — about 15 expected blocks at f=0.05, far past
+any legitimate Poisson gap). Unlike the ahead-fork veto (which needs bean ahead of every peer) and
+the partition veto (which needs a confirmed reconnect failure), this is a pure delivery-clock
+bound: it also fires behind-or-level, where frozen peer views keep every evidence-gated veto
+quiet. Default `off` (no behaviour change); `monitor` logs the would-suppress decision and forges
+anyway (flip to `enforce` only after zero disagreements on real data); `enforce` skips the slot.
+The clock is the delivery-anchored stamp (reset only on a genuine network delivery), never the
+follow's rebased working stamp — fires and reconnects do not re-arm it. Liveness is presence +
+recency (a peer connected NOW, or a tip observed within the window), never a sticky
+ever-observed flag: a producer whose peers all disappear forges on (fail-open), it is never
+vetoed forever. It never fires without a delivery baseline (cold boot, genesis, a
+single-producer devnet), without a delivery stamp, or on a non-positive window — all fail open.
+A dominant producer (95% stake, one small peer): the minority's gaps past the window are common
+(P(gap > 300 s) ≈ 47% at f=0.05 for a 5% peer) and suppress its slots by design — size the window
+to ~15 expected MINORITY blocks on such a net, or leave the gate OFF/MONITOR there.
+
+Log line: `⛔ forge-gate veto [no-delivery-veto ENFORCE|MONITOR] slot N: no network-delivered
+block for Ds (window Ws) — …`.
 
 ## Wait for a known pending block (`-Dcardano.bean.forge.waitForPendingMs`)
 
@@ -1374,6 +1397,90 @@ that is not answered by then ends with the connection and the client must retry.
 `-Dcardano.bean.n2c.parkUntilLedgerMs` (default 1800000), after which the query gets the answer it got
 before this change; in practice the 300 s idle close comes first.
 
+**Empty pool-distribution answers while unbound.** `query leadership-schedule --current` reads the
+set-snapshot pool distribution (N2C `GetPoolDistr2`, parked like the other ledger queries above
+until the boot binds the ledger). When the ledger is bound but the stake snapshots are not seeded
+yet — or the park times out first — there is no snapshot to serve, so the node answers the
+well-formed empty distribution `82 a0 01` (`[{}, 1]`, the same empty form a stock node carries as
+its genesis default) instead of closing the connection. `cardano-cli` then fails the leader check
+with `LeaderErr StakePoolHasNoStake <poolid>`: on a booting bean node that means "ledger not
+bound yet — retry when the node is synced", not "the pool has no stake".
+
+**Supported `cardano-cli` versions.** The served PState/DState are the ledger-core 1.17 shapes
+(`cardano-ledger` prototype `9df9f98`: flat params grow by the bare BLS item at index 2, state
+rows carry the `[BlsKey, EpochNo]` pair). `cardano-cli` 10.11 and 10.15 decode the tag-8/tag-13
+replies bean serves; 11.x cannot decode them (its N2C client no longer speaks the wire version
+bean serves — it hangs at the handshake, so treat an 11.x hang as a version mismatch, not a
+hung node).
+
+## History retention (`--history-retention`, `--immutable-chunk`)
+
+By default a node keeps the whole settled chain (archival). `--history-retention WINDOW` bounds the
+block store: settled blocks older than the window are deleted, so the store stays near a constant
+size on a long run (ADR-0020). The node, the follow-only `Main` and `fromGenesisSync` take both
+flags.
+
+```
+cardano-bean --network preview --snapshot <dir>/ledger/<slot> --db-dir <db> ... \
+  --history-retention 2d --immutable-chunk 6h
+```
+
+**Retention turns on TRUST ledger checkpoints.** A snapshot node can prune only when a restart
+resumes at the settled ledger checkpoint instead of folding the ledger again from the Mithril
+snapshot over the stored blocks. So any `--history-retention` other than `none` (`off`, `0`) sets
+`-Dcardano.bean.ledger.checkpoint=true -Dcardano.bean.ledger.checkpoint.trust=true` at boot and logs
+`📦 history retention: turning on TRUST ledger checkpoints …`. If the operator set either property,
+the node keeps that setting and logs `📦 history retention: keeping the operator's ledger-checkpoint
+settings …`; with TRUST off it keeps every block above the snapshot and logs `⚠ history retention:
+every restart folds the ledger from the snapshot, …`. An archival node (no flag, the default) is
+unchanged.
+
+**When pruning starts.** The checkpoint a TRUST restart resumes from must carry the pulser sidecar,
+which a node has once it has crossed an epoch boundary while running (preview: up to a day after a
+fresh Mithril boot). Until then nothing above the snapshot is pruned.
+
+**Clean stops.** The shutdown writes the η checkpoint, the UTxO overlay and the ledger checkpoint
+at one settled block, so a SIGTERM restart resumes. A crash (SIGKILL, OOM) can leave them apart;
+then see "A store that no longer reaches its fold point" below.
+
+| Flag | Values | Default |
+|---|---|---|
+| `--history-retention` | `<n>slots`, `<n>h`, `<n>d`, `<n>mo` (30 days), `<n>epochs`; `none`, `off` or `0` | archival |
+| `--immutable-chunk` | `<n>mb`, `<n>gb` (bytes); `<n>slots`, `<n>h`, `<n>d`, `<n>epochs` (span) | `512MB`, also broken at each epoch boundary |
+
+- **What is kept.** The window counts back from the settled tip, the newest block that is `k`
+  blocks deep, not from the network tip. The node always keeps the `k` volatile blocks above the
+  settled tip (the rollback window). It never deletes at or above the point the next restart
+  folds the ledger from (the snapshot, or the last settled ledger checkpoint with TRUST
+  checkpoints), nor the settled nonce checkpoint that new peers' header validators start from. Hours, days and months are converted to slots with the
+  network's slot length; epochs use the genesis epoch length.
+- **Chunks.** The store is a directory of segment files (`<db>/immutable/seg-NNNNNNNN.dat`). The
+  pruner deletes whole segments whose last block is below the horizon, so the kept span is the
+  window plus up to one chunk. Smaller chunks prune in smaller steps. The chunk flag only sizes
+  new segments; segments written before a change keep their size. On preview and preprod the
+  default chunk is one epoch (the 512 MB budget is not reached), so a window of `1d` keeps one to
+  two days there.
+- **When.** The pruner runs at start and then every 5 minutes, also while the node catches up. It
+  logs `📦 history retention: keep ~N slots; …` at start and `🧹 pruned N settled block(s) below
+  slot S` for each deletion. A Leios node deletes the EB transaction sidecar on the same horizon.
+- **Serving.** A pruned node is not archival. ChainSync answers `IntersectNotFound` for a point
+  below its oldest kept block and for an origin-only request, BlockFetch answers `NoBlocks` for a
+  range that starts there, and N2C clients see the same. Peers and clients whose points fall inside
+  the kept span are served as before. A peer that starts from an older Mithril snapshot point needs
+  another, archival, peer.
+- **No snapshot, no pruning.** A node started without `--snapshot` replays its ledger from block 0
+  at every boot, so it keeps the whole chain whatever the window. It logs
+  `⚠ history retention: --history-retention has no effect on a node started without --snapshot`.
+- **A store that no longer reaches its fold point.** If a restart cannot resume at a ledger
+  checkpoint (TRUST off, or the checkpoint is refused) and the blocks above the snapshot were
+  pruned, the boot stops with `the ledger folds from slot S at this boot, but the oldest retained
+  block (slot T) does not extend the fold base …`. Move the `--db-dir` aside and boot from a fresh
+  snapshot.
+- **Changing the window.** A restart with a shorter window deletes the extra history at the first
+  tick. A longer window does not bring deleted blocks back; the store refills as the chain grows.
+- **Disk.** Only the block store is bounded. The UTxO base, the LSM overlay and the checkpoints under
+  `--db-dir` scale with the ledger, not with history.
+
 ## Raw-base generations (`-Dcardano.bean.snapshot.generations.keep`)
 
 Each rebuild of the raw UTxO base publishes a new `generations/<id>` directory (multi-GB `utxo.dat`).
@@ -1440,3 +1547,18 @@ ships the new key. Until then, boot with the pin off:
   producer stays STRICT. Remove the property once Bean ships the new key.
 - `BEAN_ENFORCE_VALIDATION=0` (`--monitor`) also turns the pin off, but it turns off follow-path
   validation too; do not use it for this.
+
+## DebugEpochState on a producer (tag 8 default-refusal)
+
+`GetCBOR(DebugEpochState)` (N2C tag 8, `cardano-cli query leadership-schedule --next`'s epoch
+state) is refused on a node running with `--producer` unless `--allow-debug-epoch-state` is
+also passed. The gather materialises O(accounts + stake snapshots) while holding the ledger
+tracker lock, so serving it stalls block application for its whole duration — a mainnet
+fire took ~2.2 s wall before a gate refused it, against an `-Xmx8g` heap holding ~5 GB of
+ledger. The refusal is
+fail-closed (the query fails with the flag named); a follower serves tag 8 unchanged.
+
+Measure before opting in: boot the same snapshot as a follower (no `--producer`) and fire one
+tag-8 query at its socket — the node log carries the heap high-water around the serve. Pass
+`--allow-debug-epoch-state` only to take the stall deliberately (never on a block-producing
+mainnet node).

@@ -23,6 +23,7 @@ import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
+import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.node.genesis.GenesisParamInputs;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import java.io.IOException;
@@ -100,33 +101,73 @@ public final class FromGenesisParamFollower {
    *
    * @param state the state, or {@code null}
    * @param why the reason it was not built, or {@code null} when it was
+   * @param birth the schedule's birth era the state was built for, empty when unbuilt: the
+   *     mempool's transaction-decoder floor (upstream decodes by era, not by the enacted major)
    */
-  record Built(GenesisParamState state, String why) {
+  record Built(GenesisParamState state, String why, Optional<Era> birth) {
     static Built notBuilt(String why) {
-      return new Built(null, why);
+      return new Built(null, why, Optional.empty());
     }
   }
 
   /**
-   * Build B1's state from the genesis files beside {@code shelleyGenesisFile}. The era path is an
-   * assumption bean cannot check (it reads no {@code Test*HardForkAtEpoch}): a shelley genesis that
-   * states protocol major 12 and a dijkstra genesis with the rc-2026w41 keys mean a chain born in
-   * the Dijkstra era, every earlier era crossed at slot 0. Never throws.
+   * Build B1's state from the genesis files beside {@code shelleyGenesisFile}. The birth era is
+   * inferred from the staged node config's {@code Test*HardForkAtEpoch} schedule ({@link
+   * com.zw3rk.bean.node.genesis.BirthEra} — the same rule the wrapper enforces, read from the
+   * {@code config.json} sibling the wrapper stages); without that sibling the legacy rule judges
+   * the genesis major alone. A Dijkstra birth (major 12 with a W42 dijkstra genesis) builds the
+   * 54-entry Dijkstra state; a Conway birth builds the 31-entry Conway state from the alonzo (cost
+   * models) and conway (governance) siblings. Never throws.
    */
   static Built build(Path shelleyGenesisFile, ShelleyGenesis shelley) {
     if (shelleyGenesisFile == null || shelley == null) {
       return Built.notBuilt("no shelley genesis file");
     }
+    return build(
+        shelleyGenesisFile,
+        shelley,
+        com.zw3rk.bean.node.NodeConfigFile.locate(null, System::getProperty, shelleyGenesisFile));
+  }
+
+  /**
+   * As {@link #build(Path, ShelleyGenesis)}, reading the schedule from the boot's already-located
+   * {@code nodeConfig} ({@code --node-config}, the property, else the sibling) instead of
+   * re-locating the sibling: the forge consults the same object, so B1 and the forge never judge
+   * different schedules. Never throws.
+   */
+  static Built build(
+      Path shelleyGenesisFile,
+      ShelleyGenesis shelley,
+      com.zw3rk.bean.node.NodeConfigFile nodeConfig) {
+    if (shelleyGenesisFile == null || shelley == null) {
+      return Built.notBuilt("no shelley genesis file");
+    }
     try {
-      if (shelley.protocolMajor() != ASSUMED_MAJOR) {
+      if (nodeConfig == null
+          || nodeConfig.state() == com.zw3rk.bean.node.NodeConfigFile.State.FAILED) {
         return Built.notBuilt(
-            "shelley-genesis protocol major " + shelley.protocolMajor() + " is not 12");
+            "node config unusable: " + (nodeConfig == null ? "none" : nodeConfig.problem()));
+      }
+      com.zw3rk.bean.node.genesis.BirthEra.Verdict birth =
+          com.zw3rk.bean.node.genesis.BirthEra.infer(
+              nodeConfig.loaded() ? nodeConfig.keys() : null, shelley.protocolMajor());
+      if (birth.birth().isEmpty()) {
+        return Built.notBuilt(birth.refusal());
+      }
+      if (birth.birth().get() == Era.DIJKSTRA) {
+        return new Built(
+            new GenesisParamState(
+                com.zw3rk.bean.ledger.conway.GenesisPParams.build(
+                    GenesisParamInputs.readSiblings(shelleyGenesisFile, shelley))),
+            null,
+            birth.birth());
       }
       return new Built(
           new GenesisParamState(
-              com.zw3rk.bean.ledger.conway.GenesisPParams.build(
-                  GenesisParamInputs.readSiblings(shelleyGenesisFile, shelley))),
-          null);
+              com.zw3rk.bean.ledger.conway.GenesisPParams.buildConway(
+                  GenesisParamInputs.readConwaySiblings(shelleyGenesisFile, shelley))),
+          null,
+          birth.birth());
     } catch (IOException | RuntimeException e) {
       return Built.notBuilt(e.getMessage() == null ? e.toString() : e.getMessage());
     }
@@ -151,8 +192,11 @@ public final class FromGenesisParamFollower {
     }
     try {
       return new Built(
-          new GenesisParamState(GenesisParamInputs.readConwaySiblings(shelleyGenesisFile, shelley)),
-          null);
+          new GenesisParamState(
+              com.zw3rk.bean.ledger.conway.GenesisPParams.buildConway(
+                  GenesisParamInputs.readConwaySiblings(shelleyGenesisFile, shelley))),
+          null,
+          Optional.of(Era.CONWAY));
     } catch (IOException | RuntimeException e) {
       return Built.notBuilt(e.getMessage() == null ? e.toString() : e.getMessage());
     }
@@ -216,6 +260,13 @@ public final class FromGenesisParamFollower {
    * @param armedFromGenesis whether {@link FullNodeMain#armFromGenesisMempool} armed it
    */
   static FromGenesisParamFollower arm(Built built, Mempool mempool, boolean armedFromGenesis) {
+    // WB-11 (Astra final N2): the floor describes the ledger era, not the parameter source — arm
+    // it from the boot's birth era whatever the parameter source is. The GENESIS_SCALARS override
+    // and the tracker-less path keep frozen scalars, but the chain is still born in its era, so
+    // Conway shapes still admit there.
+    if (mempool != null && built != null) {
+      built.birth().ifPresent(b -> mempool.setDecodeFloorMajor(b.protocolMajorLow()));
+    }
     String why = null;
     if (mempool == null || !armedFromGenesis) {
       why = "the mempool was not armed from genesis";
@@ -238,8 +289,29 @@ public final class FromGenesisParamFollower {
       return null;
     }
     FromGenesisParamFollower f = new FromGenesisParamFollower(built.state(), mempool);
+    // WB-11: upstream decodes transactions by era, not by the enacted ledger major (consensus
+    // FromCBOR (GenTx (ShelleyBlock ... era)) decodes with eraDecoder @era): on a Conway-born
+    // chain at ledger major 8 the Conway decoder reads, so Conway shapes (tag-258 sets,
+    // map-form redeemers, Conway certificates) admit. The floor also drives the era-indexed
+    // validation rules (withdrawals-delegated, script-integrity defaults, output addresses);
+    // only the version-gated rules (bootstrap phase, DRep thresholds, cost-model variants)
+    // keep seeing the enacted major. (Armed above, before the source checks, so every
+    // parameter source gets it.)
+    f.birth = built.birth();
     f.apply(0, "boot");
     return f;
+  }
+
+  /**
+   * The schedule's birth era this follower was armed for, empty when unbuilt: the era floor for the
+   * transaction decoder and the era-indexed block rules (upstream decodes and enforces those by
+   * era, not by the enacted ledger major). Guarded by this monitor.
+   */
+  private Optional<Era> birth = Optional.empty();
+
+  /** The {@link #birth} era, for the block validator the boot attaches. Never null. */
+  synchronized Optional<Era> birthEra() {
+    return birth;
   }
 
   /** As {@link #arm} for a test: a state built elsewhere, no override read. */
@@ -282,6 +354,10 @@ public final class FromGenesisParamFollower {
               return null;
             }
           });
+      // WB-11: the era floor for the era-indexed rules (upstream enforces those by era): on a
+      // Conway-born chain at ledger major 8 the per-block ref-script cap still binds.
+      int floor = birth.map(Era::protocolMajorLow).orElse(0);
+      validator.setEraFloorMajor(floor);
     }
     if (validator != null && lastArray != null) {
       pushToValidator(lastArrayEpoch, lastArray, SnapshotLoader.protocolParamsFromArray(lastArray));
@@ -371,8 +447,7 @@ public final class FromGenesisParamFollower {
    */
   java.util.function.LongSupplier enactedProtocolMajor() {
     return () ->
-        com.zw3rk.bean.ledger.conway.Enact.protocolVersionOf(
-                state.enactedArrayFor(currentEpoch()))
+        com.zw3rk.bean.ledger.conway.Enact.protocolVersionOf(state.enactedArrayFor(currentEpoch()))
             .major();
   }
 

@@ -439,9 +439,11 @@ final class FullNodeBootHarnessTest {
         at.slot(),
         "RESET_TO_GENESIS must have run: the reopened overlay resumed at the fabricated slot 4242"
             + " (loadCheckpoint accepted the consistent checkpoint), so only the reconciliation"
-            + " block's reset(GENESIS_POINT) can put the seam back at slot 0");
+            + " block's reset(LedgerPoint.GENESIS) can put the seam back at slot 0");
     assertArrayEquals(
-        new byte[32], at.hash(), "the reset returns the overlay to GENESIS_POINT (zero hash)");
+        new byte[32],
+        at.hash(),
+        "the reset returns the overlay to LedgerPoint.GENESIS (zero hash)");
     assertTrue(
         Files.isRegularFile(pointFile),
         "reset() REWRITES the checkpoint at genesis — an absent file would mean the fail-closed"

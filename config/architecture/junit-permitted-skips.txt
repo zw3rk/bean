@@ -82,6 +82,11 @@ com.zw3rk.bean.node.mithril.history.HistoryBackfillLocalGateTest
 com.zw3rk.bean.node.sync.Regression_c7_blockfetch_bytes_rebuild_the_certified_chunk_in_every_era
 com.zw3rk.bean.node.sync.Regression_x30_peer_tool_refuses_a_byron_body_swapped_under_its_header
 
+# -- Gated on a local Preview ImmutableDB (db/preview/db/immutable, never committed): the historical
+# -- Alonzo/Babbage header verifier replays real Preview headers. TODO: feed it Mithril-certified
+# -- Preview chunks so it runs in the gate.
+com.zw3rk.bean.node.replay.HistoricalHeaderVerifierIT
+
 # -- Gated on local state, captures or secrets that are never committed: a copy of the real preview
 # -- UTxO store (WS18B_REAL_STORE_DIR; the synthetic case runs), bean's cert-shadow capture with the
 # -- reference node's GetLeiosCommittee answer (LEIOS_ORACLE_DIR), real pool key sets
@@ -197,3 +202,7 @@ com.zw3rk.bean.node.PreviewForwardValidationIT
 com.zw3rk.bean.node.PreviewWitnessIT
 com.zw3rk.bean.node.leios.LeiosRankingBlockIT
 com.zw3rk.bean.node.leios.LeiosVoteIT
+
+# -- fold-l0 S4 subset: the in-composite probe is the @Disabled acceptance marker for the L1/L2
+# -- LAP live ledger (S4a not shipped; owner decision 2026-11-30). Enable it when LAP is live.
+com.zw3rk.bean.node.LiveLedgerInCompositeProbeTest

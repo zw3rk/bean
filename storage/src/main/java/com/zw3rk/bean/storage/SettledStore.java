@@ -17,6 +17,7 @@
 package com.zw3rk.bean.storage;
 
 import java.io.IOException;
+import java.util.Map;
 
 /**
  * The settled UTxO backing a {@link LedgerHandle} reads through and folds into (ADR-0023, L2.3). It
@@ -61,4 +62,33 @@ public interface SettledStore {
 
   /** The highest settled slot folded into the backing — a base handle's current slot. */
   long highestFlushedSlot();
+
+  // ------------------------------------------------------------ HC21 fold observer
+
+  /**
+   * HC21 fold observer, step 1 of 3: a {@link LedgerHandle#foldThrough} is about to settle its
+   * layers at or below {@code settledSlot} into this backing. The answer is the <em>watch
+   * floor</em>: the fold reports, in {@link #beforeFoldWrites}, every key it writes whose winning
+   * layer (the newest folded layer that touched the key) lies above that slot. The default, {@link
+   * Long#MAX_VALUE}, asks for nothing, so a fold nobody observes does no extra work. Every call is
+   * paired with one {@link #endFold}, also when the fold fails.
+   */
+  default long beginFold(long settledSlot) {
+    return Long.MAX_VALUE;
+  }
+
+  /**
+   * HC21 fold observer, step 2 of 3: called once, before the fold's first {@link #put}/{@link
+   * #delete}, with every key the fold is about to write whose winning layer lies above the watch
+   * floor {@link #beginFold} returned, mapped to that layer's slot. Not called when there is no
+   * such key. The store is still unchanged by this fold when it runs, so an observer can read the
+   * pre-write values through {@link #lookup}.
+   */
+  default void beforeFoldWrites(long settledSlot, Map<UtxoKey, Long> sourceSlots) {}
+
+  /**
+   * HC21 fold observer, step 3 of 3: the fold begun by {@link #beginFold} has written and flushed
+   * (or failed part-way; {@link #highestFlushedSlot} then tells how far it got).
+   */
+  default void endFold(long settledSlot) {}
 }

@@ -197,12 +197,14 @@ final class Regression_x17_genesis_seed_parity {
     assertEquals(Map.of(input, 0L), kept.outputs());
     assertEquals(0, kept.zeroOutputsDropped());
 
-    // Off: the seed is the one every earlier build made, the Byron zeros included.
+    // Off: the seed is the one every earlier build made.
     LedgerAccountingGenesisSeed.Seeded off = seed(shelley, null, false);
     assertEquals(2, off.liveUtxo().size());
-    // On: the zero fund and the two zero Byron balances are outputs; the reserves do not move.
+    // On: the zero fund is an output, as upstream keeps it; the two zero Byron balances are
+    // not — the boundary drops them (translateUTxOByronToShelley), so the seed removes them
+    // (WB-27). The reserves do not move either way.
     LedgerAccountingGenesisSeed.Seeded on = seed(shelley, null, true);
-    assertEquals(5, on.liveUtxo().size());
+    assertEquals(3, on.liveUtxo().size());
     assertEquals(0L, on.liveUtxo().get(input));
     assertEquals(
         off.ledger().pots().orElseThrow().reserves(), on.ledger().pots().orElseThrow().reserves());

@@ -19,6 +19,7 @@ package com.zw3rk.bean.ledger.conway;
 import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.cbor.StrictCborReader;
 import com.zw3rk.bean.cbor.StrictCborReader.DuplicateKeyPolicy;
 import java.math.BigInteger;
@@ -161,6 +162,36 @@ final class ConwayCbor {
    * <p>The indefinite-length form is accepted — upstream's {@code decodeListLenOrIndef} takes it
    * and then requires the break — provided the break immediately follows the hash.
    */
+  /**
+   * Canonicalise a captured anchor item ({@code [url, hash]} / {@code null}) to the bytes
+   * cardano-ledger re-emits: {@code encCBOR Anchor = encode $ Rec Anchor !> To url !> To hash}
+   * (cardano-ledger {@code a8202cd7f3} {@code BaseTypes.hs}) is the definite {@code 82 url hash}
+   * form, so a header-first anchor (normalised to {@code 9802} by {@link
+   * com.zw3rk.bean.cbor.TxPartGrammar}) re-encodes to the same bytes as its definite twin.
+   * Empty for CBOR {@code null} ({@code SNothing}). Anything that does not parse as {@code
+   * [text, bytes]} passes through verbatim — the caller retains it without wedging the fold.
+   */
+  static java.util.Optional<byte[]> canonicalAnchorItem(byte[] raw) {
+    if (raw.length == 1 && raw[0] == (byte) 0xF6) {
+      return java.util.Optional.empty();
+    }
+    try {
+      CborReader r = new CborReader(java.lang.foreign.MemorySegment.ofArray(raw));
+      if (r.readArrayHeader() != 2) {
+        return java.util.Optional.of(raw);
+      }
+      String url = r.readTextString();
+      byte[] hash = CborSegments.bytes(r.readByteString());
+      if (r.hasRemaining()) {
+        return java.util.Optional.of(raw);
+      }
+      return java.util.Optional.of(
+          new CborWriter().writeArrayHeader(2).writeText(url).writeBytes(hash).toByteArray());
+    } catch (RuntimeException e) {
+      return java.util.Optional.of(raw);
+    }
+  }
+
   static Credential readCredential(CborReader r) {
     long n = r.readArrayHeader(); // [type, hash]
     long type = r.readUInt();

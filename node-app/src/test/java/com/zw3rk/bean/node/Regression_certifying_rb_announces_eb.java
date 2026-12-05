@@ -299,11 +299,66 @@ final class Regression_certifying_rb_announces_eb {
    * the child read as 0 bytes, so the EB could carry more reference-script bytes than its peers
    * accept. Held: {@code Z} (plain), {@code A} (in the closure, its output carries a ~3.2 kB native
    * reference script), {@code B} (spends A's output).
+   *
+   * <p>The pack is a coherent Dijkstra pack (ledger and forge at 12): from 11 the tally resolves
+   * in-block outputs, so B reads the closure's ~3.2 kB.
    */
   @Test
   void aChildOfTheClosureCountsTheClosuresReferenceScriptAgainstTheEbCap() {
     byte[] inZ = filled(32, 0x31);
     byte[] inA = filled(32, 0x32);
+    Map<Transaction.Input, UtxoEntry> tip = new HashMap<>();
+    for (byte[] in : List.of(inZ, inA)) {
+      tip.put(
+          new Transaction.Input(in, 0),
+          new UtxoEntry(1_000, Credential.keyHash(Blake2b.hash224(VKEY)), MultiAsset.EMPTY));
+    }
+    Mempool mempool = new Mempool(tip, new ProtocolParams(0, 0), -1, 1 << 20);
+    mempool.setProtocolMajor(Era.DIJKSTRA.protocolMajorLow());
+    Built z = tx(inZ, 1_000);
+    Built a = tx(inA, 1_000, nativeRefScript(100));
+    Built b = tx(a.id(), 1_000);
+    for (Built t : List.of(z, a, b)) {
+      Mempool.Result admitted = mempool.admit(t.standalone());
+      assertTrue(admitted instanceof Mempool.Accepted, "fixture admits: " + admitted);
+    }
+    List<Mempool.Tx> closure = List.of(Mempool.Tx.decode(a.standalone()));
+
+    List<Mempool.Tx> underCap =
+        forgeBody(
+                mempool,
+                Set.of(),
+                1 << 20,
+                new AtomicReference<>(List.of()),
+                slot -> 1_000L,
+                Era.DIJKSTRA.protocolMajorLow())
+            .certifyingEb()
+            .overflowOnto(10, closure);
+    List<Mempool.Tx> uncapped =
+        forgeBody(
+                mempool,
+                Set.of(),
+                1 << 20,
+                new AtomicReference<>(List.of()),
+                null,
+                Era.DIJKSTRA.protocolMajorLow())
+            .certifyingEb()
+            .overflowOnto(10, closure);
+
+    assertEquals(List.of(z.hex()), ids(underCap), "B reads ~3.2 kB of script: past a 1 kB cap");
+    assertEquals(List.of(z.hex(), b.hex()), ids(uncapped), "control: no cap, B rides the EB");
+  }
+
+  /**
+   * (-) WB-11: a forge-major override never moves the EB tally. The ledger here is Conway (major
+   * 10, parent-only tally) while the forge stamps 12: B reads the closure's output as 0 bytes and
+   * rides a 1 kB cap it would bust under Dijkstra tally rules. The tally mirrors the ledger the
+   * block is judged under, not the header version.
+   */
+  @Test
+  void anOverrideStampNeverMovesTheEbTally() {
+    byte[] inZ = filled(32, 0x41);
+    byte[] inA = filled(32, 0x42);
     Map<Transaction.Input, UtxoEntry> tip = new HashMap<>();
     for (byte[] in : List.of(inZ, inA)) {
       tip.put(
@@ -328,22 +383,12 @@ final class Regression_certifying_rb_announces_eb {
                 1 << 20,
                 new AtomicReference<>(List.of()),
                 slot -> 1_000L,
-                Era.DIJKSTRA.protocolMajorLow()) // the tally resolves in-block outputs from 11
-            .certifyingEb()
-            .overflowOnto(10, closure);
-    List<Mempool.Tx> uncapped =
-        forgeBody(
-                mempool,
-                Set.of(),
-                1 << 20,
-                new AtomicReference<>(List.of()),
-                null,
                 Era.DIJKSTRA.protocolMajorLow())
             .certifyingEb()
             .overflowOnto(10, closure);
 
-    assertEquals(List.of(z.hex()), ids(underCap), "B reads ~3.2 kB of script: past a 1 kB cap");
-    assertEquals(List.of(z.hex(), b.hex()), ids(uncapped), "control: no cap, B rides the EB");
+    assertEquals(
+        List.of(z.hex(), b.hex()), ids(underCap), "parent-only tally: B reads 0 and rides");
   }
 
   /**

@@ -52,4 +52,25 @@ public interface SnapshotUtxoView {
   default byte[] wholeCbor() {
     return null;
   }
+
+  /**
+   * One live UTxO entry, in TXIN order. {@code value} is the stored Conway TxOut CBOR; the
+   * {@code ix} is narrowed to the upstream Word16 by the caller (entries beyond it refuse).
+   */
+  @FunctionalInterface
+  interface LiveEntryVisitor {
+    void entry(byte[] txId, long ix, byte[] conwayTxOutCbor);
+  }
+
+  /**
+   * DEBUG-EPOCHSTATE (tag 8): stream every live entry in TXIN order ({@code Ord TxIn}: txId
+   * unsigned, then ix numeric — the merge {@link SnapshotUtxoLsm} already serves), including
+   * resurfaced overlay/volatile creates and excluding spends. A default that refuses, so every
+   * existing implementer keeps compiling unchanged; {@link SnapshotUtxoLsm} is the only override.
+   * The visitor's exception aborts the scan (a pack failure refuses the query, never a partial
+   * map).
+   */
+  default void scanLiveEntries(LiveEntryVisitor visitor) {
+    throw new UnsupportedOperationException("live UTxO entry scan not supported");
+  }
 }

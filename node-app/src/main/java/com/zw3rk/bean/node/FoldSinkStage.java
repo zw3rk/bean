@@ -25,6 +25,7 @@ import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.consensus.utxo.LiveUtxo;
+import com.zw3rk.bean.consensus.utxo.MultiForkUtxoSink;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
@@ -529,7 +530,9 @@ final class FoldSinkStage {
               snapshotStateBytes == null && shelleyGenesis.isPresent(),
               shelleyGenesis,
               network,
-              leiosParamsForEpoch);
+              leiosParamsForEpoch,
+              // S4c: the LiveLedger FollowSinkStage fills once the composite exists.
+              ledgerContext.liveLedger()::get);
       final EbFoldingBlockSink.CertVerifier liveCertVerifier =
           ledgerCertVerifier == null
               ? EbFoldingBlockSink.CertVerifier.NOT_WIRED

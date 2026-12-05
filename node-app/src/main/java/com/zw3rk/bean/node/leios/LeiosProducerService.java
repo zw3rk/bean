@@ -2153,10 +2153,33 @@ public final class LeiosProducerService {
      * by {@link #advanceTo} and the vote is not counted anywhere.
      */
     synchronized boolean offer(DemoLeiosNotify.Vote vote, CommitteeState current) {
+      return offerJudged(vote, current).newQuorum();
+    }
+
+    /**
+     * {@link #offer}, also saying whether the tally proved the vote's signature invalid for its
+     * seat ({@link LeiosVoteTally.Judgement#INVALID_SIGNATURE}), which frees that seat of the demo
+     * relay for one more vote. A superseded {@code current} judges nothing.
+     */
+    synchronized Offered offerJudged(DemoLeiosNotify.Vote vote, CommitteeState current) {
       if (!advanceTo(current)) {
-        return false;
+        return Offered.NOT_JUDGED;
       }
-      return finalizeIfQuorum(gen.tally().offer(vote.rbHash(), vote.voterId(), vote.signature()));
+      LeiosVoteTally.Judgement judged =
+          gen.tally().judge(vote.rbHash(), vote.voterId(), vote.signature());
+      boolean accepted = judged == LeiosVoteTally.Judgement.ACCEPTED;
+      return new Offered(
+          finalizeIfQuorum(accepted),
+          judged == LeiosVoteTally.Judgement.INVALID_SIGNATURE,
+          accepted);
+    }
+
+    /**
+     * What {@link #offerJudged} did: a newly finalized certificate; a disproven signature; a vote
+     * the tally fully verified and counted.
+     */
+    record Offered(boolean newQuorum, boolean invalidSignature, boolean accepted) {
+      static final Offered NOT_JUDGED = new Offered(false, false, false);
     }
 
     /**
@@ -2565,10 +2588,13 @@ public final class LeiosProducerService {
    * {@link #buildCommitteeState(long, LeiosBlsStakeDistribution, Map, List)} under an explicit
    * prototype generation. The generation chooses the committee CUTOFF — 99 %-stake coverage under
    * {@code prototype-2026w35}, {@code min(leiosCommitteeSize, n)} by count under {@code
-   * prototype-2026w36} — and with it the proof-of-possession tag each seat is keyed by. A different
-   * cutoff means a different membership, hence different seat INDICES, and a vote carries only an
-   * index: picking the wrong rule resolves every incoming vote to the wrong key. See {@link
-   * LeiosSeatCommittee#select(List, LeiosParams, LeiosPrototype)}.
+   * prototype-2026w36} — and with it how each seat is keyed: below W49 the seat is keyed iff its
+   * registered proof of possession verifies under the generation's tag; under W49 no proof is
+   * verified at seating (it was checked at registration) and the seat carries the compressed form
+   * of the registered 192-byte key. A different cutoff means a different membership, hence
+   * different seat INDICES, and a vote carries only an index: picking the wrong rule resolves every
+   * incoming vote to the wrong key. See {@link LeiosSeatCommittee#select(List, LeiosParams,
+   * LeiosPrototype)}.
    */
   static Optional<CommitteeState> buildCommitteeState(
       long sourceEpoch,
@@ -4493,11 +4519,28 @@ public final class LeiosProducerService {
       boolean ownRb = adaptive != null && adaptive.follows(vote.rbHash());
       int signersBefore = ownRb ? ctx.tallyStat().signers() : 0;
       long arrivalMillis = ownRb ? System.currentTimeMillis() : 0L;
+      RbContext.Offered offered;
       committeeLifecycle.readLock().lock();
       try {
-        quorum = ctx.offer(vote, committeeState);
+        offered = ctx.offerJudged(vote, committeeState);
       } finally {
         committeeLifecycle.readLock().unlock();
+      }
+      quorum = offered.newQuorum();
+      if (offered.invalidSignature() || offered.accepted()) {
+        // Owner 2026-11-22, "per seat, first valid wins": the relay holds this seat for the first
+        // vote it relayed; a proven-invalid one frees the seat for ONE more vote, and a vote the
+        // tally verified and counted is relayed even when a forgery took its seat ("relay
+        // tally-accepted votes too"). Outside the lifecycle lock; takes the relay filter's monitor
+        // and, to publish, the store's votePublication leaf.
+        LeiosRelayStore ds = this.demoStore;
+        if (ds != null) {
+          if (offered.invalidSignature()) {
+            ds.voteProvenInvalid(vote.rbHash(), vote.voterId(), vote.signature());
+          } else {
+            ds.voteProvenValid(vote);
+          }
+        }
       }
       if (ownRb && ctx.tallyStat().signers() > signersBefore) {
         adaptive.noteVote(vote.rbHash(), arrivalMillis);
@@ -6003,7 +6046,7 @@ public final class LeiosProducerService {
                       new DemoLeiosNotify.Vote(
                           ctx.rbHash,
                           voterId,
-                          BlsVote.signDemoVote(secret, LeiosVoteTally.preimage(ctx.rbHash)));
+                          BlsVote.signDemoVote(secret, LeiosVoteTally.signableMessage(ctx.rbHash)));
                   if (signNanos != null) {
                     signNanos[0] += System.nanoTime() - signStart;
                   }
@@ -6057,7 +6100,11 @@ public final class LeiosProducerService {
       // Diffuse over the demo wire (one MsgLeiosVotes batch) and apply the batch to our own tally
       // AT ITS PUBLISHED POSITION — see applyOwnVotes.
       long generation = reservedGeneration;
-      if (splitVoteBatches && reserved.size() > 1) {
+      // W49: one vote per message, as upstream sends them (leiosNotifyServer, "One vote per
+      // message", ouroboros-consensus a65b396b NodeToNode/LeiosNotify.hs:217-219). The frozen
+      // wire caps a batch at 16 (msgLeiosVotes = [7, [1*16 vote]]), so a multi-pool producer's
+      // single batch could not even be encoded for a W49 peer.
+      if ((splitVoteBatches || demoWire.atLeast(WireGeneration.W49)) && reserved.size() > 1) {
         // The batch-position experiment: one published batch per vote. Each append is still an
         // ordered node in the same log and each carries its own ordered delivery, so the tally
         // still sees them at their published positions — the ordering contract applyOwnVotes

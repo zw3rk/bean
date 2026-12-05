@@ -262,7 +262,6 @@ final class Regression_e4_shelley_initial_funds_leave_the_reserves {
     String fixture =
         LedgerAccountingGenesisSeedCodecTest.providerGenesisInputs(NO_BYRON_PREFIX).shelleyJson();
     byte[] expected = LedgerAccountingGenesisSeed.encode(seed(fixture, NO_BYRON_PREFIX));
-    String enterprise = HEX.formatHex(ENTERPRISE_ADDRESS);
     for (String insertion :
         List.of(
             "\"initialFunds\": {}",
@@ -272,15 +271,36 @@ final class Regression_e4_shelley_initial_funds_leave_the_reserves {
             "\"initialFunds\": {}, \"extraConfig\": {}",
             "\"initialFunds\": {}, \"extraConfig\": {\"initialFunds\": null}",
             "\"initialFunds\": {}, \"extraConfig\": {\"initialFunds\": {}}",
-            "\"initialFunds\": {}, \"extraConfig\": {\"initialFunds\": {\"data\": {}}}",
-            // a fund of nothing is no live output and takes nothing from the reserves
-            "\"initialFunds\": {\"" + enterprise + "\": 0}")) {
+            "\"initialFunds\": {}, \"extraConfig\": {\"initialFunds\": {\"data\": {}}}")) {
       LedgerAccountingGenesisSeed.Seeded seeded = seed(shelleyWith(insertion), NO_BYRON_PREFIX);
       assertEquals(2, seeded.liveUtxo().size(), "the two Byron entries only: " + insertion);
       assertEquals(
           MAX_SUPPLY - BYRON_TOTAL, seeded.ledger().pots().orElseThrow().reserves(), insertion);
       assertArrayEquals(expected, LedgerAccountingGenesisSeed.encode(seeded), insertion);
     }
+  }
+
+  /**
+   * WB-27: a fund of nothing IS a live output — {@code registerInitialFunds} inserts every fund,
+   * including zero-coin stuffed outputs — and it takes nothing from the reserves. This insertion
+   * used to sit in {@link #aGenesisWithoutInitialFundsSeedsAsBefore} ("a fund of nothing is no
+   * live output"); the class rule above already said every fund becomes an output, and the pinned
+   * upstream source inserts zero funds, so the old expectation was the WB-27 defect.
+   */
+  @Test
+  void aZeroFundIsALiveOutputThatLeavesTheReserves() {
+    String enterprise = HEX.formatHex(ENTERPRISE_ADDRESS);
+    LedgerAccountingGenesisSeed.Seeded seeded =
+        seed(shelleyWith("\"initialFunds\": {\"" + enterprise + "\": 0}"), NO_BYRON_PREFIX);
+    assertEquals(3, seeded.liveUtxo().size(), "the two Byron entries and the zero fund");
+    assertEquals(
+        0L,
+        seeded.liveUtxo().get(new InputRef(Blake2b.hash256(ENTERPRISE_ADDRESS), 0L)),
+        "the zero fund is an output of its pseudo input");
+    assertEquals(
+        MAX_SUPPLY - BYRON_TOTAL,
+        seeded.ledger().pots().orElseThrow().reserves(),
+        "a zero fund takes nothing from the reserves");
   }
 
   /**

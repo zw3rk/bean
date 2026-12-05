@@ -40,6 +40,12 @@ import java.util.concurrent.atomic.AtomicLong;
  * useful inside its four-slot window, so a key that has aged out of the set can never gate a live
  * vote).
  *
+ * <p><b>Not the relay bound.</b> An evicted key is admitted again: once more distinct votes
+ * circulate than the gate holds (the rc-2026w47 vote storm), old votes come back through it. That
+ * is safe only because {@link LeiosRelayStore#setVotable} decides what is relayed: a re-admitted
+ * vote reaches the tally (which dedups by seat before any signature work) but goes downstream only
+ * if its point is still votable and it was not relayed before.
+ *
  * <p>{@link #DISABLED} is the default everywhere: {@link #admit} returns the caller's own list
  * object, so a call site that has no gate wired behaves byte-for-byte as it did before this class
  * existed.

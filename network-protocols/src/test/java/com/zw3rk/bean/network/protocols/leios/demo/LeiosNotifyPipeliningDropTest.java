@@ -54,6 +54,7 @@ final class LeiosNotifyPipeliningDropTest {
     rbHash[1] = (byte) n;
     byte[] sig = new byte[48];
     java.util.Arrays.fill(sig, (byte) n);
+    sig[0] |= (byte) 0x80; // the vote decoder requires the compressed-G1 flag
     return new DemoLeiosNotify.Vote(rbHash, n & 0xFFFF, sig);
   }
 

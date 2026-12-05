@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.bench;
 
 import com.zw3rk.bean.network.protocols.era.Era;
+import com.zw3rk.bean.node.genesis.BirthEra;
 import com.zw3rk.bean.node.genesis.ConwayGenesis;
 import com.zw3rk.bean.node.genesis.DijkstraGenesis;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
@@ -27,7 +28,6 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
-import java.util.Optional;
 import java.util.stream.Stream;
 
 /**
@@ -38,10 +38,10 @@ import java.util.stream.Stream;
  * validates: {@link #dryRun} never starts the node, opens no socket, and creates no directories
  * (unlike the real {@code BootConfigStage}, which creates the db dir and the socket parent).
  *
- * <p>Fail-closed posture: anything the real boot requires but this check cannot confirm is an
- * error that suppresses the argv (no argv is emitted while {@link Report#errors} is non-empty).
- * Anything suspicious but tolerated by the real boot is a warning; warnings still emit the argv
- * but clear {@link Report#argvPlausible}, so a {@code --boot} launch must not proceed.
+ * <p>Fail-closed posture: anything the real boot requires but this check cannot confirm is an error
+ * that suppresses the argv (no argv is emitted while {@link Report#errors} is non-empty). Anything
+ * suspicious but tolerated by the real boot is a warning; warnings still emit the argv but clear
+ * {@link Report#argvPlausible}, so a {@code --boot} launch must not proceed.
  */
 public final class WbBootDryRun {
 
@@ -51,7 +51,9 @@ public final class WbBootDryRun {
    * Workbench-style launch inputs. {@code keysDir} is the parent of the per-pool key directories
    * (each holding {@code kes.skey} / {@code vrf.skey} / {@code opcert.cert}, see {@code
    * PoolKeys.loadFrom}); null selects relay/follower mode (no {@code --producer}). {@code dbDir}
-   * null keeps the node's historical {@code db/&lt;network&gt;} default.
+   * null keeps the node's historical {@code db/&lt;network&gt;} default. {@code nodeConfig} is the
+   * node configuration file carrying the {@code Test*HardForkAtEpoch} schedule (null: the legacy
+   * rule judges the shelley genesis major alone).
    */
   public record Inputs(
       Path genesisDir,
@@ -61,25 +63,25 @@ public final class WbBootDryRun {
       Path socketPath,
       String network,
       boolean leios,
-      Path dbDir) {}
+      Path dbDir,
+      Path nodeConfig) {}
 
   /**
    * The dry-run outcome: the resolved argv (empty when errors block it), and the findings.
    *
    * <p>{@code argvPlausible} (no errors and no warnings) is deliberately NOT named {@code
-   * bootable}: the check is heuristic — it never opens a socket, binds a port, or resolves
-   * the network, so it cannot promise {@code FullNodeMain.main(argv)} would actually boot. It
-   * only says the argv is plausible and no finding blocks a {@code --boot} launch. The
-   * real resolve semantics live in {@code BootConfigStage}/{@code NetworkTarget} and are pinned
-   * by the shim selftest ({@code scripts/cardano-node-compat/selftest.sh}), which always emits
-   * {@code --target}: {@code peerless:<genesis-magic>} when peerless, else the first peer as
-   * {@code host:port:magic}. This dry-run's own peered argv omits {@code --target} and relies
-   * on the genesis-magic fallback while following {@code --peers}; that shape is pinned by the
-   * dry-run contract tests, not by the shim selftest. Note the asymmetry: a keyless peered
-   * dry-run still reports plausible here (heuristic only), while the shim refuses the same
-   * shape up front and a real boot of it fails closed at the multi-peer seed guard — relay
-   * roles belong on cardano-node (see the Role policy in
-   * {@code lode/runbooks/wb-boot-smoke.md}).
+   * bootable}: the check is heuristic — it never opens a socket, binds a port, or resolves the
+   * network, so it cannot promise {@code FullNodeMain.main(argv)} would actually boot. It only says
+   * the argv is plausible and no finding blocks a {@code --boot} launch. The real resolve semantics
+   * live in {@code BootConfigStage}/{@code NetworkTarget} and are pinned by the shim selftest
+   * ({@code scripts/cardano-node-compat/selftest.sh}), which always emits {@code --target}: {@code
+   * peerless:<genesis-magic>} when peerless, else the first peer as {@code host:port:magic}. This
+   * dry-run's own peered argv omits {@code --target} and relies on the genesis-magic fallback while
+   * following {@code --peers}; that shape is pinned by the dry-run contract tests, not by the shim
+   * selftest. Note the asymmetry: a keyless peered dry-run still reports plausible here (heuristic
+   * only), while the shim refuses the same shape up front and a real boot of it fails closed at the
+   * multi-peer seed guard — relay roles belong on cardano-node (see the Role policy in {@code
+   * lode/runbooks/wb-boot-smoke.md}).
    */
   public record Report(
       List<String> argv, List<String> errors, List<String> warnings, boolean argvPlausible) {}
@@ -102,9 +104,8 @@ public final class WbBootDryRun {
       errors.add("genesis dir is missing");
     }
 
-    Path shelleyFile = inputs.genesisDir() == null
-        ? null
-        : inputs.genesisDir().resolve("shelley-genesis.json");
+    Path shelleyFile =
+        inputs.genesisDir() == null ? null : inputs.genesisDir().resolve("shelley-genesis.json");
     ShelleyGenesis shelley = null;
     if (shelleyFile != null) {
       if (!Files.isRegularFile(shelleyFile)) {
@@ -138,7 +139,8 @@ public final class WbBootDryRun {
       }
     }
     if (shelley != null) {
-      checkEraAtEpochZero(shelley, inputs.leios(), warnings, errors);
+      checkEraAtEpochZero(
+          shelley, inputs.leios(), shelleyFile, inputs.nodeConfig(), warnings, errors);
     }
 
     List<Path> poolDirs = resolvePoolDirs(inputs.keysDir(), errors);
@@ -177,32 +179,38 @@ public final class WbBootDryRun {
       }
     }
     boolean argvPlausible = errors.isEmpty() && warnings.isEmpty();
-    return new Report(
-        List.copyOf(argv), List.copyOf(errors), List.copyOf(warnings), argvPlausible);
+    return new Report(List.copyOf(argv), List.copyOf(errors), List.copyOf(warnings), argvPlausible);
   }
 
   /**
    * Conway-sibling check: {@code BootConfigStage} resolves the governance seed from {@code
    * conway-genesis.json} beside the shelley genesis (the musashi / {@code create-testnet-data}
    * convention). Absent only warns: {@code GovernanceBoot.loadConwayGenesis} treats an absent
-   * sibling as {@code Optional.empty()} (governance seed unseeded, proposal-deposit tracking
-   * off) and boots anyway — this check mirrors that, warning rather than blocking, so the
-   * dry-run never refuses an argv the real boot would accept. Present-but-unparsable likewise
-   * warns, mirroring {@code loadConwayGenesis}, which logs and continues with tracking disabled.
+   * sibling as {@code Optional.empty()} (governance seed unseeded, proposal-deposit tracking off)
+   * and boots anyway — this check mirrors that, warning rather than blocking, so the dry-run never
+   * refuses an argv the real boot would accept. Present-but-unparsable likewise warns, mirroring
+   * {@code loadConwayGenesis}, which logs and continues with tracking disabled.
    */
   static void checkConwaySibling(Path shelleyFile, List<String> warnings, List<String> errors) {
     Path sibling = shelleyFile.resolveSibling(ConwayGenesis.FILE_NAME);
     if (!Files.isReadable(sibling)) {
-      warnings.add("conway sibling absent: " + sibling + " is not readable beside the shelley "
-          + "genesis (governance seed unseeded; the node boots with proposal-deposit "
-          + "tracking off)");
+      warnings.add(
+          "conway sibling absent: "
+              + sibling
+              + " is not readable beside the shelley "
+              + "genesis (governance seed unseeded; the node boots with proposal-deposit "
+              + "tracking off)");
       return;
     }
     try {
       ConwayGenesis.readSibling(shelleyFile);
     } catch (IOException | RuntimeException e) {
-      warnings.add("conway sibling unparsable: " + sibling + " (" + e.getMessage()
-          + ") — the node would boot with proposal-deposit tracking off");
+      warnings.add(
+          "conway sibling unparsable: "
+              + sibling
+              + " ("
+              + e.getMessage()
+              + ") — the node would boot with proposal-deposit tracking off");
     }
   }
 
@@ -213,8 +221,10 @@ public final class WbBootDryRun {
   static void checkDijkstraSibling(Path shelleyFile, List<String> errors) {
     Path sibling = shelleyFile.resolveSibling(DijkstraGenesis.FILE_NAME);
     if (!Files.isReadable(sibling)) {
-      errors.add("--leios requires dijkstra-genesis.json beside the shelley genesis: "
-          + sibling + " is not readable");
+      errors.add(
+          "--leios requires dijkstra-genesis.json beside the shelley genesis: "
+              + sibling
+              + " is not readable");
     }
   }
 
@@ -228,49 +238,65 @@ public final class WbBootDryRun {
     try {
       injection = ShelleyGenesisInjection.parse(shelleyJson);
     } catch (RuntimeException e) {
-      errors.add("genesis matches neither the legacy staking layout nor the extraConfig "
-          + "injection layout (" + e.getMessage() + ") — refusing fail-closed");
+      errors.add(
+          "genesis matches neither the legacy staking layout nor the extraConfig "
+              + "injection layout ("
+              + e.getMessage()
+              + ") — refusing fail-closed");
       return;
     }
     if (!injection.stakePoolVrfKeyHashes().isEmpty() && injection.initialFunds().isEmpty()) {
-      warnings.add("staking-only genesis: " + injection.stakePoolVrfKeyHashes().size()
-          + " pool(s) registered but initialFunds is empty — genesis σ is zero, no pool leads");
+      warnings.add(
+          "staking-only genesis: "
+              + injection.stakePoolVrfKeyHashes().size()
+              + " pool(s) registered but initialFunds is empty — genesis σ is zero, no pool leads");
     }
   }
 
   /**
    * Era-at-epoch-zero guard. This launcher only boots devnets <em>born</em> in the running era
-   * (Conway, or Dijkstra under {@code --leios}): a genesis whose {@code protocolVersion.major}
-   * maps to a pre-Conway era would need hard-fork transitions after epoch 0 that the dry-run
-   * does not model, so it warns and clears argvPlausible. An <em>unknown</em> major fails closed with
-   * an error — {@link Era} documents that callers must never default it to Conway. A Dijkstra
-   * genesis without {@code --leios} warns: per {@link Era}, a chain enacting major 12 halts the
-   * follow of a Conway-ceiling node.
+   * (Conway, or Dijkstra under {@code --leios}). The birth era comes from the node config's {@code
+   * Test*HardForkAtEpoch} schedule ({@code nodeConfigFile}, else the {@code
+   * cardano.bean.nodeConfig} property, else the {@code config.json} sibling) judged against the
+   * genesis major ({@link BirthEra} — the same rule the wrapper and the real boot enforce); with no
+   * schedule the legacy rule judges the genesis major alone. A combination the boot cannot model is
+   * an error; a Dijkstra birth without {@code --leios} warns (per {@link Era}, a chain enacting
+   * major 12 halts the follow of a Conway-ceiling node — the wrapper passes {@code --leios} for
+   * it).
    */
   static void checkEraAtEpochZero(
-      ShelleyGenesis shelley, boolean leios, List<String> warnings, List<String> errors) {
-    Optional<Era> era = shelley.protocolVersionEra();
-    if (era.isEmpty()) {
-      errors.add("era unknown: shelley-genesis protocolVersion.major has no Era mapping — "
-          + "refusing fail-closed rather than assuming Conway");
+      ShelleyGenesis shelley,
+      boolean leios,
+      Path shelleyGenesisFile,
+      Path nodeConfigFile,
+      List<String> warnings,
+      List<String> errors) {
+    com.zw3rk.bean.node.NodeConfigFile nodeConfig =
+        com.zw3rk.bean.node.NodeConfigFile.locate(
+            nodeConfigFile, System::getProperty, shelleyGenesisFile);
+    BirthEra.Verdict birth =
+        BirthEra.infer(nodeConfig.loaded() ? nodeConfig.keys() : null, shelley.protocolMajor());
+    if (birth.birth().isEmpty()) {
+      if (birth.malformed()) {
+        errors.add("birth era: " + birth.refusal());
+        return;
+      }
+      warnings.add("birth era: " + birth.refusal());
       return;
     }
-    Era e = era.get();
-    if (e != Era.CONWAY && e != Era.DIJKSTRA) {
-      warnings.add("era not at epoch 0: shelley-genesis protocolVersion.major maps to "
-          + e.displayName() + " — this launcher only boots devnets born in "
-          + (leios ? "Dijkstra" : "Conway") + " at epoch 0");
-    } else if (e == Era.DIJKSTRA && !leios) {
-      warnings.add("era not at epoch 0 for this flag set: genesis is Dijkstra but --leios is "
-          + "off — the node would run a Conway ceiling and halt at the fork");
+    Era e = birth.birth().get();
+    if (e == Era.DIJKSTRA && !leios) {
+      warnings.add(
+          "era not at epoch 0 for this flag set: the schedule is born in Dijkstra but "
+              + "--leios is off — the node would run a Conway ceiling and halt at the fork");
     }
   }
 
   /**
    * Resolve the workbench keys dir to per-pool key directories. Each entry is loaded by the real
-   * boot via {@code PoolKeys.loadForForging}, which requires {@code kes.skey}, {@code vrf.skey}
-   * and {@code opcert.cert} ({@code vrf.vkey} / {@code cold.vkey} are derived when absent).
-   * A null keys dir selects relay/follower mode (no producer flags).
+   * boot via {@code PoolKeys.loadForForging}, which requires {@code kes.skey}, {@code vrf.skey} and
+   * {@code opcert.cert} ({@code vrf.vkey} / {@code cold.vkey} are derived when absent). A null keys
+   * dir selects relay/follower mode (no producer flags).
    */
   static List<Path> resolvePoolDirs(Path keysDir, List<String> errors) {
     if (keysDir == null) {
@@ -306,8 +332,10 @@ public final class WbBootDryRun {
   static void checkPoolSecrets(Path poolDir, List<String> errors) {
     for (String secret : List.of("kes.skey", "vrf.skey", "opcert.cert")) {
       if (!Files.isRegularFile(poolDir.resolve(secret))) {
-        errors.add("pool keys incomplete: " + poolDir.resolve(secret)
-            + " is missing (kes.skey, vrf.skey and opcert.cert are all required)");
+        errors.add(
+            "pool keys incomplete: "
+                + poolDir.resolve(secret)
+                + " is missing (kes.skey, vrf.skey and opcert.cert are all required)");
       }
     }
   }

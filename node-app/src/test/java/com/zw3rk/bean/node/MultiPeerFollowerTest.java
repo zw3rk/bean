@@ -30,11 +30,17 @@ import com.zw3rk.bean.consensus.MultiPeerSelection;
 import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
-import com.zw3rk.bean.observability.trace.LocliTraceEmitter;
+import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
+import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
+import com.zw3rk.bean.consensus.utxo.MultiForkUtxoSink;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.Nonce;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
+import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
@@ -42,15 +48,21 @@ import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
 import com.zw3rk.bean.node.p2p.PeerHealth;
 import com.zw3rk.bean.node.p2p.PeerHealthMonitor;
+import com.zw3rk.bean.observability.trace.LocliTraceEmitter;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ChainExtension;
 import com.zw3rk.bean.storage.ImmutableDb;
+import com.zw3rk.bean.storage.MultiForkUtxo;
+import com.zw3rk.bean.storage.SettledStore;
+import com.zw3rk.bean.storage.UtxoLookup;
+import com.zw3rk.bean.storage.UtxoRun;
 import java.lang.reflect.Field;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
@@ -100,13 +112,18 @@ final class MultiPeerFollowerTest {
   }
 
   private static byte[] bare(long blockNo, long slot, byte[] prevHash, int vrf, long bodySize) {
+    return bare(blockNo, slot, prevHash, ISSUER, vrf, bodySize);
+  }
+
+  private static byte[] bare(
+      long blockNo, long slot, byte[] prevHash, byte[] issuer, int vrf, long bodySize) {
     return new CborWriter()
         .writeArrayHeader(2)
         .writeArrayHeader(10)
         .writeUInt(blockNo)
         .writeUInt(slot)
         .writeEncoded(prevHash.length == 0 ? new byte[] {(byte) 0xf6} : new CborWriter().writeBytes(prevHash).toByteArray())
-        .writeBytes(ISSUER)
+        .writeBytes(issuer)
         .writeBytes(filled(32, 0x22))
         .writeArrayHeader(2)
         .writeBytes(filled(64, vrf))
@@ -134,6 +151,16 @@ final class MultiPeerFollowerTest {
         .writeArrayHeader(2)
         .writeUInt(BlockHeader.CONWAY_ERA)
         .writeEncoded(bare(blockNo, slot, prevHash, vrf, bodySize))
+        .toByteArray();
+  }
+
+  /** As {@link #hdr(long, long, byte[], int)} but with an explicit issuer (a competing forge). */
+  private static byte[] hdrWithIssuer(
+      long blockNo, long slot, byte[] prevHash, byte[] issuer, int vrf) {
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeUInt(BlockHeader.CONWAY_ERA)
+        .writeEncoded(bare(blockNo, slot, prevHash, issuer, vrf, 1L))
         .toByteArray();
   }
 
@@ -237,6 +264,39 @@ final class MultiPeerFollowerTest {
 
     @Override
     public void rollbackTo(LedgerPoint point) {}
+  }
+
+  /** An in-memory settled UTxO backing for the H2 gate-world sink. */
+  private static final class MemorySettled implements SettledStore {
+    private final Map<com.zw3rk.bean.storage.UtxoKey, UtxoLookup> values = new HashMap<>();
+    private long slot = Long.MIN_VALUE;
+
+    @Override
+    public UtxoLookup lookup(byte[] txId, long ix) {
+      return values.getOrDefault(
+          new com.zw3rk.bean.storage.UtxoKey(txId, ix), UtxoLookup.ABSENT);
+    }
+
+    @Override
+    public void put(byte[] txId, long ix, byte[] value, long slot) {
+      values.put(new com.zw3rk.bean.storage.UtxoKey(txId, ix), new UtxoLookup.Present(value));
+    }
+
+    @Override
+    public void delete(byte[] txId, long ix, long slot) {
+      values.put(new com.zw3rk.bean.storage.UtxoKey(txId, ix), UtxoLookup.TOMBSTONE);
+    }
+
+    @Override
+    public UtxoRun flush(long slot) {
+      this.slot = slot;
+      return null;
+    }
+
+    @Override
+    public long highestFlushedSlot() {
+      return slot;
+    }
   }
 
   /** Build our chain h0..h3 in a fresh ChainDb and return (db, tipHash). */
@@ -904,12 +964,382 @@ final class MultiPeerFollowerTest {
     assertArrayEquals(
         tip, offered.get(0).hash(), "#110 preserved: the offer still LEADS with the real tip");
     Point last = offered.get(offered.size() - 1);
+    // F10: while the immutable tip is still genesis, Origin takes the final slot after the
+    // seed — so the seed is second-to-last here, still offered as the seedable last resort.
+    assertTrue(
+        last.isOrigin(), "Origin is offered LAST while the immutable tip is still genesis");
+    Point seedSlot = offered.get(offered.size() - 2);
     assertEquals(
         seed.slotNo(),
-        last.slotNo(),
-        "the seed checkpoint point is offered LAST, so a peer that shares nothing more recent can"
-            + " still intersect at a point we can seed exactly");
-    assertArrayEquals(seed.hash(), last.hash());
+        seedSlot.slotNo(),
+        "the seed checkpoint point is offered just before Origin, so a peer that shares"
+            + " nothing more recent can still intersect at a point we can seed exactly");
+    assertArrayEquals(seed.hash(), seedSlot.hash());
+  }
+
+  /**
+   * F10 (round 6, owner-approved "Offer Origin while young"): a 1-block local chain whose immutable
+   * tip is still genesis meets an empty peer. Upstream's ChainSync client anchors its fragment at
+   * genesis until k blocks are immutable, so genesis must stay selectable: the offer carries
+   * Origin last, the empty peer answers Origin, no ban fires, and the peer's later blocks (built
+   * on our tip, which it adopted from us) are adopted through the genesis-anchored fragment.
+   */
+  @Test
+  @Timeout(10)
+  void youngChainIntersectsAnEmptyPeerAtOriginWithoutBanAndAdoptsItsLaterBlocks(
+      @TempDir java.nio.file.Path dir) {
+    ChainDb db = emptyChain(dir);
+    byte[] b0 = hdr(0, 0, new byte[0], 0x40);
+    assertTrue(db.addBlock(toBlock(b0)), "the genesis block is appended");
+    assertTrue(
+        db.settledTip().isEmpty(), "nothing settled yet: the immutable tip is still genesis");
+    byte[] b1 = hdr(1, 100, hashOf(b0), 0x40);
+    byte[] b2 = hdr(2, 200, hashOf(b1), 0x40);
+    ScriptedPeer peer =
+        new ScriptedPeer(
+            Point.ORIGIN, // the empty peer holds nothing but genesis
+            List.of(
+                new ChainSyncMessage.RollBackward(Point.ORIGIN, ANY_TIP),
+                new ChainSyncMessage.RollForward(b0, ANY_TIP),
+                new ChainSyncMessage.RollForward(b1, ANY_TIP),
+                new ChainSyncMessage.RollForward(b2, ANY_TIP),
+                new ChainSyncMessage.AwaitReply()));
+
+    // fallbackStart null = the production cold from-genesis boot (empty store at boot, so the
+    // boot seed point is null and the per-peer validators carry the genesis η₀/epoch seed).
+    MultiPeerFollower f = followerFrom(db, true, peer, null);
+    f.runPeer("peerA", () -> !peer.exhausted());
+
+    List<Point> offered = peer.intersectOffers.get(0);
+    assertTrue(offered.size() > 1, "more than the lone tip is offered while young");
+    assertArrayEquals(
+        hashOf(b0), offered.get(0).hash(), "the offer still LEADS with the real tip");
+    assertTrue(
+        offered.get(offered.size() - 1).isOrigin(),
+        "Origin is offered LAST while the immutable tip is still genesis");
+    assertFalse(
+        f.registry().isBanned("peerA"),
+        "an empty peer intersecting at the offered Origin is not banned");
+    assertEquals(2, db.tip().orElseThrow().blockNo(), "the peer's later blocks are adopted");
+    assertArrayEquals(hashOf(b2), db.tip().orElseThrow().hash());
+  }
+
+  /**
+   * F10 converse: once the immutable tip is past genesis (blocks settled k-deep), Origin leaves
+   * the offer — a peer can no longer anchor at genesis, and the seed point (when not already on
+   * the ladder) is the last resort again.
+   */
+  @Test
+  @Timeout(30)
+  void originIsNotOfferedOnceTheImmutableTipIsPastGenesis(@TempDir java.nio.file.Path dir) {
+    ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 1);
+    byte[] prev = new byte[0];
+    for (int n = 0; n <= 2; n++) {
+      byte[] h = hdr(n, 100L * n, prev, 0x40);
+      assertTrue(db.addBlock(toBlock(h)), "block " + n + " appended");
+      prev = hashOf(h);
+    }
+    db.awaitSettled();
+    assertTrue(
+        db.settledTip().isPresent(), "blocks settled k-deep: the immutable tip is past genesis");
+    byte[] tip = db.tip().orElseThrow().hash();
+    // A settled-checkpoint-style seed, as production passes once a checkpoint exists.
+    Point seed = Point.at(100, db.settledTip().orElseThrow().hash());
+    ScriptedPeer peer =
+        new ScriptedPeer(
+            Point.at(200, tip),
+            List.of(
+                new ChainSyncMessage.RollBackward(Point.at(200, tip), ANY_TIP),
+                new ChainSyncMessage.AwaitReply()));
+
+    MultiPeerFollower f = followerFrom(db, true, peer, seed);
+    f.runPeer("peerA", () -> !peer.exhausted());
+
+    List<Point> offered = peer.intersectOffers.get(0);
+    assertTrue(
+        offered.stream().noneMatch(Point::isOrigin),
+        "Origin is NOT offered once the immutable tip is past genesis");
+    assertFalse(
+        f.registry().isBanned("peerA"), "a same-chain peer is still followed, not banned");
+  }
+
+  /**
+   * Round 8 item 1 (owner-approved genesis-fork fix): two nodes each forge their own block 0
+   * before peering (the P7 partition). While the immutable tip is still genesis (nothing
+   * settled) and the seed is genesis-compatible (null = the production cold from-genesis boot),
+   * Origin is a valid common ancestor: the loser rolls its 1-block fork back to genesis and
+   * adopts the VRF-preferred chain as an ordinary sub-k switch — no ban, no STUCK.
+   */
+  @Test
+  @Timeout(30)
+  void genesisRootedForksConvergeWhileYoung(@TempDir java.nio.file.Path dir) {
+    ChainDb db =
+        new ChainDb(
+            new ImmutableDb(dir.resolve("immutable")),
+            3,
+            new ChainExtension.Parent(-1, -1, new byte[0]),
+            false);
+    // Our own block 0: a big VRF output, so the peer's block wins the equal-height tiebreak.
+    byte[] ours = hdrWithIssuer(0, 100, new byte[0], filled(32, 0xA1), 0xFF);
+    assertTrue(db.addBlock(toBlock(ours)), "our own block 0 is stored");
+    assertTrue(db.settledTip().isEmpty(), "nothing settled yet: the immutable tip is genesis");
+    // The peer's competing block 0: same slot, different issuer, numerically smaller VRF output.
+    byte[] peerBlock = hdrWithIssuer(0, 100, new byte[0], filled(32, 0xB2), 0x01);
+    Tip peerTip = new Tip(Point.at(100, hashOf(peerBlock)), 0);
+    ScriptedPeer peer =
+        new ScriptedPeer(
+            Point.ORIGIN,
+            List.of(
+                new ChainSyncMessage.RollBackward(Point.ORIGIN, peerTip),
+                new ChainSyncMessage.RollForward(peerBlock, peerTip),
+                new ChainSyncMessage.AwaitReply()));
+
+    // fallbackStart null = the production cold from-genesis boot.
+    MultiPeerFollower f = followerFrom(db, true, peer, null);
+    f.runPeer("peerA", () -> !peer.exhausted());
+
+    assertFalse(
+        f.registry().isBanned("peerA"), "the preferred fork is adopted, not banned");
+    assertNull(
+        f.lastAdoptStuckOutcome(), "the switch completes at once — no STUCK outcome recorded");
+    assertEquals(0, db.tip().orElseThrow().blockNo(), "the loser is back on a block 0");
+    assertArrayEquals(
+        hashOf(peerBlock), db.tip().orElseThrow().hash(), "the loser adopts the preferred fork");
+  }
+
+  /**
+   * M1 (round-11 review): the sibling of {@link #genesisRootedForksConvergeWhileYoung} that pins
+   * the adoption kind. The loser displaces its own block 0 for the preferred fork, so the
+   * switch is traced {@code SwitchedToAFork} — as upstream does ({@code ChainSel} classifies by
+   * {@code getRollback chainDiff > 0}) — and locli counts the P7 partition convergence as an
+   * adoption.
+   * Before the fix the empty (Origin) ancestor was treated as "never a displacement" and the same
+   * switch was traced {@code AddedToCurrentChain}.
+   */
+  @Test
+  @Timeout(30)
+  void genesisRootedForkConvergenceEmitsSwitchedToAFork(@TempDir java.nio.file.Path dir) {
+    try (TraceCapture trace = new TraceCapture()) {
+      ChainDb db =
+          new ChainDb(
+              new ImmutableDb(dir.resolve("immutable")),
+              3,
+              new ChainExtension.Parent(-1, -1, new byte[0]),
+              false);
+      // Our own block 0: a big VRF output, so the peer's block wins the equal-height tiebreak.
+      byte[] ours = hdrWithIssuer(0, 100, new byte[0], filled(32, 0xA1), 0xFF);
+      assertTrue(db.addBlock(toBlock(ours)), "our own block 0 is stored");
+      assertTrue(db.settledTip().isEmpty(), "nothing settled yet: the immutable tip is genesis");
+      // The peer's competing block 0: same slot, different issuer, numerically smaller VRF output.
+      byte[] peerBlock = hdrWithIssuer(0, 100, new byte[0], filled(32, 0xB2), 0x01);
+      Tip peerTip = new Tip(Point.at(100, hashOf(peerBlock)), 0);
+      ScriptedPeer peer =
+          new ScriptedPeer(
+              Point.ORIGIN,
+              List.of(
+                  new ChainSyncMessage.RollBackward(Point.ORIGIN, peerTip),
+                  new ChainSyncMessage.RollForward(peerBlock, peerTip),
+                  new ChainSyncMessage.AwaitReply()));
+
+      // fallbackStart null = the production cold from-genesis boot.
+      MultiPeerFollower f = followerFrom(db, true, peer, null);
+      f.runPeer("peerA", () -> !peer.exhausted());
+
+      assertFalse(
+          f.registry().isBanned("peerA"), "the preferred fork is adopted, not banned");
+      assertArrayEquals(
+          hashOf(peerBlock), db.tip().orElseThrow().hash(), "the loser adopts the preferred fork");
+      List<String> lines = trace.adoption();
+      assertEquals(1, lines.size(), trace.out.toString());
+      assertTrue(
+          lines.get(0).contains("\"ns\":\"ChainDB.AddBlockEvent.SwitchedToAFork\""),
+          "a displacing switch is SwitchedToAFork: " + lines);
+      assertTrue(
+          lines.get(0).contains("\"newtip\":\"" + newtip(peerBlock) + "\""),
+          "the adopted tip: " + lines);
+      assertFalse(lines.get(0).contains("AddedToCurrentChain"), "not a plain extension: " + lines);
+    }
+  }
+
+  /**
+   * Round 8 item 1 converse: once the immutable tip is past genesis, a genesis-rooted fork is
+   * still refused — the empty anchor no longer fast-forwards, the fragment never opens, and the
+   * peer is banned exactly as before (SEC-F-3 unchanged).
+   */
+  @Test
+  @Timeout(30)
+  void genesisRootedForkStillRefusedOnceSettled(@TempDir java.nio.file.Path dir) {
+    ChainDb db =
+        new ChainDb(
+            new ImmutableDb(dir.resolve("immutable")),
+            3,
+            new ChainExtension.Parent(-1, -1, new byte[0]),
+            false);
+    byte[] prev = new byte[0];
+    for (int n = 0; n <= 4; n++) {
+      byte[] h = hdr(n, 100L * (n + 1), prev, 0x40);
+      assertTrue(db.addBlock(toBlock(h)), "block " + n + " appended");
+      prev = hashOf(h);
+    }
+    db.awaitSettled();
+    assertTrue(
+        db.settledTip().isPresent(), "blocks settled k-deep: the immutable tip is past genesis");
+    byte[] ourTip = db.tip().orElseThrow().hash();
+    // A competing block 0 off genesis — the fork root the young chain would have adopted.
+    byte[] forkBlock = hdrWithIssuer(0, 100, new byte[0], filled(32, 0xB2), 0x01);
+    Tip forkTip = new Tip(Point.at(100, hashOf(forkBlock)), 0);
+    ScriptedPeer peer =
+        new ScriptedPeer(
+            Point.ORIGIN,
+            List.of(
+                new ChainSyncMessage.RollBackward(Point.ORIGIN, forkTip),
+                new ChainSyncMessage.RollForward(forkBlock, forkTip),
+                new ChainSyncMessage.AwaitReply()));
+
+    MultiPeerFollower f = followerFrom(db, true, peer, null);
+    f.runPeer("peerA", () -> !peer.exhausted() && !f.registry().isBanned("peerA"));
+
+    assertTrue(
+        f.registry().isBanned("peerA"), "a genesis-rooted fork is refused once settled");
+    assertArrayEquals(ourTip, db.tip().orElseThrow().hash(), "our chain is untouched");
+  }
+
+  /**
+   * H2 (round-9 review): the sibling of {@link #genesisRootedForksConvergeWhileYoung} with a real
+   * ENFORCE {@link ChainDbReorgExecutor.BranchLedgerValidator} and a from-genesis {@link
+   * MultiForkUtxoSink} behind the gate. Before the fix the gate held the peer's block 0 as
+   * HELD_UNJUDGED for ever — the fork never converged; after it the switch completes exactly like
+   * the gateless path.
+   */
+  @Test
+  @Timeout(30)
+  void genesisRootedForkConvergesUnderEnforceGate(@TempDir java.nio.file.Path dir) {
+    ChainDb db =
+        new ChainDb(
+            new ImmutableDb(dir.resolve("immutable")),
+            3,
+            new ChainExtension.Parent(-1, -1, new byte[0]),
+            false);
+    // Our own block 0: a big VRF output, so the peer's block wins the equal-height tiebreak.
+    byte[] ours = hdrWithIssuer(0, 100, new byte[0], filled(32, 0xA1), 0xFF);
+    assertTrue(db.addBlock(toBlock(ours)), "our own block 0 is stored");
+    assertTrue(db.settledTip().isEmpty(), "nothing settled yet: the immutable tip is genesis");
+
+    // The gate's world: a from-genesis sink and trackers holding our block 0, behind ENFORCE.
+    MemorySettled settled = new MemorySettled();
+    MultiForkUtxoSink gateSink =
+        new MultiForkUtxoSink(
+            new MultiForkUtxo(settled, "main"), "main", null, LedgerPoint.GENESIS, 8, 8);
+    LedgerStateTracker gateTracker =
+        new LedgerStateTracker(
+            new LedgerState(), EpochSchedule.forNetwork("preview"), 0, 0, 0, 16);
+    GovernanceTracker gateGov =
+        new GovernanceTracker(GovState.EMPTY, VoteDelegationState.EMPTY);
+    // Mirror PastPointWiring on a from-genesis boot: the state before the first block is named
+    // ORIGIN before anything is folded.
+    gateTracker.seedOriginAnchor();
+    gateGov.seedPointStateAnchor(LedgerPoint.ORIGIN);
+    LedgerPoint ourPoint = new LedgerPoint(100, hashOf(ours));
+    byte[] ourBlock = conwayBlock(BlockHeader.decode(ours).rawHeader());
+    gateSink.applyBlock(ourPoint, ourBlock);
+    gateTracker.applyBlock(ourPoint, ourBlock);
+    gateGov.applyBlock(ourPoint, ourBlock);
+    BlockValidator gateValidator =
+        new BlockValidator(new HashMap<>(), new ProtocolParams(0, 0), 0);
+    gateValidator.setEpochOfSlot(EpochSchedule.forNetwork("preview")::epochOf);
+    MultiPeerBranchLedgerGate gate =
+        MultiPeerBranchLedgerGate.configure(
+            gateValidator,
+            MultiPeerBranchLedgerGate.Mode.ENFORCE,
+            false,
+            new AnchoredBranchLedger(gateSink, gateValidator, gateTracker, gateGov));
+
+    // The peer's competing block 0: same slot, different issuer, numerically smaller VRF output.
+    byte[] peerBlock = hdrWithIssuer(0, 100, new byte[0], filled(32, 0xB2), 0x01);
+    Tip peerTip = new Tip(Point.at(100, hashOf(peerBlock)), 0);
+    ScriptedPeer peer =
+        new ScriptedPeer(
+            Point.ORIGIN,
+            List.of(
+                new ChainSyncMessage.RollBackward(Point.ORIGIN, peerTip),
+                new ChainSyncMessage.RollForward(peerBlock, peerTip),
+                new ChainSyncMessage.AwaitReply()));
+
+    // fallbackStart null = the production cold from-genesis boot.
+    MultiPeerFollower f = followerFrom(db, true, peer, null);
+    f.setBranchLedgerValidator(gate);
+    f.runPeer("peerA", () -> !peer.exhausted());
+
+    assertFalse(
+        f.registry().isBanned("peerA"), "the preferred fork is adopted, not banned");
+    assertNull(
+        f.lastAdoptStuckOutcome(), "the switch completes at once — no STUCK outcome recorded");
+    assertEquals(0, db.tip().orElseThrow().blockNo(), "the loser is back on a block 0");
+    assertArrayEquals(
+        hashOf(peerBlock), db.tip().orElseThrow().hash(), "the loser adopts the preferred fork");
+  }
+
+  /**
+   * Round 8 item 2 (owner-approved boot redial): early redials start fast (~1 s), double per
+   * consecutive quick failure, and stay bounded by the configured steady-state backoff; a zero
+   * cap (tests) stays zero, and a session that lived at least the bound resets the growth.
+   */
+  @Test
+  void earlyRedialsStartFastGrowAndStayBounded() {
+    assertEquals(1_000L, MultiPeerFollower.reconnectDelayMillis(0, 5_000L));
+    assertEquals(2_000L, MultiPeerFollower.reconnectDelayMillis(1, 5_000L));
+    assertEquals(4_000L, MultiPeerFollower.reconnectDelayMillis(2, 5_000L));
+    assertEquals(5_000L, MultiPeerFollower.reconnectDelayMillis(3, 5_000L));
+    assertEquals(5_000L, MultiPeerFollower.reconnectDelayMillis(30, 5_000L));
+    assertEquals(0L, MultiPeerFollower.reconnectDelayMillis(9, 0L));
+    assertEquals(0, MultiPeerFollower.nextQuickFailures(6_000L, 5_000L, 7));
+    assertEquals(0, MultiPeerFollower.nextQuickFailures(5_000L, 5_000L, 7));
+    assertEquals(8, MultiPeerFollower.nextQuickFailures(100L, 5_000L, 7));
+    assertEquals(0, MultiPeerFollower.nextQuickFailures(0L, 0L, 3));
+  }
+
+  /**
+   * M1 (round-9 review): the early-redial backoff reset every fourth redial — the session's
+   * "lived" time was read after the backoff sleep, so the sleep counted as lived time and a
+   * bound-length sleep reset the growth. Against an always-instantly-failing peer the delays now
+   * go 1, 2, 4, 5, 5… s, never resetting.
+   *
+   * <p>The sleeper parks for real: with a no-op sleep the ordering bug is unobservable (nothing
+   * accrues lived time either way). Five iterations park 1+2+4+5+5 = 17 s.
+   */
+  @Test
+  @Timeout(120)
+  void earlyRedialDelaysGrowToTheBoundWithoutResetting(@TempDir java.nio.file.Path dir) {
+    ChainDb db = emptyChain(dir);
+    List<Long> delays = Collections.synchronizedList(new ArrayList<>());
+    MultiPeerFollower f =
+        new MultiPeerFollower(
+            db,
+            new ReorgCoordinator(db, new NoopSink()),
+            new MultiPeerSelection(ChainOrder.conway()),
+            validatorFactory(false),
+            8,
+            peer -> {
+              throw new RuntimeException("test: the peer always fails instantly");
+            },
+            null,
+            5_000L);
+    // Record each delay, then park for real — the lived-time bug needs real sleeping to show.
+    f.setRedialSleeperForTest(
+        millis -> {
+          delays.add(millis);
+          try {
+            Thread.sleep(millis);
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+          }
+        });
+    f.runPeer("peerA", () -> delays.size() < 5);
+
+    assertEquals(
+        List.of(1_000L, 2_000L, 4_000L, 5_000L, 5_000L),
+        delays,
+        "instant failures back off to the bound and stay there — the sleep never resets");
   }
 
   /**

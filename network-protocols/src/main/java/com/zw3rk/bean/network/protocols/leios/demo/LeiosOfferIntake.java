@@ -456,13 +456,29 @@ public final class LeiosOfferIntake {
       byte[] item = window.receive(notify, wire);
       if (activity != null) {
         activity.lastNanos.set(System.nanoTime());
-        if (activity.seen.compareAndSet(false, true)) {
-          LOG.log(
-              System.Logger.Level.INFO,
-              "🌿 offer-intake: " + activity.peerLabel + " delivered its first notification");
-        }
+      }
+      // The seen flag is claimed before decoding, as before the diagnostics existed: a first
+      // item that fails to decode must still count as seen. Only the KIND line waits for the
+      // decode; the disarmed legacy line keeps its old position.
+      boolean first = activity != null && activity.seen.compareAndSet(false, true);
+      boolean armed = LeiosNotifyDiag.enabled();
+      if (first && !armed && activity != null) {
+        LOG.log(
+            System.Logger.Level.INFO,
+            LeiosNotifyDiag.legacyFirstNotificationLine("intake", activity.peerLabel));
       }
       DemoLeiosNotify message = LeiosNotifyConsumer.reply(item, wire, offers);
+      if (first && armed && activity != null) {
+        // Decoded first so the armed diagnostic names the KIND (and, for an announcement,
+        // why no fetch started).
+        LOG.log(
+            System.Logger.Level.INFO,
+            LeiosNotifyDiag.firstNotificationLine(
+                "intake",
+                activity.peerLabel,
+                message,
+                LeiosNotifyDiag.intakeFetchNote(message)));
+      }
       window.observe(message);
       switch (message) {
         case DemoLeiosNotify.BlockOffer offer -> {

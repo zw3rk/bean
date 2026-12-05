@@ -198,13 +198,17 @@ public final class DemoLeiosFetchServer {
           case DemoLeiosFetch.BlockTxsRequest req -> {
             // The request bytes are the same at be822b1f and 840e789b, so they do not say which
             // reply shape this peer decodes. Answer in the shape its host has used, or the tag
-            // pin until then. The node's LeiosRelayStore holds that registry.
+            // pin until then. The node's LeiosRelayStore holds that registry. From W49 the
+            // frozen wire has the tag pin only, so the registry is bypassed.
             DemoLeiosFetch.BlockTxsShape shape =
-                wire != WireGeneration.W42
-                    ? DemoLeiosFetch.BlockTxsShape.PUBLISHED
-                    : store
-                        .fixedBlockTxsShape()
-                        .orElseGet(() -> replyShapes().answer(peer, channel.mux().peerLabel()));
+                wire.atLeast(WireGeneration.W49)
+                    ? DemoLeiosFetch.BlockTxsShape.TAG_PIN
+                    : wire != WireGeneration.W42
+                        ? DemoLeiosFetch.BlockTxsShape.PUBLISHED
+                        : store
+                            .fixedBlockTxsShape()
+                            .orElseGet(
+                                () -> replyShapes().answer(peer, channel.mux().peerLabel()));
             // Default-off EB phase timers: null (one volatile read) when the flag is off.
             final EbPhaseTimers phaseTimers = EbPhaseTimers.active();
             final long t0 = phaseTimers == null ? 0 : System.nanoTime();

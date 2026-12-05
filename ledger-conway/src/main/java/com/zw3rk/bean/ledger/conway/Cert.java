@@ -82,6 +82,22 @@ public sealed interface Cert {
       hash = hash.clone();
     }
 
+    /**
+     * The canonical on-wire encoding, {@code [url, hash]} (cardano-ledger {@code a8202cd7f3}
+     * {@code BaseTypes.hs:1013-1018}: {@code encode (Rec Anchor !> To url !> To dataHash)} — a
+     * fixed 2-list with no version gate; {@code Url} is text, {@code SafeHash} the raw digest
+     * bytes). DEBUG-EPOCHSTATE gate 2 re-emits this for committee resignation anchors; the
+     * DebugEpochState encoder re-emits retained DRep anchor bytes verbatim, so this canonical
+     * form is only needed where bean holds the typed value.
+     */
+    public byte[] toCbor() {
+      return new com.zw3rk.bean.cbor.CborWriter()
+          .writeArrayHeader(2)
+          .writeText(url)
+          .writeBytes(hash)
+          .toByteArray();
+    }
+
     /** The anchor hash. <b>Returns a copy.</b> */
     @Override
     public byte[] hash() {

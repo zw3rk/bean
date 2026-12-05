@@ -82,6 +82,10 @@ final class Regression_full_validation_cap_reject_copies_the_pool {
     // Full validation (a live base, admitWithEviction is the eviction path), generous byte budget
     // so ONLY the count cap can bind — the measured flood shape (10k small txs ≪ 128 MiB).
     Mempool mempool = new Mempool(base, null, -1, 1 << 26);
+    // Owner Decision 5B arms the bounded I6+I8 shed by default, which would shed (and admit)
+    // where this test pins the legacy fast-exit reject; disarm both for the pre-5B posture.
+    mempool.setAtCapShedOldest(false);
+    mempool.setAtCapShedLeafFallback(false);
     mempool.setMaxTxCount(CAP);
     for (int i = 0; i < CAP; i++) {
       assertInstanceOf(
@@ -123,6 +127,9 @@ final class Regression_full_validation_cap_reject_copies_the_pool {
       base.put(new Transaction.Input(input(i), 0), UtxoEntry.ofCoin(2_000_000));
     }
     Mempool mempool = new Mempool(base, null, -1, 1 << 20);
+    // Pre-5B posture for the legacy fast-exit reject string parity; see above.
+    mempool.setAtCapShedOldest(false);
+    mempool.setAtCapShedLeafFallback(false);
     mempool.setMaxTxCount(2);
     assertInstanceOf(Mempool.Accepted.class, mempool.admit(standaloneTx(input(0)), true));
     assertInstanceOf(Mempool.Accepted.class, mempool.admit(standaloneTx(input(1)), true));

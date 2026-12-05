@@ -37,6 +37,7 @@ import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraTxLevels;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.era.Era;
+import com.zw3rk.bean.node.sync.ValidationTimers;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
@@ -355,6 +356,12 @@ public final class Phase2GenesisSoak {
   private long conwayBlocks; // arm 7 — PlutusV1 + PlutusV2 + PlutusV3
   private final LongAdder phase2ScriptTxs = new LongAdder();
   private final LongAdder redeemersEvaluated = new LongAdder();
+  // The from-genesis validation-cost split (ValidationTimers): null unless a driver arms it with
+  // setValidationTimers. The soak attributes each script-bearing tx's phase-2 evaluation to
+  // body.plutus and counts its witness-set scripts by language toward the timers' window. In the
+  // parallel soak the evaluation runs on worker threads, so body.plutus is worker-time there
+  // (it can exceed the fold thread's wall); the sequential path attributes exact spans.
+  private volatile ValidationTimers validationTimers;
   private final LongAdder matched = new LongAdder();
   private final LongAdder unjudged = new LongAdder();
   private final LongAdder dangerous =
@@ -737,6 +744,14 @@ public final class Phase2GenesisSoak {
    * <p>Called <em>after</em> {@link MultiEraReplay#applyChunkSlices} has applied the chunk to the
    * coin-only map, so the two views stay in lock-step block order.
    */
+  /**
+   * Arm the from-genesis validation-cost split ({@code null} disarms). Changes no verdict: the
+   * hooks count witness-set scripts and clock the evaluation the soak runs anyway.
+   */
+  public void setValidationTimers(ValidationTimers timers) {
+    this.validationTimers = timers;
+  }
+
   public void observeChunk(List<ImmutableChunk.BlockSlice> slices) {
     for (ImmutableChunk.BlockSlice slice : slices) {
       int arm = slice.eraTag();
@@ -1057,6 +1072,15 @@ public final class Phase2GenesisSoak {
       if (!scriptIntegrityOnly && bt.witnessSet().hasPlutus()) {
         phase2ScriptTxs.increment();
         redeemersEvaluated.add(bt.witnessSet().redeemers().size());
+        ValidationTimers timers = this.validationTimers;
+        if (timers != null) {
+          timers.countScripts(
+              bt.witnessSet().plutusV1Scripts().size(),
+              bt.witnessSet().plutusV2Scripts().size(),
+              bt.witnessSet().plutusV3Scripts().size(),
+              bt.witnessSet().nativeScripts().size(),
+              bt.witnessSet().redeemers().size());
+        }
         if (pool == null) {
           // Sequential (default): evaluate inline against the live working view, exactly as before.
           evaluate(bt, working, epochParams, protocolMajor);
@@ -1183,10 +1207,16 @@ public final class Phase2GenesisSoak {
           System.Logger.Level.WARNING, "[phase2] NOT JUDGED " + id + ": input state incomplete");
       return;
     }
+    ValidationTimers timers = this.validationTimers;
+    long plutusStart = timers != null ? System.nanoTime() : 0;
     try {
       Phase2Validator.Result r =
           Phase2Validator.evaluateScripts(
               tx, witnessSet, epochParams, resolved.scriptInputs(), slotTime, protocolMajor);
+      if (timers != null) {
+        timers.add(
+            ValidationTimers.Phase.BODY_PLUTUS, System.nanoTime() - plutusStart);
+      }
       if (r.textMeasureDisagreements() > 0) {
         (chainValid ? textHarmful : textRepaired).increment();
         LOG.log(

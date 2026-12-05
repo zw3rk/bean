@@ -150,7 +150,7 @@ final class Regression_vote_committee_frozen_keys {
 
   private static LeiosBlsStakeDistribution voteCommittee(LedgerStateTracker t, long maxKeyAge) {
     PoolDistribution pd = t.poolDistributionForEpoch(302).orElseThrow();
-    return LeiosBootWiring.leiosW32Distribution(t, pd, 302, maxKeyAge).orElseThrow();
+    return LeiosBootWiring.leiosW32Distribution(t, pd, 302, maxKeyAge, null).orElseThrow();
   }
 
   private static LeiosBlsStake entry(LeiosBlsStakeDistribution d, byte[] pool) {
@@ -207,8 +207,9 @@ final class Regression_vote_committee_frozen_keys {
     PoolDistribution pd = t.poolDistributionForEpoch(302).orElseThrow();
     for (long maxKeyAge : new long[] {NO_EXPIRY, EXPIRES_AT_302}) {
       assertEquals(
-          LeiosBootWiring.leiosCertCommitteeDistribution(t, pd, 302, maxKeyAge).orElseThrow(),
-          LeiosBootWiring.leiosW32Distribution(t, pd, 302, maxKeyAge).orElseThrow(),
+          LeiosBootWiring.leiosCertCommitteeDistribution(t, pd, 302, maxKeyAge, null)
+              .orElseThrow(),
+          LeiosBootWiring.leiosW32Distribution(t, pd, 302, maxKeyAge, null).orElseThrow(),
           "maxKeyAge " + maxKeyAge);
     }
   }

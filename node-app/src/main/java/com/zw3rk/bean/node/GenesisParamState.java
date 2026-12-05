@@ -28,14 +28,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * B1: the one from-genesis parameter state. The genesis entries ({@link GenesisPParams}) plus
- * what the RATIFY monitor enacted since, kept as the raw {@code protocol_param_update} maps per
- * ENTERING epoch, as {@link com.zw3rk.bean.node.leios.LeiosParamsSchedule} and {@link
- * RefScriptCapSchedule} keep theirs. Nothing is mutated in place: the arrays are folds of the base
- * and the history, so a rollback ({@link #discardAfter}) is exact and a re-crossing replaces its
- * epoch's entry (idempotent).
+ * B1: the one from-genesis parameter state. The genesis entries ({@link GenesisPParams}: 54 on a
+ * Dijkstra-born chain, 31 on a Conway-born one) plus what the RATIFY monitor enacted since, kept as
+ * the raw {@code protocol_param_update} maps per ENTERING epoch, as {@link
+ * com.zw3rk.bean.node.leios.LeiosParamsSchedule} and {@link RefScriptCapSchedule} keep theirs.
+ * Nothing is mutated in place: the arrays are folds of the base and the history, so a rollback
+ * ({@link #discardAfter}) is exact and a re-crossing replaces its epoch's entry (idempotent).
  *
  * <p>Two views:
  *
@@ -122,12 +123,20 @@ public final class GenesisParamState {
     "perasTargetCommitteeSize",
     "perasBootstrapRound",
     "perasQuorumThresholdSafetyMargin",
-    "refInputsCostPerMultiAssetPolicy",
+    "refInputsCostPerMultiAssetPolicy", // 55 on W42; nameOfKey names it per generation
     "refInputsCostPerDatumByte"
   };
 
   /** Backstop on remembered (epoch, key) pairs; the oldest is forgotten first. */
   private static final int SEEN_CAP = 4096;
+
+  /** Dijkstra-keyed updates skipped on a Conway-width state (no slot holds them). */
+  private static final AtomicLong conwaySkippedDijkstraKeys = new AtomicLong();
+
+  /** The {@link #conwaySkippedDijkstraKeys} count, for tests and diagnostics. */
+  static long conwaySkippedDijkstraKeys() {
+    return conwaySkippedDijkstraKeys.get();
+  }
 
   private final List<byte[]> base;
 
@@ -146,10 +155,14 @@ public final class GenesisParamState {
   /** Bumped by every change to the enacted history, so a reader can cache a decoded fold. */
   private long generation;
 
-  /** @param baseEntries the 31 Conway or 54 W42 Dijkstra genesis entries */
+  /**
+   * @param baseEntries the genesis entries: 54 on a Dijkstra-born chain ({@link
+   *     GenesisPParams#WIDTH}), 31 on a Conway-born one ({@link GenesisPParams#CONWAY_WIDTH})
+   */
   public GenesisParamState(List<byte[]> baseEntries) {
-    if (baseEntries.size() != 31 && baseEntries.size() != GenesisPParams.WIDTH) {
-      throw new IllegalArgumentException("expected 31 or 54 entries, got " + baseEntries.size());
+    if (baseEntries.size() != GenesisPParams.WIDTH
+        && baseEntries.size() != GenesisPParams.CONWAY_WIDTH) {
+      throw new IllegalArgumentException("expected 54 or 31 entries, got " + baseEntries.size());
     }
     List<byte[]> copy = new ArrayList<>(baseEntries.size());
     for (byte[] e : baseEntries) {
@@ -158,8 +171,28 @@ public final class GenesisParamState {
     this.base = List.copyOf(copy);
   }
 
-  /** The parameter name of update key {@code key}, or {@code "key N"}. */
+  /**
+   * The parameter name of update key {@code key}, or {@code "key N"}. Reads the armed process
+   * generation, so key 55 labels correctly on both lines without every diagnostic call site
+   * threading one.
+   */
   public static String nameOfKey(long key) {
+    return nameOfKey(key, com.zw3rk.bean.ledger.conway.LeiosPrototype.active());
+  }
+
+  /**
+   * The parameter name of update key {@code key} under {@code generation}, or {@code "key N"}. Key
+   * 55 is {@code refInputsCostPerMultiAssetPolicy} on W42 and {@code
+   * refInputsCostPerMultiAssetByte} from W49 (cardano-ledger <a
+   * href="https://github.com/IntersectMBO/cardano-ledger/pull/6263">#6263</a> renamed it); every
+   * other key is generation-independent.
+   */
+  public static String nameOfKey(long key, com.zw3rk.bean.ledger.conway.LeiosPrototype generation) {
+    if (key == 55
+        && generation != null
+        && generation.atLeast(com.zw3rk.bean.ledger.conway.LeiosPrototype.W49)) {
+      return "refInputsCostPerMultiAssetByte";
+    }
     if (key == 14) {
       return "protocolVersion";
     }
@@ -372,9 +405,17 @@ public final class GenesisParamState {
       r.skipValue();
       byte[] value = r.copyBytes(start, r.position());
       int idx = GenesisPParams.indexOfUpdateKey(key);
-      if (idx < 0
-          || idx >= entries.size()
-          || (followedOnly && !FOLLOWED_KEYS.contains((int) key))) {
+      if (idx < 0 || (followedOnly && !FOLLOWED_KEYS.contains((int) key))) {
+        continue;
+      }
+      if (idx >= entries.size()) {
+        // A Dijkstra-keyed update (34-56) on a Conway-width state: no slot holds it, so the
+        // fold keeps the entries it has. The fail-closed verdict lives in the grammar —
+        // PParamUpdateGrammar refuses keys outside the era's set below decoder 12, so this
+        // skip is unreachable on a well-formed Conway overlay. Counted belt-and-braces for a
+        // malformed overlay that bypassed the grammar (never by exception: fold() keeps the
+        // entries it has on an unreadable update).
+        conwaySkippedDijkstraKeys.incrementAndGet();
         continue;
       }
       entries.set(
@@ -386,10 +427,10 @@ public final class GenesisParamState {
   }
 
   /**
-   * B1-F 7: a key-18 (cost models) value must decode as {@link CostModels} (language keys that
-   * fit a {@code Word8}, int vectors). The fold keeps the vector's raw bytes, so without this a
-   * vector with non-int elements would be served raw and uncounted. Throws what the decoder
-   * throws; the caller counts it as a fold failure.
+   * B1-F 7: a key-18 (cost models) value must decode as {@link CostModels} (language keys that fit
+   * a {@code Word8}, int vectors). The fold keeps the vector's raw bytes, so without this a vector
+   * with non-int elements would be served raw and uncounted. Throws what the decoder throws; the
+   * caller counts it as a fold failure.
    */
   private static void validateCostModels(byte[] update) {
     CborReader r = new CborReader(MemorySegment.ofArray(update));

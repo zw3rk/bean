@@ -275,15 +275,15 @@ final class Regression_x61_refusal_reaches_the_client_as_collect_errors {
   }
 
   private static <T> T withEnforcement(java.util.function.Supplier<T> body) {
-    String prior = System.getProperty(ScriptPurposePlan.ENFORCE_PROPERTY);
+    String prior = System.getProperty(ScriptPurposePlan.ENFORCE_UNRAISED_PROPERTY);
     try {
-      System.setProperty(ScriptPurposePlan.ENFORCE_PROPERTY, "true");
+      System.setProperty(ScriptPurposePlan.ENFORCE_UNRAISED_PROPERTY, "true");
       return body.get();
     } finally {
       if (prior == null) {
-        System.clearProperty(ScriptPurposePlan.ENFORCE_PROPERTY);
+        System.clearProperty(ScriptPurposePlan.ENFORCE_UNRAISED_PROPERTY);
       } else {
-        System.setProperty(ScriptPurposePlan.ENFORCE_PROPERTY, prior);
+        System.setProperty(ScriptPurposePlan.ENFORCE_UNRAISED_PROPERTY, prior);
       }
     }
   }

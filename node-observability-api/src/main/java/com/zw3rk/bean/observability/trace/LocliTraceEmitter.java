@@ -41,10 +41,9 @@ import java.util.function.Supplier;
 /**
  * Writes bean trace events as JSON lines for the upstream workbench analysis tool (locli).
  *
- * <p>Envelope per line, in this key order: at, ns, data, thread, host. This mirrors the
- * upstream machine format (at, ns, data, sev, thread, host) minus the sev key, which locli never
- * reads. The ns value is emitted as a plain string; locli also accepts a one-element array, but
- * the string form is what upstream nodes write.
+ * <p>Envelope per line, in this key order: at, ns, data, sev, thread, host — the
+ * upstream machine format verbatim. The ns value is emitted as a plain string; locli also
+ * accepts a one-element array, but the string form is what upstream nodes write.
  *
  * <ul>
  *   <li>{@code at}: UTC {@code YYYY-MM-DDTHH:MM:SS[.fraction]Z}. The fraction is omitted when
@@ -204,21 +203,24 @@ public final class LocliTraceEmitter implements Flushable, Closeable {
   public void emit(TraceEvent event) {
     Objects.requireNonNull(event, "event");
     if (async) {
-      emitAsync(event.namespace(), event.data());
+      emitAsync(event.namespace(), event.data(), event.sev());
     } else {
       synchronized (writeLock) {
-        emitFormatted(event.namespace(), event.data(), clock.get(), thread.get());
+        emitFormatted(event.namespace(), event.data(), event.sev(), clock.get(), thread.get());
       }
     }
   }
 
-  /** Emits one raw namespace plus data payload (must contain {@code kind}). */
+  /**
+   * Emits one raw namespace plus data payload (must contain {@code kind}) at {@code Info}
+   * severity.
+   */
   public void emit(String namespace, Map<String, Object> data) {
     if (async) {
-      emitAsync(namespace, data);
+      emitAsync(namespace, data, "Info");
     } else {
       synchronized (writeLock) {
-        emitFormatted(namespace, data, clock.get(), thread.get());
+        emitFormatted(namespace, data, "Info", clock.get(), thread.get());
       }
     }
   }
@@ -228,9 +230,10 @@ public final class LocliTraceEmitter implements Flushable, Closeable {
    * I/O lock. A full queue drops and counts rather than waiting for space. The queued map must not
    * be mutated after this call returns; every {@code TraceEvents} factory hands over a fresh map.
    */
-  private void emitAsync(String namespace, Map<String, Object> data) {
+  private void emitAsync(String namespace, Map<String, Object> data, String sev) {
     Objects.requireNonNull(namespace, "namespace");
     Objects.requireNonNull(data, "data");
+    Objects.requireNonNull(sev, "sev");
     if (!data.containsKey("kind")) {
       throw new IllegalArgumentException("trace data must carry a 'kind' key");
     }
@@ -242,22 +245,24 @@ public final class LocliTraceEmitter implements Flushable, Closeable {
       if (closed.get()) {
         throw new IllegalStateException("locli trace emitter is closed");
       }
-      if (!queue.offer(new QueuedEvent(namespace, data, at, tid))) {
+      if (!queue.offer(new QueuedEvent(namespace, data, sev, at, tid))) {
         dropped.incrementAndGet();
       }
     }
   }
 
-  private void emitFormatted(String namespace, Map<String, Object> data, Instant at, String tid) {
+  private void emitFormatted(
+      String namespace, Map<String, Object> data, String sev, Instant at, String tid) {
     Objects.requireNonNull(namespace, "namespace");
     Objects.requireNonNull(data, "data");
+    Objects.requireNonNull(sev, "sev");
     Objects.requireNonNull(at, "at");
     Objects.requireNonNull(tid, "thread");
     if (!data.containsKey("kind")) {
       throw new IllegalArgumentException("trace data must carry a 'kind' key");
     }
     StringBuilder line = new StringBuilder(256);
-    formatLine(line, namespace, data, at, tid);
+    formatLine(line, namespace, data, sev, at, tid);
     try {
       out.append(line);
       if (out instanceof java.io.Writer writer) {
@@ -270,14 +275,21 @@ public final class LocliTraceEmitter implements Flushable, Closeable {
 
   /** Formats one envelope line; the caller owns buffering, locking and flushing. */
   private void formatLine(
-      StringBuilder line, String namespace, Map<String, Object> data, Instant at, String tid) {
+      StringBuilder line,
+      String namespace,
+      Map<String, Object> data,
+      String sev,
+      Instant at,
+      String tid) {
     line.append("{\"at\":\"");
     appendAt(line, at);
     line.append("\",\"ns\":\"");
     appendStringBody(line, namespace);
     line.append("\",\"data\":");
     appendValue(line, data);
-    line.append(",\"thread\":\"");
+    line.append(",\"sev\":\"");
+    appendStringBody(line, sev);
+    line.append("\",\"thread\":\"");
     appendStringBody(line, tid);
     line.append("\",\"host\":\"");
     appendStringBody(line, host);
@@ -550,7 +562,7 @@ public final class LocliTraceEmitter implements Flushable, Closeable {
             continue;
           }
           QueuedEvent event = (QueuedEvent) item;
-          formatLine(buf, event.namespace, event.data, event.at, event.threadId);
+          formatLine(buf, event.namespace, event.data, event.sev, event.at, event.threadId);
         }
         writeAndFlushBuffer(buf);
         flushOut();
@@ -588,7 +600,7 @@ public final class LocliTraceEmitter implements Flushable, Closeable {
 
   /** One queued event with its caller-stamped timestamp and emitting thread id. */
   private record QueuedEvent(
-      String namespace, Map<String, Object> data, Instant at, String threadId) {}
+      String namespace, Map<String, Object> data, String sev, Instant at, String threadId) {}
 
   /** Flush checkpoint: the writer drains everything ahead of it, then releases the waiter. */
   private static final class FlushBarrier {

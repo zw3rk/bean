@@ -86,6 +86,29 @@ final class LeaderElectionTest {
         "clearly above threshold does not lead");
   }
 
+  @Test
+  void tpraosUsesTheFull512BitLeaderCertificateRange() {
+    Ratio f = Ratio.of(1, 2);
+    Ratio sigma = Ratio.ONE;
+    BigInteger half = LeaderElection.TPRAOS_CERT_NAT_MAX.shiftRight(1);
+    BigInteger margin = BigInteger.TWO.pow(450);
+    assertTrue(
+        LeaderElection.isLeader(
+            half.subtract(margin), sigma, f, LeaderElection.TPRAOS_CERT_NAT_MAX),
+        "TPraos value clearly below the 512-bit threshold leads");
+    assertFalse(
+        LeaderElection.isLeader(
+            half.add(margin), sigma, f, LeaderElection.TPRAOS_CERT_NAT_MAX),
+        "TPraos value clearly above the 512-bit threshold does not lead");
+    assertFalse(
+        LeaderElection.isLeader(
+            LeaderElection.TPRAOS_CERT_NAT_MAX,
+            sigma,
+            f,
+            LeaderElection.TPRAOS_CERT_NAT_MAX),
+        "certificate value must stay below its exclusive maximum");
+  }
+
 
   @Test
   void moreStakeLeadsMoreOften() {

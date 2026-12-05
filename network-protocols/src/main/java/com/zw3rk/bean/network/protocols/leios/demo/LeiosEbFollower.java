@@ -2119,15 +2119,33 @@ public final class LeiosEbFollower {
       byte[] item = window.receive(notify, wire);
       if (activity != null) {
         activity.lastNanos.set(System.nanoTime()); // the inactivity watchdog's heartbeat
-        if (activity.seen.compareAndSet(false, true)) {
-          LOG.log(
-              System.Logger.Level.INFO,
-              "🌿 LeiosNotify: standing EB connection to "
-                  + activity.peerLabel
-                  + " delivered its first notification");
-        }
+      }
+      // The seen flag is claimed before decoding, as before the diagnostics existed: a first
+      // item that fails to decode must still count as seen for rotation. Only the KIND line
+      // waits for the decode; the disarmed legacy line keeps its old position.
+      boolean first = activity != null && activity.seen.compareAndSet(false, true);
+      boolean armed = LeiosNotifyDiag.enabled();
+      if (first && !armed && activity != null) {
+        LOG.log(
+            System.Logger.Level.INFO,
+            LeiosNotifyDiag.legacyFirstNotificationLine("standing", activity.peerLabel));
       }
       DemoLeiosNotify message = LeiosNotifyConsumer.reply(item, wire, offers);
+      if (first && armed && activity != null) {
+        // Decoded first so the armed diagnostic names the KIND (and, for an announcement,
+        // whether a fetch started or why it was skipped).
+        LOG.log(
+            System.Logger.Level.INFO,
+            LeiosNotifyDiag.firstNotificationLine(
+                "standing",
+                activity.peerLabel,
+                message,
+                LeiosNotifyDiag.standingFetchNote(
+                    message,
+                    wire.atLeast(WireGeneration.W41),
+                    maxEbTxsSizeAt != null,
+                    offerWorker != null)));
+      }
       window.observe(message);
       switch (message) {
         case DemoLeiosNotify.BlockOffer offer -> {
@@ -2518,6 +2536,7 @@ public final class LeiosEbFollower {
       if (puller != null) {
         // Vote-ledger accounting: THIS standing on-offer pull completed the closure —
         // the OFFER acquisition path (routed through the puller's single listener).
+        ClosureDeferProbe.noteAcquired(txOffer.point(), LeiosClosurePuller.PATH_OFFER);
         puller.listener().closureAcquired(txOffer.point(), LeiosClosurePuller.PATH_OFFER);
       }
     }
@@ -2743,10 +2762,13 @@ public final class LeiosEbFollower {
             instanceof DemoLeiosFetch.BlockTxs reply)) {
           return verified; // the peer broke the protocol shape — bail out, never wedge
         }
-        if (wire == WireGeneration.W42 && reply.shape() == DemoLeiosFetch.BlockTxsShape.TAG_PIN) {
-          // Tag pin (840e789b): the reply does not echo the request. Bean sends one request
-          // and waits, so this batch is the head of the outstanding-request FIFO. A count
-          // other than the requested bit count applies nothing.
+        if ((wire == WireGeneration.W42 || wire.atLeast(WireGeneration.W49))
+            && reply.shape() == DemoLeiosFetch.BlockTxsShape.TAG_PIN) {
+          // Tag pin (840e789b; the only W49 shape, leiosFetch.cddl at b7e5a9447): the reply does
+          // not echo the request. Bean sends one request and waits, so this batch is the head of
+          // the outstanding-request FIFO. A count other than the requested bit count applies
+          // nothing. W49 fell to the echo branch below before (w49devnet run 20261204-210633):
+          // no bitmaps to pair with, so every closure pull came back CLOSURE_INCOMPLETE.
           store.replyShapes().observe(fetch.mux().peerLabel(), reply.shape());
           int accepted =
               checkBody(
@@ -2760,7 +2782,9 @@ public final class LeiosEbFollower {
           if (accepted < 0) {
             LOG.log(
                 System.Logger.Level.WARNING,
-                "🌿 LeiosFetch: W42 closure reply for "
+                "🌿 LeiosFetch: "
+                    + wire
+                    + " closure reply for "
                     + point
                     + " carries "
                     + reply.txs().size()

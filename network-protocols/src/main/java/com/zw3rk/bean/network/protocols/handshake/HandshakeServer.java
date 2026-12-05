@@ -67,7 +67,7 @@ public final class HandshakeServer {
   /** Respond over the full known version range {@code [MIN_VERSION, MAX_VERSION]}. */
   public static HandshakeResult respond(MuxChannel handshakeChannel, long networkMagic) {
     return respond(
-        handshakeChannel, networkMagic, Handshake.MIN_VERSION, HandshakeClient.MAX_VERSION);
+        handshakeChannel, networkMagic, Handshake.MIN_VERSION, HandshakeClient.maxNegotiableVersion());
   }
 
   /** Respond over the full version range, advertising our {@code peerSharing} willingness. */
@@ -77,7 +77,7 @@ public final class HandshakeServer {
         handshakeChannel,
         networkMagic,
         Handshake.MIN_VERSION,
-        HandshakeClient.MAX_VERSION,
+        HandshakeClient.maxNegotiableVersion(),
         peerSharing);
   }
 
@@ -92,7 +92,7 @@ public final class HandshakeServer {
         handshakeChannel,
         networkMagic,
         Handshake.MIN_VERSION,
-        HandshakeClient.MAX_VERSION,
+        HandshakeClient.maxNegotiableVersion(),
         peerSharing,
         proposalTimeoutNanos);
   }

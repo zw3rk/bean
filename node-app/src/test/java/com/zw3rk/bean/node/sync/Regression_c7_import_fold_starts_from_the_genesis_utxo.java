@@ -205,7 +205,16 @@ final class Regression_c7_import_fold_starts_from_the_genesis_utxo {
       assertTrue(
           holds(replay, balanceTxId(FUNDED), 0),
           "the Byron balances are outputs of every chain, whatever its first era");
-      assertTrue(holds(replay, voucherTxId(), 0));
+      // The AVVM voucher does not survive into a post-Shelley first block: the Byron-to-Shelley
+      // translation stashes the Byron UTxO's redeem outputs (cardano-ledger a8202cd7f3
+      // Shelley/API/ByronTranslation.hs:111-118) and the Shelley-to-Allegra translation deletes
+      // them, its coin going to the reserves (Allegra/Translation.hs:59-72,
+      // returnRedeemAddrsToReserves; ouroboros-consensus 0ce94ef21 CanHardFork.hs:441-460). A
+      // chain whose first block is Conway has passed both translations at epoch 0.
+      assertFalse(
+          holds(replay, voucherTxId(), 0), "the AVVM voucher went to the reserves at Allegra");
+      assertEquals(1, replay.redeemReturnedOutputs());
+      assertEquals(VOUCHER_COIN, replay.redeemReturnedLovelace());
     }
   }
 

@@ -23,9 +23,11 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Set;
 import java.util.function.IntSupplier;
 
 /**
@@ -405,32 +407,42 @@ public final class TxSubmission2Client {
     // each announcement is servable at most once, so an unknown id — or more copies of an id than
     // are currently unrequested — is a protocol violation. Mark each served announcement so a
     // re-request without an intervening ack fails instead of re-transmitting the body.
+    //
+    // #5458 (ouroboros-network 7732e7ec5, Outbound.hs recvMsgRequestTxs): a txid twice in one
+    // RequestTxs is itself a protocol violation (ProtocolErrorDuplicateTxIds) — the server stops
+    // at the first duplicate instead of answering it. bean must do the same: answering a repeated
+    // id would put a duplicate body in our own MsgReplyTxs, and a #5458 peer bans us for it
+    // (Inbound/V2.hs handleReply: Map.size received == length txs). So a repeated id fails here
+    // even when two announcement slots exist for it.
     if (request.txIds().size() > MAX_REQUEST_TXIDS) {
       throw new ProtocolException(
           "RequestTxs names " + request.txIds().size() + " ids, exceeding " + MAX_REQUEST_TXIDS);
     }
-    LinkedHashMap<TxKey, Integer> need = LinkedHashMap.newLinkedHashMap(request.txIds().size());
     // Wrap each requested id once: the validation pass below keys on these probes and the serving
     // pass reuses them, instead of wrapping the same id twice.
     TxKey[] probes = new TxKey[request.txIds().size()];
     int pi = 0;
+    Set<TxKey> seen = new HashSet<>(request.txIds().size() * 2);
     for (byte[] txId : request.txIds()) {
       TxKey probe = TxKey.wrap(request.eraOf(pi), txId);
       probes[pi++] = probe;
-      need.merge(probe, 1, Integer::sum);
+      if (!seen.add(probe)) {
+        throw new ProtocolException(
+            "RequestTxs repeats txid "
+                + HexFormat.of().formatHex(probe.bytes())
+                + " in one request (ProtocolErrorDuplicateTxIds)");
+      }
     }
-    for (var want : need.entrySet()) {
-      ArrayDeque<AnnouncementSlot> queue = unrequestedSlots.get(want.getKey());
+    // The duplicate loop above already rejected repeats, so every probe is distinct; walking the
+    // probes keeps the refusal deterministic in request order.
+    for (TxKey want : probes) {
+      ArrayDeque<AnnouncementSlot> queue = unrequestedSlots.get(want);
       int have = queue == null ? 0 : queue.size();
-      if (want.getValue() > have) {
+      if (have < 1) {
         throw new ProtocolException(
             "RequestTxs for txid "
-                + HexFormat.of().formatHex(want.getKey().bytes())
-                + " names "
-                + want.getValue()
-                + " copies with only "
-                + have
-                + " announced-and-unrequested");
+                + HexFormat.of().formatHex(want.bytes())
+                + " with nothing announced-and-unrequested");
       }
     }
     List<byte[]> txs = new ArrayList<>(request.txIds().size());

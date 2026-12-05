@@ -20,6 +20,7 @@ import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.consensus.utxo.LiveUtxo;
+import com.zw3rk.bean.consensus.utxo.MultiForkUtxoSink;
 import com.zw3rk.bean.diagnostics.checkpoint.SettledLedgerCheckpointer;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
@@ -238,7 +239,9 @@ public final class CatchUpParityComposition implements AutoCloseable {
         started.committeeStatus(),
         started.snapshotQueryState(),
         started.demoObserverDrain(),
-        started.certRbFoldProgress());
+        started.certRbFoldProgress(),
+        started.followSeedFloor(),
+        started.nonceCheckpointSeal());
   }
 
   /**

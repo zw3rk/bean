@@ -67,6 +67,7 @@ final class LeiosBootWiringWireTest {
     assertEquals(WireGeneration.W36, LeiosBootWiring.wireOf(null));
     assertEquals(WireGeneration.W36, LeiosBootWiring.wireOf(LeiosPrototype.NONE));
     assertEquals(WireGeneration.W42, LeiosBootWiring.wireOf(LeiosPrototype.W42));
+    assertEquals(WireGeneration.W49, LeiosBootWiring.wireOf(LeiosPrototype.W49));
   }
 
   /**

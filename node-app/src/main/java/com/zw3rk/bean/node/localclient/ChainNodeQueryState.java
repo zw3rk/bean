@@ -20,11 +20,13 @@ import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoView;
 import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Tip;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.LongFunction;
 import java.util.function.LongUnaryOperator;
 import java.util.function.Supplier;
@@ -86,6 +88,28 @@ public final class ChainNodeQueryState implements NodeQueryState {
   // kes-period-info` / `query leadership-schedule`). Mirrors SnapshotNodeQueryState's field; null
   // until bound (then the query answers the empty map, as an unsynced node does).
   private volatile Supplier<Map<String, Long>> ocertCountersSource;
+  private volatile Supplier<PraosNonces> praosNoncesSource;
+
+  // WB-11: B1's served parameter array, bound by LedgerStage once the from-genesis follower is
+  // armed. Read live per query (a Supplier, not bytes) so a later boundary's enactment is served,
+  // not the boot array. Null until bound (or on a boot with no follower): GetCurrentPParams then
+  // falls back to the dispatcher's compiled default, as before.
+  private volatile Supplier<byte[]> genesisPParamsSource;
+
+  @Override
+  public byte[] protocolParametersCbor() {
+    Supplier<byte[]> bound = genesisPParamsSource;
+    byte[] b = bound == null ? null : bound.get();
+    if (b != null && b.length > 0) {
+      return b;
+    }
+    return protocolParametersAtSlot(tip().map(t -> t.point().slotNo()).orElse(0L));
+  }
+
+  /** Bind B1's served array; {@code null} unbinds (the compiled default serves again). */
+  public void bindGenesisPParams(Supplier<byte[]> source) {
+    genesisPParamsSource = source;
+  }
 
   // The network id (0 testnet / 1 mainnet) that fixes the reward-account address header in the
   // GetStakePoolParams reply. Defaults to testnet (magic-164 is a testnet); FullNodeMain sets it
@@ -195,11 +219,6 @@ public final class ChainNodeQueryState implements NodeQueryState {
   }
 
   @Override
-  public byte[] protocolParametersCbor() {
-    return protocolParametersAtSlot(tip().map(t -> t.point().slotNo()).orElse(0L));
-  }
-
-  @Override
   public byte[] protocolParametersAtSlot(long slot) {
     ParameterSource source = parameterSource;
     return source == null
@@ -265,6 +284,38 @@ public final class ChainNodeQueryState implements NodeQueryState {
     }
     long supply = maxLovelaceSupply;
     return gate.read(ls -> LedgerStakeQueries.stakeDistribution(ls, supply, dijkstra));
+  }
+
+  @Override
+  public byte[] stakeDistributionLegacyCbor() {
+    LedgerReadGate gate = ledgerGate;
+    if (gate == null) {
+      return null; // unsynced → bare empty map
+    }
+    long supply = maxLovelaceSupply;
+    return gate.read(ls -> LedgerStakeQueries.stakeDistributionLegacy(ls, supply));
+  }
+
+  @Override
+  public byte[] poolDistr2Cbor(byte[] maybePoolIdSetCbor, boolean dijkstra) {
+    LedgerReadGate gate = ledgerGate;
+    if (gate == null) {
+      return null; // unsynced → wrapped [{}, 1]
+    }
+    Set<String> filter = StakingQueryCodec.decodeMaybePoolIdSet(maybePoolIdSetCbor);
+    byte[] inner = gate.read(ls -> LedgerStakeQueries.poolDistr2(ls, dijkstra, filter));
+    return inner == null ? null : StakingQueryCodec.wrapCbor(inner);
+  }
+
+  @Override
+  public byte[] poolDistr1Cbor(byte[] maybePoolIdSetCbor) {
+    LedgerReadGate gate = ledgerGate;
+    if (gate == null) {
+      return null; // unsynced → wrapped bare empty map
+    }
+    Set<String> filter = StakingQueryCodec.decodeMaybePoolIdSet(maybePoolIdSetCbor);
+    byte[] inner = gate.read(ls -> LedgerStakeQueries.poolDistr1(ls, filter));
+    return inner == null ? null : StakingQueryCodec.wrapCbor(inner);
   }
 
   @Override
@@ -335,5 +386,41 @@ public final class ChainNodeQueryState implements NodeQueryState {
   public byte[] ocertCountersCbor() {
     Supplier<Map<String, Long>> src = ocertCountersSource;
     return src == null ? null : StakingQueryCodec.encodeOcertCounters(src.get());
+  }
+
+  /**
+   * Bind the read handle onto the live Praos nonce state (the multi-peer follow's {@code
+   * SettledNonceCheckpointer}). Mirrors {@link SnapshotNodeQueryState#bindPraosNonces}.
+   */
+  public void bindPraosNonces(Supplier<PraosNonces> source) {
+    this.praosNoncesSource = source;
+  }
+
+  @Override
+  public PraosNonces chainNonces() {
+    Supplier<PraosNonces> src = praosNoncesSource;
+    return src == null ? null : src.get();
+  }
+
+  /**
+   * HC21: a copy of this query state that answers from {@code sources} (the snapshot-less path
+   * serves no protocol parameters or governance of its own, so only the tip, UTxO and ledger are
+   * pinned).
+   */
+  @Override
+  public NodeQueryState atPoint(PointSources sources) {
+    ChainNodeQueryState at = new ChainNodeQueryState(sources.reader(), sources.utxo());
+    at.ledgerBind.resolve();
+    at.ledgerGate = sources.ledgerGate();
+    at.networkId = networkId;
+    at.maxLovelaceSupply = maxLovelaceSupply;
+    at.leiosParamsForEpoch = leiosParamsForEpoch;
+    at.leiosMaxKeyAgeEpochs = leiosMaxKeyAgeEpochs;
+    // F8.7: not the header-envelope sources. They are the live tip's values (the multi-peer
+    // follow's header validators read them back; no query does), so a past copy binds neither.
+    // R7/N2: not the live op-cert/nonce sources either (the tear 7a closed on the snapshot
+    // path): a past copy serves NeutralNonce/empty, so tag-13 refuses instead of printing the
+    // live η against a past epoch — fail-closed.
+    return at;
   }
 }

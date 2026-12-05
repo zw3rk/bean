@@ -101,6 +101,7 @@ public final class WbBootDryRunMain {
     String network = null;
     boolean leios = false;
     Path dbDir = null;
+    Path nodeConfig = null;
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--genesis-dir" -> genesisDir = Path.of(next(args, i++));
@@ -111,6 +112,7 @@ public final class WbBootDryRunMain {
         case "--network" -> network = next(args, i++);
         case "--leios" -> leios = true;
         case "--db-dir" -> dbDir = Path.of(next(args, i++));
+        case "--node-config" -> nodeConfig = Path.of(next(args, i++));
         case "--boot" -> {
           // Handled by the caller; accepted here so parse does not reject it.
         }
@@ -130,7 +132,15 @@ public final class WbBootDryRunMain {
       throw new IllegalArgumentException("--network is required");
     }
     return new WbBootDryRun.Inputs(
-        genesisDir, keysDir, List.copyOf(peers), listenPort, socketPath, network, leios, dbDir);
+        genesisDir,
+        keysDir,
+        List.copyOf(peers),
+        listenPort,
+        socketPath,
+        network,
+        leios,
+        dbDir,
+        nodeConfig);
   }
 
   private static String next(String[] args, int i) {

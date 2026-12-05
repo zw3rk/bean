@@ -38,10 +38,9 @@ import org.junit.jupiter.api.io.TempDir;
 
 /**
  * Q4 single-peer half. A newly linked forward block is {@code AddedToCurrentChain}. A block the
- * store already holds, and a refused adopt, emit nothing. {@code SinglePeerForkReorg.Result.SWITCHED}
- * is {@code SwitchedToAFork}. {@code flushBatch} is private and calls {@link
- * NodeFollower#traceSinglePeerReorg}; the test drives a real {@code offer} to {@code SWITCHED} and
- * then that helper, which is the emit {@code flushBatch} runs.
+ * store already holds, and a refused adopt, emit nothing. A {@code SinglePeerForkReorg.offer} that
+ * switches emits {@code SwitchedToAFork} from the store switch itself, as upstream ChainSel does; a
+ * {@code BUFFERED} offer never reaches the switch and emits nothing.
  */
 final class LocliFollowerAdoptionTest {
 
@@ -174,7 +173,10 @@ final class LocliFollowerAdoptionTest {
   }
 
   @Test
-  void singlePeerSwitchEmitsSwitchedToAForkAndARefusalEmitsNothing(@TempDir java.nio.file.Path dir) {
+  void singlePeerSwitchEmitsSwitchedToAForkAtTheSwitch(@TempDir java.nio.file.Path dir) {
+    // Round 11 item 2: the offer's store switch emits the line (one switch is one event), like
+    // upstream — there is no post-hoc traceSinglePeerReorg anymore. A refusal emits nothing (see
+    // ReorgCoordinatorTest.refusedSwitchEmitsNothing).
     try (TraceCapture trace = new TraceCapture();
         ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 100)) {
       RecordingSink sink = new RecordingSink();
@@ -184,19 +186,11 @@ final class LocliFollowerAdoptionTest {
         sink.applyBlock(new LedgerPoint(100L * n, hash(n)), new byte[] {(byte) n});
       }
       SinglePeerForkReorg producer = new SinglePeerForkReorg(db, sink, true);
-      SinglePeerForkReorg.Result switched =
-          producer.offer(fork(2, 1, hash(1)), null);
+      SinglePeerForkReorg.Result switched = producer.offer(fork(2, 1, hash(1)), null);
       assertEquals(SinglePeerForkReorg.Result.SWITCHED, switched);
-      assertEquals(List.of(), trace.adoption(), "offer itself does not trace");
-
-      BlockHeader header = BlockHeader.decodeConway(conwayHeader(2, 200));
-      NodeFollower.traceSinglePeerReorg(switched, header);
-      NodeFollower.traceSinglePeerReorg(SinglePeerForkReorg.Result.REJECTED_TOO_DEEP, header);
-      NodeFollower.traceSinglePeerReorg(SinglePeerForkReorg.Result.BUFFERED, header);
-      NodeFollower.traceSinglePeerReorg(SinglePeerForkReorg.Result.SWITCHED, null);
 
       List<String> lines = trace.adoption();
-      assertEquals(1, lines.size(), trace.out.toString());
+      assertEquals(1, lines.size(), "the switch emits one line: " + trace.out);
       assertTrue(lines.get(0).contains("\"ns\":\"ChainDB.AddBlockEvent.SwitchedToAFork\""));
       assertTrue(lines.get(0).contains("\"kind\":\"TraceAddBlockEvent.SwitchedToAFork\""));
       assertTrue(
@@ -204,11 +198,30 @@ final class LocliFollowerAdoptionTest {
               .get(0)
               .contains(
                   "\"newtip\":\""
-                      + LocliTraceHookup.hex(header.headerHash())
-                      + "@"
-                      + header.slot()
-                      + "\""));
+                      + LocliTraceHookup.hex(stored(2, 1, hash(1)).hash())
+                      + "@200\""));
       assertFalse(lines.get(0).contains("AddedToCurrentChain"));
+      assertFalse(trace.out.toString().contains("AdoptedBlock"));
+    }
+  }
+
+  @Test
+  void bufferedForkOfferEmitsNothing(@TempDir java.nio.file.Path dir) {
+    // A fork block below the tip that does not yet outgrow it is buffered, not switched to, so
+    // no adoption line may appear (the coordinator is never reached).
+    try (TraceCapture trace = new TraceCapture();
+        ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 100)) {
+      RecordingSink sink = new RecordingSink();
+      for (int n = 0; n <= 3; n++) {
+        byte[] prev = n == 0 ? new byte[0] : hash(n - 1);
+        db.addBlock(stored(n, 0, prev));
+        sink.applyBlock(new LedgerPoint(100L * n, hash(n)), new byte[] {(byte) n});
+      }
+      SinglePeerForkReorg producer = new SinglePeerForkReorg(db, sink, true);
+      SinglePeerForkReorg.Result buffered = producer.offer(fork(2, 1, hash(1)), null);
+      assertEquals(SinglePeerForkReorg.Result.BUFFERED, buffered);
+
+      assertEquals(List.of(), trace.adoption(), trace.out.toString());
       assertFalse(trace.out.toString().contains("AdoptedBlock"));
     }
   }

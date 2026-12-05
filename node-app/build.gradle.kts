@@ -51,6 +51,9 @@ dependencies {
     implementation("com.github.luben:zstd-jni:1.5.6-8")
 
     testImplementation(project(":testkit"))
+    // S3 (fold-l0): run the S1 LiveLedger contract kit against TrackerLiveLedger. Test-scope
+    // only; the dependency-direction gate excludes testImplementation edges.
+    testImplementation(testFixtures(project(":consensus")))
     // Test-only: the from-genesis phase-2 cost-model regressions construct the canonical deployed
     // PlutusV1/V2 cost vectors + flat-encode a UPLC validator (CostModelFromFlat / UplcFlatEncoder).
     // plutus-uplc is a leaf below ledger-conway (which already uses it at runtime); the
@@ -99,8 +102,10 @@ tasks.jar {
 // #61: embed the build's git short hash (the same identity the deploy bundle carries,
 // cardano-bean-<git-short-hash>) as a classpath resource so the running producer can stamp its
 // version into forge-restarts-<net>.csv for the forge PDF — replacing the manual append in the
-// deploy swap script. Reproducible: `git rev-parse --short HEAD`, degrading to "unknown" when git or
-// a .git dir is unavailable at build time (e.g. a source tarball), so the build never breaks.
+// deploy swap script. Reproducible: `git rev-parse --short=12 HEAD` (fixed length — a bare
+// --short varies with the repo's object count, so dists built on different hosts were not
+// byte-identical), degrading to "unknown" when git or a .git dir is unavailable at build time
+// (e.g. a source tarball), so the build never breaks.
 // BuildVersion reads it from /build-info.properties at runtime.
 val buildInfoDir = layout.buildDirectory.dir("generated/build-info")
 val generateBuildInfo by tasks.registering {
@@ -112,7 +117,7 @@ val generateBuildInfo by tasks.registering {
         val gitShort =
             runCatching {
                 val proc =
-                    ProcessBuilder("git", "rev-parse", "--short", "HEAD")
+                    ProcessBuilder("git", "rev-parse", "--short=12", "HEAD")
                         .directory(repoDir)
                         .redirectError(ProcessBuilder.Redirect.DISCARD)
                         .start()
@@ -427,6 +432,10 @@ tasks.register<JavaExec>("fullNode") {
     System.getProperty("cardano.bean.phase2.capture")?.let {
         systemProperty("cardano.bean.phase2.capture", it)
     }
+    // Forward the default-off from-genesis validation-cost split to the forked JVM.
+    System.getProperty("cardano.bean.validation.timers")?.let {
+        systemProperty("cardano.bean.validation.timers", it)
+    }
     // Always-on JDK Flight Recording (lode/plan/live-performance-framework.md §8 B6/E12). With
     // -PbeanJfr=<live|forensic>, start a recording on THIS forked JVM (not the Gradle JVM) using the
     // bundled bean .jfc profile, dumping on exit to -PbeanJfrOut. `maxsize` bounds a long SPO run.
@@ -571,6 +580,63 @@ tasks.register<JavaExec>("monitoredSoak") {
     }
 }
 
+// HC21 Phase A: the cost of keeping queryable ledger states for the last k blocks, measured on a
+// snapshot plus the chunks after it (retained heap, per-block deltas, reconstruction at depth d).
+//   gradle :node-app:kStateMeasure -PkStateArgs="--snapshot <dir> --chunks <dir> --network preview
+//     --out <prefix> --work <dir> [--journal-k 2160] [--blocks 6000] [--sample 1000]"
+// It writes build/kstate.classpath, for running the same main on GraalVM by hand. No connection.
+tasks.register<JavaExec>("kStateMeasure") {
+    group = "verification"
+    description = "Measure the retained size and reconstruction cost of past ledger states."
+    mainClass.set("com.zw3rk.bean.node.bench.KStateMeasureMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    maxHeapSize = project.findProperty("kStateHeap")?.toString() ?: "6g"
+    // The classpath, for running the same main on another JVM (GraalVM) by hand.
+    doFirst {
+        layout.buildDirectory.file("kstate.classpath").get().asFile.writeText(classpath.asPath)
+    }
+    jvmArgs(
+        "--enable-native-access=ALL-UNNAMED",
+        "--add-opens=java.base/java.util=ALL-UNNAMED",
+        "--add-opens=java.base/java.lang=ALL-UNNAMED",
+        "--add-opens=java.base/java.math=ALL-UNNAMED",
+        "--add-opens=java.base/java.util.concurrent=ALL-UNNAMED",
+        "--add-opens=java.base/java.util.concurrent.atomic=ALL-UNNAMED",
+        "--add-opens=java.base/java.util.concurrent.locks=ALL-UNNAMED",
+        "--add-opens=java.base/java.nio=ALL-UNNAMED",
+        "--add-opens=java.base/java.time=ALL-UNNAMED",
+        "--add-opens=java.base/java.util.function=ALL-UNNAMED",
+        "--add-opens=java.base/jdk.internal.util=ALL-UNNAMED",
+        "--add-opens=java.base/java.util.stream=ALL-UNNAMED",
+        "--add-opens=java.base/java.lang.ref=ALL-UNNAMED",
+    )
+    (System.getProperty("cardano.bean.libsodium.path") ?: resolveLibsodiumPath())?.let {
+        systemProperty("cardano.bean.libsodium.path", it)
+    }
+    if (project.hasProperty("kStateArgs")) {
+        args((project.property("kStateArgs") as String).trim().split(Regex("\\s+")).filter { it.isNotEmpty() })
+    }
+}
+
+// HC21 replay oracle: past-point LocalStateQuery answers on real data must equal the live answers
+// recorded at the point (sessions held across settles), and the cost of a pin held a day.
+//   gradle :node-app:pastPointOracle -PoracleArgs="--snapshot <dir> --chunks <dir> --network preview
+//     --out <report.json> --work <dir> [--blocks 6000] [--sample 50] [--check 200]"
+tasks.register<JavaExec>("pastPointOracle") {
+    group = "verification"
+    description = "Replay real blocks and check held past-point LocalStateQuery sessions."
+    mainClass.set("com.zw3rk.bean.node.PastPointOracleMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    maxHeapSize = project.findProperty("oracleHeap")?.toString() ?: "6g"
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    (System.getProperty("cardano.bean.libsodium.path") ?: resolveLibsodiumPath())?.let {
+        systemProperty("cardano.bean.libsodium.path", it)
+    }
+    if (project.hasProperty("oracleArgs")) {
+        args((project.property("oracleArgs") as String).trim().split(Regex("\\s+")).filter { it.isNotEmpty() })
+    }
+}
+
 // The catch-up parity gate: one driver (conventional, stage or the retired residue path) over the real
 // blocks after a snapshot, on the production composition, or the comparison of two digest files.
 //   gradle :node-app:catchUpParity -PparityArgs="--driver stage --snapshot <dir> --chunks <dir> ..."
@@ -646,6 +712,8 @@ tasks.register<JavaExec>("genesisReplay") {
         "cardano.bean.replay.heapProbeCensus",
         // Default-off: round-trip every compact carried-UTxO entry against LedgerValidator.entryOf.
         "cardano.bean.replay.compactVerify",
+        // Default-off from-genesis validation-cost split (ValidationTimers window lines).
+        "cardano.bean.validation.timers",
     ).forEach { p ->
         System.getProperty(p)?.let { systemProperty(p, it) }
     }
@@ -729,6 +797,10 @@ tasks.register<JavaExec>("turboSync") {
     maxHeapSize = project.findProperty("turboHeap")?.toString() ?: "20g"
     jvmArgs("--enable-native-access=ALL-UNNAMED")
     resolveLibsodiumPath()?.let { systemProperty("cardano.bean.libsodium.path", it) }
+    // Forward the default-off from-genesis validation-cost split to the forked JVM.
+    System.getProperty("cardano.bean.validation.timers")?.let {
+        systemProperty("cardano.bean.validation.timers", it)
+    }
     if (project.hasProperty("turboArgs")) {
         args((project.property("turboArgs") as String).split(" "))
     }

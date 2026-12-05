@@ -142,13 +142,26 @@ final class Regression_keyreg_generation_from_genesis {
     assertFalse(r.out().contains("certificate           "), r.out());
   }
 
-  /** The usage names the one generation this build registers under. */
+  /** The usage names both generations the flag parses; only W42 registers here. */
   @Test
-  void theUsageNamesW42Only(@TempDir Path root) throws Exception {
+  void theUsageNamesBothGenerations(@TempDir Path root) throws Exception {
     Run r = run(poolDir(root, 43), "--prototype", "bogus");
     assertNotEquals(0, r.status(), r.out());
-    assertTrue(r.err().contains("[--prototype w42]"), r.err());
-    assertTrue(r.err().contains("must be w42"), r.err());
+    assertTrue(r.err().contains("[--prototype w42|w49]"), r.err());
+    assertTrue(r.err().contains("must be w42|w49"), r.err());
+  }
+
+  /**
+   * (−) W49 is parsed but refused: this tool emits the tag-19 certificate, which does not exist on
+   * the leios-main line — the operator is pointed at {@code bean-wallet
+   * bls-registration-certificate}, which builds the W49 pool re-registration.
+   */
+  @Test
+  void w49IsRefusedWithAPointerToBeanWallet(@TempDir Path root) throws Exception {
+    Run r = run(poolDir(root, 45), "--prototype", "w49");
+    assertNotEquals(0, r.status(), r.out());
+    assertTrue(r.err().contains("bean-wallet bls-registration-certificate"), r.err());
+    assertFalse(r.out().contains("certificate           "), r.out());
   }
 
   // ---- (+) no Leios context: unchanged ----------------------------------------------------------

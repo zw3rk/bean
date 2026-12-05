@@ -162,6 +162,7 @@ final class Regression_q5_bootstrap_vote_delegation_folds_at_its_protocol_versio
 
     assertEquals(List.of(hardFork), boundary.enacted());
     assertArrayEquals(protocol(10), boundary.candidateProtocol(), "version 10 is in force");
+    assertEquals(10, ledger.drepDelegationProtocolMajor(), "certificate index follows enactment");
     VoteDelegationState migrated = boundary.state().voteDelegation();
     assertEquals(
         Optional.empty(),

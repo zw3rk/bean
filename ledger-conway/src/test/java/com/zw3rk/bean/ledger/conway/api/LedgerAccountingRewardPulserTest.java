@@ -72,7 +72,7 @@ final class LedgerAccountingRewardPulserTest {
             poolRegistration(POOL, REWARD_ACCOUNT, OWNER),
             delegation(DELEGATOR, POOL)));
     chain.block(1L, 10L, null);
-    chain.block(2L, 10L, POOL);
+    chain.block(2L, 14L, POOL); // a block made: not an overlay slot under the fixture's d
     chain.block(3L, 10L, null, chain.tx(null, 0L, deregistration(DELEGATOR)));
     return chain;
   }

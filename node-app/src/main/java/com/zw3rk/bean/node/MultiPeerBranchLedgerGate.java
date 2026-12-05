@@ -101,6 +101,17 @@ import java.util.function.Consumer;
  * default-off. Unset, {@link #configure} installs no recorder and the judge calls are the untimed
  * ones. The samples never change a verdict.
  *
+ * <p><b>Ancestor diagnostic.</b> {@code
+ * -Dcardano.bean.multipeer.ledgerGate.ancestorDiag=true} names, on one {@code ancestorDiag} log
+ * line per held fork, exactly which ancestor lookup failed ({@code utxo.handleAt}, {@code
+ * accounts.lookupAt}, {@code governance.govStateAt}, {@code certs.certStateAt}, {@code
+ * params.protocolParamsForEpoch}, {@code validator.forkForEpoch}, {@code params.uncertain}, the
+ * slot→epoch schedule, or the wiring) and the retained range of every store at that moment (see
+ * {@link AncestorDiag}). Default-off. Unset, no carrier is allocated and no store range is read;
+ * the verdict detail is unchanged either way. Only {@code STATE_UNAVAILABLE} failures are
+ * named: a branch held for another reason (an unjudgeable leg, a missing Endorser Block
+ * closure, or blocks past the epoch boundary) logs no {@code ancestorDiag} line.
+ *
  * <p><b>MONITOR is asynchronous.</b> The executor does not call {@link #validate} for MONITOR. It
  * pins the parent state, adopts, then {@link #enqueueMonitor} hands the chunk to one daemon worker.
  * The queue holds at most a quarter of this network's k blocks ({@link #monitorQueueBlockBudget()};
@@ -485,6 +496,12 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
 
   /** Samples for this gate, or null when the timing flag was off at {@link #configure}. */
   public MultiPeerGateTiming timing() {
+    return timing;
+  }
+
+  /** Round 11 item 3: the executor's hook for the per-interval gate summary line. */
+  @Override
+  public MultiPeerGateTiming gateTiming() {
     return timing;
   }
 
@@ -883,7 +900,7 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
     if (!workerStarted.compareAndSet(false, true)) {
       return;
     }
-    Thread thread = new Thread(this::runWorker, "multipeer-gate-monitor");
+    Thread thread = new Thread(this::runWorker, MONITOR_WORKER_NAME);
     thread.setDaemon(true);
     // WS78/T2: the async MONITOR worker is node-wide. A RuntimeException in a job is counted and
     // the worker goes on (below); a VirtualMachineError other than StackOverflowError is counted
@@ -894,14 +911,26 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
     thread.start();
   }
 
+  /** The MONITOR worker's thread name (thread dumps, {@link StrayInterrupt}'s count). */
+  static final String MONITOR_WORKER_NAME = "multipeer-gate-monitor";
+
   private void runWorker() {
-    while (!closed && !Thread.currentThread().isInterrupted()) {
+    // The worker stops on `closed` ({@link #close} sets it, then interrupts the poll). It used to
+    // stop on ANY interrupt too (an isInterrupted() loop guard), and nothing restarts it, so a
+    // stray interrupt (lode/postmortem/2026-11-21-lsm-shared-arena-close-interrupts-reader.md)
+    // ended MONITOR judging for good with no log line. Absorbed now (cleared, counted, logged).
+    while (!closed) {
+      if (!StrayInterrupt.absorbPending(MONITOR_WORKER_NAME, !closed)) {
+        break;
+      }
       MonitorJob job;
       try {
         job = queue.poll(200, TimeUnit.MILLISECONDS);
       } catch (InterruptedException interrupted) {
-        Thread.currentThread().interrupt();
-        break;
+        if (!StrayInterrupt.absorb(MONITOR_WORKER_NAME, !closed)) {
+          break; // close(): the queue is drained there
+        }
+        continue;
       }
       if (job == null) {
         continue;
@@ -1097,7 +1126,7 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
     if (!forwardExtend && ancestor == null && extendsUnappliedOrigin(branch)) {
       // C5: the bootstrap branch of a snapshot-less boot (an empty chain store whose ledger has
       // applied nothing) starts at the genesis successor, whose parent is the origin (an empty
-      // prev_hash). The ledger's applied point is then bean's GENESIS_POINT, a 32-zero-byte
+      // prev_hash). The ledger's applied point is then bean's LedgerPoint.GENESIS, a 32-zero-byte
       // stand-in that no header names, so the anchored judge below would never match it and an
       // enforcing gate would hold the first block of the chain for ever. Nothing has been applied,
       // so the live view IS the state the branch extends — the forward-extension case exactly.
@@ -1187,7 +1216,7 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
   /**
    * True when {@code branch} starts at the genesis successor (its first block names the origin as
    * parent: an empty prev_hash, {@code BlockHeader}'s convention) and the ledger this gate judges
-   * against has applied nothing yet (its applied point is {@link FullNodeMain#GENESIS_POINT}, the
+   * against has applied nothing yet (its applied point is {@link LedgerPoint#GENESIS}, the
    * point a snapshot-less live UTxO reports before its first block). Needs the reconstruction to
    * read the applied point; without it the branch stays unjudgeable, as before.
    */
@@ -1195,7 +1224,7 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
     if (ancestors == null || branch.get(0).stored().prevHash().length != 0) {
       return false;
     }
-    return ancestors.appliedPoint().map(FullNodeMain.GENESIS_POINT::equals).orElse(false);
+    return ancestors.appliedPoint().map(LedgerPoint.GENESIS::equals).orElse(false);
   }
 
   /**
@@ -1320,10 +1349,19 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
             phase2.addAll(j.phase2());
             return true; // record every block, as the forward path does
           };
+      AncestorDiag diag = AncestorDiag.enabled() ? new AncestorDiag() : null;
       outcome =
-          timing == null
-              ? ancestors.judge(anchor, blocks, validator.epochOfSlot(), perBlock)
-              : ancestors.judge(anchor, blocks, validator.epochOfSlot(), perBlock, timing);
+          ancestors.judge(anchor, blocks, validator.epochOfSlot(), perBlock, timing, diag);
+      if (diag != null && outcome == AnchoredBranchLedger.Outcome.STATE_UNAVAILABLE) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "ancestorDiag anchor slot "
+                + anchor.slot()
+                + " ("
+                + blocks.size()
+                + " block(s)): "
+                + diag.render());
+      }
     } catch (RuntimeException thrown) {
       return invalidVerdict("validation threw: " + thrown, true, async);
     } catch (StackOverflowError deep) {

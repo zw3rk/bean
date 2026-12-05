@@ -141,6 +141,14 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
     default void enqueueMonitor(Object capture) {}
 
     /**
+     * Round 11 item 3: this validator's gate-timing recorder, or null when it records nothing.
+     * The executor prints its summary line per sync-timers interval.
+     */
+    default com.zw3rk.bean.node.MultiPeerGateTiming gateTiming() {
+      return null;
+    }
+
+    /**
      * {@code refuse} is the only thing the executor acts on. A monitoring configuration reports
      * {@code INVALID} or {@code STATE_UNAVAILABLE} with {@code refuse=false} — persist-only, and
      * deliberately not the same thing as having validated the branch.
@@ -149,6 +157,21 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
       public static Verdict valid() {
         return new Verdict(Decision.VALID, false, "");
       }
+    }
+  }
+
+  /**
+   * Round 11 item 3: one gate summary line per sync-timers interval, to the timers' sink. No-op
+   * unless both the timers and the gate recorder are armed (two boolean tests when off).
+   * Package-visible for tests.
+   */
+  public static void maybeEmitGateSummary(SyncTimers timers, BranchLedgerValidator ledgerGate) {
+    if (!timers.enabled() || ledgerGate == null) {
+      return;
+    }
+    com.zw3rk.bean.node.MultiPeerGateTiming gateTiming = ledgerGate.gateTiming();
+    if (gateTiming != null) {
+      gateTiming.summaryIfDue(timers.sampleEveryBlocks()).ifPresent(timers::emitDiagnostic);
     }
   }
 
@@ -375,6 +398,32 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
     }
   }
 
+  /**
+   * Round 8 item 1 (owner-approved genesis-fork fix): while the immutable tip is still genesis
+   * (nothing settled) and the validator seed is genesis-compatible, Origin is a valid common
+   * ancestor — a fork rooted at genesis is an ordinary sub-{@code k} switch to the preferred
+   * chain, not a too-deep fork. Set by the multi-peer follower (the only caller that knows the
+   * seed); every other caller keeps the historical refusal. The {@code k} limit, the A1 gate,
+   * and every settled-store behaviour are unchanged: the origin ancestor reports block -1, so
+   * the same depth bound still refuses it past {@code k}.
+   */
+  private volatile boolean allowOriginAncestor;
+
+  /** Install the round-8-item-1 genesis-window origin adopt (see {@link #allowOriginAncestor}). */
+  public void setAllowOriginAncestor(boolean allow) {
+    this.allowOriginAncestor = allow;
+  }
+
+  /**
+   * Whether {@code anchorHash} — which no stored block matches — may resolve to Origin: the
+   * empty anchor, explicitly allowed, while nothing is durable yet.
+   */
+  private boolean isYoungGenesisRoot(byte[] anchorHash) {
+    return allowOriginAncestor
+        && anchorHash.length == 0
+        && chainDb.settledTip().isEmpty();
+  }
+
   /** A1: the ledger gate on candidate branches; null leaves the historical behaviour exactly. */
   private volatile BranchLedgerValidator branchLedgerValidator;
 
@@ -599,7 +648,7 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
         }
       }
       Optional<StoredBlock> ancestor = chainDb.get(ancestorHash);
-      if (ancestor.isEmpty()) {
+      if (ancestor.isEmpty() && !isYoungGenesisRoot(ancestorHash)) {
         // The common ancestor is no longer in our store — it settled past k; too deep.
         return new ExecReport(
             ChainSelection.Outcome.REJECTED_TOO_DEEP,
@@ -612,8 +661,16 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
             0,
             false);
       }
-      ancestorPoint = new LedgerPoint(ancestor.get().slotNo(), ancestorHash);
-      ancestorBlockNo = ancestor.get().blockNo();
+      if (ancestor.isPresent()) {
+        ancestorPoint = new LedgerPoint(ancestor.get().slotNo(), ancestorHash);
+        ancestorBlockNo = ancestor.get().blockNo();
+      } else {
+        // Round 8 item 1: the fork is rooted at genesis. Origin is the common ancestor — the
+        // store positions it at block -1 — so the rollback depth below is measured from there
+        // and the unchanged k bound still applies.
+        ancestorPoint = LedgerPoint.ORIGIN;
+        ancestorBlockNo = -1;
+      }
     }
 
     List<BlockHeader> suffix = branch.subList(firstNew, branch.size());
@@ -861,11 +918,13 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
       SyncTimers.Span gateSpan = timers.start();
       monitorHandoff = ledgerGate.captureForMonitor(ancestorPoint, forwardExtend, chunk);
       timers.stop(SyncTimers.Phase.FOLLOW_GATE, gateSpan, chunk.size());
+      maybeEmitGateSummary(timers, ledgerGate);
     } else if (ledgerGate != null) {
       SyncTimers.Span gateSpan = timers.start();
       BranchLedgerValidator.Verdict verdict =
           ledgerGate.validate(ancestorPoint, forwardExtend, chunk);
       timers.stop(SyncTimers.Phase.FOLLOW_GATE, gateSpan, chunk.size());
+      maybeEmitGateSummary(timers, ledgerGate);
       if (verdict.refuse()
           && forwardExtend
           && chainDb
@@ -1042,7 +1101,22 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
     if (bootstrap || ancestorBlockNo < chainDb.immutable().tipNumber().orElse(Long.MIN_VALUE)) {
       return List.of();
     }
+    if (ancestorHash.length == 0) {
+      // Round 8 item 1: the common ancestor is Origin — everything we hold is above it.
+      return chainAboveOrigin();
+    }
     return chainAbove(ancestorHash);
+  }
+
+  /** Our whole chain, oldest first: the blocks strictly above the Origin ancestor. */
+  private List<StoredBlock> chainAboveOrigin() {
+    List<StoredBlock> above = new java.util.ArrayList<>();
+    Optional<StoredBlock> next = chainDb.next(null);
+    while (next.isPresent()) {
+      above.add(next.get());
+      next = chainDb.next(next.get().hash());
+    }
+    return above;
   }
 
   /** Our chain's blocks strictly above {@code ancestorHash}, oldest first. */
@@ -1093,9 +1167,14 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
     // The common ancestor was on our chain seconds ago (the first switch committed from it). If
     // it is gone now the restore cannot succeed and must fail loudly as before — the tip guard
     // below must not launder that chain loss into a benign abort.
-    boolean ancestorKnown = chainDb.get(ancestorHash).isPresent();
+    // M2: the empty (Origin) hash is never a stored block, so without the length check the
+    // guard below is skipped exactly for an Origin ancestor. restoreGuardAllows already handles
+    // it (a tip hash is never empty), so name it known.
+    boolean ancestorKnown = chainDb.get(ancestorHash).isPresent() || ancestorHash.length == 0;
+    // Round 11 item 2: a repair, not an adoption — re-folding our own displaced blocks emits
+    // no adoption event (a rejected deep re-anchor stays silent).
     ReorgCoordinator.GuardedSwitch guarded =
-        coordinator.reorgReportingGuarded(
+        coordinator.reorgReportingGuardedWithoutAdoptionTrace(
             ancestorHash,
             ancestorPoint,
             ours,

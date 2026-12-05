@@ -148,7 +148,9 @@ final class LateForgeSpinnerTest {
   @Timeout(10)
   void waitsWhileBehindAValidatedPeerChainThenForgesOnCatchUp() throws Exception {
     AtomicLong tipSlot = new AtomicLong(S - 5); // fresh by wall-clock...
-    AtomicLong tipBlockNo = new AtomicLong(499); // ...but one block behind the best validated chain
+    AtomicLong tipBlockNo = new AtomicLong(498); // ...but two blocks behind the best validated chain
+    // (vetoge2: one behind is a fair slot battle that forges at once, so the WAIT path needs a
+    // gap of two — Leios slot 3819712 forged from one behind without waiting).
     TipEvents bus = new TipEvents();
     Thread.ofVirtual()
         .start(

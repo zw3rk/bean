@@ -378,8 +378,8 @@ public final class BlockValidator {
 
   /**
    * ISVALID-GAPS item 1: the ledger treasury for the treasury-value rule, which this path only
-   * monitors ({@link com.zw3rk.bean.ledger.conway.MonitoredRule#TREASURY_VALUE}). Null leaves
-   * the rule inert. A {@link #forkFor} validator does not carry it: a competing branch can cross an
+   * monitors ({@link com.zw3rk.bean.ledger.conway.MonitoredRule#TREASURY_VALUE}). Null leaves the
+   * rule inert. A {@link #forkFor} validator does not carry it: a competing branch can cross an
    * epoch boundary the live state has not, and then holds a different treasury.
    */
   private LedgerValidator.TreasuryView treasury;
@@ -396,17 +396,24 @@ public final class BlockValidator {
    */
   private LedgerValidator.PoolVrfKeyHashSource poolVrfKeyHashSource;
 
+  /** Null leaves {@code BlsKeyAlreadyRegistered} inert. */
+  private LedgerValidator.PoolBlsKeyHashSource poolBlsKeyHashSource;
+
   /** Wire the live VRF-ownership source (see {@link #poolVrfKeyHashSource}). */
   public void setPoolVrfKeyHashSource(LedgerValidator.PoolVrfKeyHashSource source) {
     this.poolVrfKeyHashSource = source;
   }
 
+  /** Wire the live BLS-ownership source (see {@link #poolBlsKeyHashSource}). */
+  public void setPoolBlsKeyHashSource(LedgerValidator.PoolBlsKeyHashSource source) {
+    this.poolBlsKeyHashSource = source;
+  }
+
   /**
    * ISVALID-GAPS item 2: the live DRep delegations for the withdrawals-delegated rule, which this
-   * path only monitors ({@link
-   * com.zw3rk.bean.ledger.conway.MonitoredRule#WITHDRAWALS_DELEGATED}). Null leaves the rule
-   * inert. A {@link #forkFor} validator does not carry it: the live delegations are not a competing
-   * branch's.
+   * path only monitors ({@link com.zw3rk.bean.ledger.conway.MonitoredRule#WITHDRAWALS_DELEGATED}).
+   * Null leaves the rule inert. A {@link #forkFor} validator does not carry it: the live
+   * delegations are not a competing branch's.
    */
   private LedgerValidator.DRepDelegationView drepDelegations;
 
@@ -496,17 +503,20 @@ public final class BlockValidator {
 
   /**
    * Q6 (default off, count first): judge a first-leg withdrawal from an account the boundary's
-   * governance outcome can credit (the return account of a pending proposal, the target of a
-   * tabled treasury withdrawal) when the view was run with that outcome (A14). Off keeps the
-   * abstention, so the default behaviour is unchanged; flip only after the {@link
-   * #governanceCreditedJudged()} count shows no disagreement on real data.
+   * governance outcome can credit (the return account of a pending proposal, the target of a tabled
+   * treasury withdrawal) when the view was run with that outcome (A14). Off keeps the abstention,
+   * so the default behaviour is unchanged; flip only after the {@link #governanceCreditedJudged()}
+   * count shows no disagreement on real data.
    */
   private volatile boolean judgeGovernanceCreditedAccounts =
       Boolean.getBoolean(JUDGE_GOVERNANCE_CREDITED_PROPERTY);
 
   private final AtomicLong governanceCreditedJudged = new AtomicLong();
 
-  /** Q6: arm or disarm {@link #judgeGovernanceCreditedAccounts} (tests; production uses the property). */
+  /**
+   * Q6: arm or disarm {@link #judgeGovernanceCreditedAccounts} (tests; production uses the
+   * property).
+   */
   void setJudgeGovernanceCreditedAccounts(boolean on) {
     this.judgeGovernanceCreditedAccounts = on;
   }
@@ -973,6 +983,23 @@ public final class BlockValidator {
    */
   private java.util.function.Supplier<Integer> enactedProtocolMajor;
 
+  /**
+   * The birth era's protocol-major low (9 Conway, 12 Dijkstra), 0 when the boot has no birth era:
+   * the floor for the era-indexed rules (upstream decodes and enforces those by era, not by the
+   * enacted ledger major). Boot-time only, set once by the genesis follower's attach.
+   */
+  private volatile int eraFloorMajor = 0;
+
+  /** Wire the era floor (see {@link #eraFloorMajor}). */
+  public void setEraFloorMajor(int floor) {
+    this.eraFloorMajor = Math.max(0, floor);
+  }
+
+  /** The era floor this validator judges with (see {@link #eraFloorMajor}). */
+  int eraFloorMajor() {
+    return eraFloorMajor;
+  }
+
   /** Wire the enacted protocol major (see {@link #enactedProtocolMajor}). */
   public void setEnactedProtocolMajor(java.util.function.Supplier<Integer> source) {
     this.enactedProtocolMajor = source;
@@ -1124,8 +1151,8 @@ public final class BlockValidator {
    * written for another identity (a re-bootstrap into the same directory, a copied db) is moved
    * aside to {@code <store>.stale} and ignored. A line that does not parse is skipped and reported
    * ("partly loaded"). A mark is dropped by a rollback below its epoch, or because this boot's fold
-   * re-derives its boundary ({@link #forgetProtocolParamsUncertaintyAfter}, StorageStage).
-   * Deleting the file does not un-hold a block: the same parameters then refuse it (USAGE.md).
+   * re-derives its boundary ({@link #forgetProtocolParamsUncertaintyAfter}, StorageStage). Deleting
+   * the file does not un-hold a block: the same parameters then refuse it (USAGE.md).
    */
   public synchronized void persistProtocolParamsUncertainty(
       java.nio.file.Path store, String identity) {
@@ -1762,6 +1789,31 @@ public final class BlockValidator {
     }
   }
 
+  /**
+   * One-line retained range for the wbheld ancestor diagnostic ({@code
+   * -Dcardano.bean.multipeer.ledgerGate.ancestorDiag=true}): the recorded per-epoch parameter
+   * history, the scheduled epoch, and whether the slot→epoch schedule is wired. Read-only; callers
+   * log it when a fork's epoch has no parameters.
+   */
+  String diagParamsRange() {
+    synchronized (this) {
+      String window =
+          protocolParamsByEpoch.isEmpty()
+              ? "none"
+              : protocolParamsByEpoch.firstKey()
+                  + ".."
+                  + protocolParamsByEpoch.lastKey()
+                  + "#"
+                  + protocolParamsByEpoch.size();
+      return "epochs=["
+          + window
+          + "] scheduled="
+          + (scheduled == null ? "none" : String.valueOf(scheduled.epoch()))
+          + " slotEpochs="
+          + (epochOfSlot == null ? "absent" : "wired");
+    }
+  }
+
   Optional<ProtocolParams> protocolParamsForEpoch(long epoch) {
     PulserQuery pulser = queryPulser(epoch);
     synchronized (this) {
@@ -1785,10 +1837,9 @@ public final class BlockValidator {
   }
 
   /**
-   * Wire the live governance state (the {@link
-   * com.zw3rk.bean.consensus.runtime.GovernanceTracker}) so the GOV {@code DisallowedVoters}
-   * check can resolve each voted action's type. Set once during node wiring; before it is set, vote
-   * checks defer (never reject).
+   * Wire the live governance state (the {@link com.zw3rk.bean.consensus.runtime.GovernanceTracker})
+   * so the GOV {@code DisallowedVoters} check can resolve each voted action's type. Set once during
+   * node wiring; before it is set, vote checks defer (never reject).
    */
   public void setGovStateSource(Supplier<GovState> govStateSource) {
     this.govStateSource = govStateSource;
@@ -2176,6 +2227,14 @@ public final class BlockValidator {
     // candidate protocol parameters.
     int forkMajor = enactedProtocolMajorOrDefault();
     fork.enactedProtocolMajor = () -> forkMajor;
+    // WB-11 (Astra B2): carry the era floor into the fork the same way, as a value. Without it
+    // the isolated validator judged a major-8 Conway-born block as Babbage (list-form SDH
+    // default, skipped withdrawals-delegated rule and ref-script cap, first-equal cert index,
+    // refused V1/V2 ref-inputs, inclusive upper bound) while the root judged it as Conway — a
+    // valid competing block refused, or an invalid one accepted. Unlike the enacted major the
+    // floor is boot-time-once (set by the genesis follower's attach), so a plain copy cannot
+    // go stale; either side re-arms explicitly with setEraFloorMajor without touching the other.
+    fork.eraFloorMajor = eraFloorMajor;
     // Q10: the hard-fork base is carried the same way, as a value. Where the fork is then judged
     // under another epoch's major (forkForEpoch), the base no longer names that major and the
     // successor test is silent.
@@ -2333,13 +2392,19 @@ public final class BlockValidator {
 
   List<String> divergences(
       long slot, ConwayBlockBody body, PreDecodedHierarchy[] preDecodedHierarchies) {
-    return divergences(slot, body, preDecodedHierarchies, null);
+    return divergences(slot, body, preDecodedHierarchies, false, null);
   }
 
+  /**
+   * As above, judging a closure-only leg with closure context when {@code closureOnly} (see {@link
+   * #check(long, ConwayBlockBody, boolean)}), reusing the caller's shared hierarchy decodes and
+   * phase-2 verdicts when supplied.
+   */
   List<String> divergences(
       long slot,
       ConwayBlockBody body,
       PreDecodedHierarchy[] preDecodedHierarchies,
+      boolean closureOnly,
       LedgerValidator.PrevalidatedPhase2[] prevalidated) {
     // A throwaway overlay per block: this entry point judges ONE block against the live view and
     // discards whatever it applied. Branch validation needs the opposite — see divergencesOver.
@@ -2347,7 +2412,7 @@ public final class BlockValidator {
         OverlayUtxoMap.forBlockValidation(liveView),
         slot,
         body,
-        false,
+        closureOnly,
         preDecodedHierarchies,
         prevalidated);
   }
@@ -2555,9 +2620,11 @@ public final class BlockValidator {
     }
     // BEAN-AR-20260818-41: cost scripts under the ENACTED protocol version when a source for it is
     // wired, instead of the compiled-in constant. Unset leaves the constant, so this changes
-    // nothing
-    // on paths that have no served pparams to read.
+    // nothing on paths that have no served pparams to read.
     validator.setProtocolMajor(rules.major());
+    // WB-11: the era floor travels with the major: a Conway-born chain at ledger major 8 still
+    // enforces the era-indexed rules (per-block ref-script cap). 0 on paths with no birth era.
+    validator.setEraFloorMajor(eraFloorMajor);
     // L-PRET: the POOL retirement-epoch bound resolves the current epoch from the block's own slot.
     // N20: a fork has no epochOfSlot and uses the map of the validator it was forked from.
     validator.setEpochOfSlot(epochOfSlot != null ? epochOfSlot : retirementEpochOfSlot);
@@ -2565,6 +2632,10 @@ public final class BlockValidator {
     validator.setTreasury(boundary != null ? boundary.treasury : treasury);
     // WS47 (monitor-only on this path)
     validator.setPoolVrfKeyHashSource(boundary != null ? boundary.vrf : poolVrfKeyHashSource);
+    // W49 (monitor-only on this path): the ticked boundary carries the ticked BLS ownership
+    // alongside VRF; without a boundary the live source answers, and without a view boundary.bls
+    // is null (abstains rather than mis-judging against the pre-boundary state).
+    validator.setPoolBlsKeyHashSource(boundary != null ? boundary.bls : poolBlsKeyHashSource);
     // ISVALID-GAPS item 2 (monitor-only)
     validator.setDRepDelegations(boundary != null ? boundary.drep : drepDelegations);
     validator.setDRepDelegatorIndex(drepDelegatorIndex); // WS11: unreg_drep clears drepDelegs
@@ -2650,6 +2721,10 @@ public final class BlockValidator {
             legAccounts,
             accountsPass,
             boundary != null ? boundary.vrf : poolVrfKeyHashSource,
+            // The ticked boundary carries the ticked BLS ownership beside the ticked VRF one, so
+            // the rule judges against the transition the leg folds into; without a boundary the
+            // live source answers, and without a view the rule abstains (b.bls is null).
+            boundary != null ? boundary.bls : poolBlsKeyHashSource,
             validationCertStateRequired,
             govStateRequired,
             legCertState,
@@ -2690,6 +2765,7 @@ public final class BlockValidator {
 
     LedgerValidator.TreasuryView treasury;
     LedgerValidator.PoolVrfKeyHashSource vrf;
+    LedgerValidator.PoolBlsKeyHashSource bls;
     LedgerValidator.DRepDelegationView drep;
     int abstained;
     String unjudgeable;
@@ -2818,6 +2894,7 @@ public final class BlockValidator {
     Set<Credential> intervalBound = new LinkedHashSet<>(); // L2: accounts keys 26/27 bind
     Map<Credential, Long> declaredTotals = new LinkedHashMap<>();
     List<TickedLedgerView.VrfQuery> vrfQueries = new ArrayList<>();
+    List<TickedLedgerView.BlsQuery> blsQueries = new ArrayList<>();
     int votes = 0;
     int treasuryDeclared = 0;
     int keyWithdrawals = 0;
@@ -2855,6 +2932,7 @@ public final class BlockValidator {
                   new TickedLedgerView.VrfQuery(
                       HEX.formatHex(registration.vrfKeyHash()),
                       HEX.formatHex(registration.poolId())));
+              TickedLedgerView.blsQueryFor(registration).ifPresent(blsQueries::add);
             }
           }
           if (bt.valid()) {
@@ -2886,6 +2964,7 @@ public final class BlockValidator {
                         certCredentials,
                         poolIds,
                         vrfQueries,
+                        blsQueries,
                         certifiedClosure))
                 .filter(t -> t.epoch() == legEpoch)
                 .orElse(null);
@@ -2961,7 +3040,8 @@ public final class BlockValidator {
         } else {
           amountUnknown.addAll(ticked.governancePendingAccounts());
           if (gov == null) {
-            // The targets of the tabled treasury withdrawals cannot be read: any account may be one.
+            // The targets of the tabled treasury withdrawals cannot be read: any account may be
+            // one.
             amountUnknown.addAll(withdrawing);
             treasurySettled = false;
           } else {
@@ -3000,6 +3080,13 @@ public final class BlockValidator {
               : (vrfHex, poolIdHex) ->
                   owners.getOrDefault(
                       new TickedLedgerView.VrfQuery(vrfHex, poolIdHex), Optional.empty());
+      Map<TickedLedgerView.BlsQuery, Optional<String>> blsOwners = ticked.blsOwners();
+      b.bls =
+          poolBlsKeyHashSource == null
+              ? null
+              : (blsHex, poolIdHex) ->
+                  blsOwners.getOrDefault(
+                      new TickedLedgerView.BlsQuery(blsHex, poolIdHex), Optional.empty());
     } else {
       Set<String> changed =
           pinnedEpoch.isPresent()
@@ -3056,6 +3143,11 @@ public final class BlockValidator {
       if (poolVrfKeyHashSource != null && !vrfQueries.isEmpty()) {
         b.abstained += vrfQueries.size();
         notJudged.add(vrfQueries.size() + " pool VRF key ownership check(s)");
+      }
+      b.bls = null;
+      if (poolBlsKeyHashSource != null && !blsQueries.isEmpty()) {
+        b.abstained += blsQueries.size();
+        notJudged.add(blsQueries.size() + " pool BLS key ownership check(s)");
       }
     }
     if (base == null) {
@@ -3261,17 +3353,39 @@ public final class BlockValidator {
    * @param leios what the block's header says about Endorser Blocks ({@link BranchClosures.Link}),
    *     which the judge of a fork below the tip needs to fold a certified closure — {@code null}
    *     for a block that is not Dijkstra and for every caller that does not judge closures
+   * @param closureOnly a certified Endorser Block closure shown as a block at its announce slot
+   *     ({@link AnchoredBranchLedger} expands it for the fork judge): its transactions are judged
+   *     with closure context — never against the ranking block's block-level caps (upstream's
+   *     Dijkstra BBODY only measures {@code txSeqBlockBodyL}). False for every ranking block.
    */
   public record BranchBlock(
-      long slot, byte[] hash, ConwayBlockBody body, BranchClosures.Link leios) {
+      long slot,
+      byte[] hash,
+      ConwayBlockBody body,
+      BranchClosures.Link leios,
+      boolean closureOnly) {
     /** A block with no Leios header facts: every Conway block, and every caller before P10. */
     public BranchBlock(long slot, byte[] hash, ConwayBlockBody body) {
-      this(slot, hash, body, null);
+      this(slot, hash, body, null, false);
     }
 
     /** As the 3-argument constructor, with no hash (every pre-WS64 caller). */
     public BranchBlock(long slot, ConwayBlockBody body) {
-      this(slot, null, body, null);
+      this(slot, null, body, null, false);
+    }
+
+    /** A block with Leios header facts, but no closure: every ranking block on every path. */
+    public BranchBlock(long slot, byte[] hash, ConwayBlockBody body, BranchClosures.Link leios) {
+      this(slot, hash, body, leios, false);
+    }
+
+    /**
+     * A certified Endorser Block closure shown as its certifying block at the announce slot, for
+     * the fork judge to re-judge ({@link AnchoredBranchLedger}): closure context, no block caps.
+     */
+    public static BranchBlock closureLeg(
+        long announceSlot, byte[] certifyingHash, ConwayBlockBody judgedClosure) {
+      return new BranchBlock(announceSlot, certifyingHash, judgedClosure, null, true);
     }
   }
 
@@ -3507,11 +3621,10 @@ public final class BlockValidator {
    * does). When the view cannot resolve a fact only the adopting fold supplies (the forfeited
    * collateral fee of a phase-2-invalid closure entry), or the validator is pinned (the D12 handle
    * is not used with a closure to show), the leg gets no view and abstains. The views of a closure
-   * judged inside the leg, and of the blocks after the first, are
-   * our tip's, or derived from them across the boundary ({@link #boundaryViews}), and hold none of
-   * a later closure's registrations, drains, certificates or governance effects. So a synchronous
-   * judge does not judge past that first block. The executor and the
-   * settled catch-up stage cut the chunk after it ({@link
+   * judged inside the leg, and of the blocks after the first, are our tip's, or derived from them
+   * across the boundary ({@link #boundaryViews}), and hold none of a later closure's registrations,
+   * drains, certificates or governance effects. So a synchronous judge does not judge past that
+   * first block. The executor and the settled catch-up stage cut the chunk after it ({@link
    * MultiPeerBranchLedgerGate#judgeablePrefix(List)}), a direct ENFORCE call of a longer chunk is
    * refused as unavailable ({@link #firstClosureAlone}), and the blocks after it are judged next
    * round on the state its adoption leaves. The certifying block's own body is still judged on
@@ -3657,6 +3770,15 @@ public final class BlockValidator {
     LegStep blockStep = new LegStep(block, false, null);
     BranchClosures.Certified closure = closureOf(closures, i);
     if (closure == null) {
+      if (block.closureOnly()) {
+        // A closure-only leg re-judged as a singleton branch (the fork path replays each
+        // AnchoredBranchLedger leg through judgeBranchFromLiveTip without its Certified): judge
+        // the closure's transactions with closure context — the ranking block's block-level caps
+        // (reference-script cap, block ex-units) never apply to an Endorser Block's transactions
+        // (upstream measures txSeqBlockBodyL only). The empty fold applies nothing: the leg's
+        // fold already ran when the leg was expanded.
+        return List.of(new LegStep(block, false, List.of()));
+      }
       return List.of(blockStep);
     }
     BranchBlock shown =
@@ -4132,12 +4254,18 @@ public final class BlockValidator {
       if (!missingInputs && bt.witnessSet().hasPlutus() && !txExceeded && !blockExUnitsExceeded) {
         // P1-PAR: pass 1 records the job — the input resolution above is the only sequential
         // dependency. Pass 2 evaluates it in parallel; pass 3 folds the verdict in order.
+        // The judging era for era-indexed rules is the birth-era floor above the enacted major
+        // (Conway-born at major 8 judges as Conway). Without a birth era this is the enacted
+        // major, preserving the legacy behavior. The job wires the floor into its validator, so
+        // the plan and cost-model variant match the enforcing path (BEAN-AR-20260818-26: cost
+        // under the ENACTED protocol major).
         ConwayPhase2Job job =
             new ConwayPhase2Job(
                 bt,
                 resolved.scriptInputs(),
                 rules.params(),
                 rules.major(),
+                eraFloorMajor,
                 slotTime,
                 blockSlot,
                 (this.enforce && this.scriptPlanEnforce)
@@ -4223,6 +4351,7 @@ public final class BlockValidator {
     final Map<Transaction.Input, UtxoEntry> scriptInputs;
     final ProtocolParams params;
     final int major;
+    final int eraFloorMajor;
     final SlotTime slotTime;
     final OptionalLong slot;
     final boolean planEnforce;
@@ -4240,6 +4369,7 @@ public final class BlockValidator {
         Map<Transaction.Input, UtxoEntry> scriptInputs,
         ProtocolParams params,
         int major,
+        int eraFloorMajor,
         SlotTime slotTime,
         OptionalLong slot,
         boolean planEnforce,
@@ -4249,6 +4379,7 @@ public final class BlockValidator {
       this.scriptInputs = scriptInputs;
       this.params = params;
       this.major = major;
+      this.eraFloorMajor = eraFloorMajor;
       this.slotTime = slotTime;
       this.slot = slot;
       this.planEnforce = planEnforce;
@@ -4264,6 +4395,7 @@ public final class BlockValidator {
       this.scriptInputs = null;
       this.params = null;
       this.major = 0;
+      this.eraFloorMajor = 0;
       this.slotTime = null;
       this.slot = OptionalLong.empty();
       this.planEnforce = false;
@@ -4285,6 +4417,7 @@ public final class BlockValidator {
       try {
         LedgerValidator evaluator = new LedgerValidator(scriptInputs, params, -1, null, slotTime);
         evaluator.setProtocolMajor(major);
+        evaluator.setEraFloorMajor(eraFloorMajor);
         evaluator.setScriptPlanEnforce(planEnforce);
         evaluator.setGuards(guards);
         if (reuse != null) {
@@ -4800,6 +4933,15 @@ public final class BlockValidator {
   }
 
   /**
+   * As {@link #check(long, ConwayBlockBody)}, judging a closure-only leg (an Endorser Block's
+   * transactions shown as its certifying block) with closure context: the ranking block's
+   * block-level caps never apply to it (upstream measures {@code txSeqBlockBodyL} only).
+   */
+  public boolean check(long slot, ConwayBlockBody body, boolean closureOnly) {
+    return check(slot, null, body, closureOnly);
+  }
+
+  /**
    * WS64 item 1: the block identity + era every rejection message below carries, so a human (or an
    * automated Koios cross-check) can find the exact block without re-deriving it from the slot
    * alone. {@code blockHash} is {@code null} for every pre-WS64 caller — reported as {@code
@@ -4827,6 +4969,14 @@ public final class BlockValidator {
    *     — {@code null} when the caller has no block identity in scope (every pre-WS64 call site)
    */
   public boolean check(long slot, byte[] blockHash, ConwayBlockBody body) {
+    return check(slot, blockHash, body, false);
+  }
+
+  /**
+   * As {@link #check(long, byte[], ConwayBlockBody)}, judging a closure-only leg with closure
+   * context when {@code closureOnly} (see {@link #check(long, ConwayBlockBody, boolean)}).
+   */
+  public boolean check(long slot, byte[] blockHash, ConwayBlockBody body, boolean closureOnly) {
     // PERF-ALLOC-R3-10: rejectionContext formats + rules-lookup only on the throwing paths below.
     blocksChecked++;
     int decoded = 0;
@@ -4879,7 +5029,8 @@ public final class BlockValidator {
               + ") (is_valid disagrees with bean's recomputed verdict): "
               + String.join("; ", phase2));
     }
-    List<String> divergences = divergences(slot, body, preDecodedHierarchies, prevalidated);
+    List<String> divergences =
+        divergences(slot, body, preDecodedHierarchies, closureOnly, prevalidated);
     // GOV observability: governance txs are rare, so positively confirm bean's GOV rules actually
     // exercised real on-chain data and agreed — otherwise "no divergence" could merely mean no gov
     // tx flowed. This is the early-warning signal for the live verification of the GOV checks.

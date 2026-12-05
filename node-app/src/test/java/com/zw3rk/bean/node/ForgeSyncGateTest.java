@@ -138,10 +138,16 @@ final class ForgeSyncGateTest {
   }
 
   @Test
-  void onBestValidatedChain_behindAValidatedChainSkips() {
-    assertFalse(
+  void onBestValidatedChain_oneBehindForges_twoOrMoreBehindSkips() {
+    // vetoge2 (peer ≥2 ahead): exactly one behind is a fair slot battle — our forged block
+    // reaches the peer's height and may win the Praos tiebreak (Leios slot 3819712) — so only a
+    // gap of two or more skips.
+    assertTrue(
         ForgeSyncGate.onBestValidatedChain(100L, 101L),
-        "one block behind a VALIDATED peer chain ⇒ forging is a born-orphan on the losing fork");
+        "one block behind a validated peer chain ⇒ fair slot battle, forge");
+    assertFalse(
+        ForgeSyncGate.onBestValidatedChain(100L, 102L),
+        "two blocks behind a validated peer chain ⇒ our forge builds a shorter chain, skip");
     assertFalse(
         ForgeSyncGate.onBestValidatedChain(100L, 134L), "well behind a validated chain ⇒ skip");
   }

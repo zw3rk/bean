@@ -108,6 +108,18 @@ public final class CborWriter {
   }
 
   /** Write a byte string (major type 2). */
+  /**
+   * Write only a byte-string head (major type 2) for {@code length} payload bytes, in canonical
+   * shortest form — for a caller that emits the payload itself (e.g. a streamed section whose
+   * bytes are staged elsewhere). Pairs with {@link #writeBytes(byte[])}: {@code
+   * writeByteStringHeader(b.length)} followed by the raw {@code b} encodes exactly {@code
+   * writeBytes(b)}.
+   */
+  public CborWriter writeByteStringHeader(long length) {
+    writeTypeAndArgument(2, length);
+    return this;
+  }
+
   public CborWriter writeBytes(byte[] bytes) {
     writeTypeAndArgument(2, bytes.length);
     writeRaw(bytes);
@@ -182,6 +194,18 @@ public final class CborWriter {
   /** Write the null simple value. */
   public CborWriter writeNull() {
     put((byte) 0xF6);
+    return this;
+  }
+
+  /**
+   * Write a 32-bit float (major type 7, {@code 0xFA} + 4 big-endian bytes). This is cborg's
+   * {@code encodeFloat} exactly (cborg 0.2.10.0 {@code Codec.CBOR.Encoding}: {@code encodeFloat
+   * = Encoding . TkFloat32} — always 32-bit, never shortest-form), hence what cardano-ledger's
+   * {@code EncCBOR Float} (e.g. {@code LogWeight} in {@code NonMyopic} likelihoods) emits.
+   */
+  public CborWriter writeFloat(float value) {
+    put((byte) 0xFA);
+    putInt(Float.floatToIntBits(value));
     return this;
   }
 
@@ -292,15 +316,33 @@ public final class CborWriter {
     len += bytes.length;
   }
 
+  /**
+   * The largest array the JVM allocates: a few header words below {@code Integer.MAX_VALUE}, which
+   * HotSpot refuses with "Requested array size exceeds VM limit" (an {@code OutOfMemoryError}, not
+   * a {@code CborException}).
+   */
+  static final int MAX_BUFFER = Integer.MAX_VALUE - 8;
+
   private void ensure(int n) {
     long required = (long) len + n; // widen so the comparison cannot overflow int
-    if (required > Integer.MAX_VALUE) {
-      throw new CborException("CBOR buffer would exceed " + Integer.MAX_VALUE + " bytes");
-    }
     if (required > buf.length) {
-      int newCap = (int) Math.min(Integer.MAX_VALUE, Math.max(required, (long) buf.length * 2));
-      buf = Arrays.copyOf(buf, newCap);
+      buf = Arrays.copyOf(buf, grownCapacity(buf.length, required));
     }
+  }
+
+  /**
+   * The capacity to grow a buffer of {@code current} bytes to so it holds {@code required}:
+   * double it, but never past {@link #MAX_BUFFER}. Doubling a buffer past 1 GiB used to ask for
+   * {@code Integer.MAX_VALUE} bytes, which the JVM cannot allocate, so a payload between 1 and 2
+   * GiB failed although it fit (a mainnet accounting checkpoint section, GL11).
+   *
+   * @throws CborException when {@code required} exceeds {@link #MAX_BUFFER}
+   */
+  static int grownCapacity(int current, long required) {
+    if (required > MAX_BUFFER) {
+      throw new CborException("CBOR buffer would exceed " + MAX_BUFFER + " bytes");
+    }
+    return (int) Math.min(MAX_BUFFER, Math.max(required, (long) current * 2));
   }
 
   private void put(byte b) {

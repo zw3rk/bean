@@ -115,6 +115,23 @@ final class WitnessValidator {
     this.hierarchyNativeScripts = scripts == null ? null : Map.copyOf(scripts);
   }
 
+  /**
+   * Dijkstra's {@code poolOwnersWitnessRequired}: whether the owners of a pool-registration
+   * certificate must sign. {@code null}, the default, is every era before Dijkstra: they always
+   * must. See {@link LedgerValidator#poolOwnersWitnessRequired}, which owns the contract.
+   */
+  private java.util.function.Predicate<Cert.PoolRegister> poolOwnersRequired;
+
+  void setPoolOwnersRequired(java.util.function.Predicate<Cert.PoolRegister> required) {
+    this.poolOwnersRequired = required;
+  }
+
+  private List<byte[]> declaredKeyWitnesses(Transaction tx) {
+    return poolOwnersRequired == null
+        ? tx.requiredKeyWitnesses()
+        : Witnessing.keyWitnessesWithoutExemptOwners(tx, poolOwnersRequired);
+  }
+
   /** See {@link LedgerValidator#setGuards}, which owns the public contract. */
   void setGuards(Set<Credential> guards) {
     this.guards = guards == null ? Set.of() : Set.copyOf(guards);
@@ -307,7 +324,7 @@ final class WitnessValidator {
     // withdraws rewards, deregisters/delegates a key stake credential, or registers a pool must
     // carry those signatures. Script-credential authorizers are excluded at decode (script-locked,
     // deferred like script inputs).
-    requiredKeys.addAll(tx.requiredKeyWitnesses());
+    requiredKeys.addAll(declaredKeyWitnesses(tx));
     // RV1: the third union of Conway's need set, `voterWitnesses` (cardano-ledger a8202cd7f3
     // eras/conway/impl/src/Cardano/Ledger/Conway/UTxO.hs:172-195; Dijkstra/UTxO.hs:160 reuses it).
     addVoterKeyWitnesses(tx, requiredKeys);

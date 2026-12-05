@@ -126,6 +126,44 @@ final class LeiosOperatorBlsKeyTest {
     assertTrue(BlsVote.verifyPossessionProof(vkey, pop, BlsVote.PopDst.SIGNING_SUITE));
   }
 
+  /**
+   * (+) Under W49 the on-chain slot carries the key and the proof uncompressed ({@code
+   * [bstr192, bstr96]}, dijkstra.cddl {@code bls_key}, cardano-ledger #6290): both halves
+   * compress back to the verification key and the proof, and the proof verifies against the key
+   * — through the operator and through the process-wide verifier the ledger binds.
+   */
+  @Test
+  void producesTheUncompressedOnChainSlotUnderW49() {
+    com.zw3rk.bean.ledger.conway.LeiosPrototype.arm(
+        com.zw3rk.bean.ledger.conway.LeiosPrototype.W49);
+    try {
+      LeiosOperatorBlsKey key = new LeiosOperatorBlsKey(BigInteger.valueOf(0x5eed_1234L));
+      byte[] slot = key.leiosKeyRegistrationSlot();
+
+      CborReader r = new CborReader(MemorySegment.ofArray(slot));
+      assertEquals(2, r.readArrayHeader(), "leios_key is a 2-field group");
+      byte[] vkey = r.readByteString().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
+      byte[] pop = r.readByteString().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
+
+      assertEquals(192, vkey.length, "W49 carries the key uncompressed");
+      assertEquals(96, pop.length, "W49 carries the proof uncompressed");
+      byte[] compressed = BlsVote.compressG2PublicKey(vkey);
+      assertArrayEquals(key.verificationKey(), compressed, "key round-trips");
+      assertArrayEquals(
+          key.possessionProof(), BlsVote.compressG1Point(pop), "proof round-trips");
+      // The operator signs under the generation's PoP tag (POP_SUITE on W49): the no-argument
+      // overload pins the pre-#695 default tag, so verify with the explicit one.
+      assertTrue(
+          BlsVote.verifyUncompressedPossessionProof(
+              compressed, pop, BlsVote.PopDst.POP_SUITE));
+      assertTrue(LeiosPopVerifier.verifies(vkey, pop), "ledger verifier accepts the slot");
+      assertFalse(
+          LeiosPopVerifier.verifies(compressed, pop), "the compressed form is not the wire form");
+    } finally {
+      com.zw3rk.bean.ledger.conway.LeiosPrototype.resetForTesting();
+    }
+  }
+
   // ---- BEAN-ADR-20260817-26: a signing key is not written with the bare umask
   // -----------------
 

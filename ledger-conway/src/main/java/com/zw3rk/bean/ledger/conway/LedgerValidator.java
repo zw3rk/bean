@@ -269,7 +269,9 @@ public final class LedgerValidator implements AdmissionRules {
           Set.of(),
           guards,
           orderedGuards,
-          plutusV4WitnessScripts);
+          plutusV4WitnessScripts,
+          null,
+          effectiveMajor());
     }
     if (!ScriptPurposePlan.countConfigured()) {
       return null;
@@ -284,7 +286,9 @@ public final class LedgerValidator implements AdmissionRules {
           Set.of(),
           guards,
           orderedGuards,
-          plutusV4WitnessScripts);
+          plutusV4WitnessScripts,
+          null,
+          effectiveMajor());
     } catch (ValidationException violation) {
       scriptPlanDivergences++;
       scriptPlanDetails.add(violation.getMessage());
@@ -582,6 +586,40 @@ public final class LedgerValidator implements AdmissionRules {
     this.protocolMajor = enactedMajor;
   }
 
+  /**
+   * The birth era's protocol-major low (9 Conway, 12 Dijkstra), 0 when the boot has no birth era:
+   * the floor for the era-indexed rules. Upstream indexes several validation rules by era, not by
+   * the enacted ledger major — the transaction decoder ({@code eraDecoder}), the per-block
+   * ref-script cap (Conway's Bbody runs it unconditionally), the empty-redeemer default of {@code
+   * script_data_hash} (the era's lowest version), the Plutus script-context validity closure
+   * (Conway always uses the exclusive upper bound), the pointer-address parse (rigorous from
+   * Conway), the withdrawals-delegated check (binding at every Conway major but the bootstrap 9),
+   * and the duplicate-certificate pointer index (own index from Conway). A Conway-born chain at
+   * major 8 therefore judges all of them as Conway. Rules upstream gates on the ledger version
+   * itself — the bootstrap phase ({@code pvMajor == 9}), DRep thresholds, cost-model variants,
+   * PlutusV3 context features — keep reading {@link #protocolMajor}.
+   */
+  private int eraFloorMajor = 0;
+
+  /**
+   * The judging era's representative major: the birth-era floor above the enacted major. On a chain
+   * without a birth era this is the enacted major, so every rule below behaves exactly as before;
+   * on a Conway-born chain at major 8 it is 9 (Conway).
+   */
+  private int effectiveMajor() {
+    return Math.max(eraFloorMajor, protocolMajor);
+  }
+
+  /**
+   * Wire the era floor (see {@link #eraFloorMajor}). Boot-time only: the genesis follower's attach
+   * (monitor validator) and the leg opening (follow validators) call it once, and the mempool
+   * re-arms every validator it builds from its own floor (its validator constructor, the forge
+   * scratch re-judge, the retention recheck).
+   */
+  public void setEraFloorMajor(int floor) {
+    this.eraFloorMajor = Math.max(0, floor);
+  }
+
   /** The protocol major this validator judges under (see {@link #protocolMajor}). */
   public int protocolMajor() {
     return protocolMajor;
@@ -812,6 +850,29 @@ public final class LedgerValidator implements AdmissionRules {
    */
   public void setPoolVrfKeyHashSource(PoolVrfKeyHashSource source) {
     this.poolVrfKeyHashSource = source;
+  }
+
+  /**
+   * The live BLS-key ownership source: the pool id (hex), other than {@code excludePoolIdHex},
+   * currently registered — or staged in a pending re-registration — with BLS public-key hash {@code
+   * blsKeyHashHex} (hex of blake2b-256 over the canonical 192-byte key, {@code hashBlsKey}). Empty
+   * when no other pool holds it. Backs {@code BlsKeyAlreadyRegistered} (cardano-ledger <a
+   * href="https://github.com/IntersectMBO/cardano-ledger/pull/6226">#6226</a>, {@code
+   * Dijkstra/Rules/Pool.hs:250-268}): the W49 {@code psBlsKeyHashes} membership, queried against
+   * the parent tip exactly like {@link PoolVrfKeyHashSource#owner}.
+   */
+  public interface PoolBlsKeyHashSource {
+    Optional<String> owner(String blsKeyHashHex, String excludePoolIdHex);
+  }
+
+  /** null => {@link #requirePoolBlsKeyNotDuplicated} is not judged (unknown is not a mismatch). */
+  private PoolBlsKeyHashSource poolBlsKeyHashSource;
+
+  /**
+   * Wire the live BLS-ownership source (see {@link #poolBlsKeyHashSource}); null leaves it inert.
+   */
+  public void setPoolBlsKeyHashSource(PoolBlsKeyHashSource source) {
+    this.poolBlsKeyHashSource = source;
   }
 
   /**
@@ -1206,6 +1267,48 @@ public final class LedgerValidator implements AdmissionRules {
     this.govActionResolver = govActionResolver;
     this.slotTime = slotTime;
     this.witnesses = new WitnessValidator(utxo, networkId);
+    this.witnesses.setPoolOwnersRequired(this::poolOwnersWitnessRequired);
+  }
+
+  /**
+   * Whether the transaction being judged is phase-2 valid; the default, and every non-block path.
+   * See {@link #setPhase2Valid}.
+   */
+  private boolean phase2Valid = true;
+
+  /**
+   * Declare the phase-2 outcome of the (top-level) transaction this validator judges. From {@link
+   * LeiosPrototype#W49} a phase-2-invalid transaction needs no pool owner's signature at any level
+   * ({@code validateDijkstraNeededWitnesses}, cardano-ledger {@code 7e72138b} {@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Utxow.hs:512-527}, also used by SubUtxow:
+   * the sub-levels take the top level's flag). Earlier generations and Conway ignore it.
+   */
+  public void setPhase2Valid(boolean phase2Valid) {
+    this.phase2Valid = phase2Valid;
+  }
+
+  /**
+   * Whether the owners of {@code registration} must sign its transaction.
+   *
+   * <p>From {@link LeiosPrototype#W49} (cardano-ledger {@code 7e72138b}) they need not when the
+   * certificate only changes the pool's BLS key, re-registers its pending parameters unchanged, or
+   * un-retires it: {@code Dijkstra/UTxO.hs:170-171} passes {@code poolOwnersWitnessRequired} to
+   * {@code getConwayWitsVKeyNeededWith} ({@code Conway/UTxO.hs:196-207}), which hands it to {@code
+   * getShelleyWitsVKeyNeededNoGovWith} ({@code Shelley/UTxO.hs}, the {@code owners} union). Every
+   * earlier generation, Conway and the W42 line require them always. Without a wired {@link
+   * CertState} the answer stays "required".
+   */
+  private boolean poolOwnersWitnessRequired(Cert.PoolRegister registration) {
+    if (!withdrawalPrototype.atLeast(LeiosPrototype.W49)) {
+      return true;
+    }
+    if (!phase2Valid) {
+      return false; // validateDijkstraNeededWitnesses: Phase2Invalid -> const False
+    }
+    if (certState == null) {
+      return true;
+    }
+    return certState.poolOwnersWitnessRequired(registration);
   }
 
   /**
@@ -2162,10 +2265,25 @@ public final class LedgerValidator implements AdmissionRules {
     applyBlockTransaction(blockTx, OptionalLong.of(slot), prevalidated);
   }
 
+  private void applyBlockTransaction(ConwayBlockBody.BlockTransaction blockTx, OptionalLong slot) {
+    applyBlockTransaction(blockTx, slot, null);
+  }
+
   private void applyBlockTransaction(
       ConwayBlockBody.BlockTransaction blockTx,
       OptionalLong slot,
       PrevalidatedPhase2 prevalidated) {
+    boolean priorPhase2Valid = phase2Valid;
+    phase2Valid = blockTx.valid();
+    try {
+      applyBlockTransaction0(blockTx, slot, prevalidated);
+    } finally {
+      phase2Valid = priorPhase2Valid;
+    }
+  }
+
+  private void applyBlockTransaction0(
+      ConwayBlockBody.BlockTransaction blockTx, OptionalLong slot, PrevalidatedPhase2 prevalidated) {
     recordValidationSlot(slot);
     Transaction tx = blockTx.tx();
     // Redeemer-container rules are applied by the era decoder that parsed the witness bytes.
@@ -2240,6 +2358,14 @@ public final class LedgerValidator implements AdmissionRules {
       if (withdrawalPrototype.atLeast(LeiosPrototype.W42)) {
         blockMonitored(
             MonitoredRule.LEIOS_POOL_VRF_OCCURRENCE, () -> requireW42PoolVrfOccurrence(tx));
+        // W49: POOL tag 8 BlsKeyAlreadyRegistered — count-and-log on the follow path, like the
+        // VRF-occurrence rule above; enforced unconditionally at admission/forge instead
+        // (requirePoolVrfKey). A canonical block the network already accepted must never be
+        // rejected here.
+        if (withdrawalPrototype.atLeast(LeiosPrototype.W49)) {
+          blockMonitored(
+              MonitoredRule.POOL_BLS_DUPLICATE, () -> requirePoolBlsKeyNotDuplicated(tx));
+        }
       } else {
         blockMonitored(MonitoredRule.POOL_VRF_DUPLICATE, () -> requirePoolVrfKeyNotDuplicated(tx));
       }
@@ -2624,7 +2750,7 @@ public final class LedgerValidator implements AdmissionRules {
   private void requireScriptIntegrity(
       ConwayBlockBody.BlockTransaction blockTx, ScriptPurposePlan.Plan plan) {
     ScriptIntegrityJudgement judgement =
-        judgeScriptIntegrity(blockTx, utxo, pparams, protocolMajor, plan);
+        judgeScriptIntegrity(blockTx, utxo, pparams, effectiveMajor(), plan);
     if (!judgement.judged()) {
       return;
     }
@@ -2668,7 +2794,7 @@ public final class LedgerValidator implements AdmissionRules {
       ConwayBlockBody.BlockTransaction blockTx,
       Map<Transaction.Input, UtxoEntry> utxo,
       ProtocolParams pparams,
-      int protocolMajor,
+      int eraMajor,
       ScriptPurposePlan.Plan plan) {
     WitnessSet ws = blockTx.witnessSet();
     Set<WitnessSet.PlutusScript.Language> languages =
@@ -2688,8 +2814,7 @@ public final class LedgerValidator implements AdmissionRules {
       return ScriptIntegrityJudgement.NOT_JUDGED;
     }
     return new ScriptIntegrityJudgement(
-        true,
-        scriptIntegrityMismatch(bodyBytes, witnessBytes, languages, costModels, protocolMajor));
+        true, scriptIntegrityMismatch(bodyBytes, witnessBytes, languages, costModels, eraMajor));
   }
 
   /**
@@ -2711,13 +2836,17 @@ public final class LedgerValidator implements AdmissionRules {
    * has none", and judging the second from the first would refuse every Plutus transaction.
    *
    * @param languages {@link Phase2Validator#plutusLanguagesUsed}
+   * @param eraMajor the judging era's major: it selects the empty-redeemer default (upstream builds
+   *     {@code emptyRedeemers} with {@code mkMemoizedEra @era}, so Conway is the map form {@code
+   *     0xA0} at every protocol version, pre-Conway the list form {@code 0x80}). Pass the
+   *     decoder/era major ({@link #effectiveMajor()} on a validator), not the enacted major.
    */
   public static Optional<ConwayApplyTxErr.ScriptIntegrityHashMismatch> scriptIntegrityMismatch(
       byte[] bodyBytes,
       byte[] rawWitnessSet,
       Set<WitnessSet.PlutusScript.Language> languages,
       CostModels costModels,
-      int protocolMajor) {
+      int eraMajor) {
     if (bodyBytes == null
         || rawWitnessSet == null
         || !isKeyedMap(bodyBytes)
@@ -2731,10 +2860,7 @@ public final class LedgerValidator implements AdmissionRules {
     byte[] declared = ConwayTx.scriptDataHash(bodyBytes);
     Optional<byte[]> computed =
         ScriptIntegrity.scriptDataHash(
-            rawWitnessSet,
-            languages,
-            costModels == null ? CostModels.EMPTY : costModels,
-            protocolMajor);
+            rawWitnessSet, languages, costModels == null ? CostModels.EMPTY : costModels, eraMajor);
     boolean match =
         declared == null
             ? computed.isEmpty()
@@ -2884,7 +3010,19 @@ public final class LedgerValidator implements AdmissionRules {
       Transaction tx, WitnessSet witnesses, ScriptPurposePlan.Plan plan, OptionalLong slot) {
     phase2Evaluations++;
     return Phase2Validator.evaluateScripts(
-        tx, witnesses, pparams, utxo, phase2SlotTime(slot), protocolMajor, plan, textMeasureMode());
+        tx,
+        witnesses,
+        pparams,
+        utxo,
+        phase2SlotTime(slot),
+        protocolMajor,
+        // WB-11 (Astra R2): the enforcing block path missed the floor — the 9-argument overload
+        // passes protocolMajor as BOTH majors, so V1/V2 contexts built as Babbage on a
+        // Conway-born major-8 chain (refused V1 ref-inputs, inclusive upper bound), disagreeing
+        // with the mempool and the monitor. Pass the judging era explicitly, as they do.
+        effectiveMajor(),
+        plan,
+        textMeasureMode());
   }
 
   private SlotTime phase2SlotTime(OptionalLong slot) {
@@ -3390,10 +3528,7 @@ public final class LedgerValidator implements AdmissionRules {
     // requires nothing but a non-negative balance.
     BigInteger requiredProduct =
         percentage > 0
-            ? ExactCoinArithmetic.multiply(
-                u64(tx.fee()),
-                percentage,
-                "collateral percentage")
+            ? ExactCoinArithmetic.multiply(u64(tx.fee()), percentage, "collateral percentage")
             : BigInteger.ZERO;
     if (collected.signum() < 0
         || (percentage > 0
@@ -3775,8 +3910,12 @@ public final class LedgerValidator implements AdmissionRules {
    * <p>Not judged when no {@link DRepDelegationView} is wired.
    */
   private void requireWithdrawalsDelegated(Transaction tx) {
+    // Upstream runs this at every Conway major but the bootstrap 9
+    // (hardforkConwayBootstrapPhase is pvMajor == 9): on a Conway-born chain at major 8 the
+    // rule binds, so the pre-Conway skip must read the judging era, not the enacted major.
     if (drepDelegations == null
-        || protocolMajor <= CONWAY_BOOTSTRAP_MAJOR
+        || effectiveMajor() < CONWAY_BOOTSTRAP_MAJOR
+        || protocolMajor == CONWAY_BOOTSTRAP_MAJOR
         || protocolMajor >= DIJKSTRA_FIRST_MAJOR
         || tx.withdrawalEntries().isEmpty()) {
       return;
@@ -4051,7 +4190,10 @@ public final class LedgerValidator implements AdmissionRules {
    */
   public void checkBlockRefScriptSize(
       List<ConwayBlockBody.BlockTransaction> txs, TxLevelProjection levels) {
-    if (protocolMajor < CONWAY_BOOTSTRAP_MAJOR) {
+    // WB-11: the gate is era-aware — upstream runs the check on every Conway block, whatever the
+    // enacted major is. The Dijkstra flag and the tally counting below stay on the enacted major
+    // (a Dijkstra birth needs the Dijkstra ledger, so floor 12 never meets a Conway state).
+    if (effectiveMajor() < CONWAY_BOOTSTRAP_MAJOR) {
       return;
     }
     boolean dijkstra = protocolMajor >= DIJKSTRA_FIRST_MAJOR;
@@ -4710,9 +4852,11 @@ public final class LedgerValidator implements AdmissionRules {
    *
    * <p>F4: a decoded Conway or Dijkstra output never reaches this split with trailing bytes or an
    * over-wide pointer any more: the output decoder refuses both, as upstream's version-9 decode
-   * does ({@code ConwayOutputCodec#requireDecodableAddress}). On a decoded block the monitored
-   * remainder is a pre-Conway output's era tightening (trailing bytes in Babbage); a transaction
-   * built in memory is still judged here in full.
+   * does ({@code ConwayOutputCodec#requireDecodableAddress}). A Babbage block decoded by its era
+   * arm reads its outputs at version 7 too, so its trailing bytes fail at decode ({@code
+   * cardano.bean.ledger.babbageOutputsAtV7}, on by default). On a decoded block the monitored
+   * remainder is a Babbage output read without its era (an era-neutral reader); a transaction built
+   * in memory is still judged here in full.
    *
    * <p>Q8: every caller of this rule owes UTXO's bound on the attributes of a Byron address as
    * well, so it is judged from here ({@link #requireBootstrapAttributeSizes}), on either path and
@@ -4780,7 +4924,9 @@ public final class LedgerValidator implements AdmissionRules {
 
   private void requireOutputAddress(
       Transaction tx, byte[] address, String what, boolean blockPath) {
-    String violation = Addresses.outputAddressViolation(address, protocolMajor);
+    // Pointer addresses parse rigorously from Conway (bounded 32-bit slot): on a Conway-born
+    // chain at major 8 the judging era decides, not the enacted major.
+    String violation = Addresses.outputAddressViolation(address, effectiveMajor());
     if (violation == null) {
       return;
     }
@@ -5796,7 +5942,7 @@ public final class LedgerValidator implements AdmissionRules {
    * caller skips a negative {@code at} (no tip known), as the public check does.
    */
   static boolean expiredAt(Transaction.ValidityInterval interval, long at) {
-    return interval.end().isPresent() && Long.compareUnsigned(at, interval.end().getAsLong()) >= 0;
+    return interval.hasExpiredAt(at);
   }
 
   /**
@@ -5815,8 +5961,7 @@ public final class LedgerValidator implements AdmissionRules {
     // invalid_before) in [2^63, 2^64-1] arrives as a negative long. Signed comparisons
     // would read every representable slot as expired against such a bound; unsigned
     // comparison keeps the tx inside its interval exactly as upstream computes it.
-    if (interval.start().isPresent()
-        && Long.compareUnsigned(at, interval.start().getAsLong()) < 0) {
+    if (!interval.hasStartedAt(at)) {
       // OutsideValidityIntervalUTxO (UTXO Sum 2): the tx's ValidityInterval + the current slot
       // (#102).
       throw new ValidationException(
@@ -5925,7 +6070,9 @@ public final class LedgerValidator implements AdmissionRules {
         Set.of(),
         guards,
         orderedGuards,
-        plutusV4WitnessScripts);
+        plutusV4WitnessScripts,
+        null,
+        effectiveMajor());
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.WITNESSES);
     witnesses.requireVkeyWitnesses(tx, witnessSet);
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.PHASE1_RULES);
@@ -6032,7 +6179,8 @@ public final class LedgerValidator implements AdmissionRules {
         guards,
         orderedGuards,
         plutusV4WitnessScripts,
-        hierarchyScripts);
+        hierarchyScripts,
+        effectiveMajor());
     witnesses.requireVkeyWitnesses(tx, witnessSet);
     // NDC-2: SubUtxow runs validateScriptsWellFormedTxOuts at every level (Dijkstra
     // Rules/SubUtxow.hs:262-263), the top level the Babbage test (Utxow.hs:301, pin d93c6546).
@@ -6075,7 +6223,9 @@ public final class LedgerValidator implements AdmissionRules {
         Set.of(),
         guards,
         orderedGuards,
-        plutusV4WitnessScripts);
+        plutusV4WitnessScripts,
+        null,
+        effectiveMajor());
     witnesses.requireVkeyWitnesses(tx, witnessSet);
   }
 
@@ -6657,7 +6807,52 @@ public final class LedgerValidator implements AdmissionRules {
         withdrawalPrototype,
         tx,
         rawBody,
-        leiosPopVerifier != null ? leiosPopVerifier : LeiosKeyRegistrationRule.installed());
+        leiosPopVerifier != null ? leiosPopVerifier : LeiosKeyRegistrationRule.installed(),
+        skipOwnFutureKeys(tx, rawBody));
+  }
+
+  /**
+   * The pool ids whose registration re-stages exactly their own already-staged future BLS key
+   * (canonical bytes equal): upstream's {@code checkBlsKeyPoP [futureBlsKey]} ({@code
+   * Rules/Pool.hs:305-307}) skips the proof for those, since that key was already judged when it
+   * was staged. The skip set is empty when the verifier has no W49 arm (nothing can be compared),
+   * when the state was not seeded, or when a key does not decode — verifying again is always the
+   * safe direction. A W49-armless verifier still fail-opens the whole check downstream.
+   */
+  private Set<String> skipOwnFutureKeys(Transaction tx, byte[] rawBody) {
+    if (!withdrawalPrototype.atLeast(LeiosPrototype.W49)
+        || rawBody == null
+        // An unseeded validator (the from-genesis mempool's) has no cert state: nothing staged.
+        // Reading it threw for EVERY transaction on a W49 chain (w49devnet run 20261204-210633:
+        // the mempool refused all 2048+ relayed txs with this NullPointerException).
+        || certState == null
+        || certState.poolFutureBlsKeys().isEmpty()) {
+      return Set.of();
+    }
+    LeiosKeyRegistrationRule.PossessionProofVerifier verifier =
+        leiosPopVerifier != null ? leiosPopVerifier : LeiosKeyRegistrationRule.installed();
+    if (verifier == null) {
+      return Set.of();
+    }
+    Set<String> skip = new HashSet<>();
+    for (StakeDelegationCerts.PoolRegistration registration :
+        StakeDelegationCerts.fromTxBody(rawBody).poolRegistrations()) {
+      String stagedHex = certState.poolFutureBlsKeys().get(HEX.formatHex(registration.poolId()));
+      Optional<PoolParameters.BlsKey> slot = registration.params().blsKey(withdrawalPrototype);
+      if (stagedHex == null || slot.isEmpty()) {
+        continue;
+      }
+      try {
+        byte[] staged = verifier.canonicalBlsPublicKeyW49(HEX.parseHex(stagedHex));
+        byte[] offered = verifier.canonicalBlsPublicKeyW49(slot.get().publicKey());
+        if (Arrays.equals(staged, offered)) {
+          skip.add(HEX.formatHex(registration.poolId()));
+        }
+      } catch (RuntimeException undecodable) {
+        // Either side does not decode: verify again (the safe direction).
+      }
+    }
+    return skip;
   }
 
   /**
@@ -6671,10 +6866,14 @@ public final class LedgerValidator implements AdmissionRules {
    * <p>The rule is new in rc-2026w41. The Leios testnet's {@code d93c6546}, the pin {@code
    * a8202cd7f3} and the relays' {@code cardano-ledger-conway-1.22.1.0} store the key unverified
    * (their POOL is Shelley's, {@code Shelley/Rules/Pool.hs}), so it binds under {@link
-   * LeiosPrototype#W42} or later only. The proof is checked under the w41 tag, which {@code
-   * LeiosPopDst} selects for the installed verifier ({@code BLS_POP_BLS12381G1_XMD:SHA-256_SSWU_RO
-   * _POP_} over the 96-byte key, cardano-base {@code c1e1ed8d} {@code
-   * cardano-crypto-class/src/Cardano/Crypto/DSIGN/BLS12381/Internal.hs:267-269, 589-597}).
+   * LeiosPrototype#W42} or later only. The proof is checked under the generation's tag, which
+   * {@code LeiosPopDst} selects for the installed verifier ({@code BLS_POP_BLS12381G1_XMD:SHA-256
+   * _SSWU_RO_POP_} over the 96-byte key, cardano-base {@code c1e1ed8d} {@code
+   * cardano-crypto-class/src/Cardano/Crypto/DSIGN/BLS12381/Internal.hs:267-269, 589-597}). From
+   * {@link LeiosPrototype#W49} the slot is {@code [bstr192, bstr96]} (cardano-ledger <a
+   * href="https://github.com/IntersectMBO/cardano-ledger/pull/6290">#6290</a>), the message stays
+   * the compressed key under the same tag, and only the signature encoding is uncompressed — the
+   * {@code verifiesW49} arm judges it.
    *
    * <p>The decoded {@link Cert.PoolRegister} does not carry the key, so it is read from the
    * certificate bytes ({@link StakeDelegationCerts#fromTxBody}, the reader the folds use). With no
@@ -6682,21 +6881,59 @@ public final class LedgerValidator implements AdmissionRules {
    * certificate ({@link LeiosKeyRegistrationRule}). The failure carries no structured form yet:
    * {@link HardForkApplyTxErrCodec#encodePoolFailure} writes tag 7, but bean's reject envelope is
    * still the Conway one, which has no tag 7.
+   *
+   * <p>{@code generation} selects both the PoP tag arm and the slot SIZE gate (the split reads
+   * {@link PoolParameters#blsKey(LeiosPrototype)} under this generation), so the two agree even
+   * when the process armed something else — history decodes and unarmed unit tests judge bodies
+   * exactly as an armed node would. Everywhere else the slot gate reads the armed process
+   * generation ({@link PoolParameters#requireWellFormedLeiosKeyForActiveGeneration}): one process
+   * speaks one wire generation.
    */
   public static void requirePoolBlsKeyPossession(
       LeiosPrototype generation,
       Transaction tx,
       byte[] rawBody,
       LeiosKeyRegistrationRule.PossessionProofVerifier verifier) {
+    requirePoolBlsKeyPossession(generation, tx, rawBody, verifier, Set.of());
+  }
+
+  /**
+   * As {@link #requirePoolBlsKeyPossession(LeiosPrototype, Transaction, byte[],
+   * LeiosKeyRegistrationRule.PossessionProofVerifier)}, skipping the proof for the pool ids in
+   * {@code skipPoolIds} — upstream's {@code checkBlsKeyPoP [futureBlsKey]} ({@code
+   * Rules/Pool.hs:305-307}): a re-registration that re-stages its own already-judged future key is
+   * not re-judged. The instance path computes the set from its certificate state; direct callers
+   * (the Dijkstra validator's Gate B sites) pass none and always verify, which is the safe
+   * direction.
+   */
+  public static void requirePoolBlsKeyPossession(
+      LeiosPrototype generation,
+      Transaction tx,
+      byte[] rawBody,
+      LeiosKeyRegistrationRule.PossessionProofVerifier verifier,
+      Set<String> skipPoolIds) {
     if (!generation.atLeast(LeiosPrototype.W42)
         || rawBody == null
         || tx.certificates().certs().stream().noneMatch(Cert.PoolRegister.class::isInstance)) {
       return;
     }
+    // The slot split below reads generation explicitly (PoolParameters.blsKey(generation)): the
+    // size gate must agree with this parameter's PoP arm even when the process armed something
+    // else (history decodes, unarmed unit tests).
+    // W49 (cardano-ledger #6290/#6226): the slot is [bstr192, bstr96] (split by
+    // PoolParameters.blsKey(generation), the same generation as the arm below) and the proof is
+    // judged by the W49 arm. A verifier without a W49 arm (a W42-era lambda or test fake) is "no
+    // W49 verifier":
+    // fail-open with the same one-time warning, never a false reject.
+    boolean w49 = generation.atLeast(LeiosPrototype.W49);
     for (StakeDelegationCerts.PoolRegistration registration :
         StakeDelegationCerts.fromTxBody(rawBody).poolRegistrations()) {
-      Optional<PoolParameters.BlsKey> key = registration.params().blsKey();
+      Optional<PoolParameters.BlsKey> key = registration.params().blsKey(generation);
       if (key.isEmpty()) {
+        continue;
+      }
+      if (w49 && skipPoolIds.contains(HEX.formatHex(registration.poolId()))) {
+        // checkBlsKeyPoP [futureBlsKey]: re-staging the pool's own already-judged future key.
         continue;
       }
       if (verifier == null) {
@@ -6709,7 +6946,23 @@ public final class LedgerValidator implements AdmissionRules {
         }
         return;
       }
-      if (!verifier.verifies(key.get().publicKey(), key.get().possessionProof())) {
+      boolean verifies;
+      try {
+        verifies =
+            w49
+                ? verifier.verifiesW49(key.get().publicKey(), key.get().possessionProof())
+                : verifier.verifies(key.get().publicKey(), key.get().possessionProof());
+      } catch (UnsupportedOperationException noW49Arm) {
+        if (WARNED_UNVERIFIED_POOL_BLS_KEY.compareAndSet(false, true)) {
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "a pool registration's W49 bls_key was admitted WITHOUT verifying its proof of"
+                  + " possession: the wired verifier has no W49 arm"
+                  + " (BlsKeyInvalidProofOfPossession is not judged)");
+        }
+        return;
+      }
+      if (!verifies) {
         throw new ValidationException(
             "pool registration "
                 + HEX.formatHex(registration.poolId())
@@ -6761,11 +7014,226 @@ public final class LedgerValidator implements AdmissionRules {
    * ({@code 9df9f98c} {@code Dijkstra/Rules/Pool.hs:265-274}). This method stays the pre-W42 rule.
    */
   private void requirePoolVrfKey(Transaction tx) {
-    if (withdrawalPrototype.atLeast(LeiosPrototype.W42)) {
+    if (withdrawalPrototype.atLeast(LeiosPrototype.W49)) {
+      requireW42PoolVrfOccurrence(tx);
+      requirePoolBlsKeyNotDuplicated(tx);
+    } else if (withdrawalPrototype.atLeast(LeiosPrototype.W42)) {
       requireW42PoolVrfOccurrence(tx);
     } else {
       requirePoolVrfKeyNotDuplicated(tx);
     }
+  }
+
+  /**
+   * W49: reject a pool registration whose BLS key is already registered (or staged) by another pool
+   * — {@code DijkstraPoolPredFailure.BlsKeyAlreadyRegistered} (POOL tag 8, cardano-ledger <a
+   * href="https://github.com/IntersectMBO/cardano-ledger/pull/6263">#6290</a> {@code
+   * Rules/Pool.hs:250-268}). Keyless registrations carry nothing to check.
+   *
+   * <p>The duplicate test hashes (blake2b-256) the <em>canonical</em> 192-byte key, exactly as
+   * upstream's {@code hashBlsKey} hashes the re-serialized key rather than the wire bytes — decoded
+   * through the wired verifier ({@link
+   * LeiosKeyRegistrationRule.PossessionProofVerifier#canonicalBlsPublicKeyW49}), which throws
+   * {@link UnsupportedOperationException} when it has no W49 arm. With no verifier at all, or a
+   * W49-armless one, the check is skipped fail-open (logged once): the unknown is not a mismatch,
+   * the same discipline as the PoP rule above.
+   *
+   * <p>Own-key exemptions mirror upstream exactly: a pool re-registering with its own ACTIVE key
+   * (same params, e.g. a rotation that changes nothing) or re-staging its own FUTURE key is not a
+   * duplicate — upstream's {@code ownBlsKeyHashes = [activeBlsKeyHash, newFutureBlsKeyHash]}. A
+   * keyless re-registration stages nothing (upstream's {@code strictMaybe} inserts nothing) and
+   * clears the staged future entry, which is the folded form of future params carrying no key.
+   */
+  private void requirePoolBlsKeyNotDuplicated(Transaction tx) {
+    if (poolBlsKeyHashSource == null
+        || tx.certificates().certs().stream().noneMatch(Cert.PoolRegister.class::isInstance)) {
+      return;
+    }
+    LeiosKeyRegistrationRule.PossessionProofVerifier verifier =
+        leiosPopVerifier != null ? leiosPopVerifier : LeiosKeyRegistrationRule.installed();
+    if (verifier == null) {
+      if (WARNED_UNVERIFIED_POOL_BLS_KEY.compareAndSet(false, true)) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "a pool registration's bls_key was admitted WITHOUT checking duplicates: no"
+                + " verifier is wired (BlsKeyAlreadyRegistered is not judged)");
+      }
+      return;
+    }
+    // Bare validators run with a null cert state; seed empty maps then (same guard as the VRF
+    // rule).
+    Map<String, String> activeBls =
+        certState == null ? new HashMap<>() : new HashMap<>(certState.poolBlsKeys());
+    Map<String, String> futureBls =
+        certState == null ? new HashMap<>() : new HashMap<>(certState.poolFutureBlsKeys());
+    // Pools this pass touches: the pass's own disposition of their keys (seeded from the cert
+    // state above and updated per registration in order) is authoritative for them. A tip
+    // claimant that is itself re-registered in this pass must not veto through the stale tip
+    // snapshot: the pool may have freed the key earlier in this same pass (upstream folds
+    // per-certificate against the updated maps, never re-reading the tip).
+    Set<String> passPools =
+        tx.certificates().certs().stream()
+            .filter(Cert.PoolRegister.class::isInstance)
+            .map(c -> HEX.formatHex(((Cert.PoolRegister) c).poolId()))
+            .collect(java.util.stream.Collectors.toSet());
+    for (Cert c : tx.certificates().certs()) {
+      if (!(c instanceof Cert.PoolRegister reg)) {
+        continue;
+      }
+      String poolIdHex = HEX.formatHex(reg.poolId());
+      noteJudged(MonitoredRule.POOL_BLS_DUPLICATE);
+      // A slot that does not even structure-decode under this generation is not judged here:
+      // the PoP rule (tag 7) owns malformed keys, exactly as it owns undecodable ones below.
+      Optional<PoolParameters.BlsKey> slot;
+      try {
+        slot = slotBlsKey(reg, withdrawalPrototype);
+      } catch (RuntimeException unstructured) {
+        continue;
+      }
+      if (slot.isEmpty()) {
+        futureBls.remove(poolIdHex);
+        continue;
+      }
+      byte[] canonical;
+      try {
+        canonical = verifier.canonicalBlsPublicKeyW49(slot.get().publicKey());
+      } catch (RuntimeException unfingerprintable) {
+        // No W49 arm (UnsupportedOperationException), or a key that does not even decode
+        // (IllegalArgumentException from the backend): either way the duplicate rule has no
+        // fingerprint to judge. Judging the key itself belongs to the PoP rule (tag 7), which
+        // refuses undecodable keys; this rule only refuses collisions, so it fails open with
+        // the same one-time warning (cf. the tracker's hashMatches, which likewise does not
+        // claim what it cannot decode).
+        if (WARNED_UNVERIFIED_POOL_BLS_KEY.compareAndSet(false, true)) {
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "a pool registration's bls_key was admitted WITHOUT checking duplicates: the"
+                  + " verifier has no W49 arm, or the key does not decode"
+                  + " (BlsKeyAlreadyRegistered is not judged)");
+        }
+        return;
+      }
+      String hashHex = HEX.formatHex(com.zw3rk.bean.crypto.Blake2b.hash256(canonical));
+      String ownActive = activeBls.get(poolIdHex);
+      String ownFuture = futureBls.get(poolIdHex);
+      boolean own =
+          (ownActive != null && hashMatchesHex(ownActive, hashHex, verifier))
+              || (ownFuture != null && hashMatchesHex(ownFuture, hashHex, verifier));
+      if (!own) {
+        boolean claimedInPass =
+            containsHashHex(activeBls, hashHex, verifier, poolIdHex)
+                || containsHashHex(futureBls, hashHex, verifier, poolIdHex);
+        // A tip claimant this pass re-registers is judged by the pass maps alone (see
+        // passPools above): its tip entry is stale the moment the pass touches it.
+        Optional<String> otherAtTip =
+            poolBlsKeyHashSource.owner(hashHex, poolIdHex).filter(o -> !passPools.contains(o));
+        if (claimedInPass || otherAtTip.isPresent()) {
+          String owner =
+              otherAtTip.orElseGet(
+                  () -> otherBlsClaimant(activeBls, futureBls, hashHex, verifier, poolIdHex));
+          // Upstream carries the re-serialized proof in the error, never the wire bytes. A
+          // proof that does not canonicalise falls back to the wire form: the proof bytes are
+          // diagnostic, and the key fingerprint above already decided the verdict.
+          byte[] proof;
+          try {
+            proof = verifier.canonicalBlsProofW49(slot.get().possessionProof());
+          } catch (RuntimeException undecodableProof) {
+            proof = slot.get().possessionProof();
+          }
+          throw new ValidationException(
+              "pool "
+                  + poolIdHex
+                  + " BLS key "
+                  + HEX.formatHex(canonical)
+                  + " is already registered to pool "
+                  + owner
+                  + " (BlsKeyAlreadyRegistered) in tx "
+                  + id(tx),
+              new ConwayApplyTxErr.BlsKeyAlreadyRegistered(reg.poolId(), canonical, proof));
+        }
+      }
+      // A pool the ledger already knows — registered before this pass, or claimed earlier in
+      // it — stages a changed key as future; a brand-new pool claims it as active immediately
+      // (upstream Pool.hs:283-293: new pools write the active slot, re-registrations the
+      // future one; the fold's applyPoolRegisterCert judges the same way).
+      boolean known =
+          (certState != null && certState.poolDeposits().containsKey(poolIdHex))
+              || activeBls.containsKey(poolIdHex)
+              || futureBls.containsKey(poolIdHex);
+      if (!known) {
+        activeBls.put(poolIdHex, HEX.formatHex(slot.get().publicKey()));
+      } else {
+        futureBls.put(poolIdHex, HEX.formatHex(slot.get().publicKey()));
+      }
+    }
+  }
+
+  /**
+   * The pool registration's BLS key, split from its {@code leios_key} slot under {@code generation}
+   * (the same gate the decode used), or empty when the registration is keyless.
+   */
+  private static Optional<PoolParameters.BlsKey> slotBlsKey(
+      Cert.PoolRegister reg, LeiosPrototype generation) {
+    Optional<byte[]> slot = reg.leiosKeySlot();
+    if (slot.isEmpty()) {
+      return Optional.empty();
+    }
+    byte[] raw = slot.get();
+    PoolParameters.requireWellFormedLeiosKey(generation, raw);
+    com.zw3rk.bean.cbor.CborReader r =
+        new com.zw3rk.bean.cbor.CborReader(java.lang.foreign.MemorySegment.ofArray(raw));
+    r.readArrayHeader();
+    byte[] publicKey = r.readByteString().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
+    byte[] possessionProof = r.readByteString().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
+    return Optional.of(new PoolParameters.BlsKey(publicKey, possessionProof));
+  }
+
+  /** Whether the raw stored key {@code storedHex} hashes to {@code hashHex}. */
+  private static boolean hashMatchesHex(
+      String storedHex, String hashHex, LeiosKeyRegistrationRule.PossessionProofVerifier verifier) {
+    try {
+      byte[] canonical = verifier.canonicalBlsPublicKeyW49(HEX.parseHex(storedHex));
+      return HEX.formatHex(com.zw3rk.bean.crypto.Blake2b.hash256(canonical)).equals(hashHex);
+    } catch (RuntimeException undecodable) {
+      return false;
+    }
+  }
+
+  /**
+   * Whether any pool other than {@code excludePoolIdHex} in the pass-local map hashes to {@code
+   * hashHex}.
+   */
+  private static boolean containsHashHex(
+      Map<String, String> poolKeys,
+      String hashHex,
+      LeiosKeyRegistrationRule.PossessionProofVerifier verifier,
+      String excludePoolIdHex) {
+    for (Map.Entry<String, String> e : poolKeys.entrySet()) {
+      if (!e.getKey().equals(excludePoolIdHex) && hashMatchesHex(e.getValue(), hashHex, verifier)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * First pool id (active map, then future) other than {@code exclude} hashing to {@code hashHex}.
+   */
+  private static String otherBlsClaimant(
+      Map<String, String> active,
+      Map<String, String> future,
+      String hashHex,
+      LeiosKeyRegistrationRule.PossessionProofVerifier verifier,
+      String excludePoolIdHex) {
+    for (Map<String, String> poolKeys : List.of(active, future)) {
+      for (Map.Entry<String, String> e : poolKeys.entrySet()) {
+        if (!e.getKey().equals(excludePoolIdHex)
+            && hashMatchesHex(e.getValue(), hashHex, verifier)) {
+          return e.getKey();
+        }
+      }
+    }
+    return "another pool in this transaction";
   }
 
   private void requirePoolVrfKeyNotDuplicated(Transaction tx) {
@@ -7339,7 +7807,9 @@ public final class LedgerValidator implements AdmissionRules {
       }
       return;
     }
-    requireStakeRegistrations(tx, accounts);
+    // S2-1 on the block path judges only the refund-claiming UnRegStaking arm unconditionally
+    // (see the block form above); every other arm stays a count-first monitored rule.
+    requireStakeRegistrations(tx, accounts, block);
   }
 
   /**
@@ -7403,12 +7873,46 @@ public final class LedgerValidator implements AdmissionRules {
    */
   public static void requireStakeRegistrations(
       Transaction tx, RewardAccountView.AccountFacts accounts) {
+    requireStakeRegistrations(tx, accounts, false);
+  }
+
+  /**
+   * Block-path form of the DELEG registration rule (Audit Wave B2, S2-1): only the
+   * refund-claiming {@code UnRegStaking} arm is enforced unconditionally here. A deregistration
+   * that claims no refund cannot pay out a deposit nobody holds, so a followed block carrying
+   * one is judged the NDC-4 way (count-only through the monitored rules) rather than refused —
+   * bean's DRep/stake record has gaps a canonical block must never be refused over. The
+   * registration arms ({@code RegStaking}, {@code RegDeleg}) still record their intra-transaction
+   * transition so a later certificate of the same transaction is judged against it, but a
+   * duplicate never throws here (E10: the followed block is not judged by the duplicate rule);
+   * the delegator arm ({@code DelegStaking}) is skipped outright — the count-first {@code
+   * DELEG_DELEGATOR_REGISTERED} monitored rule judges it, and judging it here too would both
+   * refuse the block and double-count the judgement.
+   */
+  public static void requireStakeRegistrations(
+      Transaction tx, RewardAccountView.AccountFacts accounts, boolean block) {
     Map<Credential, Boolean> registeredInTx = new HashMap<>();
     for (Cert c : tx.certificates().certs()) {
       switch (c) {
-        case Cert.RegStaking r -> registerAccount(tx, accounts, registeredInTx, r.stake());
-        case Cert.RegDeleg r -> registerAccount(tx, accounts, registeredInTx, r.stake());
+        case Cert.RegStaking r -> {
+          if (block) {
+            registeredInTx.put(r.stake(), true);
+          } else {
+            registerAccount(tx, accounts, registeredInTx, r.stake());
+          }
+        }
+        case Cert.RegDeleg r -> {
+          if (block) {
+            registeredInTx.put(r.stake(), true);
+          } else {
+            registerAccount(tx, accounts, registeredInTx, r.stake());
+          }
+        }
         case Cert.DelegStaking d -> {
+          if (block) {
+            // Judged count-first by the DELEG_DELEGATOR_REGISTERED monitored rule below.
+            break;
+          }
           // NDC-4 DELEG: StakeKeyNotRegisteredDELEG on the delegating form too (Deleg.hs:284-287,
           // ConwayDelegCert: lookupAccountStateIntern ... Nothing -> StakeKeyNotRegisteredDELEG).
           // A delegation changes no registration, so nothing is recorded.
@@ -7424,6 +7928,15 @@ public final class LedgerValidator implements AdmissionRules {
           }
         }
         case Cert.UnRegStaking u -> {
+          if (block && u.refund().isPresent() && u.refund().getAsLong() == 0L) {
+            // An explicit zero refund claims nothing: nothing to pay out, so the followed
+            // block is not refused over it (P4). Still recorded, so a later certificate sees
+            // the deregistration. A legacy tag-1 deregistration (empty refund) still refunds
+            // today's keyDeposit on the chain-valid arm (shelleyDeregistrationRefunds), so it
+            // runs the membership and zero-balance enforcement below like any refund.
+            registeredInTx.put(u.stake(), false);
+            break;
+          }
           Boolean inTx = registeredInTx.put(u.stake(), false);
           if (!(inTx != null ? inTx : registeredAccount(tx, accounts, u.stake()))) {
             throw new ValidationException(
@@ -7567,13 +8080,20 @@ public final class LedgerValidator implements AdmissionRules {
     if (!dreps && committee == null) {
       return;
     }
+    // S2-1 on the block path enforces only the refund-claiming UnRegDRep arm unconditionally.
+    // A deregistration that claims no refund cannot pay out a deposit nobody holds, so a
+    // followed block carrying one is not refused over it (P4). The registration arm still
+    // records its intra-transaction transition but never throws here (E10); the update and
+    // delegatee arms are skipped outright — the count-first DELEG_DELEGATEE_DREP monitored
+    // rule judges delegatees (calling requireDelegateeDRep here too would both refuse the
+    // block and double-count the judgement).
     Map<Credential, Boolean> registeredInTx = new HashMap<>();
     Map<Credential, Boolean> resignedInTx = new HashMap<>();
     for (Cert c : tx.certificates().certs()) {
       switch (c) {
         case Cert.RegDRep r when dreps -> {
           Boolean inTx = registeredInTx.put(r.drep(), true);
-          if (inTx != null ? inTx : drepRegistrations.isRegistered(r.drep())) {
+          if (!block && (inTx != null ? inTx : drepRegistrations.isRegistered(r.drep()))) {
             throw new ValidationException(
                 "reg_drep of "
                     + r.drep()
@@ -7583,6 +8103,10 @@ public final class LedgerValidator implements AdmissionRules {
           }
         }
         case Cert.UnRegDRep u when dreps -> {
+          if (block && u.refund() <= 0L) {
+            registeredInTx.put(u.drep(), false);
+            break;
+          }
           Boolean inTx = registeredInTx.put(u.drep(), false);
           if (!(inTx != null ? inTx : drepRegistrations.isRegistered(u.drep()))) {
             throw new ValidationException(
@@ -7594,6 +8118,9 @@ public final class LedgerValidator implements AdmissionRules {
           }
         }
         case Cert.UpdateDRep u when dreps -> {
+          if (block) {
+            break;
+          }
           Boolean inTx = registeredInTx.get(u.drep());
           boolean currentlyRegistered =
               inTx != null ? inTx : drepRegistrations.isRegistered(u.drep());
@@ -7605,12 +8132,20 @@ public final class LedgerValidator implements AdmissionRules {
         }
         // The DELEG arms read drepRegistrations like the two arms above: with no DRep
         // registrations wired (a committee-only pass, NDC integration review) they are skipped.
-        case Cert.DelegStaking d when dreps ->
+        // On the block path they are skipped unconditionally — the count-first
+        // DELEG_DELEGATEE_DREP monitored rule judges them.
+        case Cert.DelegStaking d when dreps -> {
+          if (!block) {
             requireDelegateeDRep(
                 tx, d.delegatee(), registeredInTx, drepRegistrations::isRegistered);
-        case Cert.RegDeleg r when dreps ->
+          }
+        }
+        case Cert.RegDeleg r when dreps -> {
+          if (!block) {
             requireDelegateeDRep(
                 tx, r.delegatee(), registeredInTx, drepRegistrations::isRegistered);
+          }
+        }
         case Cert.AuthHotCommittee a when committee != null ->
             judgeCommitteeCertificate(tx, a.cold(), false, committee, resignedInTx);
         case Cert.ResignColdCommittee r when committee != null ->

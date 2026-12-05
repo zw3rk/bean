@@ -138,6 +138,58 @@ final class BlockNonexistentDeregistrationRefundTest {
   }
 
   @Test
+  void legacyTag1DeregistrationOfNonexistentCredentialRejectedOnBlockPath() {
+    Cert legacy = new Cert.UnRegStaking(KEY, OptionalLong.empty());
+    LedgerValidator validator = validator(inputs(), CertState.EMPTY);
+    ValidationException failure = assertThrows(ValidationException.class,
+        () -> validator.applyBlockTransaction(legacyBlock(1, legacy)));
+    assertEquals(LedgerValidator.RegistrationRule.STAKE_NOT_REGISTERED,
+        LedgerValidator.RegistrationRule.of(failure).orElseThrow());
+  }
+
+  @Test
+  void legacyTag1RepeatedRefundsRejectedOnBlockPath() {
+    Cert legacy = new Cert.UnRegStaking(KEY, OptionalLong.empty());
+    LedgerValidator validator = validator(inputs(), registered(false));
+    assertThrows(ValidationException.class, () -> validator.applyBlockTransaction(
+        legacyBlock(1, List.of(legacy, legacy))));
+  }
+
+  @Test
+  void legacyTag1AcceptedDeregistrationCannotBeRefundedAgainInNextTransaction() {
+    Cert legacy = new Cert.UnRegStaking(KEY, OptionalLong.empty());
+    Map<Transaction.Input, UtxoEntry> utxo = inputs();
+    LedgerValidator validator = validator(utxo, registered(false));
+    validator.beginBlock();
+    assertDoesNotThrow(() -> validator.applyBlockTransaction(legacyBlock(1, legacy)));
+    ValidationException failure = assertThrows(ValidationException.class,
+        () -> validator.applyBlockTransaction(legacyBlock(2, legacy)));
+    assertEquals(LedgerValidator.RegistrationRule.STAKE_NOT_REGISTERED,
+        LedgerValidator.RegistrationRule.of(failure).orElseThrow());
+    assertTrue(utxo.containsKey(input(2)), "second rejection leaves its input untouched");
+    validator.endBlock();
+  }
+
+  @Test
+  void legacyTag1StakeRewardBalanceMustBeEmptyBeforeRefund() {
+    Cert legacy = new Cert.UnRegStaking(KEY, OptionalLong.empty());
+    LedgerValidator validator = validator(inputs(), registered(false));
+    validator.pinAccounts(new RewardAccountView.Overlay(
+        new RewardAccountView.Accounts(Set.of(KEY), Map.of(KEY, 7L), 0)));
+    ValidationException failure = assertThrows(ValidationException.class,
+        () -> validator.applyBlockTransaction(legacyBlock(1, legacy)));
+    assertEquals(LedgerValidator.RegistrationRule.STAKE_NONZERO_BALANCE,
+        LedgerValidator.RegistrationRule.of(failure).orElseThrow());
+  }
+
+  @Test
+  void explicitZeroRefundStillSkipsMembershipOnBlockPath() {
+    Cert zero = new Cert.UnRegStaking(KEY, OptionalLong.of(0L));
+    assertDoesNotThrow(() -> validator(inputs(), CertState.EMPTY).applyBlockTransaction(
+        block(1, zero, 0)));
+  }
+
+  @Test
   void unwiredLegacyValidatorStillAcceptsSyntheticRefunds() {
     for (boolean drep : List.of(false, true)) {
       assertDoesNotThrow(() -> validator(inputs(), null).applyBlockTransaction(
@@ -173,6 +225,28 @@ final class BlockNonexistentDeregistrationRefundTest {
 
   private static ConwayBlockBody.BlockTransaction block(int index, Cert cert, long refund) {
     return block(index, List.of(cert), refund, 0);
+  }
+
+  /**
+   * A block transaction carrying legacy tag-1 deregistrations (empty refund). The priced refund
+   * is the keyDeposit parameter ({@code DEPOSIT}), credited by {@code shelleyDeregistrationRefunds}
+   * rather than the declared (empty) coin, so the fee covers it while the declared summary stays
+   * zero.
+   */
+  private static ConwayBlockBody.BlockTransaction legacyBlock(int index, Cert... certs) {
+    return legacyBlock(index, List.of(certs));
+  }
+
+  private static ConwayBlockBody.BlockTransaction legacyBlock(int index, List<Cert> certs) {
+    byte[] id = Blake2b.hash256(new byte[] {(byte) index});
+    Transaction tx = new Transaction(id, List.of(input(index)), List.of(),
+        INPUT + (long) DEPOSIT * certs.size(), 0, 0,
+        // The wire decoder counts every tag-1 deregistration in the key-deregistration summary;
+        // conservation prices the legacy refund from that count, not from a declared coin.
+        new Certificates(0, certs.size(), false, 0, 0, certs));
+    WitnessSet witnesses = new WitnessSet(
+        List.of(new WitnessSet.VkeyWitness(VKEY, Ed25519.sign(SEED, id))));
+    return new ConwayBlockBody.BlockTransaction(tx, new byte[0], witnesses, new byte[0], null, true);
   }
 
   private static ConwayBlockBody.BlockTransaction block(

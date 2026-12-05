@@ -14,13 +14,11 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.node;
+package com.zw3rk.bean.consensus.utxo;
 
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.ConwayShapedBody;
 import com.zw3rk.bean.consensus.runtime.PreDecodedBlock;
-import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
-import com.zw3rk.bean.consensus.utxo.UtxoBlockDiff;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.storage.LedgerHandle;
@@ -83,7 +81,7 @@ import java.util.function.LongSupplier;
  * read a consistent snapshot with no extra lock. The sink itself adds no shared mutable state
  * beyond the (single-writer) {@link MultiForkUtxo} and the applied-point bookkeeping.
  */
-public final class MultiForkUtxoSink implements BlockSink {
+public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
 
   private static final System.Logger LOG = System.getLogger(MultiForkUtxoSink.class.getName());
 
@@ -118,8 +116,8 @@ public final class MultiForkUtxoSink implements BlockSink {
    * (slot to point), including blocks that carry no diff. While {@link #currentHandleExact} holds
    * the layers of the selected fork are exactly these blocks, so the slot-truncated handle at a
    * recorded point is hash-exact even when no handle was retained for it. Cleared of everything
-   * above a rollback target and of everything below the settled point; never written while the
-   * flag is false (the layers are then not known to belong to the recorded chain).
+   * above a rollback target and of everything below the settled point; never written while the flag
+   * is false (the layers are then not known to belong to the recorded chain).
    */
   private final java.util.TreeMap<Long, LedgerPoint> recorded = new java.util.TreeMap<>();
 
@@ -143,6 +141,16 @@ public final class MultiForkUtxoSink implements BlockSink {
 
   /** The volatile-window size at which the apply path folds: {@code 2 × maxHistory}. */
   private final int maxVolatileBlocks;
+
+  /**
+   * HC21 F3 / R3-1: the slot of the past-point window's anchor, which a settle never passes, so the
+   * anchor keeps its handle; {@code null} (the default, past points off) leaves the settle bounded
+   * by the durable tip alone, as before HC21. See {@link #retainPastPointWindow}.
+   */
+  private LongSupplier pastPointAnchorSlot;
+
+  /** HC21 Origin: the point this sink was built at (the snapshot point, or genesis). */
+  private final LedgerPoint basePoint;
 
   /**
    * The window size at which the apply path next tries a fold. Raised past {@link
@@ -183,6 +191,7 @@ public final class MultiForkUtxoSink implements BlockSink {
     this.durableTip = durableTip;
     this.maxVolatileBlocks = durableTip == null ? Integer.MAX_VALUE : 2 * maxHistory;
     this.nextBoundCheckAt = maxVolatileBlocks;
+    this.basePoint = basePoint;
     this.currentPoint = basePoint;
     this.settledPoint = basePoint;
     this.settledHandle = forks.selected();
@@ -270,9 +279,14 @@ public final class MultiForkUtxoSink implements BlockSink {
       }
       return;
     }
+    // F2: report the block to the live UTxO counter before applying — pre-images come from the
+    // parent handle, exactly as SnapshotUtxoLsm.applyDiff captures them. The sink publishes the
+    // layer right after (publish), so the adopted live view and the count move together.
+    if (snapshotUtxo != null) {
+      snapshotUtxo.noteAppliedLayer(point, forks.handle(mainId), diff);
+    }
     forks.apply(mainId, diff, point.slot());
-    currentHandleExact =
-        currentHandleExact || (settledPoint != null && settledPoint.equals(point));
+    currentHandleExact = currentHandleExact || (settledPoint != null && settledPoint.equals(point));
     volatilePoints.addLast(point);
     if (currentHandleExact) {
       volatileHandles.addLast(new HandleCheckpoint(point, forks.handle(mainId)));
@@ -330,8 +344,38 @@ public final class MultiForkUtxoSink implements BlockSink {
   }
 
   /** The number of volatile layers on the selected fork (the window the bound keeps small). */
-  synchronized int volatileDepth() {
+  public synchronized int volatileDepth() {
     return volatilePoints.size();
+  }
+
+  /**
+   * One-line retained range for the wbheld ancestor diagnostic ({@code
+   * -Dcardano.bean.multipeer.ledgerGate.ancestorDiag=true}): the volatile handle window, the
+   * settled point, whether the live handle is hash-exact, and the recorded slot window. Read-only;
+   * callers log it when a fork's ancestor has no handle.
+   */
+  public synchronized String diagRetainedRange() {
+    String handles =
+        volatileHandles.isEmpty()
+            ? "none"
+            : volatileHandles.peekFirst().point().slot()
+                + ".."
+                + volatileHandles.peekLast().point().slot()
+                + "#"
+                + volatileHandles.size();
+    String recordedRange =
+        recorded.isEmpty()
+            ? "none"
+            : recorded.firstKey() + ".." + recorded.lastKey() + "#" + recorded.size();
+    return "handles=["
+        + handles
+        + "] settled="
+        + (settledPoint == null ? "none" : String.valueOf(settledPoint.slot()))
+        + " exact="
+        + currentHandleExact
+        + " recorded=["
+        + recordedRange
+        + "]";
   }
 
   /**
@@ -358,9 +402,13 @@ public final class MultiForkUtxoSink implements BlockSink {
     // ChainDb is the authority there, so we still truncate (truncateTo below the bottom layer
     // yields
     // the bare base, reading straight from the settled backing).
+    // HC21: every pin above the target is off the chain this sink settles from now on; lower its
+    // threshold before any block of the new branch can fold.
+    if (snapshotUtxo != null) {
+      snapshotUtxo.lowerPinThresholds(point);
+    }
     Optional<LedgerHandle> exact = handleAt(point);
-    LedgerHandle truncated =
-        exact.orElseGet(() -> forks.handle(mainId).truncateTo(point.slot()));
+    LedgerHandle truncated = exact.orElseGet(() -> forks.handle(mainId).truncateTo(point.slot()));
     forks.replace(mainId, truncated);
     // Drop everything above the target; a same-slot sibling is not the target (hash-exact).
     while (!volatilePoints.isEmpty() && above(volatilePoints.peekLast(), point)) {
@@ -371,12 +419,37 @@ public final class MultiForkUtxoSink implements BlockSink {
     }
     recorded.tailMap(point.slot(), false).clear();
     currentPoint = point;
+    // wbheld: losing exactness here blinds the ancestor reads the ledger gate needs — every later
+    // in-window fork then holds (HELD_UNJUDGED) while forwards keep working. Name the transition
+    // at the source (the gate only sees the resulting miss) so the next hold is diagnosable from
+    // the log alone. While inexact no new checkpoints are recorded, and each settle drops the
+    // checkpoints at or below its target: exactness returns only when a rollback lands on a
+    // checkpoint the settle frontier has not passed yet; once the frontier passes the loss point
+    // nothing is retained anymore, a blindness that lasts until a restart re-folds the window.
+    boolean wasExact = currentHandleExact;
     currentHandleExact = exact.isPresent();
-    if (!currentHandleExact) {
+    if (wasExact && !currentHandleExact) {
+      recorded.clear();
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "UTxO ancestor handle no longer exact after rollbackTo "
+              + point
+              + "; retained "
+              + diagRetainedRange());
+    } else if (!wasExact && currentHandleExact) {
+      LOG.log(
+          System.Logger.Level.INFO,
+          "UTxO ancestor handle exact again after rollbackTo "
+              + point
+              + "; retained "
+              + diagRetainedRange());
+    } else if (!currentHandleExact) {
       recorded.clear();
     }
     if (snapshotUtxo != null) {
       snapshotUtxo.setLivePoint(point);
+      // F2: the truncated layers leave the live UTxO count (the settled backing is untouched).
+      snapshotUtxo.noteLayersDroppedAbove(point.slot());
     }
     publish();
   }
@@ -386,6 +459,38 @@ public final class MultiForkUtxoSink implements BlockSink {
     return Optional.ofNullable(currentPoint);
   }
 
+  /**
+   * The highest point {@link #persistUpTo} can settle to, whatever the chain store's durable tip:
+   * the applied point, bounded by the same HC21 anchor slot. The shutdown seals the η checkpoint
+   * and folds the ledger checkpoint at no block above it, so the three files name the block the
+   * UTxO frontier lands on. With past points off (no anchor bound) it is {@link #appliedPoint()}.
+   * Empty when no volatile or settled point lies at or below the bound.
+   */
+  public synchronized Optional<LedgerPoint> persistCeilingPoint() {
+    LongSupplier anchor = pastPointAnchorSlot;
+    if (anchor == null || currentPoint == null) {
+      return appliedPoint();
+    }
+    long bound = Math.min(currentPoint.slot(), anchor.getAsLong());
+    LedgerPoint target = highestVolatileAtOrBelow(bound);
+    if (target == null && settledPoint != null && settledPoint.slot() <= bound) {
+      target = settledPoint; // everything at or below the bound is already settled
+    }
+    return Optional.ofNullable(target);
+  }
+
+  /**
+   * The slot ceiling for the periodic η fold: {@link Long#MAX_VALUE} (no bound) while past points
+   * are off, so the default path is unchanged; with the HC21 anchor bound on, the slot of {@link
+   * #persistCeilingPoint()}, or {@link Long#MIN_VALUE} when no point lies at or below it.
+   */
+  public synchronized long nonceFoldCeilingSlot() {
+    if (pastPointAnchorSlot == null) {
+      return Long.MAX_VALUE;
+    }
+    return persistCeilingPoint().map(LedgerPoint::slot).orElse(Long.MIN_VALUE);
+  }
+
   @Override
   public synchronized boolean realignTo(LedgerPoint resumePoint) {
     // Mirror SnapshotUtxoLsm#realignTo: rewind the applied point BACKWARD only, so a re-followed
@@ -393,6 +498,9 @@ public final class MultiForkUtxoSink implements BlockSink {
     LedgerPoint at = currentPoint;
     if (resumePoint == null || at == null || resumePoint.slot() >= at.slot()) {
       return false;
+    }
+    if (snapshotUtxo != null) {
+      snapshotUtxo.lowerPinThresholds(resumePoint); // HC21, as in rollbackTo
     }
     Optional<LedgerHandle> exact = handleAt(resumePoint);
     LedgerHandle truncated =
@@ -407,12 +515,31 @@ public final class MultiForkUtxoSink implements BlockSink {
     }
     recorded.tailMap(resumePoint.slot(), false).clear();
     currentPoint = resumePoint;
+    // wbheld: same blinding transition as rollbackTo above — name it at the source.
+    boolean wasExact = currentHandleExact;
     currentHandleExact = exact.isPresent();
-    if (!currentHandleExact) {
+    if (wasExact && !currentHandleExact) {
+      recorded.clear();
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "UTxO ancestor handle no longer exact after realignTo "
+              + resumePoint
+              + "; retained "
+              + diagRetainedRange());
+    } else if (!wasExact && currentHandleExact) {
+      LOG.log(
+          System.Logger.Level.INFO,
+          "UTxO ancestor handle exact again after realignTo "
+              + resumePoint
+              + "; retained "
+              + diagRetainedRange());
+    } else if (!currentHandleExact) {
       recorded.clear();
     }
     if (snapshotUtxo != null) {
       snapshotUtxo.setLivePoint(resumePoint);
+      // F2: the truncated layers leave the live UTxO count (the settled backing is untouched).
+      snapshotUtxo.noteLayersDroppedAbove(resumePoint.slot());
     }
     publish();
     return true;
@@ -432,6 +559,8 @@ public final class MultiForkUtxoSink implements BlockSink {
     // corrupted; with only the selected fork live the whole window settles. Flush + checkpoint at
     // the live tip so the next start resumes from there.
     forks.settleTo(currentPoint.slot());
+    // F2: the settled window relocates into the runs without changing the live set.
+    snapshotUtxo.noteLayersFolded(currentPoint.slot());
     volatilePoints.clear();
     volatileHandles.clear();
     recorded.clear();
@@ -444,9 +573,9 @@ public final class MultiForkUtxoSink implements BlockSink {
   /**
    * <b>Bounded checkpoint (Option C).</b> Fold + checkpoint the selected fork only up to {@code
    * durableSlot} — the chain store's DURABLE (immutable) tip — instead of the live tip {@link
-   * #persist} uses. Because the {@link com.zw3rk.bean.storage.ChainDb} keeps its most recent
-   * {@code k} blocks in an in-memory volatile fragment that a non-clean restart loses, its durable
-   * tip is structurally {@code live_tip − k}; checkpointing the overlay at the live tip (as {@link
+   * #persist} uses. Because the {@link com.zw3rk.bean.storage.ChainDb} keeps its most recent {@code
+   * k} blocks in an in-memory volatile fragment that a non-clean restart loses, its durable tip is
+   * structurally {@code live_tip − k}; checkpointing the overlay at the live tip (as {@link
    * #persist} did on the 60s cadence, #83) left the durable checkpoint ~k blocks AHEAD of the chain
    * store, forcing a deep {@code REALIGN_TO_TIP} over the {@code (tip, checkpoint]} window on every
    * restart (the #131 realign trigger). Bounding the checkpoint to the durable tip keeps it
@@ -468,11 +597,19 @@ public final class MultiForkUtxoSink implements BlockSink {
       return;
     }
     long bound = Math.min(currentPoint.slot(), durableSlot);
+    LongSupplier anchor = pastPointAnchorSlot;
+    if (anchor != null) {
+      // HC21 F3 / R3-1: never past the window's anchor, whatever the chain store's durable tip.
+      bound = Math.min(bound, anchor.getAsLong());
+    }
     LedgerPoint target = highestVolatileAtOrBelow(bound);
     if (target == null || target.slot() <= snapshotUtxo.highestFlushedSlot()) {
       return; // nothing new to durably settle at or below the chain store's durable tip
     }
     forks.foldThrough(target.slot()); // settle the ≥k-deep prefix into the shared overlay runs
+    // F2: those settled layers relocate into the runs without changing the live set — consume
+    // their reported deltas so a later drop cannot subtract them twice.
+    snapshotUtxo.noteLayersFolded(target.slot());
     while (!volatilePoints.isEmpty() && volatilePoints.peekFirst().slot() <= target.slot()) {
       volatilePoints.removeFirst();
     }
@@ -492,6 +629,27 @@ public final class MultiForkUtxoSink implements BlockSink {
     // compact (checkpoint slot == highestFlushedSlot, so the reload consistency guard holds).
     snapshotUtxo.checkpointResume(target, false);
     publish();
+  }
+
+  /**
+   * HC21 F3: with LocalStateQuery past points served or shadowed, keep the window's anchor pinnable
+   * through every settle. The resolver's window is the ledger's newest {@code k + 1} points, its
+   * anchor the oldest; the settle ({@link #persistUpTo}) is bounded by the chain store's durable
+   * tip (its tip minus k), and the chain store leads the sinks during every adoption (the block is
+   * stored first) and by many blocks in catch-up, so that bound alone can fold past the anchor and
+   * drop its handle. From now on a settle also stops at {@code anchorSlot}, the ledger's published
+   * anchor (a lock-free read, {@code LedgerState#pastPointAnchorSlot}).
+   *
+   * <p>R3-1: the bound is the anchor's slot, not a count of points. Whenever the chain store does
+   * not lead the ledger (quiet, and at shutdown) the anchor is the durable tip itself, so the UTxO
+   * frontier lands on the chain store's settled tip, the point the settled ledger and η checkpoints
+   * key to, and a TRUST restart validates. A block the ledger never commits (rejected after the
+   * UTxO applied it) does not move the anchor. Call once, at wiring, before following.
+   *
+   * @param anchorSlot the window's anchor slot ({@link Long#MAX_VALUE} for none)
+   */
+  public synchronized void retainPastPointWindow(LongSupplier anchorSlot) {
+    pastPointAnchorSlot = java.util.Objects.requireNonNull(anchorSlot, "anchorSlot");
   }
 
   /**
@@ -531,6 +689,12 @@ public final class MultiForkUtxoSink implements BlockSink {
     if (point == null) {
       return Optional.empty();
     }
+    if (LedgerPoint.ORIGIN.equals(point)) {
+      // H2: an ORIGIN anchor on a genesis-based sink (nothing settled since a from-genesis boot)
+      // is the genesis base handle — the same state pin(ORIGIN) pins via genesisBase().
+      // Snapshot-seeded sinks stay empty, so the gate holds instead of judging the wrong state.
+      return genesisBase() ? Optional.ofNullable(settledHandle) : Optional.empty();
+    }
     if (point.equals(currentPoint) && currentHandleExact) {
       return Optional.of(forks.handle(mainId));
     }
@@ -552,6 +716,66 @@ public final class MultiForkUtxoSink implements BlockSink {
       return Optional.of(forks.handle(mainId).truncateTo(point.slot()));
     }
     return Optional.empty();
+  }
+
+  /**
+   * HC21: pin the UTxO exactly at {@code point} for a LocalStateQuery acquisition: the hash-exact
+   * {@link #handleAt} handle, registered with the live store's undo log so the pin keeps answering
+   * {@code point} forever (see {@code UtxoPinRegistry}). Empty when the exact point is not retained
+   * (another fork, below the settled point, an inexact window after a recovery) or there is no live
+   * store to pin against. Under this sink's monitor, so no fold or rollback interleaves.
+   *
+   * <p>Pins never clamp {@link #persistUpTo}: the window bound and the durable-tip fold contract
+   * are unchanged; each pin's undo log records what a fold past it overwrites instead.
+   */
+  @Override
+  public synchronized Optional<UtxoPin> pin(LedgerPoint point) {
+    if (snapshotUtxo == null) {
+      return Optional.empty();
+    }
+    if (LedgerPoint.ORIGIN.equals(point)) {
+      // HC21 Origin: the genesis UTxO, while nothing has settled since genesis. The pin is
+      // registered at Origin's slot (-1), so every settled write (slot >= 0) is logged into it.
+      return genesisBase() ? snapshotUtxo.pin(point, settledHandle) : Optional.empty();
+    }
+    Optional<LedgerHandle> exact = handleAt(point);
+    if (exact.isEmpty()) {
+      return Optional.empty();
+    }
+    return snapshotUtxo.pin(point, exact.get());
+  }
+
+  /**
+   * HC21 Origin: whether this sink started at genesis ({@link LedgerPoint#GENESIS}, a from-genesis
+   * boot) and has settled nothing since, so its settled handle is the genesis UTxO.
+   */
+  private boolean genesisBase() {
+    return LedgerPoint.GENESIS.equals(basePoint)
+        && basePoint.equals(settledPoint)
+        && settledHandle != null;
+  }
+
+  /**
+   * HC21 Origin: whether the UTxO is the genesis UTxO with nothing applied yet: a from-genesis boot
+   * before its first block, where Origin is the past-point window's anchor.
+   */
+  public synchronized boolean atGenesis() {
+    return genesisBase() && basePoint.equals(currentPoint);
+  }
+
+  @Override
+  public int pinCount() {
+    return snapshotUtxo == null ? 0 : snapshotUtxo.pinCount();
+  }
+
+  @Override
+  public long pinLogEntries() {
+    return snapshotUtxo == null ? 0 : snapshotUtxo.pinLogEntries();
+  }
+
+  @Override
+  public long pinLogBytes() {
+    return snapshotUtxo == null ? 0 : snapshotUtxo.pinLogBytes();
   }
 
   /** Whether {@code p} lies above {@code target}: later slot, or a same-slot different block. */

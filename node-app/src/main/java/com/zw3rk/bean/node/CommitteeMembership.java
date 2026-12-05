@@ -36,7 +36,11 @@ import java.util.TreeMap;
  * <p>{@code members} is unmodifiable and iterates in {@link #ORDER}, whatever map it was built
  * from.
  */
-record CommitteeMembership(Map<Credential, Long> members, Ratio quorum, boolean present) {
+/**
+ * DEBUG-EPOCHSTATE (tag 8): the enacted committee membership the splice reads (members with terms,
+ * quorum, presence). Public so the N2C query path can bind it.
+ */
+public record CommitteeMembership(Map<Credential, Long> members, Ratio quorum, boolean present) {
 
   /**
    * The order {@link #members} iterates in: script flag first, then the hash as unsigned bytes (the
@@ -50,7 +54,7 @@ record CommitteeMembership(Map<Credential, Long> members, Ratio quorum, boolean 
       Comparator.comparing(Credential::isScript)
           .thenComparing(Credential::hash, Arrays::compareUnsigned);
 
-  CommitteeMembership {
+  public CommitteeMembership {
     SortedMap<Credential, Long> ordered = new TreeMap<>(ORDER);
     members.forEach((cold, term) -> ordered.put(cold, Objects.requireNonNull(term, "term")));
     members = Collections.unmodifiableSortedMap(ordered);

@@ -102,10 +102,17 @@ final class ForgeVetoTest {
   }
 
   @Test
-  void behindBestValidatedChainWaitsThenSkips() {
+  void oneBehindIsAFairSlotBattle_twoBehindWaitsThenSkips() {
+    // vetoge2 (peer ≥2 ahead): one behind forges at once (Leios slot 3819712); two behind waits
+    // for the follow within the window, else skips.
     assertEquals(
-        ForgeAction.WAIT, action(S - 5, 499, 500, true), "fresh but a peer chain is higher");
-    assertEquals(ForgeAction.SKIP, action(S - 5, 499, 500, false), "still behind + window expired");
+        ForgeAction.FORGE, action(S - 5, 499, 500, true), "one behind ⇒ fair battle, forge");
+    assertEquals(
+        ForgeAction.FORGE, action(S - 5, 499, 500, false), "one behind ⇒ forge, window or not");
+    assertEquals(
+        ForgeAction.WAIT, action(S - 5, 498, 500, true), "two behind + window open ⇒ WAIT");
+    assertEquals(
+        ForgeAction.SKIP, action(S - 5, 498, 500, false), "two behind + window expired ⇒ SKIP");
   }
 
   @Test

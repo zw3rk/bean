@@ -157,6 +157,37 @@ final class LeiosVoteBatchSplitTest {
   }
 
   @Test
+  @DisplayName("(+) W49 wire: one batch per vote without the flag, as upstream sends them")
+  void w49PublishesOneBatchPerVote() {
+    // Upstream's server sends one vote per MsgLeiosVotes (leiosNotifyServer, "One vote per
+    // message", ouroboros-consensus a65b396b NodeToNode/LeiosNotify.hs:217-219), and the frozen
+    // wire caps a batch at 16 (leiosNotify.cddl: [7, [1*16 vote]]): a producer with more local
+    // seats than that could not encode its one batch for a W49 peer.
+    Harness h = new Harness();
+    h.svc.setDemoWireGeneration(
+        com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration.W49);
+    h.announceAndVote(rb(5));
+
+    assertEquals(4, h.batchSizes.size(), "one published batch per vote");
+    assertTrue(h.batchSizes.stream().allMatch(n -> n == 1), "each batch carries exactly one vote");
+    assertEquals(
+        4,
+        h.all.stream().map(DemoLeiosNotify.Vote::voterId).distinct().count(),
+        "every seat once");
+  }
+
+  @Test
+  @DisplayName("(-) W42 wire (magic 164): still ONE batch without the flag")
+  void w42StillPublishesOneBatch() {
+    Harness h = new Harness();
+    h.svc.setDemoWireGeneration(
+        com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration.W42);
+    h.announceAndVote(rb(6));
+
+    assertEquals(List.of(4), h.batchSizes, "one batch carrying every local pool's vote");
+  }
+
+  @Test
   @DisplayName("(+) split still honours at-most-once per (pool, RB): a second tick casts nothing")
   void splitKeepsTheAtMostOnceGuard() {
     Harness h = new Harness();

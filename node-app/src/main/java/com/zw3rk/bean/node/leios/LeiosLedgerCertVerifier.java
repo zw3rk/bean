@@ -99,6 +99,12 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
 
   private final LongUnaryOperator slotToEpoch;
   private final LongFunction<Optional<EpochCommittee>> committeeForEpoch;
+  /**
+   * The Leios parameters in force in an epoch, or {@code null} when the caller has none: the W49
+   * {@code LeiosCertTooEarly} gate reads the certifying epoch's {@code minCertificationGap} from
+   * it and is skipped while it is {@code null}.
+   */
+  private final LongFunction<com.zw3rk.bean.consensus.leios.LeiosParams> paramsForEpoch;
   private final Map<Long, EpochCommittee> cache = new LinkedHashMap<>();
 
   /** Guarded by this monitor; invalidates builds running outside it. */
@@ -119,8 +125,22 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
    */
   public LeiosLedgerCertVerifier(
       LongUnaryOperator slotToEpoch, LongFunction<Optional<EpochCommittee>> committeeForEpoch) {
+    this(slotToEpoch, committeeForEpoch, null);
+  }
+
+  /**
+   * @param slotToEpoch the follow path's slot→epoch schedule
+   * @param committeeForEpoch builds one epoch's committee, or empty when it cannot be built now
+   * @param paramsForEpoch the Leios parameters in force in an epoch, or {@code null}: the W49
+   *     {@code LeiosCertTooEarly} gate needs the certifying epoch's {@code minCertificationGap}
+   */
+  public LeiosLedgerCertVerifier(
+      LongUnaryOperator slotToEpoch,
+      LongFunction<Optional<EpochCommittee>> committeeForEpoch,
+      LongFunction<com.zw3rk.bean.consensus.leios.LeiosParams> paramsForEpoch) {
     this.slotToEpoch = Objects.requireNonNull(slotToEpoch, "slotToEpoch");
     this.committeeForEpoch = Objects.requireNonNull(committeeForEpoch, "committeeForEpoch");
+    this.paramsForEpoch = paramsForEpoch;
   }
 
   /** Without the parent's slot the committee's epoch is unknown: UNVERIFIABLE. */
@@ -180,6 +200,34 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
         check(certBytes, parentAnnounceHash, parentSlot, -1, null, false, true));
   }
 
+  /**
+   * The W49 certificate timing judgement (upstream {@code Rules/LeiosCert.hs:108-123}): {@code
+   * null} when the certificate's slots pass, else the {@code INVALID} verdict. Both slots are
+   * known here (the caller holds {@code parentSlot >= 0} and {@code certifyingSlot >= 0}).
+   *
+   * <ul>
+   *   <li>announced-in-previous-epoch: the announcing and certifying slots must lie in the same
+   *       epoch ({@code LeiosCertAnnouncedInPreviousEpoch}).
+   *   <li>too-early: the certifying slot must reach the announcement plus the certifying epoch's
+   *       {@code minCertificationGap} ({@code LeiosCertTooEarly}). Skipped while {@link
+   *       #paramsForEpoch} is {@code null}.
+   * </ul>
+   */
+  private EbFoldingBlockSink.CertVerdict checkW49Timing(long parentSlot, long certifyingSlot) {
+    if (slotToEpoch.applyAsLong(parentSlot) != slotToEpoch.applyAsLong(certifyingSlot)) {
+      return EbFoldingBlockSink.CertVerdict.INVALID;
+    }
+    if (paramsForEpoch != null) {
+      LeiosParams params = paramsForEpoch.apply(slotToEpoch.applyAsLong(certifyingSlot));
+      // A missing schedule entry judges nothing: fail-open, as when the schedule itself is null.
+      if (params != null
+          && certifyingSlot < parentSlot + params.minCertificationGap()) {
+        return EbFoldingBlockSink.CertVerdict.INVALID;
+      }
+    }
+    return null;
+  }
+
   /** Build and cache the committee {@code parentSlot}'s CertRB is judged against (may block). */
   public void warmForParentSlot(long parentSlot) {
     if (parentSlot >= 0) {
@@ -201,6 +249,21 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
       boolean warmOnly) {
     if (parentSlot < 0) {
       return EbFoldingBlockSink.CertVerdict.UNVERIFIABLE;
+    }
+    // The leios-main certificate timing rules (ouroboros-consensus b7e5a9447,
+    // Rules/LeiosCert.hs:108-123): a certificate announced in one epoch and carried in another is
+    // invalid, and a certificate carried before the vote could have closed is invalid. Gated on
+    // W49; the pre-freeze wire keeps the previous behaviour. A -1 parent stays UNVERIFIABLE above
+    // (the sink conflates a genesis parent with a not-yet-observed one; both refuse by default),
+    // and a -1 certifying slot (the shadow paths) skips the timing judgement.
+    if (com.zw3rk.bean.ledger.conway.LeiosPrototype.active()
+            == com.zw3rk.bean.ledger.conway.LeiosPrototype.W49
+        && certBytes != null
+        && certifyingSlot >= 0) {
+      EbFoldingBlockSink.CertVerdict timing = checkW49Timing(parentSlot, certifyingSlot);
+      if (timing != null) {
+        return timing;
+      }
     }
     long epoch = slotToEpoch.applyAsLong(parentSlot);
     Optional<EpochCommittee> committee;

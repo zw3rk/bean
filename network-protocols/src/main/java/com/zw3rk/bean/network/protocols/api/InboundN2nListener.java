@@ -214,7 +214,8 @@ public final class InboundN2nListener {
   public enum LeiosWire {
     W36,
     W41,
-    W42;
+    W42,
+    W49;
 
     com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration limits() {
       return switch (this) {
@@ -224,6 +225,8 @@ public final class InboundN2nListener {
             com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration.W41;
         case W42 ->
             com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration.W42;
+        case W49 ->
+            com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration.W49;
       };
     }
   }

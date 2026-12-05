@@ -80,6 +80,11 @@ public final class LeiosPopDst {
       // W42 keeps the w36 tag: cardano-base builds "BLS_POP_" <> curveSchemeName <>
       // "_XMD:SHA-256_SSWU_RO_POP_".
       case W42 -> BlsVote.PopDst.POP_SUITE;
+      // W49 changes key and proof ENCODINGS to uncompressed (cardano-ledger #6290), not the
+      // tag: the PoP is still over the COMPRESSED key under the same
+      // "BLS_POP_BLS12381G1_XMD:SHA-256_SSWU_RO_POP_" DST
+      // (cardano-base Internal.hs popDST, cardano-keys #14). Only the wire sizes move.
+      case W49 -> BlsVote.PopDst.POP_SUITE;
     };
   }
 }

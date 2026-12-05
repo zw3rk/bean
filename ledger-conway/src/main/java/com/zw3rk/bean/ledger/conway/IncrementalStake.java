@@ -56,23 +56,52 @@ public final class IncrementalStake {
    */
   public record PointerStakeRef(Addresses.StakePointer pointer, long coin) {}
 
+  /** An empty stake index. */
+  public IncrementalStake() {
+    this.byCredential = new HashMap<>();
+    this.index = new HashMap<>();
+    this.byPointer = new HashMap<>();
+    this.pointerIndex = new HashMap<>();
+  }
+
+  /**
+   * HC21: a read-only past-point view (see {@code LedgerState.viewOf}): the per-credential and
+   * per-pointer stake at that point; the per-output index is not kept per point and refuses reads.
+   */
+  IncrementalStake(Map<Credential, Long> byCredential, Map<Addresses.StakePointer, Long> byPointer) {
+    this.byCredential = byCredential;
+    this.byPointer = byPointer;
+    this.index = JournalOverlay.unavailable("the per-output stake index");
+    this.pointerIndex = JournalOverlay.unavailable("the per-output pointer-stake index");
+  }
+
   /**
    * staking credential → total controlled lovelace (the aggregate the distribution is built on).
+   * Deliberately non-final since CKD-cred, so {@link #makeIndexConcurrent} can swap the impl.
    */
-  private final Map<Credential, Long> byCredential = new HashMap<>();
+  private Map<Credential, Long> byCredential;
 
   /** stake-bearing unspent outputs: output ref → (staking credential, coin), for consumption. */
-  private final Map<Transaction.Input, StakeRef> index = new HashMap<>();
+  private Map<Transaction.Input, StakeRef> index;
 
   /**
    * LED13-2: certificate pointer → total controlled lovelace of unspent pointer-address outputs.
    * Populated only for pointer outputs (which carry no inline staking credential); kept separate
    * from {@link #byCredential}/{@link #index} so those stay strictly inline-credential aggregates.
    */
-  private final Map<Addresses.StakePointer, Long> byPointer = new HashMap<>();
+  private final Map<Addresses.StakePointer, Long> byPointer;
 
   /** LED13-2: pointer-address unspent outputs: output ref → (certificate pointer, coin). */
-  private final Map<Transaction.Input, PointerStakeRef> pointerIndex = new HashMap<>();
+  private final Map<Transaction.Input, PointerStakeRef> pointerIndex;
+
+  /**
+   * CKD: another tracker's incremental stake whose {@link StakeRef}s this one reuses when it
+   * produces the same output (same credential and coin), so two trackers over one chain do not each
+   * hold their own copy of every credential. {@code null} (the default) creates every entry afresh.
+   * The other index must be safe to read from this thread ({@link #makeIndexConcurrent}). Only
+   * instance identity changes: a reused entry is {@code equals} to the one it replaces.
+   */
+  private volatile IncrementalStake canonical;
 
   /**
    * Record an output entering the UTxO: if its address carries a staking credential, add its coin
@@ -100,8 +129,122 @@ public final class IncrementalStake {
     if (stakeCred == null) {
       return; // no inline staking credential: contributes no stake
     }
-    byCredential.merge(stakeCred, coin, Long::sum);
-    index.put(outRef, new StakeRef(stakeCred, coin));
+    StakeRef entry = canonicalEntry(outRef, stakeCred, coin);
+    Credential key = entry.credential();
+    if (canonical == null) {
+      // L1: the hot path (no canonical tracker) keeps the cached non-capturing Long::sum —
+      // identical to canonicalSum with no other side, which just returns the total.
+      byCredential.merge(key, coin, Long::sum);
+    } else {
+      byCredential.merge(key, coin, (prior, c) -> canonicalSum(key, prior + c));
+    }
+    index.put(outRef, entry);
+  }
+
+  /**
+   * CKD: the {@link #canonical} tracker's entry for {@code outRef} when it is the same contribution,
+   * else a new one. Any lookup failure falls back to a new entry, so this never changes a value.
+   */
+  private StakeRef canonicalEntry(Transaction.Input outRef, Credential stakeCred, long coin) {
+    IncrementalStake other = canonical;
+    if (other != null) {
+      try {
+        StakeRef shared = other.index.get(outRef);
+        if (shared != null && shared.coin() == coin && shared.credential().equals(stakeCred)) {
+          return shared;
+        }
+      } catch (RuntimeException ignored) {
+        // A concurrent read that failed: fall through to an entry of our own.
+      }
+    }
+    return new StakeRef(stakeCred, coin);
+  }
+
+  /**
+   * CKD-cred: the {@link #canonical} tracker's boxed aggregate for {@code key} when it totals
+   * {@code total}, else a box of our own. Values never change, only instance identity: two
+   * trackers over one chain then share one boxed total per untouched-since-seed credential
+   * instead of two. Any lookup failure falls back to a box of our own, so this never changes a
+   * value.
+   */
+  private Long canonicalSum(Credential key, long total) {
+    IncrementalStake other = canonical;
+    if (other != null) {
+      try {
+        Long shared = other.byCredential.get(key);
+        if (shared != null && shared == total) {
+          return shared;
+        }
+      } catch (RuntimeException ignored) {
+        // A concurrent read that failed: fall through to a box of our own.
+      }
+    }
+    return total;
+  }
+
+  /**
+   * CKD: replace the per-output index and the per-credential aggregate with concurrent maps holding
+   * the same entries, so another tracker may read them ({@link #shareFrom}, {@link #internAgainst},
+   * {@link #canonicalSum}) while this one folds. Only the map implementations change; every key
+   * and value is kept. Neither map ever stores a null value ({@link #setIndex} removes for null;
+   * {@link #setByCredential} removes for zero).
+   */
+  public void makeIndexConcurrent() {
+    if (!(index instanceof java.util.concurrent.ConcurrentHashMap)) {
+      index = new java.util.concurrent.ConcurrentHashMap<>(index);
+    }
+    if (!(byCredential instanceof java.util.concurrent.ConcurrentHashMap)) {
+      byCredential = new java.util.concurrent.ConcurrentHashMap<>(byCredential);
+    }
+  }
+
+  /**
+   * CKD: become a copy of {@code other}'s incremental stake that shares its keys and values — the
+   * same contents a re-derivation from the same UTxO gives, without a second copy of every output
+   * reference, credential and contribution. Call only when both describe the same point (the
+   * settled checkpointer's tracker at boot, seeded from the same UTxO as the live one).
+   */
+  public void shareFrom(IncrementalStake other) {
+    restore(other.byCredential, other.index, other.byPointer, other.pointerIndex);
+  }
+
+  /** Whether this aggregate and its indexes hold nothing yet (an unseeded target). */
+  public boolean isEmpty() {
+    return byCredential.isEmpty()
+        && index.isEmpty()
+        && byPointer.isEmpty()
+        && pointerIndex.isEmpty();
+  }
+
+  /**
+   * Whether this aggregate and its three per-output indexes hold the same contents as {@code
+   * other}'s. Content equality ({@code Map.equals}), so it holds across {@code HashMap} and {@code
+   * ConcurrentHashMap}. O(n); {@link LedgerState#shareIncrementalStakeFrom} calls it once at boot.
+   */
+  public boolean contentEquals(IncrementalStake other) {
+    return byCredential.equals(other.byCredential)
+        && index.equals(other.index)
+        && byPointer.equals(other.byPointer)
+        && pointerIndex.equals(other.pointerIndex);
+  }
+
+  /** CKD: reuse {@code other}'s entries when this produces the same output; see {@link #canonical}. */
+  public void internAgainst(IncrementalStake other) {
+    this.canonical = other;
+  }
+
+  /**
+   * CKD instrumentation: how many of this index's entries are the same instance as {@code other}'s
+   * entry for that output. O(index size); diagnostics only.
+   */
+  public long sharedEntriesWith(IncrementalStake other) {
+    long shared = 0;
+    for (Map.Entry<Transaction.Input, StakeRef> e : index.entrySet()) {
+      if (other.index.get(e.getKey()) == e.getValue()) {
+        shared++;
+      }
+    }
+    return shared;
   }
 
   /**

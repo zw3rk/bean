@@ -46,3 +46,17 @@ conformance/vectors/praos/PRA-26.json:generic-api-key:50	34a69c63a92d97a392a0988
 conformance/vectors/praos/PRA-26.json:generic-api-key:53	62c6b38b391bcc589e9137df773c3bba8b955b8f83649e55722308c759b7b89d
 conformance/vectors/praos/PRA-26.json:generic-api-key:54	34a69c63a92d97a392a0988518c5eb8141899befbcbe4cba74f1fbdb17ee85d5
 node-app/src/test/resources/genesis/live-d68984be/shelley-genesis.json:generic-api-key:21	040788f2381c096d4de0a1cd289033128b5a6950cca1e1f4a9fa09cd4a3c9e69
+node-app/src/test/resources/genesis/wb11-major8/genesis.shelley.json:generic-api-key:31	c49e18c7382e650d96a449f56af17158ff617a57e83a0f1216e599bddd4f3388
+node-app/src/test/resources/genesis/wb11-major8/genesis.shelley.json:generic-api-key:48	0ce19222701b5d26c50cbbdc09296249f886ad54902279abb64ab0b34fe13452
+node-app/src/test/resources/genesis/wb11-major8/genesis.shelley.json:generic-api-key:65	77c56856cfc7059ff18c4df55b5f02fe04a72d2e64ac9c4ee880f06b408cb3d9
+node-app/src/test/resources/genesis/wb11-major8/genesis.shelley.json:generic-api-key:82	6c83d58857b75850222325d97e32054d6157bdf5b5c70e379e29d86eb9518175
+node-app/src/test/resources/genesis/wb11-major8/genesis.shelley.json:generic-api-key:99	345f3901d2bb3c70b808f160a453b31982add218ca798fce31f6e2b5d5e0bb19
+node-app/src/test/resources/genesis/wb11-major8/genesis.shelley.json:generic-api-key:116	4c63eda04660a018337f759a98b50cc706bbc61b563e152f356d45f6eed98fda
+node-app/src/test/resources/genesis/musashi-w49/pool-state.json:generic-api-key:4	b472e9e83215a7f64a87146cf68cf58e43c46e1df455f884c0f23c848d14f3f4
+node-app/src/test/resources/genesis/musashi-w49/pool-state.json:generic-api-key:7	6c2875f642d9d4f3346dbcb19797a97c0a310ced0471bdfba566a049aca24c35
+node-app/src/test/resources/genesis/musashi-w49/pool-state.json:generic-api-key:16	b472e9e83215a7f64a87146cf68cf58e43c46e1df455f884c0f23c848d14f3f4
+node-app/src/test/resources/genesis/musashi-w49/pool-state.json:generic-api-key:82	b472e9e83215a7f64a87146cf68cf58e43c46e1df455f884c0f23c848d14f3f4
+node-app/src/test/resources/genesis/musashi-w49/pool-state.json:generic-api-key:85	6c2875f642d9d4f3346dbcb19797a97c0a310ced0471bdfba566a049aca24c35
+node-app/src/test/resources/genesis/musashi-w49/pool-state.json:generic-api-key:122	b472e9e83215a7f64a87146cf68cf58e43c46e1df455f884c0f23c848d14f3f4
+node-app/src/test/resources/genesis/musashi-w49/shelley-genesis-live-20261204.json:generic-api-key:21	e73a89551710ecfe5eefeaf174a4106b7926e76b05ea9c3a17c23efcc9d5cdce
+ledger-conway/src/test/resources/genesis-real/leios-164-w49-shelley-genesis-live-20261204.json:generic-api-key:21	e73a89551710ecfe5eefeaf174a4106b7926e76b05ea9c3a17c23efcc9d5cdce

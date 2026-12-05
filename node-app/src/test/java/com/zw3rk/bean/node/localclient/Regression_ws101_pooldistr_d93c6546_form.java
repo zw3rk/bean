@@ -24,55 +24,38 @@ import org.junit.jupiter.api.Test;
 
 /**
  * WS101 — {@code GetStakeDistribution2} (tag 37) {@code IndividualPoolStake} for a Dijkstra pool
- * with no registered BLS key must be the UNCONDITIONAL 3-field form, byte-exact to the deployed
- * ledger, not a 4-field form with a trailing empty array.
+ * with no registered BLS key must be the 4-field form with an empty trailing array ({@code 84 …
+ * 80}), byte-exact to the pinned ledger — superseding WS101's own original 3-field oracle.
  *
- * <p>Primary source: cardano-ledger {@code d93c654699c8f10c883a625168f65dd387abc695 libs/
- * cardano-ledger-core/src/Cardano/Ledger/State/PoolDistr.hs:84-98} (verified directly, {@code git
- * show d93c6546:libs/cardano-ledger-core/src/Cardano/Ledger/State/PoolDistr.hs} in {@code
- * /Users/angerman/Projects/iohk/cardano-ledger}):
+ * <p>Primary source: cardano-ledger {@code a8202cd7f3} {@code libs/cardano-ledger-core/src/
+ * Cardano/Ledger/State/PoolDistr.hs:89-96} (verified directly, {@code git show
+ * a8202cd7f3:…/PoolDistr.hs} in {@code /Users/angerman/Projects/iohk/cardano-ledger}):
  *
  * <pre>
- *   -- BlsKey is only supported from version 12 (Dijkstra), but for backwards
- *   -- compatibility the fourth field is left optional.
+ *   -- BlsKey is only supported from version 12 (Dijkstra), so the record grows a
+ *   -- fourth field exactly at the era boundary that introduces it.
  *   instance EncCBOR IndividualPoolStake where
  *     encCBOR (IndividualPoolStake stake stakeCoin vrf blsKey) =
- *       mconcat $
- *         [ encodeListLen $ case blsKey of
- *             SJust _ -> 4
- *             SNothing -> 3
+ *       mconcat
+ *         [ ifEncodingVersionAtLeast (natVersion @12) (encodeListLen 4) (encodeListLen 3)
  *         , encCBOR stake
  *         , encCBOR stakeCoin
  *         , encCBOR vrf
- *         ]
- *           &lt;&gt; [ encCBOR blsKey
- *              | SJust _ &lt;- [blsKey]
- *              ]
+ *         , ifEncodingVersionAtLeast (natVersion @12) (encCBOR blsKey) mempty ]
  * </pre>
  *
- * There is NO {@code ifEncodingVersionAtLeast}/era check at all — the shape depends only on the
- * Haskell value's own {@code blsKey} field. {@code SNothing} contributes no 4th item whatsoever
- * (not even an empty array); {@code SJust x} appends {@code encCBOR (SJust x)}, i.e. {@code
- * StrictMaybe}'s own {@code EncCBOR} ({@code encodeStrictMaybe}, confirmed at {@code
- * libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Encoding/EncCBOR.hs:313-314} delegating to
- * {@code libs/cardano-ledger-binary/.../Encoder.hs:331-333}): {@code SJust x -> encodeListLen 1 <>
- * encCBOR x} — a 1-element array wrapping the raw key, unchanged from before WS101.
+ * The shape is version-gated, not presence-gated: at version ≥ 12 EVERY row is 4 fields, with
+ * {@code SNothing} as {@code encodeListLen 0} ({@code 80}); {@code SJust x} appends {@code encCBOR
+ * (SJust x)}, i.e. {@code StrictMaybe}'s own {@code EncCBOR} ({@code encodeStrictMaybe}, {@code
+ * libs/cardano-ledger-binary/.../Encoder.hs:331-333}): {@code SJust x -> encodeListLen 1 <>
+ * encCBOR x} — a 1-element array wrapping the raw key. What the Dijkstra client decodes ({@code
+ * LC.fromEraCBOR @DijkstraEra}, decoder version 12) is this 4-field form; a 3-field row would
+ * fail its decode.
  *
- * <p>Independently confirmed against the consensus golden at the pin the Leios node actually runs,
- * {@code 7db3f7c02b291fc5434b56bc3ea0fbefc372ffab
- * ouroboros-consensus-cardano/golden/cardano/QueryVersion3/CardanoNodeToClientVersion19/
- * Result_Dijkstra_StakeDistribution2} (fetched read-only into {@code
- * $G/../ws99-upstream/ouroboros-consensus.git}, {@code d93c6546} unchanged on both sides of the
- * w38a→w39 bump — see {@code reports/WS100.md} P1): a keyless pool there is {@code 83 …} (3
- * elements). The SAME golden path at the earlier, now-stale, pin {@code
- * 27fa649ffedcb2a6427144692b00a84ccce68318} (regenerated before the ledger's {@code
- * cb39a293e3}/{@code ffd8e72184}/{@code 0e901a4d5a} PoolDistr change landed) is {@code 84 … 80 …} —
- * the WRONG form bean currently emits for {@code dijkstra=true} with no key.
- *
- * <p>Bean ({@code StakingQueryCodec.encodePoolDistr}, pre-WS101) wrote 4 fields with a trailing
- * {@code 0x80} (treating {@code SNothing} as {@code encodeStrictMaybe}'s empty-array form, i.e.
- * always emitting the 4th field once {@code dijkstra=true}) — matching the stale {@code 27fa649f}
- * golden, not the deployed {@code d93c6546} ledger that both w38a and w39 actually run.
+ * <p>History: WS101 asserted d93c6546's presence-only rule (keyless pools 3 fields at every
+ * version — the consensus golden {@code Result_Dijkstra_StakeDistribution2}, generated against
+ * that older ledger). The pinned {@code a8202cd7f3} ledger changed the gate, so the golden is
+ * stale for Dijkstra and this test now pins the version-12 {@code 84 … 80} form instead.
  */
 final class Regression_ws101_pooldistr_d93c6546_form {
 
@@ -95,8 +78,9 @@ final class Regression_ws101_pooldistr_d93c6546_form {
       hex("c5e21ab1c9f6022d81c3b25e3436cb7f1df77f9652ae3e1310c28e621dd87b4c");
 
   /**
-   * The {@code PoolDistr} CBOR from the w39 golden file, verbatim, minus the golden-harness's own
-   * outer {@code 81} ({@code [result]}) wrapper: {@code 82 a1 <poolid> 83 <ratio> <stakeCoin> <vrf>
+   * The {@code PoolDistr} CBOR for the golden pool (same pool id, VRF, and 1/1 arithmetic as the
+   * consensus {@code Result_Dijkstra_StakeDistribution2} golden), re-encoded per the pinned
+   * ledger's version-12 gate: {@code 82 a1 <poolid> 84 <ratio> <stakeCoin> <vrf> 80
    * <pdTotalActiveStake>}.
    */
   private static final String GOLDEN_POOLDISTR_HEX =
@@ -104,22 +88,23 @@ final class Regression_ws101_pooldistr_d93c6546_form {
           + "a1"
           + "581c"
           + "e0a714319812c3f773ba04ec5d6b3ffcd5aad85006805b047b082541"
-          + "83"
+          + "84"
           + "d81e820101" // #6.30([1,1])
           + "01" // individualTotalPoolStake = 1
           + "5820"
           + "c5e21ab1c9f6022d81c3b25e3436cb7f1df77f9652ae3e1310c28e621dd87b4c"
+          + "80" // SNothing BLS key at version 12
           + "01"; // pdTotalActiveStake = 1
 
   @Test
-  void dijkstraKeylessPoolIsByteExactToTheD93c6546Golden() {
+  void dijkstraKeylessPoolIsFourFieldsWithEmptyBls() {
     var ips = new StakingQueryCodec.IndividualPoolStake(GOLDEN_POOL_ID, 1, GOLDEN_VRF);
     byte[] out = StakingQueryCodec.encodePoolDistr(List.of(ips), 1, true);
     assertArrayEquals(
         hex(GOLDEN_POOLDISTR_HEX),
         out,
-        "a keyless Dijkstra pool must be the 3-field d93c6546 form (consensus golden"
-            + " 7db3f7c0 Result_Dijkstra_StakeDistribution2), not a 4-field form with a"
-            + " trailing 0x80 (the stale 27fa649f golden bean currently matches)");
+        "a keyless Dijkstra pool must be the version-12 4-field form with SNothing as 80"
+            + " (cardano-ledger a8202cd7f3 PoolDistr.hs:89-96), which is what the Dijkstra"
+            + " client decodes");
   }
 }

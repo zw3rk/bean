@@ -19,10 +19,12 @@ package com.zw3rk.bean.node.localclient;
 import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
+import com.zw3rk.bean.consensus.leios.LeiosBlsStake;
 import com.zw3rk.bean.consensus.leios.LeiosBlsStakeLoader;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.leios.LeiosSeatCommittee;
 import com.zw3rk.bean.consensus.leios.LeiosVotingKeys;
+import com.zw3rk.bean.crypto.BlsVote;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.FutureStakePool;
 import com.zw3rk.bean.ledger.conway.LedgerState;
@@ -44,6 +46,8 @@ import com.zw3rk.bean.node.localclient.W42StakingQueries.StakePoolState;
 import java.lang.foreign.MemorySegment;
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -245,15 +249,30 @@ final class W42LedgerQueries {
           List.of(),
           null);
 
-  private static BlsKeyState blsKey(LedgerState ledger, String hex, PoolParameters params) {
-    Optional<LedgerState.LeiosKeyState> dedicated = ledger.poolLeiosKeyOf(hex);
-    if (dedicated.isPresent()) {
-      long epoch = registrationEpoch(ledger, hex, dedicated.get().registeredEpoch());
-      if (epoch < 0) {
-        return UNKNOWN_EPOCH;
+  /**
+   * The pool's live Leios key with its registration epoch (R4/C: reused by tag-8's epoch-state rows
+   * so both queries resolve the same triple). Null for a keyless pool; {@link #UNKNOWN_EPOCH} when
+   * the pool has a key but no retained registration epoch — the sentinel is never serialized, so
+   * every caller refuses fail-closed (the pool-state query drops the row; the epoch splice throws
+   * {@code Unservable}) rather than writing epoch 0, {@code SNothing}, or a negative epoch.
+   */
+  static BlsKeyState blsKey(LedgerState ledger, String hex, PoolParameters params) {
+    // W49: no tag-19 certificate exists, so the dedicated state is always empty; the slot is the
+    // pool_params bls_key [bstr192, bstr96], and the answer carries the key WITHOUT the proof
+    // ([pk192, epoch]), because the ledger state keeps none (#6226).
+    boolean w49 =
+        com.zw3rk.bean.ledger.conway.LeiosPrototype.active()
+            .atLeast(com.zw3rk.bean.ledger.conway.LeiosPrototype.W49);
+    if (!w49) {
+      Optional<LedgerState.LeiosKeyState> dedicated = ledger.poolLeiosKeyOf(hex);
+      if (dedicated.isPresent()) {
+        long epoch = registrationEpoch(ledger, hex, dedicated.get().registeredEpoch());
+        if (epoch < 0) {
+          return UNKNOWN_EPOCH;
+        }
+        LedgerState.LeiosKeyState key = dedicated.get();
+        return new BlsKeyState(key.blsPubKey(), key.blsPop(), BigInteger.valueOf(epoch));
       }
-      LedgerState.LeiosKeyState key = dedicated.get();
-      return new BlsKeyState(key.blsPubKey(), key.blsPop(), BigInteger.valueOf(epoch));
     }
     if (params.rawLeiosKey().isEmpty()) {
       return null;
@@ -266,8 +285,10 @@ final class W42LedgerQueries {
     if (epoch < 0) {
       return UNKNOWN_EPOCH;
     }
-    return new BlsKeyState(
-        slot.get().publicKey(), slot.get().possessionProof(), BigInteger.valueOf(epoch));
+    return w49
+        ? new BlsKeyState(slot.get().publicKey(), null, BigInteger.valueOf(epoch))
+        : new BlsKeyState(
+            slot.get().publicKey(), slot.get().possessionProof(), BigInteger.valueOf(epoch));
   }
 
   /**
@@ -294,22 +315,48 @@ final class W42LedgerQueries {
     return ledger.leiosKeyStampFor(hex, current + 1).orElse(-1L);
   }
 
-  private static List<Seat> seats(
+  /**
+   * The current/future committee answer's seats. Package-visible for the generation-key-form test:
+   * below W49 a keyed seat carries the registered 96-byte key, from W49 the registered 192-byte key
+   * (canonicalised, never the 96-byte consensus vote form).
+   */
+  static List<Seat> seats(
       PoolDistribution distribution,
       Function<String, Optional<PoolParameters>> lookup,
       LeiosParams params) {
     try {
-      LeiosSeatCommittee committee =
-          LeiosSeatCommittee.select(
-              LeiosBlsStakeLoader.join(distribution, lookup, LeiosVotingKeys.NONE, -1).entries(),
-              params,
-              LeiosPrototype.W42);
+      // Below W49 the query seats exactly as before (W42 keying). From W49 the entries carry
+      // 192-byte keys with no usable proof, so the committee must seat W49-style (compress, no
+      // PoP at seating); the cutoff is the same either way. The N2C answer, however, carries
+      // the REGISTERED key: upstream's GetLeiosCommittee encodes each key with
+      // rawEncodeFixedSized (192 bytes uncompressed from W49), while the 96-byte seat key is
+      // the consensus-internal vote form — so keyed seats are re-expanded below.
+      boolean w49 = LeiosPrototype.active().atLeast(LeiosPrototype.W49);
+      LeiosPrototype seating = w49 ? LeiosPrototype.W49 : LeiosPrototype.W42;
+      List<LeiosBlsStake> entries =
+          LeiosBlsStakeLoader.join(distribution, lookup, LeiosVotingKeys.NONE, -1).entries();
+      LeiosSeatCommittee committee = LeiosSeatCommittee.select(entries, params, seating);
+      Map<String, byte[]> registered = new HashMap<>();
+      if (w49) {
+        for (LeiosBlsStake entry : entries) {
+          if (entry.blsPublicKey() != null) {
+            registered.putIfAbsent(HexFormat.of().formatHex(entry.poolId()), entry.blsPublicKey());
+          }
+        }
+      }
       List<Seat> seats = new ArrayList<>(committee.size());
       for (LeiosSeatCommittee.Seat seat : committee.seats()) {
+        byte[] verificationKey = seat.verificationKey();
+        if (w49 && verificationKey != null) {
+          // A keyed W49 seat compressed cleanly, so its registered key canonicalises too
+          // (canonicalisation is strictly weaker than the compress step). Any failure here
+          // refuses the query rather than emitting a key the network did not register.
+          verificationKey =
+              BlsVote.canonicalPublicKeyW49(
+                  registered.get(HexFormat.of().formatHex(seat.poolId())));
+        }
         seats.add(
-            new Seat(
-                Ratio.of(seat.weightNumerator(), seat.weightDenominator()),
-                seat.verificationKey()));
+            new Seat(Ratio.of(seat.weightNumerator(), seat.weightDenominator()), verificationKey));
       }
       return seats;
     } catch (IllegalArgumentException | CborException e) {

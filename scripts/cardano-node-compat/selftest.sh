@@ -43,7 +43,9 @@
 #     magic-only form bean-bwrap.sh emits unseeded, never a self-dial), so a
 #     bare devnet label never boots into NetworkTarget's unknown-network
 #     throw. Genesis pointers resolve relative to the CONFIG FILE dir, and
-#     +RTS spans are consumed + ignored with a warning (bean is JVM).
+#     +RTS spans are consumed (bean is JVM): -N<X> maps to
+#     -XX:ActiveProcessorCount=X, everything else ignored, with exactly one
+#     warning line.
 #
 # Sources:
 #   https://raw.githubusercontent.com/IntersectMBO/cardano-node/master/nix/workbench/service/nodes.nix
@@ -62,7 +64,8 @@
 # DOCUMENTED DEVIATION (minimal accepted subset — one gap remains, with a
 # dedicated reject case below):
 #   - ByronGenesisFile is "" in the positive fixtures. Real workbench ALWAYS
-#     names the existing ../genesis/genesis.byron.json; the wrapper takes it
+#     names the existing ../genesis/genesis.byron.json; the wrapper stages it
+#     (db/bean/byron-genesis.json, for the Shelley-start carry-over, WB-27)
 #     ONLY with an all-zero Test*HardForkAtEpoch schedule proving the chain
 #     born past Byron (case byron-vestigial-accepted), and cleanly rejects
 #     it otherwise (exit 2: case byron-genesis-real-shape).
@@ -71,10 +74,10 @@
 set -euo pipefail
 
 WRAP="$(cd "$(dirname "$0")" && pwd)/cardano-node.sh"
-PASS=0; FAIL=0
+PASS=0; FAIL=0; FAILED_NAMES=()
 
 ok() { PASS=$((PASS + 1)); printf 'PASS %s\n' "$1"; }
-bad() { FAIL=$((FAIL + 1)); printf 'FAIL %s\n%s\n' "$1" "$2"; }
+bad() { FAIL=$((FAIL + 1)); FAILED_NAMES+=("$1"); printf 'FAIL %s\n%s\n' "$1" "$2"; }
 
 # expect_argv <name> <expected> <wrapper-args...>: dry-run must print exactly
 # <expected> on stdout (after normalizing the fixture dir to @T), exit 0.
@@ -115,10 +118,16 @@ mkdir -p "$T/wb/genesis/pools-keys/pool1" "$T/wb/node0" "$T/sock"
 python3 - "$T" <<'EOF'
 import json
 t = __import__("sys").argv[1]
-# Shelley genesis carries networkMagic: the magic source (no --testnet-magic
-# is ever passed; content otherwise opaque to the wrapper: copied, never parsed).
+# Shelley genesis carries networkMagic (the magic source; no --testnet-magic
+# is ever passed) and protocolVersion.major 9 (Conway): the wrapper keys
+# era-ness on the ledger major and refuses a genesis without one, exactly as
+# the JVM parse does — so the shared fixture carries one. Major 9 keeps both
+# the unscheduled boots (major alone decides) and the all-zero Conway-born
+# schedule (config-wb.json) proceeding; the major-8 Babbage window is covered
+# by the dedicated birth fixtures below and the JVM wb11-major8 fixtures.
 json.dump({"systemStart": "2026-01-01T00:00:00Z", "networkMagic": 42,
-           "slotLength": 1, "epochLength": 432000},
+           "slotLength": 1, "epochLength": 432000,
+           "protocolParams": {"protocolVersion": {"major": 9, "minor": 0}}},
           open(t + "/wb/genesis/genesis.shelley.json", "w"))
 json.dump({"govActionLifetime": 3}, open(t + "/wb/genesis/genesis.conway.json", "w"))
 json.dump({"heavyDelegation": {}}, open(t + "/wb/genesis/genesis.byron.json", "w"))
@@ -221,15 +230,35 @@ else
   ok "agent-only-no-dropped-wording"
 fi
 
-# 1b. Stage the configured Alonzo file beside Shelley for the parameter follower.
+# 1b. the real-shape AlonzoGenesisFile on a fork-scheduled config is STAGED
+# (the JVM serves its cost models), not ignored: config-wb.json carries the
+# all-zero Test*HardForkAtEpoch schedule. Own keyed invocation (the relay case
+# now rejects at argv assembly, after config load — and the keyed run proves
+# it). An unscheduled config keeps the ignored-warning (case 1c).
 alonzo_rc=0
 BEAN_COMPAT_DRY_RUN=1 BEAN_COMPAT_RUN_ID=t1b "$WRAP" --config config-wb.json \
   --database-path db --topology topology.json --port 3001 --socket-path node.socket \
   --bulk-credentials-file "$T/bulk.json" 2>"$T/alonzo-err.log" >/dev/null || alonzo_rc=$?
-if (( alonzo_rc == 0 )) && cmp -s ../genesis/genesis.alonzo.json db/bean/alonzo-genesis.json; then
-  ok "alonzo-genesis-staged"
+if (( alonzo_rc == 0 )) && cmp -s "$T/wb/genesis/genesis.alonzo.json" "db/bean/alonzo-genesis.json" \
+  && cmp -s config-wb.json "db/bean/config.json" \
+  && ! grep -q "AlonzoGenesisFile is ignored" "$T/alonzo-err.log"; then
+  ok "alonzo-staged-when-scheduled (+config.json)"
 else
-  bad "alonzo-genesis-staged" "exit=$alonzo_rc stderr was: $(cat "$T/alonzo-err.log")"
+  bad "alonzo-staged-when-scheduled" "exit=$alonzo_rc stderr was: $(cat "$T/alonzo-err.log")"
+fi
+
+# 1c. the same AlonzoGenesisFile on an UNSCHEDULED config keeps the prior
+# behaviour: ignored with a warning and not staged (bean serves its compiled
+# Conway default there).
+alonzo_legacy_rc=0
+BEAN_COMPAT_DRY_RUN=1 BEAN_COMPAT_RUN_ID=t1c "$WRAP" --config config.json \
+  --database-path db-legacy --port 3001 --socket-path node.socket \
+  >/dev/null 2>"$T/alonzo-legacy-err.log" || alonzo_legacy_rc=$?
+if (( alonzo_legacy_rc == 0 )) && grep -q "AlonzoGenesisFile is ignored" "$T/alonzo-legacy-err.log" \
+  && [[ ! -e "db-legacy/bean/alonzo-genesis.json" && ! -e "db-legacy/bean/config.json" ]]; then
+  ok "alonzo-ignored-when-unscheduled"
+else
+  bad "alonzo-ignored-when-unscheduled" "exit=$alonzo_legacy_rc stderr was: $(cat "$T/alonzo-legacy-err.log")"
 fi
 
 # 2. producer file triple (workbench ../genesis/pools-keys/poolN layout) -> --producer --pool-keys dir.
@@ -302,6 +331,13 @@ if grep -q "born past Byron" "$T/stderr.log"; then
 else
   bad "byron-vestigial-warning" "stderr was: $(cat "$T/stderr.log")"
 fi
+# WB-27: the vestigial byron file is staged for the carry-over, not ignored.
+if [[ -f "$NODE0/db/bean/byron-genesis.json" ]] \
+  && grep -q "heavyDelegation" "$NODE0/db/bean/byron-genesis.json"; then
+  ok "byron-vestigial-staged"
+else
+  bad "byron-vestigial-staged" "db/bean/byron-genesis.json missing or wrong content"
+fi
 
 # 6c. --testnet-magic must match the genesis networkMagic when both given.
 expect_reject "testnet-magic-conflict" "conflicts with shelley genesis networkMagic" \
@@ -312,11 +348,13 @@ expect_argv "testnet-magic-match" \
   --socket-path node.socket --testnet-magic 42 --bulk-credentials-file "$T/bulk.json"
 
 # 7. +RTS args (real workbench appends rtsArgs AFTER every flag; here the
-# defaults from cardano-node-service.nix) are consumed + IGNORED with a
-# warning (bean runs on the JVM: no GHC runtime) — same peered-producer argv
-# as the other keyed goldens.
+# defaults from cardano-node-service.nix) are consumed: -N2 maps to the JVM
+# -XX:ActiveProcessorCount=2 (an `env BEAN_JAVA_OPTS=...` prefix on the same
+# peered-producer argv as the other keyed goldens); every other flag is
+# IGNORED with exactly one warning line (bean runs on the JVM: no GHC
+# runtime).
 expect_argv "rts-args-ignored" \
-  "exec cardano-bean run-node --network devnet --shelley-genesis db/bean/shelley-genesis.json --db-dir db/bean --listen 3001 --socket node.socket --peers 10.0.0.1:3001\\,10.0.0.2:3002 --target 10.0.0.1:3001:42 --producer --pool-keys db/bean/pool-keys/p0\\,db/bean/pool-keys/p1" \
+  "exec env BEAN_JAVA_OPTS=-XX:ActiveProcessorCount=2 cardano-bean run-node --network devnet --shelley-genesis db/bean/shelley-genesis.json --db-dir db/bean --listen 3001 --socket node.socket --peers 10.0.0.1:3001\\,10.0.0.2:3002 --target 10.0.0.1:3001:42 --producer --pool-keys db/bean/pool-keys/p0\\,db/bean/pool-keys/p1" \
   --config config.json --database-path db --topology topology.json --port 3001 \
   --socket-path node.socket --bulk-credentials-file "$T/bulk.json" \
   +RTS -N2 -I0 -A16m -qg1 -qb1 --disable-delayed-os-memory-return -RTS
@@ -324,6 +362,123 @@ if grep -qF "+RTS ... -RTS ignored" "$T/stderr.log"; then
   ok "rts-ignored-warning"
 else
   bad "rts-ignored-warning" "stderr was: $(cat "$T/stderr.log")"
+fi
+if (( $(grep -cF "+RTS ... -RTS ignored" "$T/stderr.log") == 1 )) \
+  && grep -qF "ActiveProcessorCount=2" "$T/stderr.log"; then
+  ok "rts-single-warning-line (names the mapped value)"
+else
+  bad "rts-single-warning-line (names the mapped value)" "stderr was: $(cat "$T/stderr.log")"
+fi
+
+# 7b. -N<X> for X != 2 maps the same way (here -N4).
+expect_argv "rts-N4-maps-jvm" \
+  "exec env BEAN_JAVA_OPTS=-XX:ActiveProcessorCount=4 cardano-bean run-node --network devnet --shelley-genesis db/bean/shelley-genesis.json --db-dir db/bean --listen 3001 --socket node.socket --peers 10.0.0.1:3001\\,10.0.0.2:3002 --target 10.0.0.1:3001:42 --producer --pool-keys db/bean/pool-keys/p0\\,db/bean/pool-keys/p1" \
+  --config config.json --database-path db --topology topology.json --port 3001 \
+  --socket-path node.socket --bulk-credentials-file "$T/bulk.json" \
+  +RTS -N4 -RTS
+if (( $(grep -cF "+RTS ... -RTS ignored" "$T/stderr.log") == 1 )) \
+  && grep -qF "ActiveProcessorCount=4" "$T/stderr.log"; then
+  ok "rts-N4-warning-single-line"
+else
+  bad "rts-N4-warning-single-line" "stderr was: $(cat "$T/stderr.log")"
+fi
+
+# 7b2. L3: -N08 is decimal 8, not octal (bare (( 08 )) is an invalid-octal
+# arithmetic error that silently ignored the flag).
+expect_argv "rts-N08-decimal" \
+  "exec env BEAN_JAVA_OPTS=-XX:ActiveProcessorCount=8 cardano-bean run-node --network devnet --shelley-genesis db/bean/shelley-genesis.json --db-dir db/bean --listen 3001 --socket node.socket --peers 10.0.0.1:3001\\,10.0.0.2:3002 --target 10.0.0.1:3001:42 --producer --pool-keys db/bean/pool-keys/p0\\,db/bean/pool-keys/p1" \
+  --config config.json --database-path db --topology topology.json --port 3001 \
+  --socket-path node.socket --bulk-credentials-file "$T/bulk.json" \
+  +RTS -N08 -RTS
+if (( $(grep -cF "+RTS ... -RTS ignored" "$T/stderr.log") == 1 )) \
+  && grep -qF "ActiveProcessorCount=8" "$T/stderr.log"; then
+  ok "rts-N08-decimal-single-line"
+else
+  bad "rts-N08-decimal-single-line" "stderr was: $(cat "$T/stderr.log")"
+fi
+
+# 7c. bare -N means all cores: NO env prefix (same argv as an RTS-free run)
+# and the single warning line says so.
+expect_argv "rts-bare-N-all-cores" \
+  "exec cardano-bean run-node --network devnet --shelley-genesis db/bean/shelley-genesis.json --db-dir db/bean --listen 3001 --socket node.socket --peers 10.0.0.1:3001\\,10.0.0.2:3002 --target 10.0.0.1:3001:42 --producer --pool-keys db/bean/pool-keys/p0\\,db/bean/pool-keys/p1" \
+  --config config.json --database-path db --topology topology.json --port 3001 \
+  --socket-path node.socket --bulk-credentials-file "$T/bulk.json" \
+  +RTS -N -RTS
+if (( $(grep -cF "+RTS ... -RTS ignored" "$T/stderr.log") == 1 )) \
+  && grep -qF "bare -N (all cores" "$T/stderr.log"; then
+  ok "rts-bare-N-warning-single-line"
+else
+  bad "rts-bare-N-warning-single-line" "stderr was: $(cat "$T/stderr.log")"
+fi
+
+# 7d. no -N at all: NO env prefix, and the single warning line says all cores.
+expect_argv "rts-no-N-all-cores" \
+  "exec cardano-bean run-node --network devnet --shelley-genesis db/bean/shelley-genesis.json --db-dir db/bean --listen 3001 --socket node.socket --peers 10.0.0.1:3001\\,10.0.0.2:3002 --target 10.0.0.1:3001:42 --producer --pool-keys db/bean/pool-keys/p0\\,db/bean/pool-keys/p1" \
+  --config config.json --database-path db --topology topology.json --port 3001 \
+  --socket-path node.socket --bulk-credentials-file "$T/bulk.json" \
+  +RTS -I0 -A16m -RTS
+if (( $(grep -cF "+RTS ... -RTS ignored" "$T/stderr.log") == 1 )) \
+  && grep -qF "no -N given, so all cores" "$T/stderr.log"; then
+  ok "rts-no-N-warning-single-line"
+else
+  bad "rts-no-N-warning-single-line" "stderr was: $(cat "$T/stderr.log")"
+fi
+
+# 7e. the REAL (non-dry-run) path exports BEAN_JAVA_OPTS into the bean
+# process environment: a fake bean echoes it. Also pins that a pre-existing
+# BEAN_JAVA_OPTS is preserved after the mapped flag, and that bare -N sets
+# nothing.
+cat >"$T/fake-bean-env.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'BEAN_JAVA_OPTS=%s\n' "${BEAN_JAVA_OPTS-}"
+EOF
+chmod +x "$T/fake-bean-env.sh"
+env_rc=0
+env_out="$(BEAN_BIN="$T/fake-bean-env.sh" BEAN_COMPAT_RUN_ID=t1 "$WRAP" \
+  --config config.json --database-path "$T/env-db" --port 3001 \
+  +RTS -N2 -I0 -RTS 2>"$T/env.err")" || env_rc=$?
+if (( env_rc == 0 )) && [[ "$env_out" == "BEAN_JAVA_OPTS=-XX:ActiveProcessorCount=2" ]] \
+  && (( $(grep -cF "+RTS ... -RTS ignored" "$T/env.err") == 1 )); then
+  ok "rts-N2-reaches-bean-env"
+else
+  bad "rts-N2-reaches-bean-env" "exit=$env_rc out=$env_out stderr: $(cat "$T/env.err")"
+fi
+env_rc=0
+env_out="$(BEAN_JAVA_OPTS=-Xmx1g BEAN_BIN="$T/fake-bean-env.sh" BEAN_COMPAT_RUN_ID=t1 "$WRAP" \
+  --config config.json --database-path "$T/env-db-merge" --port 3001 \
+  +RTS -N3 -RTS 2>"$T/env-merge.err")" || env_rc=$?
+if (( env_rc == 0 )) && [[ "$env_out" == "BEAN_JAVA_OPTS=-XX:ActiveProcessorCount=3 -Xmx1g" ]]; then
+  ok "rts-N3-merges-with-operator-BEAN_JAVA_OPTS"
+else
+  bad "rts-N3-merges-with-operator-BEAN_JAVA_OPTS" "exit=$env_rc out=$env_out stderr: $(cat "$T/env-merge.err")"
+fi
+env_rc=0
+env_out="$(BEAN_JAVA_OPTS= BEAN_BIN="$T/fake-bean-env.sh" BEAN_COMPAT_RUN_ID=t1 "$WRAP" \
+  --config config.json --database-path "$T/env-db-bare" --port 3001 \
+  +RTS -N -RTS 2>"$T/env-bare.err")" || env_rc=$?
+if (( env_rc == 0 )) && [[ "$env_out" == "BEAN_JAVA_OPTS=" ]] \
+  && grep -qF "bare -N (all cores" "$T/env-bare.err"; then
+  ok "rts-bare-N-sets-no-flag"
+else
+  bad "rts-bare-N-sets-no-flag" "exit=$env_rc out=$env_out stderr: $(cat "$T/env-bare.err")"
+fi
+
+# 7f. the tracer-socket flags map to the workbench stdout contract: the JSON
+# trace lines go to fd 1 (BEAN_LOCLI_TRACE=stdout for the bean emitter), never
+# a sidecar file; the human log stays on fd 2.
+cat >"$T/fake-bean-trace.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'BEAN_LOCLI_TRACE=%s\n' "${BEAN_LOCLI_TRACE-}"
+EOF
+chmod +x "$T/fake-bean-trace.sh"
+trace_out="$(BEAN_BIN="$T/fake-bean-trace.sh" BEAN_COMPAT_RUN_ID=t1 "$WRAP" \
+  --config config.json --database-path "$T/trace-db" --port 3001 \
+  --tracer-socket-path-accept /tmp/tracer.sock 2>"$T/trace.err")" || true
+if [[ "$trace_out" == "BEAN_LOCLI_TRACE=stdout" ]] \
+  && grep -qF "BEAN_LOCLI_TRACE=stdout" "$T/trace.err"; then
+  ok "tracer-socket-maps-to-stdout-sink"
+else
+  bad "tracer-socket-maps-to-stdout-sink" "out=$trace_out stderr: $(cat "$T/trace.err")"
 fi
 
 # 8-12. clean rejects (exit 2)
@@ -415,8 +570,15 @@ g.setdefault("protocolParams", {})["protocolVersion"] = {"major": 12, "minor": 0
 json.dump(g, open(t + "/dij/genesis/shelley-genesis.json", "w"))
 # The dijkstra document lives OUTSIDE the shelley genesis dir on purpose: only
 # the --config DijkstraGenesisFile pointer finds it (no sibling fallback).
+# The workbench always declares the alonzo + conway geneses too (cardano-node
+# requires the files), so the fixture does as well: a fork-scheduled boot
+# stages them.
 json.dump({"dijkstra": True}, open(t + "/dij/dijkstra-d48912.json", "w"))
+json.dump({"lovelacePerUTxOWord": 4310}, open(t + "/dij/genesis/genesis.alonzo.json", "w"))
+json.dump({"govActionLifetime": 3}, open(t + "/dij/genesis/genesis.conway.json", "w"))
 json.dump({"ShelleyGenesisFile": "genesis/shelley-genesis.json",
+           "AlonzoGenesisFile": "genesis/genesis.alonzo.json",
+           "ConwayGenesisFile": "genesis/genesis.conway.json",
            "DijkstraGenesisFile": "dijkstra-d48912.json",
            "TestShelleyHardForkAtEpoch": 0, "TestAllegraHardForkAtEpoch": 0,
            "TestMaryHardForkAtEpoch": 0, "TestAlonzoHardForkAtEpoch": 0,
@@ -431,13 +593,138 @@ dij_out="$(BEAN_COMPAT_DRY_RUN=1 BEAN_COMPAT_RUN_ID=t1 "$WRAP" --config "$T/dij/
   --database-path "$T/dij/db" --port 3001 2>"$T/stderr.log")" || dij_rc=$?
 dij_rc="${dij_rc-0}"
 if (( dij_rc == 0 )) && [[ "$dij_out" == *"--leios"* ]] \
-  && cmp -s "$T/dij/dijkstra-d48912.json" "$T/dij/db/bean/dijkstra-genesis.json"; then
-  ok "dijkstra-staged-fixed-name (+ --leios)"
+  && cmp -s "$T/dij/dijkstra-d48912.json" "$T/dij/db/bean/dijkstra-genesis.json" \
+  && cmp -s "$T/dij/genesis/genesis.alonzo.json" "$T/dij/db/bean/alonzo-genesis.json" \
+  && cmp -s "$T/dij/genesis/genesis.conway.json" "$T/dij/db/bean/conway-genesis.json" \
+  && cmp -s "$T/dij/config.json" "$T/dij/db/bean/config.json"; then
+  ok "dijkstra-staged-fixed-name (+ --leios, +alonzo/conway/config)"
 else
   bad "dijkstra-staged-fixed-name (+ --leios)" "exit=$dij_rc out=$dij_out"
 fi
 expect_reject "dijkstra-dangling-pointer" "DijkstraGenesisFile not found" \
   --config "$T/dij/config-dangling.json" --database-path "$T/dij/db2" --port 3001
+
+# 17b. rc-2026w49 interop (w49devnet run 20261204-194520): a Dijkstra-born
+# chain speaks the cardano-node Leios wire (--leios-wire demo; the bare
+# --leios default cip opened no Leios protocol to the cardano-nodes and tore
+# down their inbound links), a producer forges EBs and votes (--leios-produce),
+# and --shelley-bls-key is staged as leios-bls.skey beside the triple.
+PK="$T/wb/genesis/pools-keys/pool1"
+python3 - "$T" <<'EOF_BLS'
+import json, sys
+t = sys.argv[1]
+env = {"type": "BlsSigningKey_bls12-381-BLS-Signature-Minimal-Signature-Size",
+       "description": "BLS12-381 signing key", "cborHex": "5820" + "11" * 32}
+json.dump(env, open(t + "/bls.skey", "w"))
+json.dump([env], open(t + "/bls-array1.skey", "w"))
+json.dump([env, env], open(t + "/bls-array2.skey", "w"))
+json.dump({"no": "envelope"}, open(t + "/bls-garbage.skey", "w"))
+EOF_BLS
+w49_rc=0
+w49_out="$(BEAN_COMPAT_DRY_RUN=1 BEAN_COMPAT_RUN_ID=t1 "$WRAP" --config "$T/dij/config.json" \
+  --database-path "$T/dij/w49db" --port 3001 \
+  --shelley-kes-key "$PK/kes.skey" --shelley-vrf-key "$PK/vrf.skey" \
+  --shelley-operational-certificate "$PK/opcert.cert" \
+  --shelley-bls-key "$T/bls.skey" 2>"$T/stderr.log")" || w49_rc=$?
+w49_mode="$(python3 -c 'import os,sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777)[2:])' \
+  "$T/dij/w49db/bean/pool-keys/p0/leios-bls.skey" 2>/dev/null || true)"
+if (( w49_rc == 0 )) && [[ "$w49_out" == *"--leios --leios-wire demo --leios-produce"* ]] \
+  && python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])) != json.load(open(sys.argv[2])))' \
+       "$T/bls.skey" "$T/dij/w49db/bean/pool-keys/p0/leios-bls.skey" \
+  && [[ "$w49_mode" == "600" ]]; then
+  ok "w49-dijkstra-producer-demo-wire-votes (+ leios-bls.skey staged 0600)"
+else
+  bad "w49-dijkstra-producer-demo-wire-votes" "exit=$w49_rc mode=$w49_mode out=$w49_out err=$(cat "$T/stderr.log")"
+fi
+# A one-element JSON array (upstream's multi-key file form) stages its envelope.
+w49a_rc=0
+BEAN_COMPAT_DRY_RUN=1 BEAN_COMPAT_RUN_ID=t1 "$WRAP" --config "$T/dij/config.json" \
+  --database-path "$T/dij/w49a" --port 3001 \
+  --shelley-kes-key "$PK/kes.skey" --shelley-vrf-key "$PK/vrf.skey" \
+  --shelley-operational-certificate "$PK/opcert.cert" \
+  --shelley-bls-key "$T/bls-array1.skey" >/dev/null 2>"$T/stderr.log" || w49a_rc=$?
+if (( w49a_rc == 0 )) \
+  && python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])) != json.load(open(sys.argv[2])))' \
+       "$T/bls.skey" "$T/dij/w49a/bean/pool-keys/p0/leios-bls.skey"; then
+  ok "w49-bls-key-array-of-one-staged"
+else
+  bad "w49-bls-key-array-of-one-staged" "exit=$w49a_rc err=$(cat "$T/stderr.log")"
+fi
+# Regression: a rerun WITHOUT the flag must not keep the previous run's key
+# (the pool would vote with a key the operator no longer passes).
+w49s_rc=0
+w49s_out="$(BEAN_COMPAT_DRY_RUN=1 BEAN_COMPAT_RUN_ID=t1 "$WRAP" --config "$T/dij/config.json" \
+  --database-path "$T/dij/w49db" --port 3001 \
+  --shelley-kes-key "$PK/kes.skey" --shelley-vrf-key "$PK/vrf.skey" \
+  --shelley-operational-certificate "$PK/opcert.cert" 2>"$T/stderr.log")" || w49s_rc=$?
+if (( w49s_rc == 0 )) && [[ "$w49s_out" == *"--leios-produce"* ]] \
+  && [[ ! -e "$T/dij/w49db/bean/pool-keys/p0/leios-bls.skey" ]]; then
+  ok "w49-stale-bls-key-removed-without-flag (non-voting producer)"
+else
+  bad "w49-stale-bls-key-removed-without-flag" "exit=$w49s_rc out=$w49s_out"
+fi
+# A keyless (peerless) Dijkstra node speaks the demo wire but produces nothing.
+w49k_rc=0
+w49k_out="$(BEAN_COMPAT_DRY_RUN=1 BEAN_COMPAT_RUN_ID=t1 "$WRAP" --config "$T/dij/config.json" \
+  --database-path "$T/dij/w49k" --port 3001 2>"$T/stderr.log")" || w49k_rc=$?
+if (( w49k_rc == 0 )) && [[ "$w49k_out" == *"--leios --leios-wire demo"* ]] \
+  && [[ "$w49k_out" != *"--leios-produce"* ]]; then
+  ok "w49-keyless-demo-wire-no-produce"
+else
+  bad "w49-keyless-demo-wire-no-produce" "exit=$w49k_rc out=$w49k_out"
+fi
+# BEAN_COMPAT_LEIOS_WIRE overrides (cip for a bean-only net); garbage refuses.
+w49c_rc=0
+w49c_out="$(BEAN_COMPAT_LEIOS_WIRE=cip BEAN_COMPAT_DRY_RUN=1 BEAN_COMPAT_RUN_ID=t1 "$WRAP" \
+  --config "$T/dij/config.json" --database-path "$T/dij/w49c" --port 3001 2>"$T/stderr.log")" || w49c_rc=$?
+if (( w49c_rc == 0 )) && [[ "$w49c_out" == *"--leios --leios-wire cip"* ]]; then
+  ok "w49-leios-wire-override-cip"
+else
+  bad "w49-leios-wire-override-cip" "exit=$w49c_rc out=$w49c_out"
+fi
+w49g_err="$(BEAN_COMPAT_LEIOS_WIRE=w42 BEAN_COMPAT_DRY_RUN=1 BEAN_COMPAT_RUN_ID=t1 "$WRAP" \
+  --config "$T/dij/config.json" --database-path "$T/dij/w49g" --port 3001 2>&1 >/dev/null)" && w49g_rc=0 || w49g_rc=$?
+if (( w49g_rc == 2 )) && [[ "$w49g_err" == *"BEAN_COMPAT_LEIOS_WIRE must be demo, cip or none"* ]]; then
+  ok "w49-leios-wire-override-garbage-refused"
+else
+  bad "w49-leios-wire-override-garbage-refused" "exit=$w49g_rc err=$w49g_err"
+fi
+expect_reject "w49-bls-key-two-keys-refused" "not one BLS text envelope" \
+  --config "$T/dij/config.json" --database-path "$T/dij/w49r2" --port 3001 \
+  --shelley-kes-key "$PK/kes.skey" --shelley-vrf-key "$PK/vrf.skey" \
+  --shelley-operational-certificate "$PK/opcert.cert" --shelley-bls-key "$T/bls-array2.skey"
+expect_reject "w49-bls-key-garbage-refused" "not one BLS text envelope" \
+  --config "$T/dij/config.json" --database-path "$T/dij/w49r3" --port 3001 \
+  --shelley-kes-key "$PK/kes.skey" --shelley-vrf-key "$PK/vrf.skey" \
+  --shelley-operational-certificate "$PK/opcert.cert" --shelley-bls-key "$T/bls-garbage.skey"
+expect_reject "w49-bls-key-missing-refused" "--shelley-bls-key not found" \
+  --config "$T/dij/config.json" --database-path "$T/dij/w49r4" --port 3001 \
+  --shelley-kes-key "$PK/kes.skey" --shelley-vrf-key "$PK/vrf.skey" \
+  --shelley-operational-certificate "$PK/opcert.cert" --shelley-bls-key "$T/nope.skey"
+# Bulk credentials take the BLS key as an optional fourth entry (upstream).
+python3 - "$T" "$PK" <<'EOF_BULK'
+import json, sys
+t, pk = sys.argv[1], sys.argv[2]
+env = json.load(open(t + "/bls.skey"))
+k = {"type": "x", "description": "", "cborHex": "00"}
+json.dump([[k, k, k, env], [k, k, k]], open(t + "/bulk-bls.json", "w"))
+json.dump([[k, k, k, [env, env]]], open(t + "/bulk-bls2.json", "w"))
+EOF_BULK
+w49b_rc=0
+BEAN_COMPAT_DRY_RUN=1 BEAN_COMPAT_RUN_ID=t1 "$WRAP" --config "$T/dij/config.json" \
+  --database-path "$T/dij/w49b" --port 3001 --bulk-credentials-file "$T/bulk-bls.json" \
+  >"$T/w49b.out" 2>"$T/stderr.log" || w49b_rc=$?
+if (( w49b_rc == 0 )) && [[ "$(cat "$T/w49b.out")" == *"--leios-produce"* ]] \
+  && python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])) != json.load(open(sys.argv[2])))' \
+       "$T/bls.skey" "$T/dij/w49b/bean/pool-keys/p0/leios-bls.skey" \
+  && [[ ! -e "$T/dij/w49b/bean/pool-keys/p1/leios-bls.skey" ]]; then
+  ok "w49-bulk-fourth-entry-bls-staged"
+else
+  bad "w49-bulk-fourth-entry-bls-staged" "exit=$w49b_rc out=$(cat "$T/w49b.out") err=$(cat "$T/stderr.log")"
+fi
+expect_reject "w49-bulk-two-bls-keys-refused" "bean votes with exactly one key per pool" \
+  --config "$T/dij/config.json" --database-path "$T/dij/w49b2" --port 3001 \
+  --bulk-credentials-file "$T/bulk-bls2.json"
 
 # 18. the run manifest is valid JSON and records BEAN_COMPAT_RUN_ID (env,
 # never heredoc interpolation).
@@ -449,6 +736,8 @@ import json, sys
 m = json.load(open(sys.argv[1]))
 assert m.get("runId") == "manifest-probe", m
 assert m.get("magic") == "42", m
+assert m.get("birthEra") == "", m
+assert m.get("forkScheduleTriggers") == "0", m
 EOF
 then
   ok "manifest-runId (env-passed, valid JSON)"
@@ -492,6 +781,7 @@ cat >"$T/fake-bean-term.sh" <<'EOF'
 #!/usr/bin/env bash
 sleep 15 & SLEEP_PID=$!
 trap 'touch "$MARKER"; kill "$SLEEP_PID" 2>/dev/null; exit 143' TERM
+touch "$ARMED"
 wait "$SLEEP_PID"
 EOF
 cat >"$T/fake-bean-nap.sh" <<'EOF'
@@ -499,6 +789,15 @@ cat >"$T/fake-bean-nap.sh" <<'EOF'
 sleep 4
 EOF
 chmod +x "$T/fake-bean-fire.sh" "$T/fake-bean-term.sh" "$T/fake-bean-nap.sh"
+
+# await_armed <file>: wait (up to 15 s) until the fake bean has armed its TERM
+# trap. A fixed `sleep 1` after the manifest flaked under host load: a TERM in
+# the gap killed the un-trapped fake bean and the shim exited early.
+await_armed() {
+  local _j
+  for _j in $(seq 1 150); do [[ -f "$1" ]] && return 0; sleep 0.1; done
+  return 1
+}
 
 # 20. the tip watcher firing the stop exits 0, not 143 (bean dies of SIGTERM).
 rc20=0
@@ -512,20 +811,20 @@ if (( rc20 == 0 )); then ok "tip-watcher-exit-0"; else bad "tip-watcher-exit-0" 
 export MARKER="$T/bean-got-term"
 rm -f "$MARKER"
 FAKE_TIP_SLOT=0 BEAN_BIN="$T/fake-bean-term.sh" PATH="$T/fakes:$PATH" \
-  BEAN_COMPAT_TIP_POLL_SECONDS=1 MARKER="$MARKER" \
+  BEAN_COMPAT_TIP_POLL_SECONDS=1 MARKER="$MARKER" ARMED="$T/armed-21" \
   "$WRAP" --config config.json --database-path "$T/sig-db" --port 3001 \
   --shutdown-on-block-synced 999999 >"$T/sig.out" 2>"$T/sig.err" &
 WPID=$!
 # Wait for the wrapper to reach launch (the manifest is written just before
-# bean starts), then give bean a moment to arm its SIGTERM trap — a fixed
-# sleep flakes under load.
+# bean starts), then until the fake bean reports its SIGTERM trap armed
+# (await_armed; a fixed sleep flaked under load).
 launched=0
 for _i in $(seq 1 150); do
   if [[ -f "$T/sig-db/bean/manifest.json" ]]; then launched=1; break; fi
   kill -0 "$WPID" 2>/dev/null || break
   sleep 0.1
 done
-sleep 1
+(( ! launched )) || await_armed "$T/armed-21" || launched=0
 if (( launched )) && kill -0 "$WPID" 2>/dev/null; then kill -TERM "$WPID" || true; fi
 if (( ! launched )); then bad "sigterm-forwarded" "wrapper never reached launch"; fi
 rc21=0; wait "$WPID" || rc21=$?
@@ -542,6 +841,7 @@ unset MARKER
 cat >"$T/fake-bean-slow.sh" <<'EOF'
 #!/usr/bin/env bash
 trap 'sleep 3; kill "$SLEEP_PID" 2>/dev/null; touch "$DONE"; exit 143' TERM
+touch "$ARMED"
 sleep 15 & SLEEP_PID=$!
 wait "$SLEEP_PID"
 EOF
@@ -549,7 +849,7 @@ chmod +x "$T/fake-bean-slow.sh"
 export DONE="$T/bean-stopped"
 rm -f "$DONE"
 FAKE_TIP_SLOT=0 BEAN_BIN="$T/fake-bean-slow.sh" PATH="$T/fakes:$PATH" \
-  BEAN_COMPAT_TIP_POLL_SECONDS=1 DONE="$DONE" \
+  BEAN_COMPAT_TIP_POLL_SECONDS=1 DONE="$DONE" ARMED="$T/armed-21a" \
   "$WRAP" --config config.json --database-path "$T/slow-db" --port 3001 \
   --shutdown-on-block-synced 999999 >"$T/slow.out" 2>"$T/slow.err" &
 SPID=$!
@@ -559,7 +859,7 @@ for _i in $(seq 1 150); do
   kill -0 "$SPID" 2>/dev/null || break
   sleep 0.1
 done
-sleep 1
+(( ! launched )) || await_armed "$T/armed-21a" || launched=0
 if (( launched )) && kill -0 "$SPID" 2>/dev/null; then kill -TERM "$SPID" || true; fi
 if (( ! launched )); then bad "slow-term-shim-outlives-bean" "wrapper never reached launch"; fi
 rc21b=0; START="$SECONDS"; wait "$SPID" || rc21b=$?
@@ -586,6 +886,7 @@ cat >"$T/fake-bean-deaf.sh" <<'EOF'
 # until the sleeper is gone: the bean genuinely keeps sleeping past the grace
 # period, which is the oracle this case pins.
 trap 'touch "$GOTTERM"' TERM
+touch "$ARMED"
 sleep 30 & SLEEP_PID=$!
 while kill -0 "$SLEEP_PID" 2>/dev/null; do wait "$SLEEP_PID" || true; done
 EOF
@@ -594,6 +895,7 @@ export GOTTERM="$T/bean-got-term"
 rm -f "$GOTTERM"
 FAKE_TIP_SLOT=0 BEAN_BIN="$T/fake-bean-deaf.sh" PATH="$T/fakes:$PATH" \
   BEAN_COMPAT_TERM_GRACE_SECONDS=4 BEAN_COMPAT_TIP_POLL_SECONDS=1 GOTTERM="$GOTTERM" \
+  ARMED="$T/armed-21c" \
   "$WRAP" --config config.json --database-path "$T/deaf-db" --port 3001 \
   --shutdown-on-block-synced 999999 >"$T/deaf.out" 2>"$T/deaf.err" &
 DSPID=$!
@@ -606,7 +908,7 @@ done
 # The manifest proves the wrapper reached launch, not that the bean armed its
 # TERM trap yet (same arming delay as case 21): without it a TERM in the gap
 # kills the un-trapped bean and the escalation path is never exercised.
-sleep 1
+(( ! dlaunched )) || await_armed "$T/armed-21c" || dlaunched=0
 if (( dlaunched )) && kill -0 "$DSPID" 2>/dev/null; then kill -TERM "$DSPID" || true; fi
 if (( ! dlaunched )); then bad "term-grace-kill-escalation" "wrapper never reached launch"; fi
 rc21c=0; START=$SECONDS; wait "$DSPID" || rc21c=$?
@@ -802,5 +1104,243 @@ else
 bwrap: $bwrap_peerless (want peerless:42 from both)"
 fi
 
+# 25. birth-era schedule (WB-11): a major-8 shelley genesis with an all-zero
+# Shelley..Conway schedule is Conway-born and boots (the workbench plutus /
+# ci-test-hydra / ci-bench-plutus* shape: major 8 sets only the initial ledger
+# protocol version, still 8 on the reference legs). Anything else refuses.
+mkdir -p "$T/birth/genesis"
+python3 - "$T" <<'EOF'
+import json, sys
+t = sys.argv[1]
+import os
+g = json.load(open(t + "/wb/genesis/genesis.shelley.json"))
+g.setdefault("protocolParams", {})["protocolVersion"] = {"major": 8, "minor": 0}
+json.dump(g, open(t + "/birth/genesis/genesis.shelley.json", "w"))
+json.dump({"lovelacePerUTxOWord": 4310,
+           "costModels": {"PlutusV1": [0]},
+           "prices": {"prMem": 1, "prSteps": 1},
+           "maxTxExUnits": {"memory": 1, "steps": 1},
+           "maxBlockExUnits": {"memory": 1, "steps": 1},
+           "collateralPercentage": 150, "maxCollateralInputs": 3,
+           "maxValueSize": 5000},
+          open(t + "/birth/genesis/genesis.alonzo.json", "w"))
+json.dump({"govActionLifetime": 0,
+           "poolVotingThresholds": {"committeeNormal": 0, "committeeNoConfidence": 0,
+             "hardForkInitiation": 0, "motionNoConfidence": 0, "ppSecurityGroup": 0},
+           "dRepVotingThresholds": {"motionNoConfidence": 0, "committeeNormal": 0,
+             "committeeNoConfidence": 0, "updateToConstitution": 0,
+             "hardForkInitiation": 0, "ppNetworkGroup": 0, "ppEconomicGroup": 0,
+             "ppTechnicalGroup": 0, "ppGovGroup": 0, "treasuryWithdrawal": 0},
+           "committeeMinSize": 0, "committeeMaxTermLength": 0,
+           "govActionDeposit": 0, "dRepDeposit": 0, "dRepActivity": 0,
+           "minFeeRefScriptCostPerByte": 0, "plutusV3CostModel": [0],
+           "committee": {"members": {}, "threshold": {"numerator": 0, "denominator": 1}}},
+          open(t + "/birth/genesis/genesis.conway.json", "w"))
+sched = {"TestShelleyHardForkAtEpoch": 0, "TestAllegraHardForkAtEpoch": 0,
+         "TestMaryHardForkAtEpoch": 0, "TestAlonzoHardForkAtEpoch": 0,
+         "TestBabbageHardForkAtEpoch": 0, "TestConwayHardForkAtEpoch": 0}
+json.dump({"ShelleyGenesisFile": "genesis/genesis.shelley.json",
+           "AlonzoGenesisFile": "genesis/genesis.alonzo.json",
+           "ConwayGenesisFile": "genesis/genesis.conway.json", **sched},
+          open(t + "/birth/config.json", "w"))
+import copy
+gap = copy.deepcopy(sched); gap.pop("TestMaryHardForkAtEpoch")
+json.dump({"ShelleyGenesisFile": "genesis/genesis.shelley.json",
+           "AlonzoGenesisFile": "genesis/genesis.alonzo.json",
+           "ConwayGenesisFile": "genesis/genesis.conway.json", **gap},
+          open(t + "/birth/config-gap.json", "w"))
+late = copy.deepcopy(sched); late["TestConwayHardForkAtEpoch"] = 5
+json.dump({"ShelleyGenesisFile": "genesis/genesis.shelley.json",
+           "AlonzoGenesisFile": "genesis/genesis.alonzo.json",
+           "ConwayGenesisFile": "genesis/genesis.conway.json", **late},
+          open(t + "/birth/config-late.json", "w"))
+json.dump({"ShelleyGenesisFile": "genesis/genesis.shelley.json",
+           "ConwayGenesisFile": "genesis/genesis.conway.json", **sched},
+          open(t + "/birth/config-noalonzo.json", "w"))
+json.dump({"ShelleyGenesisFile": "genesis/genesis.shelley.json",
+           "AlonzoGenesisFile": "genesis/genesis.alonzo.json", **sched},
+          open(t + "/birth/config-noconway.json", "w"))
+# WB-11: a Dijkstra-born schedule with a Conway-ledger major (10) must refuse:
+# bean runs a Dijkstra-born chain only on a Dijkstra ledger (major 12).
+dij = copy.deepcopy(sched); dij["TestDijkstraHardForkAtEpoch"] = 0
+g10 = json.load(open(t + "/birth/genesis/genesis.shelley.json"))
+g10["protocolParams"]["protocolVersion"] = {"major": 10, "minor": 0}
+os.makedirs(t + "/birth10/genesis", exist_ok=True)
+json.dump(g10, open(t + "/birth10/genesis/genesis.shelley.json", "w"))
+for f in ("genesis.alonzo.json", "genesis.conway.json"):
+    open(t + "/birth10/genesis/" + f, "w").write(
+        open(t + "/birth/genesis/" + f).read())
+json.dump({"ShelleyGenesisFile": "genesis/genesis.shelley.json",
+           "AlonzoGenesisFile": "genesis/genesis.alonzo.json",
+           "ConwayGenesisFile": "genesis/genesis.conway.json", **dij},
+          open(t + "/birth10/config.json", "w"))
+EOF
+# major 8 does not name the Byron file: the wb fixture genesis carries no
+# Byron pointer here, so the schedule alone decides.
+birth_out=""; birth_rc=0
+BEAN_COMPAT_DRY_RUN=1 BEAN_COMPAT_RUN_ID=birth "$WRAP" --config "$T/birth/config.json" \
+  --database-path "$T/birth/db" --port 3001 >"$T/birth.out" 2>"$T/birth.err" || birth_rc=$?
+birth_out="$(cat "$T/birth.out")"
+if (( birth_rc == 0 )) && [[ "$birth_out" == exec*"run-node"* ]] \
+  && cmp -s "$T/birth/genesis/genesis.alonzo.json" "$T/birth/db/bean/alonzo-genesis.json" \
+  && cmp -s "$T/birth/config.json" "$T/birth/db/bean/config.json" \
+  && grep -q '"birthEra": "Conway"' "$T/birth/db/bean/manifest.json" \
+  && grep -q '"genesisProtocolMajor": "8"' "$T/birth/db/bean/manifest.json"; then
+  ok "birth-conway-major8-accepted (+alonzo/config staged, manifest birthEra)"
+else
+  bad "birth-conway-major8-accepted" "exit=$birth_rc out=$birth_out err=$(cat "$T/birth.err")"
+fi
+expect_reject "birth-gap-refused (Mary trigger absent)" "born in Allegra" \
+  --config "$T/birth/config-gap.json" --database-path "$T/birth/db-gap" --port 3001
+expect_reject "birth-late-refused (Conway trigger at 5)" "born at epoch 0 only" \
+  --config "$T/birth/config-late.json" --database-path "$T/birth/db-late" --port 3001
+expect_reject "birth-noalonzo-refused" "needs the alonzo genesis" \
+  --config "$T/birth/config-noalonzo.json" --database-path "$T/birth/db-noalonzo" --port 3001
+expect_reject "birth-noconway-refused" "needs the conway genesis" \
+  --config "$T/birth/config-noconway.json" --database-path "$T/birth/db-noconway" --port 3001
+# major 12 on a Conway-born schedule misroutes bean's Dijkstra-keyed paths.
+python3 - "$T" <<'EOF'
+import json, sys
+t = sys.argv[1]
+# sched lives in the first heredoc's process; rebuild it from the config it wrote.
+sched = {k: v for k, v in json.load(open(t + "/birth/config.json")).items()
+         if k.startswith("Test")}
+g = json.load(open(t + "/birth/genesis/genesis.shelley.json"))
+g["protocolParams"]["protocolVersion"] = {"major": 12, "minor": 0}
+import os
+os.makedirs(t + "/birth12/genesis", exist_ok=True)
+json.dump(g, open(t + "/birth12/genesis/genesis.shelley.json", "w"))
+for f in ("genesis.alonzo.json", "genesis.conway.json"):
+    open(t + "/birth12/genesis/" + f, "w").write(
+        open(t + "/birth/genesis/" + f).read())
+c = json.load(open(t + "/birth/config.json"))
+c["ShelleyGenesisFile"] = "genesis/genesis.shelley.json"
+c["AlonzoGenesisFile"] = "genesis/genesis.alonzo.json"
+c["ConwayGenesisFile"] = "genesis/genesis.conway.json"
+json.dump(c, open(t + "/birth12/config.json", "w"))
+gu = json.load(open(t + "/birth/genesis/genesis.shelley.json"))
+gu["protocolParams"]["protocolVersion"] = {"major": 13, "minor": 0}
+os.makedirs(t + "/birth13/genesis", exist_ok=True)
+json.dump(gu, open(t + "/birth13/genesis/genesis.shelley.json", "w"))
+for f in ("genesis.alonzo.json", "genesis.conway.json"):
+    open(t + "/birth13/genesis/" + f, "w").write(
+        open(t + "/birth/genesis/" + f).read())
+cu = dict(c)
+json.dump(cu, open(t + "/birth13/config.json", "w"))
+# WB-11: a later nonzero trigger (Dijkstra at 5 on a Conway-born schedule) refuses: the
+# boot models no post-epoch-0 hard-fork transitions.
+late = dict(sched); late["TestDijkstraHardForkAtEpoch"] = 5
+os.makedirs(t + "/birthLate/genesis", exist_ok=True)
+for f in ("genesis.shelley.json", "genesis.alonzo.json", "genesis.conway.json"):
+    open(t + "/birthLate/genesis/" + f, "w").write(
+        open(t + "/birth/genesis/" + f).read())
+json.dump({"ShelleyGenesisFile": "genesis/genesis.shelley.json",
+           "AlonzoGenesisFile": "genesis/genesis.alonzo.json",
+           "ConwayGenesisFile": "genesis/genesis.conway.json", **late},
+          open(t + "/birthLate/config.json", "w"))
+# WB-11 regression pin: a Conway-born schedule with a MATCHING Conway-ledger major (10)
+# stays accepted, as before — scheduled 9-11 legs were green, only major 8 refused.
+gC10 = json.load(open(t + "/birth/genesis/genesis.shelley.json"))
+gC10["protocolParams"]["protocolVersion"] = {"major": 10, "minor": 0}
+os.makedirs(t + "/birthC10/genesis", exist_ok=True)
+json.dump(gC10, open(t + "/birthC10/genesis/genesis.shelley.json", "w"))
+for f in ("genesis.alonzo.json", "genesis.conway.json"):
+    open(t + "/birthC10/genesis/" + f, "w").write(
+        open(t + "/birth/genesis/" + f).read())
+json.dump({"ShelleyGenesisFile": "genesis/genesis.shelley.json",
+           "AlonzoGenesisFile": "genesis/genesis.alonzo.json",
+           "ConwayGenesisFile": "genesis/genesis.conway.json", **sched},
+          open(t + "/birthC10/config.json", "w"))
+# WB-11: a lagging major below the Babbage window (6, Alonzo) on a Conway-born schedule
+# refuses fail-closed (mirrors BirthEra).
+g6 = json.load(open(t + "/birth/genesis/genesis.shelley.json"))
+g6["protocolParams"]["protocolVersion"] = {"major": 6, "minor": 0}
+os.makedirs(t + "/birth6/genesis", exist_ok=True)
+json.dump(g6, open(t + "/birth6/genesis/genesis.shelley.json", "w"))
+for f in ("genesis.alonzo.json", "genesis.conway.json"):
+    open(t + "/birth6/genesis/" + f, "w").write(
+        open(t + "/birth/genesis/" + f).read())
+json.dump({"ShelleyGenesisFile": "genesis/genesis.shelley.json",
+           "AlonzoGenesisFile": "genesis/genesis.alonzo.json",
+           "ConwayGenesisFile": "genesis/genesis.conway.json", **sched},
+          open(t + "/birth6/config.json", "w"))
+EOF
+expect_reject "birth-dijkstra-major-on-conway-refused" "would misroute" \
+  --config "$T/birth12/config.json" --database-path "$T/birth12/db" --port 3001
+expect_reject "birth-unknown-major-refused" "no known era" \
+  --config "$T/birth13/config.json" --database-path "$T/birth13/db" --port 3001
+expect_reject "birth-conway-ledger-on-dijkstra-refused" "only on a Dijkstra ledger" \
+  --config "$T/birth10/config.json" --database-path "$T/birth10/db" --port 3001
+expect_reject "birth-late-trigger-refused" "born at epoch 0 only" \
+  --config "$T/birthLate/config.json" --database-path "$T/birthLate/db" --port 3001
+expect_reject "birth-sub-babbage-lag-refused" "Babbage window" \
+  --config "$T/birth6/config.json" --database-path "$T/birth6/db" --port 3001
+# WB-11 (Astra-1): coherent earlier-born history proceeds instead of refusing. The preview shape
+# is born Alonzo (TestShelley..TestAlonzo at 0, later keys ABSENT — not nonzero), carries a
+# vestigial Byron genesis file, and boots degraded exactly as before this matrix (frozen scalars,
+# no birth state): the JVM never aborts a notBuilt state, so the shim must not either. A zero
+# trigger AFTER the birth era stays malformed (the gapped case above still refuses).
+python3 - "$T" <<'EOF'
+import json, os, sys
+t = sys.argv[1]
+os.makedirs(t + "/birthAlonzo/genesis", exist_ok=True)
+g = json.load(open(t + "/birth/genesis/genesis.shelley.json"))
+json.dump(g, open(t + "/birthAlonzo/genesis/genesis.shelley.json", "w"))
+for f in ("genesis.alonzo.json", "genesis.conway.json"):
+    open(t + "/birthAlonzo/genesis/" + f, "w").write(
+        open(t + "/birth/genesis/" + f).read())
+# A vestigial Byron genesis file rides along; genesis FILES are all present on preview,
+# only the later Test*HardForkAtEpoch triggers are absent (not nonzero).
+open(t + "/birthAlonzo/genesis/genesis.byron.json", "w").write("{}\n")
+previewSched = {"TestShelleyHardForkAtEpoch": 0, "TestAllegraHardForkAtEpoch": 0,
+                "TestMaryHardForkAtEpoch": 0, "TestAlonzoHardForkAtEpoch": 0}
+json.dump({"ShelleyGenesisFile": "genesis/genesis.shelley.json",
+           "ByronGenesisFile": "genesis/genesis.byron.json",
+           "AlonzoGenesisFile": "genesis/genesis.alonzo.json",
+           "ConwayGenesisFile": "genesis/genesis.conway.json", **previewSched},
+          open(t + "/birthAlonzo/config.json", "w"))
+# Missing protocolVersion.major fails fast (the JVM ShelleyGenesis.parse throws too).
+gNoMajor = json.load(open(t + "/birth/genesis/genesis.shelley.json"))
+del gNoMajor["protocolParams"]["protocolVersion"]
+os.makedirs(t + "/birthNoMajor/genesis", exist_ok=True)
+json.dump(gNoMajor, open(t + "/birthNoMajor/genesis/genesis.shelley.json", "w"))
+for f in ("genesis.alonzo.json", "genesis.conway.json"):
+    open(t + "/birthNoMajor/genesis/" + f, "w").write(
+        open(t + "/birth/genesis/" + f).read())
+full = dict(previewSched)
+full.update({"TestBabbageHardForkAtEpoch": 0, "TestConwayHardForkAtEpoch": 0})
+json.dump({"ShelleyGenesisFile": "genesis/genesis.shelley.json",
+           "AlonzoGenesisFile": "genesis/genesis.alonzo.json",
+           "ConwayGenesisFile": "genesis/genesis.conway.json", **full},
+          open(t + "/birthNoMajor/config.json", "w"))
+EOF
+birthAlonzo_out=""; birthAlonzo_rc=0
+BEAN_COMPAT_DRY_RUN=1 BEAN_COMPAT_RUN_ID=birthAlonzo "$WRAP" --config "$T/birthAlonzo/config.json" \
+  --database-path "$T/birthAlonzo/db" --port 3001 >"$T/birthAlonzo.out" 2>"$T/birthAlonzo.err" || birthAlonzo_rc=$?
+birthAlonzo_out="$(cat "$T/birthAlonzo.out")"
+if (( birthAlonzo_rc == 0 )) && [[ "$birthAlonzo_out" == exec*"run-node"* ]]; then
+  ok "birth-earlier-born-coherent-history-proceeds (preview shape: Alonzo-born, later keys absent)"
+else
+  bad "birth-earlier-born-coherent-history-proceeds" "exit=$birthAlonzo_rc out=$birthAlonzo_out err=$(cat "$T/birthAlonzo.err")"
+fi
+expect_reject "birth-missing-major-refused" "no protocolVersion.major" \
+  --config "$T/birthNoMajor/config.json" --database-path "$T/birthNoMajor/db" --port 3001
+birthC10_out=""; birthC10_rc=0
+BEAN_COMPAT_DRY_RUN=1 BEAN_COMPAT_RUN_ID=birthC10 "$WRAP" --config "$T/birthC10/config.json" \
+  --database-path "$T/birthC10/db" --port 3001 >"$T/birthC10.out" 2>"$T/birthC10.err" || birthC10_rc=$?
+birthC10_out="$(cat "$T/birthC10.out")"
+if (( birthC10_rc == 0 )) && [[ "$birthC10_out" == exec*"run-node"* ]] \
+  && grep -q '"birthEra": "Conway"' "$T/birthC10/db/bean/manifest.json" \
+  && grep -q '"genesisProtocolMajor": "10"' "$T/birthC10/db/bean/manifest.json"; then
+  ok "birth-conway-major10-accepted (previously green, still boots)"
+else
+  bad "birth-conway-major10-accepted" "exit=$birthC10_rc out=$birthC10_out err=$(cat "$T/birthC10.err")"
+fi
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
+# The summary repeats the failed case names, so a capture that keeps only the tail still
+# names them (a 68/2 flake once went unnamed).
+if (( FAIL > 0 )); then
+  printf 'failed: %s\n' "${FAILED_NAMES[@]}"
+fi
 (( FAIL == 0 ))

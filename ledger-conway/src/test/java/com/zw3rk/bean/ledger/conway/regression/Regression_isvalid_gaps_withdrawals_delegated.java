@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.Certificates;
@@ -29,8 +30,11 @@ import com.zw3rk.bean.ledger.conway.ConwayApplyTxErr;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
+import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import com.zw3rk.bean.ledger.conway.MonitoredRule;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
@@ -113,6 +117,32 @@ final class Regression_isvalid_gaps_withdrawals_delegated {
         "the rule reads the accounts before CERTS");
   }
 
+  /**
+   * WB-11: the pre-Conway skip reads the judging era, not the enacted major. Upstream runs the rule
+   * at every Conway major but the bootstrap 9, so a Conway-born chain at major 8 (floor 9) binds it
+   * exactly like enacted major 10; enacted major 8 with no birth era keeps the Babbage-era skip.
+   */
+  @Test
+  void conwayBornMajor8BindsWithdrawalsDelegatedLikeMajor10() {
+    LedgerValidator v = validator(8);
+    v.setEraFloorMajor(9);
+    ValidationException rejected =
+        assertThrows(
+            ValidationException.class,
+            () -> v.applyTransaction(tx(0x57, FIRST, KEY, Certificates.NONE), wits()));
+    assertInstanceOf(
+        ConwayApplyTxErr.WithdrawalsNotDelegatedToDRep.class,
+        rejected.structuredError().orElse(null),
+        rejected.getMessage());
+  }
+
+  @Test
+  void enactedMajor8WithoutFloorKeepsTheBabbageSkip() {
+    assertDoesNotThrow(
+        () -> validator(8).applyTransaction(tx(0x59, FIRST, KEY, Certificates.NONE), wits()),
+        "Babbage at major 8 has no withdrawals-delegated rule");
+  }
+
   // ---- block path: counted, and rejected only when enforced -------------------------------------
 
   @Test
@@ -184,6 +214,64 @@ final class Regression_isvalid_gaps_withdrawals_delegated {
     assertDoesNotThrow(() -> v.applyTransaction(tx(0x68, FIRST, KEY, Certificates.NONE), wits()));
   }
 
+  // ---- the forge-subset recheck (Fable R2)
+  // ----------------------------------------------------------
+
+  /**
+   * WB-11: the forge-subset recheck judges era-indexed rules by the birth-era floor carried in the
+   * parent state. A packed transaction whose key-hash withdrawal is not DRep-delegated is dropped
+   * before signing on a floored major-8 state (floor 9 binds, like enacted major 10), and kept on
+   * an unfloored one (the Babbage skip) — mirroring {@link
+   * #conwayBornMajor8BindsWithdrawalsDelegatedLikeMajor10} on the retention path.
+   */
+  @Test
+  void retentionRecheckBindsWithdrawalsDelegatedOnAFlooredState() {
+    Transaction undelegated = tx(0x71, FIRST, KEY, Certificates.NONE);
+    // Unsigned: the recheck judges delegation, never signatures.
+    Mempool.Tx held = MempoolTxs.of(undelegated, wits(), 8);
+    RewardAccountView accounts = zeroBalanceAccounts(Set.of(KEY, DELEGATED));
+
+    List<Mempool.Tx> keptFloored =
+        Mempool.retainForgeable(List.of(held), List.of(held), accounts, parentState(8, 9));
+    assertTrue(
+        keptFloored.isEmpty(),
+        "the floored recheck drops the undelegated withdrawal before signing");
+
+    List<Mempool.Tx> keptUnfloored =
+        Mempool.retainForgeable(List.of(held), List.of(held), accounts, parentState(8, 0));
+    assertEquals(1, keptUnfloored.size(), "without the floor the Babbage skip keeps it");
+  }
+
+  /** A hand-built parent state at the given enacted major and birth-era floor. */
+  private static Mempool.ForgeValidationState parentState(int major, int floor) {
+    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    utxo.put(FIRST, UtxoEntry.ofCoin(FUNDED));
+    utxo.put(SECOND, UtxoEntry.ofCoin(FUNDED));
+    utxo.put(COLLATERAL, UtxoEntry.ofCoin(5_000_000L));
+    return new Mempool.ForgeValidationState(
+        utxo,
+        new ProtocolParams(0, 0),
+        null,
+        false,
+        null,
+        false,
+        0,
+        null,
+        DELEGATED::equals,
+        major,
+        null,
+        null,
+        null,
+        null,
+        -1L,
+        null,
+        -1L,
+        -1L,
+        null,
+        null,
+        floor);
+  }
+
   // ---- fixtures --------------------------------------------------------------------------------
 
   private static LedgerValidator validator(int protocolMajor) {
@@ -217,7 +305,10 @@ final class Regression_isvalid_gaps_withdrawals_delegated {
     return new Transaction(
         filled(32, id),
         List.of(in),
-        List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), Transaction.Value.ada(FUNDED))),
+        List.of(
+            new Transaction.Output(
+                com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00),
+                Transaction.Value.ada(FUNDED))),
         0,
         0,
         0,

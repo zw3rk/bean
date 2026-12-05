@@ -189,6 +189,25 @@ public final class LeiosRelayStore implements LeiosServable {
     return equivocationGuard.retainedSlotCount();
   }
 
+  /**
+   * W49: votes withheld from a connection because their announcement did not go out on it
+   * (upstream's receiver disconnects on such a vote, {@code ExnLeiosVoteWithoutAnnouncement}).
+   */
+  public long votesWithheldUnannounced() {
+    return votesWithheldUnannounced.get();
+  }
+
+  /**
+   * W49: votes withheld from a connection because a vote of the same seat in the same slot went
+   * out on it already (upstream: {@code ExnLeiosRepeatedVote}).
+   */
+  public long votesWithheldRepeated() {
+    return votesWithheldRepeated.get();
+  }
+
+  private final AtomicLong votesWithheldUnannounced = new AtomicLong();
+  private final AtomicLong votesWithheldRepeated = new AtomicLong();
+
   /** The newest slot of any EB body ever stored here (monotonic); see {@link #bodyMayArriveSoon}. */
   private volatile long newestEbSlot = Long.MIN_VALUE;
   private final Map<DemoPoint, List<byte[]>> ebTxs = new ConcurrentHashMap<>();
@@ -539,7 +558,12 @@ public final class LeiosRelayStore implements LeiosServable {
     private final Runnable delivery;
     private final CompletableFuture<NotificationNode> next = new CompletableFuture<>();
 
-    /** Backlog weight: 1, or one per vote in a vote batch. */
+    /**
+     * Backlog weight: 1, or one per vote in a vote batch. A delivery-only node (no notification: a
+     * peer batch with nothing to relay, see {@link #putVotes(List, OwnVoteDelivery)}) weighs the
+     * batch its delivery retains, so a stalled subscriber pinning a storm of them is still dropped
+     * at {@link #maxSubscriberLag}.
+     */
     private final long weight;
 
     /** For an announcement, the point it announces; {@code null} for every other notification. */
@@ -553,11 +577,24 @@ public final class LeiosRelayStore implements LeiosServable {
     }
 
     private NotificationNode(DemoLeiosNotify notification, Runnable delivery, DemoPoint announced) {
+      this(
+          notification,
+          delivery,
+          announced,
+          notification instanceof DemoLeiosNotify.Votes v ? Math.max(1, v.votes().size()) : 1);
+    }
+
+    private NotificationNode(
+        DemoLeiosNotify notification, Runnable delivery, DemoPoint announced, long weight) {
       this.notification = notification;
       this.delivery = delivery;
       this.announced = announced;
-      this.weight =
-          notification instanceof DemoLeiosNotify.Votes v ? Math.max(1, v.votes().size()) : 1;
+      this.weight = weight;
+    }
+
+    /** A node the local observer delivers and no subscriber is served; weighs {@code votes}. */
+    static NotificationNode deliveryOnly(Runnable delivery, int votes) {
+      return new NotificationNode(null, delivery, null, Math.max(1, votes));
     }
   }
 
@@ -942,6 +979,84 @@ public final class LeiosRelayStore implements LeiosServable {
   }
 
   /**
+   * rc-2026w47 relay window ({@link LeiosVotable}); {@code null} (the default) relays every peer
+   * deposit, as before it existed. Volatile: set once at wiring, read by every publisher.
+   */
+  private volatile LeiosVoteRelayFilter voteRelay;
+
+  /**
+   * Relay a PEER's vote downstream only while {@code votable} calls its point votable, and only
+   * once while it is (rc-2026w47, ouroboros-consensus #2534). {@code null} restores pass-through.
+   *
+   * <p>Only relaying is gated. The {@linkplain #setVoteObserver vote observer} still receives every
+   * deposited vote in log order, so the local tally counts what rc-2026w46 counts; a vote that is
+   * not relayed costs no signature work here. This node's own votes ({@link #publishOwnVotes}) are
+   * not filtered (the {@code own != null} bypass in {@link #putVotes(List, OwnVoteDelivery)} and
+   * {@link #publishOwnVotes} is the guarantee; today they are also cast only on the selected tip,
+   * which is votable).
+   */
+  public void setVotable(LeiosVotable votable) {
+    this.voteRelay = votable == null ? null : new LeiosVoteRelayFilter(votable);
+  }
+
+  /**
+   * As {@link #setVotable(LeiosVotable)}, also relaying a vote only when {@code signaturePoint}
+   * says its signature decodes as a G1 point in the subgroup (production: {@code
+   * BlsVote::isSignaturePoint}). Checked only for a vote that would otherwise be relayed, outside
+   * every lock. A vote it refuses is counted {@code malformed} and still reaches the observer.
+   */
+  public void setVotable(
+      LeiosVotable votable, java.util.function.Predicate<byte[]> signaturePoint) {
+    this.voteRelay =
+        votable == null ? null : new LeiosVoteRelayFilter(votable, signaturePoint);
+  }
+
+  /** Peer votes not relayed because their point was outside the window (tests/ops). */
+  public long votesNotVotable() {
+    LeiosVoteRelayFilter f = voteRelay;
+    return f == null ? 0L : f.notVotable();
+  }
+
+  /**
+   * Peer votes not relayed because the signature lacks the compression flag or is not a G1 point in
+   * the subgroup (tests/ops).
+   */
+  public long votesRelayMalformed() {
+    LeiosVoteRelayFilter f = voteRelay;
+    return f == null ? 0L : f.malformed();
+  }
+
+  /** Peer sessions ended for an in-window vote whose signature is not a G1 point (tests/ops). */
+  public long votesMalformedInWindow() {
+    LeiosVoteRelayFilter f = voteRelay;
+    return f == null ? 0L : f.malformedInWindow();
+  }
+
+  /** Votes not relayed because their seat already relayed an undisproven vote (tests/ops). */
+  public long votesRelaySeatTaken() {
+    LeiosVoteRelayFilter f = voteRelay;
+    return f == null ? 0L : f.seatTaken();
+  }
+
+  /** Seats that relayed a second vote after the tally disproved the first (tests/ops). */
+  public long votesRelayReopened() {
+    LeiosVoteRelayFilter f = voteRelay;
+    return f == null ? 0L : f.reopened();
+  }
+
+  /** Point checks the relay ran (tests/ops). */
+  public long votesRelayPointChecks() {
+    LeiosVoteRelayFilter f = voteRelay;
+    return f == null ? 0L : f.pointChecks();
+  }
+
+  /** Peer votes not relayed because they were already relayed while votable (tests/ops). */
+  public long votesRelayDuplicates() {
+    LeiosVoteRelayFilter f = voteRelay;
+    return f == null ? 0L : f.duplicates();
+  }
+
+  /**
    * The ordered local handling of a vote batch by the node that PUBLISHED it — everything the
    * originator must do at the batch's publication position rather than at cast time.
    *
@@ -1011,12 +1126,75 @@ public final class LeiosRelayStore implements LeiosServable {
    * never sit inside anyone's critical section.
    */
   public void putVotes(List<DemoLeiosNotify.Vote> votes, OwnVoteDelivery own) {
-    Runnable notifyObserver = () -> voteObserver.accept(votes);
-    publishVotes(
-        new DemoLeiosNotify.Votes(votes),
-        own == null ? notifyObserver : () -> own.deliver(notifyObserver),
-        false);
+    // rc-2026w47: a peer's vote goes downstream only while its point is votable, one per seat.
+    // Decided here, before any lock: the predicate may take the ChainDb monitor on a tip change.
+    LeiosVoteRelayFilter relay = own == null ? voteRelay : null;
+    LeiosVoteRelayFilter.Decision decision =
+        relay == null
+            ? new LeiosVoteRelayFilter.Decision(votes, LeiosVoteRelayFilter.NONE)
+            : relay.decide(votes);
+    int malformedAt = decision.malformedAt();
+    // Upstream handles the votes of a message in order and stops at the one it disconnects on:
+    // the ones before it were taken, it and the rest were not. The observer sees the same prefix.
+    List<DemoLeiosNotify.Vote> taken =
+        malformedAt == LeiosVoteRelayFilter.NONE
+            ? votes
+            : List.copyOf(votes.subList(0, malformedAt));
+    Runnable notifyObserver = () -> voteObserver.accept(taken);
+    Runnable delivery = own == null ? notifyObserver : () -> own.deliver(notifyObserver);
+    List<DemoLeiosNotify.Vote> relayed = decision.relay();
+    if (relayed == votes || !relayed.isEmpty()) {
+      publishVotes(new DemoLeiosNotify.Votes(relayed), delivery, false);
+    } else if (!taken.isEmpty() || malformedAt == LeiosVoteRelayFilter.NONE) {
+      // Nothing to relay, but the observer still takes the batch at its place in the log, so the
+      // tally keeps the one published order. No seed entry: there is nothing to serve.
+      appendNode(NotificationNode.deliveryOnly(delivery, taken.size()));
+    }
     driveDelivery();
+    if (malformedAt != LeiosVoteRelayFilter.NONE) {
+      DemoLeiosNotify.Vote bad = votes.get(malformedAt);
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "🌿 LeiosNotify: a peer sent a vote for an in-window RB whose signature is not a G1"
+              + " point (seat "
+              + bad.voterId()
+              + ") — ending the session, as rc-2026w47 disconnects on MalformedSignature");
+      throw new LeiosVoteMalformedException(bad);
+    }
+  }
+
+  /**
+   * The tally proved {@code signature} invalid for seat {@code voterId} of {@code rbHash}: if that
+   * is the vote this store relayed for the seat, the seat may relay ONE more vote (see {@link
+   * LeiosVoteRelayFilter#provenInvalid}). A no-op without a relay window. Called from the vote
+   * observer; takes only the filter's monitor.
+   */
+  public void voteProvenInvalid(byte[] rbHash, int voterId, byte[] signature) {
+    LeiosVoteRelayFilter f = voteRelay;
+    if (f != null) {
+      f.provenInvalid(rbHash, voterId, signature);
+    }
+  }
+
+  /**
+   * The tally fully verified and counted {@code vote} (owner, 2026-11-22): when its seat already
+   * relayed another signature, publish this one downstream too, once per seat (see {@link
+   * LeiosVoteRelayFilter#provenValid}). The published node has no local delivery: the tally has
+   * already counted the vote. Called from the vote observer, outside the producer's lifecycle lock;
+   * takes the filter's monitor, then only the {@code votePublication} leaf. A no-op without a relay
+   * window.
+   */
+  public void voteProvenValid(DemoLeiosNotify.Vote vote) {
+    LeiosVoteRelayFilter f = voteRelay;
+    if (f != null && f.provenValid(vote)) {
+      publishVotes(new DemoLeiosNotify.Votes(List.of(vote)), null, false);
+    }
+  }
+
+  /** Tally-accepted votes relayed for a seat a forgery had taken (tests/ops). */
+  public long votesRelayAccepted() {
+    LeiosVoteRelayFilter f = voteRelay;
+    return f == null ? 0L : f.acceptedRelays();
   }
 
   /**
@@ -1359,12 +1537,19 @@ public final class LeiosRelayStore implements LeiosServable {
   public String egressStatus() {
     long opened = subscriptionsOpened.get();
     long closed = subscriptionsClosed.get();
+    LeiosVoteRelayFilter relay = voteRelay;
     return "vote-egress: subs-open="
         + (opened - closed)
         + " opened="
         + opened
         + " votes-served="
-        + votesServed.get();
+        + votesServed.get()
+        + (relay == null
+            ? ""
+            : " "
+                + relay.status()
+                + " decode-refused="
+                + DemoLeiosNotify.uncompressedSignaturesRefused());
   }
 
   /** Votes actually delivered to a downstream subscriber (tests/ops). */
@@ -1678,6 +1863,89 @@ public final class LeiosRelayStore implements LeiosServable {
    * subscription is the only thing holding its cursor, and the log behind the slowest live cursor
    * is collectable.
    */
+  /**
+   * W49: one connection's record of what its LeiosNotify receiver has seen from us — the announcing
+   * RBs (hash to slot, upstream {@code lnpsAnnouncedRbHashes}) and the (slot, seat) of every vote
+   * ({@code lnpsVotes}). Pruned to the immutable tip, as upstream prunes its peer state ({@code
+   * pruneLeiosNotifyToImmTip}, {@code Network/NodeToNode/LeiosNotify.hs:242-255}), and bounded.
+   * Not thread-safe: the serving thread owns it.
+   */
+  static final class W49VoteDiscipline {
+    /** What to do with one vote on this connection. */
+    enum Verdict {
+      SEND,
+      UNANNOUNCED,
+      REPEATED
+    }
+
+    /** Most announcing slots tracked; far above what one immutable-tip window holds. */
+    static final int MAX_SLOTS = LeiosOfferDiscipline.MAX_TRACKED_POINTS;
+
+    private final java.util.HashMap<java.nio.ByteBuffer, Long> slotOfRb = new java.util.HashMap<>();
+    private final TreeMap<Long, java.util.Set<java.nio.ByteBuffer>> rbsBySlot = new TreeMap<>();
+    private final TreeMap<Long, java.util.Set<Integer>> seatsBySlot = new TreeMap<>();
+
+    /** Record an announcement that goes out; one that names no parsable RB header is ignored. */
+    void announced(DemoLeiosNotify.BlockAnnouncement announcement, long immutableTipSlot) {
+      if (!announcement.hasRbHeader()) {
+        return;
+      }
+      long slot;
+      java.nio.ByteBuffer rb;
+      try {
+        com.zw3rk.bean.network.protocols.chainsync.BlockHeader header =
+            com.zw3rk.bean.network.protocols.chainsync.BlockHeader.decode(
+                announcement.rbHeader());
+        if (!header.isParsed()) {
+          return;
+        }
+        slot = header.slot();
+        // The hash votes name (BlockHeader#headerHash: the W49 Dijkstra rule when armed).
+        rb = java.nio.ByteBuffer.wrap(header.headerHash());
+      } catch (RuntimeException malformed) {
+        return;
+      }
+      prune(immutableTipSlot);
+      if (slotOfRb.putIfAbsent(rb, slot) == null) {
+        rbsBySlot.computeIfAbsent(slot, k -> new java.util.HashSet<>()).add(rb);
+        while (rbsBySlot.size() > MAX_SLOTS) {
+          forget(rbsBySlot.firstKey());
+        }
+      }
+    }
+
+    /** Whether {@code vote} may go out now, recording it when it may. */
+    Verdict admit(DemoLeiosNotify.Vote vote, long immutableTipSlot) {
+      prune(immutableTipSlot);
+      Long slot = slotOfRb.get(java.nio.ByteBuffer.wrap(vote.rbHash()));
+      if (slot == null) {
+        return Verdict.UNANNOUNCED;
+      }
+      if (!seatsBySlot.computeIfAbsent(slot, k -> new java.util.HashSet<>()).add(vote.voterId())) {
+        return Verdict.REPEATED;
+      }
+      return Verdict.SEND;
+    }
+
+    /** Forget what lies below the immutable tip: upstream judges a vote there too late anyway. */
+    private void prune(long immutableTipSlot) {
+      while (!rbsBySlot.isEmpty() && rbsBySlot.firstKey() < immutableTipSlot) {
+        forget(rbsBySlot.firstKey());
+      }
+      seatsBySlot.headMap(immutableTipSlot).clear();
+    }
+
+    private void forget(long slot) {
+      java.util.Set<java.nio.ByteBuffer> rbs = rbsBySlot.remove(slot);
+      if (rbs != null) {
+        for (java.nio.ByteBuffer rb : rbs) {
+          slotOfRb.remove(rb);
+        }
+      }
+      seatsBySlot.remove(slot);
+    }
+  }
+
   private final class Subscription implements DemoLeiosNotifyServer.Source, AutoCloseable {
     private final Queue<DemoLeiosNotify> seed;
     private volatile NotificationNode cursor;
@@ -1711,6 +1979,12 @@ public final class LeiosRelayStore implements LeiosServable {
 
     /** W41+: vote batches passed over by {@link #nextEbClassOrDeferredVotes}, oldest first. */
     private final ArrayDeque<NotificationNode> deferredVotes = new ArrayDeque<>();
+
+    /**
+     * W49: the vote discipline of this connection's receiver. Serving thread only. See {@link
+     * #disciplineW49}.
+     */
+    private final W49VoteDiscipline w49Votes = new W49VoteDiscipline();
 
     /** W41+: EB-class messages sent since the last vote batch (see {@link #MAX_EB_RUN}). */
     private int ebRun;
@@ -1760,6 +2034,55 @@ public final class LeiosRelayStore implements LeiosServable {
 
     @Override
     public DemoLeiosNotify next() throws InterruptedException {
+      while (true) {
+        DemoLeiosNotify message = nextUndisciplined();
+        if (!wire.atLeast(WireGeneration.W49)) {
+          return message;
+        }
+        DemoLeiosNotify kept = disciplineW49(message);
+        if (kept != null) {
+          return kept;
+        }
+      }
+    }
+
+    /**
+     * W49: hold what goes out on this connection to the rules its receiver enforces per connection
+     * ({@code checkLeiosVotes}, ouroboros-consensus {@code a65b396b} {@code
+     * MiniProtocol/LeiosNotify/Client/State.hs:469-480}). A vote must name an RB whose announcement
+     * went out on THIS connection ({@code lnpsAnnouncedRbHashes}, {@code :337-340}), and at most one
+     * vote per (election slot, seat) goes out on it ({@code lnpsVotes}); either violation makes the
+     * receiver throw and drop the whole connection. Bean's vote seed (votes only), its backhaul
+     * replay, and the echo of its own vote coming back from a peer could each break one of them
+     * (w49devnet run 20261204-214052: 27 cardano-node disconnects, {@code ExnLeiosRepeatedVote} and
+     * {@code ExnLeiosVoteWithoutAnnouncement}). Upstream's server never does: it relays one log in
+     * which an announcement precedes its votes and each vote appears once. Returns {@code message}
+     * itself, a batch holding only the votes that may go out, or {@code null} when none may.
+     */
+    private DemoLeiosNotify disciplineW49(DemoLeiosNotify message) {
+      long immutableTip = offerLead.immutableTipSlot().getAsLong();
+      if (message instanceof DemoLeiosNotify.BlockAnnouncement announcement) {
+        w49Votes.announced(announcement, immutableTip);
+        return message;
+      }
+      if (!(message instanceof DemoLeiosNotify.Votes votes)) {
+        return message;
+      }
+      List<DemoLeiosNotify.Vote> kept = new ArrayList<>(votes.votes().size());
+      for (DemoLeiosNotify.Vote vote : votes.votes()) {
+        switch (w49Votes.admit(vote, immutableTip)) {
+          case SEND -> kept.add(vote);
+          case UNANNOUNCED -> votesWithheldUnannounced.incrementAndGet();
+          case REPEATED -> votesWithheldRepeated.incrementAndGet();
+        }
+      }
+      if (kept.size() == votes.votes().size()) {
+        return message;
+      }
+      return kept.isEmpty() ? null : new DemoLeiosNotify.Votes(kept);
+    }
+
+    private DemoLeiosNotify nextUndisciplined() throws InterruptedException {
       if (replaying) {
         DemoLeiosNotify replayed = nextReplaying();
         if (replayed != null) {
@@ -2022,6 +2345,9 @@ public final class LeiosRelayStore implements LeiosServable {
      */
     private DemoLeiosNotify present(NotificationNode node) {
       DemoLeiosNotify notification = node.notification;
+      if (notification == null) {
+        return null; // a delivery-only node: the local observer's, nothing to serve
+      }
       if (wire == WireGeneration.W36) {
         return notification instanceof DemoLeiosNotify.BlockAnnouncement ? null : notification;
       }

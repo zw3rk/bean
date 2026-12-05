@@ -822,6 +822,15 @@ final class RatifyEnactShadow implements RatifyMonitor.ShadowTap, AutoCloseable 
     return HexFormat.of().formatHex(Blake2b.hash256(w.toByteArray()));
   }
 
+  /**
+   * The constitution's guardrails for the boundary log and the CSV: the script hash in hex when the
+   * chain knows one, {@code "none"} when the enacted constitution names none, {@code "unknown"}
+   * when it is not known — a TRUST resume from a sidecar that predates the trailing constitution
+   * field, or a boot that never learned it. Unknown is a display word, never a guess: the GOV
+   * guardrails rule stays unjudged. The constitution anchor is not logged: it is not carried on
+   * {@link RatifyMonitor.Guardrails}, and deriving it per boundary in the tap would break the
+   * tap's copy-and-enqueue budget — anchor in the log only if cheap, and it is not.
+   */
   static String guardrailsText(RatifyMonitor.Guardrails g) {
     if (g == null) {
       return "unknown";

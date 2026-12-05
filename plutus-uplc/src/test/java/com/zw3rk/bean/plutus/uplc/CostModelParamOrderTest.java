@@ -50,10 +50,11 @@ final class CostModelParamOrderTest {
 
   @Test
   void perVersionParamCountsMatchUpstreamEnum() {
-    // The full enum length at the pinned commit 252301c (all PV11 params present).
-    assertEquals(332, CostModelParamOrder.count(PlutusLanguage.PLUTUS_V1), "PlutusV1 param count");
-    assertEquals(332, CostModelParamOrder.count(PlutusLanguage.PLUTUS_V2), "PlutusV2 param count");
-    assertEquals(350, CostModelParamOrder.count(PlutusLanguage.PLUTUS_V3), "PlutusV3 param count");
+    // The full enum length at plutus 1.73.0.0 (V1/V2/V3 ParamName.hs: 351/351/369 constructors,
+    // batch7 appended in each).
+    assertEquals(351, CostModelParamOrder.count(PlutusLanguage.PLUTUS_V1), "PlutusV1 param count");
+    assertEquals(351, CostModelParamOrder.count(PlutusLanguage.PLUTUS_V2), "PlutusV2 param count");
+    assertEquals(369, CostModelParamOrder.count(PlutusLanguage.PLUTUS_V3), "PlutusV3 param count");
   }
 
   @Test
@@ -74,7 +75,7 @@ final class CostModelParamOrderTest {
     // Anchor the order so an accidental re-sort/regeneration is caught.
     List<String> v3 = CostModelParamOrder.names(PlutusLanguage.PLUTUS_V3);
     assertEquals("addInteger-cpu-arguments-intercept", v3.get(0));
-    assertEquals("scaleValue-memory-arguments-slope", v3.get(v3.size() - 1));
+    assertEquals("dropPolicies-memory-arguments-slope", v3.get(v3.size() - 1));
     // The CEK machine costs sit in the contiguous block upstream places them in.
     assertTrue(v3.contains("cekStartupCost-exBudgetCPU"));
     assertTrue(v3.contains("cekConstrCost-exBudgetMemory"));
@@ -156,10 +157,10 @@ final class CostModelParamOrderTest {
 
   /**
    * The set of flat parameter leaf names that bean's vendored variant-E model defines, built by the
-   * SAME decomposition the on-chain mapping uses: a CEK machine cost key contributes
-   * {@code <key>-exBudgetCPU}/{@code -exBudgetMemory}; a builtin contributes
-   * {@code <builtin>-<cpu|memory>-arguments[...]} leaves walked from its JSON {@code arguments}
-   * shape (recursing into a nested {@code model}).
+   * SAME decomposition the on-chain mapping uses: a CEK machine cost key contributes {@code
+   * <key>-exBudgetCPU}/{@code -exBudgetMemory}; a builtin contributes {@code
+   * <builtin>-<cpu|memory>-arguments[...]} leaves walked from its JSON {@code arguments} shape
+   * (recursing into a nested {@code model}).
    */
   private static Set<String> beanVariantELeaves() {
     Set<String> leaves = new LinkedHashSet<>();
@@ -201,7 +202,8 @@ final class CostModelParamOrderTest {
           continue; // the shape tag is not a parameter
         }
         if ("model".equals(k) && e.getValue() instanceof Map<?, ?> model) {
-          addLeaves(out, ((Map<String, Object>) model).get("arguments"), prefix + "-model-arguments");
+          addLeaves(
+              out, ((Map<String, Object>) model).get("arguments"), prefix + "-model-arguments");
         } else if (e.getValue() instanceof Map<?, ?>) {
           addLeaves(out, e.getValue(), prefix + "-" + k);
         } else {

@@ -24,8 +24,85 @@
             overlays = [ iohkNix.overlays.crypto ];
           };
           jdk = pkgs.temurin-bin-25;
+          # Pinned native-library sources, mirrored from
+          # config/natives/native-sources.tsv (hex sha256, as listed there).
+          # The hand script and the Nix expressions consume the same tree.
+          nativePins = {
+            blst = {
+              version = "0.3.16";
+              url = "https://github.com/supranational/blst/archive/refs/tags/v0.3.16.tar.gz";
+              sha256 = "e04805b7d6ef9e1d89b7f511a5b86136c57b455d97924d7324da2305a864673f";
+            };
+            libsecp256k1 = {
+              version = "0.3.2";
+              url = "https://github.com/bitcoin-core/secp256k1/archive/acf5c55ae6a94e5ca847e07def40427547876101.tar.gz";
+              sha256 = "e8b6e9ea5a6b8020025335a22940ddca60d565bd42163fc8390eefba3163d41c";
+            };
+            libsodium = {
+              version = "1.0.18";
+              url = "https://github.com/input-output-hk/libsodium/archive/dbb48cce5429cb6585c9034f002568964f1ce567.tar.gz";
+              sha256 = "e4f29ae3c16037e484bb69e3fa22a5565c42adf497f8f88e61ff8d9486ab863e";
+            };
+          };
+          portableNatives =
+            if system == "aarch64-darwin" then
+              pkgs.callPackage ./nix/portable/darwin.nix { }
+            else if system == "x86_64-linux" then
+              pkgs.callPackage ./nix/linux-x86_64-portable-natives.nix { pins = nativePins; }
+            else if system == "aarch64-linux" then
+              import ./nix/linux-aarch64-portable-natives.nix { }
+            else null;
+          # The pinned distribution release (work-order A1): nix/bean-release.json
+          # carries url + sha256 only (no `local` keys — they would break every other
+          # machine at eval time). Absent until the first scripts/make-bean-dist-tarball.sh
+          # run writes it; the devShell below must keep evaluating either way. Local test
+          # overrides come from $BEAN_RELEASE_LOCAL — a same-shaped JSON fragment
+          # ({systems = {<system> = {local = "path:/abs/tarball";};};}, conventionally the
+          # untracked, gitignored nix/bean-release.local.json) merged over the tracked pins
+          # when the variable is set, so testing never dirties the committed file. Reading
+          # the variable needs --impure; plain pure evaluation without it sees the tracked
+          # pins only (and stays lazy/offline). The flake-tarball builder keeps stripping
+          # `local` as a safety net (a no-op now that the tracked file carries none).
+          release =
+            if builtins.pathExists ./nix/bean-release.json then
+              let
+                base = builtins.fromJSON (builtins.readFile ./nix/bean-release.json);
+                localPath = builtins.getEnv "BEAN_RELEASE_LOCAL";
+                local =
+                  if localPath != "" then
+                    builtins.fromJSON (builtins.readFile localPath)
+                  else
+                    { systems = { }; };
+                localSystems = local.systems or { };
+              in
+              base
+              // {
+                systems =
+                  builtins.mapAttrs
+                    (name: spec: spec // (localSystems.${name} or { }))
+                    (base.systems or { });
+              }
+            else
+              null;
+          distPackages =
+            if release == null || !(release.systems or { } ? ${system}) then
+              { }
+            else
+              import ./nix/bean-packages.nix {
+                inherit pkgs release portableNatives;
+                lib = nixpkgs.lib;
+              };
         in
         {
+          packages = (pkgs.lib.optionalAttrs (portableNatives != null) {
+              portable-natives = portableNatives;
+            } // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
+              # The Windows cross build is served from x86_64-linux (see the
+              # release-smoke matrix contract in docs/nix-natives-ci.md).
+              portable-natives-windows-x86_64 =
+                pkgs.pkgsCross.mingwW64.callPackage ./nix/windows-mingw-natives.nix { pins = nativePins; };
+            }) // distPackages;
+
           devShells.default = pkgs.mkShell {
             name = "zw3rk-cardano-bean-node";
             packages = [

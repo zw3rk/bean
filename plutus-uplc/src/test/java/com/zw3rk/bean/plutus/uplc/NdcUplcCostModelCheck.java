@@ -28,7 +28,7 @@ import java.util.Set;
  * which leaves it did not compare.
  *
  * <p>Used for the {@code v3-pv10-conformance} model: amaru's {@code conformance_extra.rs} embeds a
- * 297-value PlutusV3 vector for protocol version 10, while bean builds all 350 leaves of the V3
+ * 297-value PlutusV3 vector for protocol version 10, while bean builds all 369 leaves of the V3
  * parameter order. The first {@code reference.length} leaves are compared one by one; the rest are
  * reported, never counted as agreeing.
  */

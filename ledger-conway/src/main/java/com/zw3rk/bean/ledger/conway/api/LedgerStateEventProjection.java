@@ -136,7 +136,12 @@ public final class LedgerStateEventProjection {
                 new CommitteeHotAuthorized(
                     credential(authorization.cold()), credential(authorization.hot())));
         case Cert.ResignColdCommittee resignation ->
-            committee.add(new CommitteeColdResigned(credential(resignation.cold())));
+            // DEBUG-EPOCHSTATE gate 2: re-encode the typed anchor canonically (Cert.Anchor#toCbor;
+            // the DebugEpochState encoder re-emits these bytes verbatim).
+            committee.add(
+                new CommitteeColdResigned(
+                    credential(resignation.cold()),
+                    resignation.anchor().map(com.zw3rk.bean.ledger.conway.Cert.Anchor::toCbor)));
         case Cert.PoolRegister registration -> {
           var projected =
               new PoolRegistered(
@@ -439,10 +444,27 @@ public final class LedgerStateEventProjection {
   }
 
   /** A cold committee credential resigns. */
-  public record CommitteeColdResigned(Credential cold) implements CommitteeEvent {
-
+  /**
+   * DEBUG-EPOCHSTATE gate 2: a committee cold-key resignation also carries the resignation's
+   * {@code StrictMaybe Anchor} as verbatim item bytes ({@code [url, hash]}), or empty for an
+   * explicit {@code null} ({@code SNothing}, which clears a previously stored anchor). The
+   * single-arg form carries no anchor information (callers that never read it).
+   */
+  public record CommitteeColdResigned(Credential cold, Optional<byte[]> anchorCbor)
+      implements CommitteeEvent {
     public CommitteeColdResigned {
       Objects.requireNonNull(cold, "cold");
+      Objects.requireNonNull(anchorCbor, "anchorCbor");
+      anchorCbor = anchorCbor.map(b -> b.clone());
+    }
+
+    public CommitteeColdResigned(Credential cold) {
+      this(cold, Optional.empty());
+    }
+
+    @Override
+    public Optional<byte[]> anchorCbor() {
+      return anchorCbor.map(b -> b.clone());
     }
   }
 

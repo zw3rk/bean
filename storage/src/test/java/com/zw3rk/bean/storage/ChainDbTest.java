@@ -595,4 +595,48 @@ final class ChainDbTest {
           }
         });
   }
+
+  /**
+   * L1 (round-9 review): the Origin branch of {@code rollbackToLocked} omitted the {@code k} depth
+   * bound its fragment and settled-tip siblings apply. Past {@code k}, an origin rollback is
+   * refused like any other — defence in depth (callers check first today); a trusted deep
+   * rollback still clears.
+   *
+   * <p>The appender always fails, so nothing ever settles however deep the fragment grows: the
+   * origin branch is the one judged, deterministically (the production settler is event-driven
+   * and would otherwise settle the fragment out from under the test).
+   */
+  @Test
+  void originRollbackPastKIsRefused(@TempDir Path dir) {
+    ChainDb.SettleAppender neverSettles =
+        (bn, sn, h, hd, b) -> {
+          throw new RuntimeException("test: nothing settles");
+        };
+    ChainDb db =
+        new ChainDb(
+            new ImmutableDb(dir.resolve("immutable")),
+            3,
+            neverSettles,
+            new ChainExtension.Parent(-1, -1, new byte[0]));
+    try {
+      for (int n = 0; n <= 4; n++) {
+        assertTrue(db.addBlock(block(n)), "block " + n + " extends");
+      }
+      assertTrue(
+          db.settledTip().isEmpty(), "nothing settled yet: the origin branch is the one judged");
+      // Depth measured from block -1 is 5 > k=3.
+      assertFalse(db.rollbackTo(new byte[0]), "an origin rollback past k is refused");
+      assertEquals(4, db.tip().orElseThrow().blockNo(), "the chain is untouched");
+      assertTrue(
+          db.rollbackTo(new byte[0], true), "a trusted deep rollback still clears to origin");
+      assertTrue(db.tip().isEmpty(), "the fragment is cleared back to genesis");
+    } finally {
+      // The failing appender also fails the close drain (recorded, then rethrown): absorb it.
+      try {
+        db.close();
+      } catch (RuntimeException expected) {
+        assertEquals("test: nothing settles", expected.getMessage());
+      }
+    }
+  }
 }

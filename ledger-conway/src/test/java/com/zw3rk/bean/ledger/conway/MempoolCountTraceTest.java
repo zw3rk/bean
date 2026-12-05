@@ -32,9 +32,9 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 /**
- * {@link Mempool.MempoolCountTrace} reports a post-change held-set size for a removal that is not
- * followed by an admit observation, and for a rollback re-admit. Capacity eviction and a rejection
- * are not count lines.
+ * {@link Mempool.MempoolCountTrace} reports a post-change held-set size for every removal —
+ * including a capacity or expiry eviction, which an admit observation may follow — and for a
+ * rollback re-admit. A rejection is not a count line.
  */
 final class MempoolCountTraceTest {
 
@@ -239,7 +239,7 @@ final class MempoolCountTraceTest {
   }
 
   @Test
-  void byteCapEvictionIsNotACountLine() {
+  void byteCapEvictionIsOneRemovalAtThePostEvictionSize() {
     Transaction.Input inA = new Transaction.Input(filled(32, 0x0A), 0);
     Transaction.Input inB = new Transaction.Input(filled(32, 0x0B), 0);
     byte[] txA = standaloneTx(inA, 1000);
@@ -253,12 +253,16 @@ final class MempoolCountTraceTest {
     assertEquals(1, mempool.size());
     assertFalse(mempool.hasTx(Mempool.Tx.decode(txA).transaction().txId()));
     assertTrue(mempool.hasTx(Mempool.Tx.decode(txB).transaction().txId()));
-    assertEquals(0, rec.removedCalls);
+    assertEquals(1, rec.removedCalls, "one batch for the evicted set, then the admit follows");
     assertEquals(0, rec.readmittedCalls);
+    assertEquals(1, rec.ids.get(0).size());
+    assertArrayEquals(Mempool.Tx.decode(txA).transaction().txId(), rec.ids.get(0).get(0));
+    assertEquals(0L, rec.numTxs.get(0), "fired before the candidate is stored");
+    assertEquals(0L, rec.bytes.get(0));
   }
 
   @Test
-  void countCapEvictionIsNotACountLine() {
+  void countCapEvictionIsOneRemoval() {
     Transaction.Input inA = new Transaction.Input(filled(32, 0x0A), 0);
     Transaction.Input inB = new Transaction.Input(filled(32, 0x0B), 0);
     Transaction.Input inC = new Transaction.Input(filled(32, 0x0C), 0);
@@ -273,8 +277,11 @@ final class MempoolCountTraceTest {
     assertInstanceOf(Mempool.Accepted.class, relaxed.admit(txC));
     assertEquals(2, relaxed.size());
     assertFalse(relaxed.hasTx(Mempool.Tx.decode(txA).transaction().txId()));
-    assertEquals(0, relaxedRec.removedCalls);
+    assertEquals(1, relaxedRec.removedCalls, "one batch for the shed victim");
     assertEquals(0, relaxedRec.readmittedCalls);
+    assertEquals(1, relaxedRec.ids.get(0).size());
+    assertArrayEquals(Mempool.Tx.decode(txA).transaction().txId(), relaxedRec.ids.get(0).get(0));
+    assertEquals(1L, relaxedRec.numTxs.get(0), "post-shed size, before the candidate is stored");
 
     Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
     for (Transaction.Input in : List.of(inA, inB, inC)) {
@@ -288,8 +295,38 @@ final class MempoolCountTraceTest {
     assertInstanceOf(Mempool.Accepted.class, full.admit(txC));
     assertEquals(2, full.size());
     assertFalse(full.hasTx(Mempool.Tx.decode(txA).transaction().txId()));
-    assertEquals(0, fullRec.removedCalls);
+    assertEquals(1, fullRec.removedCalls, "one batch for the shed victim");
     assertEquals(0, fullRec.readmittedCalls);
+    assertEquals(1, fullRec.ids.get(0).size());
+    assertArrayEquals(Mempool.Tx.decode(txA).transaction().txId(), fullRec.ids.get(0).get(0));
+  }
+
+  @Test
+  void fullModeByteCapEvictionIsOneRemoval() {
+    Transaction.Input inA = new Transaction.Input(filled(32, 0x0A), 0);
+    Transaction.Input inB = new Transaction.Input(filled(32, 0x0B), 0);
+    byte[] txA = standaloneTx(inA, 1000);
+    byte[] txB = standaloneTx(inB, 1000);
+    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    utxo.put(inA, UtxoEntry.ofCoin(1000));
+    utxo.put(inB, UtxoEntry.ofCoin(1000));
+    // A byte budget that holds exactly one of the two txs: admitting the second evicts the
+    // first through the legacy decide-then-commit path.
+    Mempool mempool = new Mempool(utxo, null, -1, txA.length);
+    Recording rec = listen(mempool);
+
+    assertInstanceOf(Mempool.Accepted.class, mempool.admit(txA));
+    assertInstanceOf(Mempool.Accepted.class, mempool.admit(txB));
+
+    assertEquals(1, mempool.size());
+    assertFalse(mempool.hasTx(Mempool.Tx.decode(txA).transaction().txId()));
+    assertTrue(mempool.hasTx(Mempool.Tx.decode(txB).transaction().txId()));
+    assertEquals(1, rec.removedCalls, "one batch for the evicted set at the post-admit size");
+    assertEquals(0, rec.readmittedCalls);
+    assertEquals(1, rec.ids.get(0).size());
+    assertArrayEquals(Mempool.Tx.decode(txA).transaction().txId(), rec.ids.get(0).get(0));
+    assertEquals(1L, rec.numTxs.get(0));
+    assertEquals(mempool.byteSize(), rec.bytes.get(0));
   }
 
   @Test

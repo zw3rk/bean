@@ -20,7 +20,9 @@ import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.CompositeBlockSink;
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.consensus.utxo.LiveUtxo;
+import com.zw3rk.bean.consensus.utxo.MultiForkUtxoSink;
 import com.zw3rk.bean.diagnostics.checkpoint.CheckpointVerifyingBlockSink;
 import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointResume;
 import com.zw3rk.bean.ledger.conway.Mempool;
@@ -103,7 +105,11 @@ final class FollowSinkStage {
       BlockSink replaySink,
       BlockSink settledReplayCoreSink,
       SinglePeerForkReorg singlePeerForkReorg,
-      SinglePeerValidationWindow singlePeerValidationWindow) {}
+      SinglePeerValidationWindow singlePeerValidationWindow,
+      // S4a (fold-l0): the LiveLedger over today's trackers, or null on a boot with no
+      // stateful stack (persist-only). S4b+ move the forge and N2C readers onto it.
+      // The mempool stays on the tracker (owner decision 2026-11-30).
+      com.zw3rk.bean.consensus.ledger.LiveLedger liveLedger) {}
 
   /**
    * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order, the
@@ -143,6 +149,24 @@ final class FollowSinkStage {
     final ProtocolVersionEnactor pvEnactor = ledgerContext.pvEnactor();
     final RatifyMonitor ratifyMonitor = armedValidation.ratifyMonitor();
     final LiveUtxo snapshotUtxo = bootStorage.snapshotUtxo();
+    // S3 (fold-l0 R3): the volatile-tip publisher, owned by the composite as its last member. It
+    // reads the same trackers the composite folds, so it is built only with the full stateful
+    // stack (persist-only boots build no publisher); in L0 the record has no readers yet (S4).
+    // The ordering probe resolves the coordinator lazily: it is created below, wrapping this
+    // composite.
+    final AdoptionSinkCoordinator[] orderingRef = new AdoptionSinkCoordinator[1];
+    final TipPublisher tipPublisher =
+        (snapshotUtxo == null
+                || ledgerStateTracker == null
+                || governanceTracker == null
+                || multiForkSink == null)
+            ? null
+            : new TipPublisher(
+                ledgerStateTracker,
+                headerMonitor,
+                headerMonitor != null ? headerMonitor::enactedProtocolMajor : () -> -1L,
+                () -> orderingRef[0] != null && orderingRef[0].isOrderingHeldByCurrentThread(),
+                multiForkSink.appliedPoint().orElse(LedgerPoint.ORIGIN));
     // master: the composed governance/UTxO/ledger-state sink the follow loop feeds.
     BlockSink followSink =
         NodeBootstrap.composeFollowSink(
@@ -164,7 +188,8 @@ final class FollowSinkStage {
             // WS44: the UTxO slot records each block's forfeited collateral for σ.
             bootStorage.collateralFees(),
             // Fast-sync plan W0: each sink of the fan-out timed; nothing added when off.
-            bootConfig.syncTimers());
+            bootConfig.syncTimers(),
+            tipPublisher);
     // WS39: every live application and rollback of the σ+gov pair goes through this composite, so
     // the settled checkpointer's decision log wraps it here, before any replay or follow uses it.
     if (followSink != null) {
@@ -222,9 +247,31 @@ final class FollowSinkStage {
     // M-04: self-forges enter the same stateful adoption fan-out as followed blocks. Capture it
     // before the network-only forge-adoption observer below: a local apply must advance ledger
     // state/readiness, but must not pretend the network has observed our forge.
-    final BlockSink localAdoptionSink =
+    final AdoptionSinkCoordinator localAdoptionSink =
         followSink == null ? null : new AdoptionSinkCoordinator(followSink);
+    orderingRef[0] = localAdoptionSink;
     followSink = localAdoptionSink;
+    // S4a (fold-l0 §4): the LiveLedger over today's trackers. Built only with the full
+    // stateful stack (the publisher's condition, plus the ordering lock the adapter's R2
+    // capture needs): persist-only boots keep the tracker wiring. The tracker stays
+    // authoritative — every LiveLedger read answers from the same tracker state, through the
+    // same component monitors — and tip()/atTip() take no ordering lock (M1). The mempool
+    // keeps its tracker wiring (owner decision 2026-11-30: in-composite atTip() names N-1
+    // while the tracker sits at N); the forge, N2C/relay and Leios polls move onto this in
+    // S4b+.
+    final com.zw3rk.bean.consensus.ledger.LiveLedger liveLedger =
+        (tipPublisher == null || localAdoptionSink == null)
+            ? null
+            : new TrackerLiveLedger(
+                ledgerStateTracker,
+                governanceTracker,
+                headerMonitor,
+                multiForkSink,
+                localAdoptionSink,
+                tipPublisher::tip);
+    if (liveLedger != null) {
+      ledgerContext.liveLedger().set(liveLedger);
+    }
     // FAD-09: the per-led-slot KPI ledger joins local led-slot outcomes with the later adoption
     // verdicts into forge-adoption-ledger-<network>.csv. Producer-only; relays/followers forge no
     // denominator rows.
@@ -316,15 +363,31 @@ final class FollowSinkStage {
                 /* abandonOwnForkAtEqualHeight= */ true,
                 singlePeerValidationWindow)
             : null;
+    // S3 (fold-l0 B2): every replay driver — the boot settled replay, the multi-peer catch-up,
+    // the deep re-anchor re-derive — runs through these two sinks. Each call takes the same
+    // adoption ordering lock the follow holds (per call, reentrant), so the replay's per-block
+    // publishes satisfy the tip publisher's debug ordering check. The guard wraps the sinks
+    // instead of routing replay through the coordinator itself, which sits outside the observer
+    // layers (Leios announcements, the nonce engine, egress credits) the replay must bypass —
+    // while the follow path keeps using the coordinator directly, unchanged. A null coordinator
+    // means null sinks (persist-only boots build no stateful stack), and nulls pass through
+    // untouched.
+    final BlockSink guardedReplaySink =
+        localAdoptionSink == null ? replaySink : localAdoptionSink.guardReplaySink(replaySink);
+    final BlockSink guardedSettledReplayCoreSink =
+        localAdoptionSink == null
+            ? settledReplayCoreSink
+            : localAdoptionSink.guardReplaySink(settledReplayCoreSink);
     return new FollowSinks(
         followSink,
         forgeAdoption,
         forgeAdoptionLedger,
         forgePoisonBench,
         localAdoptionSink,
-        replaySink,
-        settledReplayCoreSink,
+        guardedReplaySink,
+        guardedSettledReplayCoreSink,
         singlePeerForkReorg,
-        singlePeerValidationWindow);
+        singlePeerValidationWindow,
+        liveLedger);
   }
 }

@@ -50,8 +50,14 @@ import org.junit.jupiter.api.Test;
  *
  * <p>The fold here is the provider's own: Byron genesis, one block per pre-Conway era, Conway in
  * its bootstrap phase from epoch 5, where the genesis committee member's Yes ratifies a withdrawal.
- * The Shelley genesis has {@code decentralisationParam} 1, so every boundary adds {@code floor(tau
- * * floor(rho * reserves))} to the treasury: about nine billion ada per epoch.
+ * Every reward update adds {@code floor(tau * (fees + deltaR1))} to the treasury, so the treasury
+ * grows at every boundary. Through Alonzo the Shelley genesis's {@code decentralisationParam} 1 is
+ * in force and {@code deltaR1 = floor(rho * reserves)}: about nine billion ada per epoch. From
+ * Babbage {@code d} is 0 ({@code ppDG = to (const minBound)}, {@code
+ * eras/babbage/impl/src/Cardano/Ledger/Babbage/PParams.hs:199}) and {@code deltaR1} is {@code rho *
+ * reserves} times the epoch's blocks made over the {@code 0.05 * 86400} expected ({@code
+ * Shelley/LedgerState/PulsingReward.hs:126-138}), so every block carries an issuer, as every block
+ * of a live chain does ({@link #ISSUER}): without one no block is made and the pot stops growing.
  */
 final class Regression_p6_ratify_bounds_a_withdrawal_by_the_treasury_held_through_the_epoch {
 
@@ -63,6 +69,9 @@ final class Regression_p6_ratify_bounds_a_withdrawal_by_the_treasury_held_throug
   private static final int RETURN_CREDENTIAL = 0x71;
   private static final int COMMITTEE_COLD = 0x73; // the fixture's one genesis committee member
   private static final int COMMITTEE_HOT = 0x74;
+
+  /** The issuer of every block: a key hash with no pool registered, which still makes blocks. */
+  private static final byte[] ISSUER = filled(28, 0x7A);
 
   // ---- fails before the fix ------------------------------------------------------------------
 
@@ -270,7 +279,7 @@ final class Regression_p6_ratify_bounds_a_withdrawal_by_the_treasury_held_throug
           epoch,
           protocolMajor,
           0,
-          null,
+          ISSUER,
           bodies);
     }
 

@@ -1,0 +1,21 @@
+# fold-l0 S4e: LiveLedger consumer counts (exact match, enforced by
+# scripts/check-live-ledger-consumers.sh, wired into `make boundary-check`).
+#
+# Each line is `<extended-regex> <count>` over every tracked Java source. A new direct
+# `.ledgerState()` reader (or a new nonce/opcert/governance sideline) fails the gate; a
+# step that moves readers updates the counts down here — the allowlist only shrinks.
+# Counts print on every gate run, so each step's report quotes them.
+#
+# S4 head + Fable-R1 fixes: 225 direct call sites + 11 refs (S4a–S4d leave the
+# tracker authoritative underneath; tools, bench and the AL rows of fold-l0-DESIGN §1.1
+# stay), 7 readCore call sites (the L0 LiveLedger reads + the confined Leios tip-state
+# helper), 15/115/74 nonce sidelines (Q5/N4: unchanged in L0), 27/9 governance reads (GT
+# stays; the S4d RM move is blocked, see the step report).
+\.ledgerState\(\) 225
+::ledgerState 11
+readCore\( 7
+HeaderMonitorEpochNonceView 15
+LiveEpochNonce 115
+SettledNonceCheckpointer 74
+::govState 27
+::delegationState 9

@@ -37,8 +37,8 @@ import org.junit.jupiter.api.Test;
 /**
  * Golden test: a fixed clock/host/thread plus one event per core-subset namespace must render
  * byte-identically to {@code locli-trace-golden.jsonl}. The fixture pins the envelope
- * ({@code at}/{@code ns} as string/{@code data} with {@code kind}/{@code thread}/{@code host},
- * no {@code sev}) and every DNormal field of the subset.
+ * ({@code at}/{@code ns} as string/{@code data} with {@code kind}/{@code sev}/{@code thread}/
+ * {@code host}) and every DNormal field of the subset.
  */
 final class LocliTraceEmitterTest {
 
@@ -89,7 +89,7 @@ final class LocliTraceEmitterTest {
   static void emitGolden(LocliTraceEmitter emitter) {
     Map<String, Object> peer = peer();
     emitter.emit(TraceEvents.resources(fixedResources()));
-    emitter.emit(TraceEvents.ledgerMetrics(123456L, 7654321L, 0.987));
+    emitter.emit(TraceEvents.ledgerMetrics(123456L, 7654321L, 0.987, 2L));
     emitter.emit(TraceEvents.forgeStartLeadershipCheck(123456L, 7654321L, 0.987));
     emitter.emit(TraceEvents.forgedBlock(123456L, HASH, 9876L, "GenesisHash"));
     emitter.emit(TraceEvents.adoptedBlock(123456L, HASH, 873L));
@@ -99,6 +99,11 @@ final class LocliTraceEmitterTest {
     emitter.emit(TraceEvents.completedBlockFetch(peer, PREV_HASH, 870L, 0.234));
     emitter.emit(TraceEvents.blockFetchServerSendBlock(peer, PREV_HASH));
     emitter.emit(
+        TraceEvents.serverHeaderUpdate(HASH + "@123456", true, 123456L, PREV_HASH, 9875L, peer));
+    emitter.emit(
+        TraceEvents.serverHeaderFallingEdge(
+            HASH + "@123456", true, 123456L, PREV_HASH, 9875L, peer));
+    emitter.emit(
         TraceEvents.addedToCurrentChain(
             HASH + "@123456",
             TraceEvents.praosTiebreakerView(
@@ -107,7 +112,7 @@ final class LocliTraceEmitterTest {
     emitter.emit(TraceEvents.txInboundProcessed(peer, 4L, 1L));
     emitter.emit(TraceEvents.mempoolAddedTx(TXID, 42L, 10240L));
     emitter.emit(TraceEvents.mempoolRemoveTxs(List.of(TXID, PREV_HASH), 40L, 9000L));
-    emitter.emit(TraceEvents.mempoolRejectedTx(TXID, 41L, 9500L));
+    emitter.emit(TraceEvents.mempoolRejectedTx(TXID, "mempool at capacity", 41L, 9500L));
     emitter.emit(TraceEvents.forgeNodeIsLeader(123456L));
     emitter.emit(TraceEvents.forgeNodeNotLeader(123456L));
     emitter.emit(TraceEvents.forgeLedgerState(123456L));
@@ -146,6 +151,46 @@ final class LocliTraceEmitterTest {
     emitter.emit(TraceEvents.mempoolSyncNotNeeded(TraceEvents.realPoint(123455L, PREV_HASH)));
     emitter.emit(TraceEvents.mempoolAttemptAdd(TXID));
     emitter.emit(TraceEvents.mempoolTipMovedBetweenSTMBlocks());
+    emitter.emit(TraceEvents.shutdownRequesting("JVM shutdown hook"));
+  }
+
+  /**
+   * A3: severities match the reference node stdout ({@code Debug} for the per-slot forge context
+   * and every {@code TxSubmission.TxInbound} line, {@code Notice} for {@code AddedToCurrentChain},
+   * {@code Warning} for {@code Shutdown.Requesting}, {@code Info} everywhere else).
+   */
+  @Test
+  void severitiesMatchTheReferenceStdout() throws Exception {
+    String golden = readGolden();
+    for (String ns :
+        List.of(
+            "Forge.Loop.BlockContext",
+            "Forge.Loop.LedgerState",
+            "Forge.Loop.LedgerView",
+            "Forge.Loop.ForgeTickedLedgerState",
+            "Forge.Loop.ForgingMempoolSnapshot")) {
+      assertTrue(
+          lineFor(golden, "\"ns\":\"" + ns + "\"").contains("\"sev\":\"Debug\""),
+          ns + " is Debug, got: " + lineFor(golden, "\"ns\":\"" + ns + "\""));
+    }
+    assertTrue(
+        lineFor(golden, "\"ns\":\"TxSubmission.TxInbound.Collected\"").contains("\"sev\":\"Debug\""),
+        "TxSubmission inbound is Debug");
+    assertTrue(
+        lineFor(golden, "\"ns\":\"TxSubmission.TxInbound.Terminated\"").contains("\"sev\":\"Debug\""),
+        "TxSubmission inbound is Debug");
+    assertTrue(
+        lineFor(golden, "\"ns\":\"ChainDB.AddBlockEvent.AddedToCurrentChain\"")
+            .contains("\"sev\":\"Notice\""),
+        "AddedToCurrentChain is Notice");
+    String shutdown = lineFor(golden, "\"ns\":\"Shutdown.Requesting\"");
+    assertTrue(shutdown.contains("\"sev\":\"Warning\""), "shutdown is Warning, got: " + shutdown);
+    assertTrue(
+        shutdown.contains("\"kind\":\"RequestingShutdown\""), "shutdown kind, got: " + shutdown);
+    assertTrue(
+        shutdown.contains("\"reason\":\"JVM shutdown hook\""), "shutdown reason, got: " + shutdown);
+    String leader = lineFor(golden, "\"ns\":\"Forge.Loop.NodeIsLeader\"");
+    assertTrue(leader.contains("\"sev\":\"Info\""), "verdicts are Info, got: " + leader);
   }
 
   @Test
@@ -183,7 +228,7 @@ final class LocliTraceEmitterTest {
   }
 
   @Test
-  void envelopeHasFiveKeysAndNoSev() {
+  void envelopeHasSixKeysWithSev() {
     StringBuilder sink = new StringBuilder();
     LocliTraceEmitter emitter =
         new LocliTraceEmitter(sink, () -> FIXED_AT, "testhost", () -> "42");
@@ -196,9 +241,8 @@ final class LocliTraceEmitterTest {
             "\"data\":{\"chainDensity\":0.0,\"kind\":\"TraceStartLeadershipCheck\",\"slot\":1,"
                 + "\"utxoSize\":0}"),
         "data carries kind, got: " + line);
-    assertTrue(line.endsWith(",\"thread\":\"42\",\"host\":\"testhost\"}"),
-        "envelope ends with thread then host, got: " + line);
-    assertTrue(!line.contains("\"sev\""), "locli envelope carries no sev, got: " + line);
+    assertTrue(line.endsWith(",\"sev\":\"Info\",\"thread\":\"42\",\"host\":\"testhost\"}"),
+        "envelope runs data, sev, thread, host, got: " + line);
   }
 
   /**
@@ -240,7 +284,8 @@ final class LocliTraceEmitterTest {
     String metrics = lineFor(golden, "\"ns\":\"LedgerMetrics\"");
     assertTrue(
         metrics.contains("\"kind\":\"LedgerMetrics\""), "LedgerMetrics kind, got: " + metrics);
-    for (String key : List.of("\"slot\":", "\"utxoSize\":", "\"chainDensity\":")) {
+    for (String key :
+        List.of("\"slot\":", "\"utxoSize\":", "\"chainDensity\":", "\"delegMapSize\":")) {
       assertTrue(metrics.contains(key), "LedgerMetrics carries " + key + ", got: " + metrics);
     }
 
@@ -253,8 +298,57 @@ final class LocliTraceEmitterTest {
     }
 
     assertTrue(
-        !golden.contains("delegMapSize"),
-        "no delegMapSize anywhere: no upstream event carries it and locli never reads it");
+        golden.contains("\"delegMapSize\":"),
+        "LedgerMetrics carries delegMapSize like the reference stdout");
+  }
+
+  /**
+   * A1: the ServerHeader announce carries {@code risingEdge: true} on the rising edge (the only
+   * shape locli's {@code ChainSync.ServerHeader.Update} interpreter counts as an announce —
+   * anything else is {@code LAFallingEdge}), {@code addBlock} and the {@code peer}, with a
+   * falling-edge twin without the key right behind it, exactly like the upstream node.
+   */
+  @Test
+  void serverHeaderAnnounceCarriesRisingEdgePeerAndFallingTwin() throws Exception {
+    String golden = readGolden();
+
+    List<String> updates =
+        golden
+            .lines()
+            .filter(line -> line.contains("\"ns\":\"ChainSync.ServerHeader.Update\""))
+            .toList();
+    assertEquals(2, updates.size(), "rising edge plus falling-edge twin, got: " + updates);
+
+    String rising = updates.get(0);
+    assertTrue(rising.contains("\"risingEdge\":true"), "rising edge is marked, got: " + rising);
+    assertTrue(
+        rising.contains("\"addBlock\":\"" + HASH + "@123456\""),
+        "announce carries the served header, got: " + rising);
+    assertTrue(
+        rising.contains("\"connectionId\":\"127.0.0.1:3001 10.0.0.2:4002\""),
+        "announce carries the peer, got: " + rising);
+
+    String falling = updates.get(1);
+    assertTrue(!falling.contains("risingEdge"), "twin omits the key, got: " + falling);
+    assertTrue(
+        falling.contains("\"addBlock\":\"" + HASH + "@123456\""),
+        "twin announces the same header, got: " + falling);
+  }
+
+  /**
+   * A3: a reject carries the verdict reason as {@code errdetails} and the transaction as a
+   * {@code {txid}} object like {@code AddedTx} — the shape the Phase A reject diagnosis tallies
+   * (the key is {@code errdetails}, read off the reference stdout).
+   */
+  @Test
+  void rejectedTxCarriesReasonAndTxidObject() throws Exception {
+    String rejected = lineFor(readGolden(), "\"ns\":\"Mempool.RejectedTx\"");
+    assertTrue(
+        rejected.contains("\"errdetails\":\"mempool at capacity\""),
+        "rejection reason rides along, got: " + rejected);
+    assertTrue(
+        rejected.contains("\"tx\":{\"txid\":\"" + TXID + "\"}"),
+        "tx is a txid object like AddedTx, got: " + rejected);
   }
 
   /** The single golden line whose envelope carries the given {@code "ns"} marker. */

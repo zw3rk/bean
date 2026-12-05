@@ -19,6 +19,7 @@ package com.zw3rk.bean.node;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.network.mux.NodeFatal;
+import com.zw3rk.bean.observability.trace.TraceEvents;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.util.List;
@@ -196,16 +197,63 @@ public final class ReorgCoordinator {
       boolean allowDeepRollback,
       BooleanSupplier commitGuard,
       Supplier<List<StoredBlock>> displacedProbe) {
+    return reorgReportingGuarded(
+        commonAncestorHash,
+        commonAncestorPoint,
+        newBranch,
+        allowDeepRollback,
+        commitGuard,
+        displacedProbe,
+        true);
+  }
+
+  /**
+   * Round 11 item 2: as {@link #reorgReportingGuarded}, but the switch emits no adoption event.
+   * Only for the executor's {@code restoreDisplaced} repair path, which puts OUR OWN displaced
+   * chain back after a rejected candidate: re-folding blocks we already adopted is not an
+   * adoption, and tracing it would claim one (a rejected deep re-anchor must stay silent).
+   */
+  public synchronized GuardedSwitch reorgReportingGuardedWithoutAdoptionTrace(
+      byte[] commonAncestorHash,
+      LedgerPoint commonAncestorPoint,
+      List<ForkBlock> newBranch,
+      boolean allowDeepRollback,
+      BooleanSupplier commitGuard,
+      Supplier<List<StoredBlock>> displacedProbe) {
+    return reorgReportingGuarded(
+        commonAncestorHash,
+        commonAncestorPoint,
+        newBranch,
+        allowDeepRollback,
+        commitGuard,
+        displacedProbe,
+        false);
+  }
+
+  private synchronized GuardedSwitch reorgReportingGuarded(
+      byte[] commonAncestorHash,
+      LedgerPoint commonAncestorPoint,
+      List<ForkBlock> newBranch,
+      boolean allowDeepRollback,
+      BooleanSupplier commitGuard,
+      Supplier<List<StoredBlock>> displacedProbe,
+      boolean traceAdoption) {
     ChainDb.GuardedFork[] store = new ChainDb.GuardedFork[1];
     SwitchStep step =
         stored -> {
-          store[0] =
+          ChainDb.GuardedFork fork =
               chainDb.switchToForkGuarded(
                   commonAncestorHash, stored, allowDeepRollback, commitGuard, displacedProbe);
-          return store[0].switched();
+          store[0] = fork;
+          if (!fork.switched()) {
+            return ChainDb.ForkSwitch.REFUSED;
+          }
+          return fork.displaced() != null && !fork.displaced().isEmpty()
+              ? ChainDb.ForkSwitch.APPLIED_DISPLACING_BLOCKS
+              : ChainDb.ForkSwitch.APPLIED;
         };
     SwitchResult result =
-        reportingReorg(commonAncestorHash, commonAncestorPoint, newBranch, allowDeepRollback, step);
+        reportingReorg(commonAncestorHash, commonAncestorPoint, newBranch, step, traceAdoption);
     ChainDb.GuardedFork fork = store[0];
     if (fork == null) {
       return new GuardedSwitch(result, List.of(), false);
@@ -237,29 +285,36 @@ public final class ReorgCoordinator {
         commonAncestorHash,
         commonAncestorPoint,
         newBranch,
-        allowDeepRollback,
-        stored -> chainDb.switchToFork(commonAncestorHash, stored, allowDeepRollback));
+        stored -> chainDb.switchToForkReporting(commonAncestorHash, stored, allowDeepRollback),
+        true);
   }
 
   private SwitchResult reportingReorg(
       byte[] commonAncestorHash,
       LedgerPoint commonAncestorPoint,
       List<ForkBlock> newBranch,
-      boolean allowDeepRollback,
-      SwitchStep step) {
+      SwitchStep step,
+      boolean traceAdoption) {
     try {
       return new SwitchResult(
-          reorg(commonAncestorHash, commonAncestorPoint, newBranch, () -> {}, () -> {}, true, step),
+          reorg(
+              commonAncestorHash,
+              commonAncestorPoint,
+              newBranch,
+              () -> {},
+              () -> {},
+              true,
+              step,
+              traceAdoption),
           null);
     } catch (BranchBlockRejected rejected) {
       return new SwitchResult(false, rejected.block);
     }
   }
 
-  /** The store half of a reorg: switch the chain store, report whether it switched. */
-  @FunctionalInterface
+  /** Switch the chain store and report the result from inside its commit section. */
   private interface SwitchStep {
-    boolean switchStore(List<ChainDb.Block> stored);
+    ChainDb.ForkSwitch switchStore(List<ChainDb.Block> stored);
   }
 
   /**
@@ -282,7 +337,8 @@ public final class ReorgCoordinator {
         beforeReadinessPublish,
         restoreConsensusState,
         false,
-        stored -> chainDb.switchToFork(commonAncestorHash, stored, allowDeepRollback));
+        stored -> chainDb.switchToForkReporting(commonAncestorHash, stored, allowDeepRollback),
+        true);
   }
 
   /**
@@ -296,7 +352,8 @@ public final class ReorgCoordinator {
       Runnable beforeReadinessPublish,
       Runnable restoreConsensusState,
       boolean reportRejectedBlock,
-      SwitchStep step) {
+      SwitchStep step,
+      boolean traceAdoption) {
     // Phase timers (default off): when the scope opens, hand the bracket the moment this adoption
     // asked for it, so the wait for the ordering lock is visible as scopeWait.
     long enteredNanos = AdoptionPhaseTimers.ENABLED ? System.nanoTime() : 0L;
@@ -315,7 +372,8 @@ public final class ReorgCoordinator {
           beforeReadinessPublish,
           restoreConsensusState,
           reportRejectedBlock,
-          step);
+          step,
+          traceAdoption);
     } catch (Error fatal) {
       NodeFatal.fail(Thread.currentThread().getName() + " (reorg sink apply)", fatal);
       throw fatal;
@@ -329,11 +387,12 @@ public final class ReorgCoordinator {
       Runnable beforeReadinessPublish,
       Runnable restoreConsensusState,
       boolean reportRejectedBlock,
-      SwitchStep step) {
+      SwitchStep step,
+      boolean traceAdoption) {
     // σ-drift instrumentation (#35): a real rollback (the prior tip leads the common ancestor) is
     // the only follow-path event that can drop derived state. Log its depth so a watched-pool stake
     // drop can be correlated with the exact reorg that caused it. Extensions (depth 0) are silent.
-    long priorTipSlot = chainDb.tip().map(b -> b.slotNo()).orElse(-1L);
+    long priorTipSlot = chainDb.tip().map(StoredBlock::slotNo).orElse(-1L);
     List<ChainDb.Block> stored = newBranch.stream().map(ForkBlock::stored).toList();
     // Phase timers (default off; instrumentation only): null unless the flag is on and this
     // thread holds an open bracket. Every mark below is guarded by that null check.
@@ -345,13 +404,14 @@ public final class ReorgCoordinator {
           newBranch.size());
       t.begin(AdoptionPhaseTimers.Phase.STORE_SWITCH);
     }
-    boolean switched = step.switchStore(stored);
+    ChainDb.ForkSwitch switchResult = step.switchStore(stored);
     if (t != null) {
       t.end(AdoptionPhaseTimers.Phase.STORE_SWITCH);
     }
-    if (!switched) {
+    if (!switchResult.switched()) {
       return false; // refused: chain (and therefore derived state) untouched
     }
+    boolean displacedChain = switchResult == ChainDb.ForkSwitch.APPLIED_DISPLACING_BLOCKS;
     if (commonAncestorPoint != null && priorTipSlot > commonAncestorPoint.slot()) {
       LOG.log(
           System.Logger.Level.INFO,
@@ -526,6 +586,15 @@ public final class ReorgCoordinator {
         if (t != null) {
           t.end(AdoptionPhaseTimers.Phase.COMMIT);
         }
+        // Round 11 item 2: the locli adoption event, after the commit (the store AND the fold are
+        // on the new branch) but before the batch close (where the mempool sink flushes
+        // RemoveTxs) — like upstream, whose ChainSel.switchTo traces AddedToCurrentChain after
+        // the ledger commit and before the mempool sync. A branch that later fails the batch
+        // close emits nothing more (its store half is repaired by the caller); a repair reorg
+        // (restoreDisplaced) passes traceAdoption=false and stays silent.
+        if (traceAdoption) {
+          emitAdoptionEvent(newBranch, displacedChain);
+        }
       } catch (RuntimeException switchFailed) {
         inFlight = switchFailed;
         if (consensusCommitAttempted) {
@@ -577,8 +646,33 @@ public final class ReorgCoordinator {
         }
         throw commitFailed;
       }
+      // No sinks to fold: the commit above IS the adoption; same event, same rule.
+      if (traceAdoption) {
+        emitAdoptionEvent(newBranch, displacedChain);
+      }
     }
     return true;
+  }
+
+  /**
+   * Round 11 item 2: one locli line for a switch the fold committed, for the branch tip:
+   * {@code AddedToCurrentChain} when the switch displaced nothing, {@code SwitchedToAFork}
+   * otherwise (same {@code hex@slot} payload the follower used to emit post-hoc) — like
+   * upstream, whose {@code ChainSel.switchTo} classifies by {@code getRollback chainDiff > 0}.
+   * Both paths capture displacement under the store monitor. An empty branch and a refused
+   * switch emit nothing.
+   */
+  private void emitAdoptionEvent(List<ForkBlock> newBranch, boolean displacedChain) {
+    if (newBranch.isEmpty()) {
+      return;
+    }
+    ForkBlock tip = newBranch.get(newBranch.size() - 1);
+    String newtip = LocliTraceHookup.hex(tip.stored().hash()) + "@" + tip.stored().slotNo();
+    LocliTraceHookup.emit(
+        () ->
+            displacedChain
+                ? TraceEvents.switchedToAFork(newtip)
+                : TraceEvents.addedToCurrentChain(newtip));
   }
 
   /**

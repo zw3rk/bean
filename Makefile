@@ -127,6 +127,8 @@ boundary-check:
 	@scripts/test/conformance-upstream-test.sh
 	@scripts/test/check-dependency-direction-test.sh
 	@scripts/check-dependency-direction.sh
+	@scripts/test/live-ledger-consumers-check-test.sh
+	@scripts/check-live-ledger-consumers.sh
 	@scripts/test/println-trend-test.sh
 	@scripts/check-println-trend.sh
 	@scripts/test/config-key-docs-test.sh
@@ -640,6 +642,30 @@ man-check: ## fail when the committed docs/man pages differ from a fresh generat
 	  diff -ru docs/man "$(MAN_BUILD)/fresh" | head -40; \
 	  echo "man-check: docs/man is stale; run 'make man' and commit the result" >&2; exit 1; }
 	@echo "man-check: docs/man is current"
+
+# ---- bean distribution tarballs (work-order A1) ------------------------------------------------
+# Deterministic, architecture-neutral runtime tarballs plus the flake tarball served at
+# https://bean.zw3rk.com/flake/. Natives are NOT bundled: the nix bean-node package links
+# them from nixpkgs. Never uploads anything; publishing needs separate authority.
+BEAN_SOURCE_SHA ?= $(shell git rev-parse --verify "HEAD^{commit}")
+BEAN_DIST_OUT ?= build/dist
+BEAN_DIST_SYSTEMS ?= aarch64-darwin x86_64-linux aarch64-linux
+BEAN_DIST_VERSION = $(shell python3 -c 'import json;print(json.load(open("nix/bean-release.json"))["version"])' 2>/dev/null || echo "0.1.0-cut.$(shell git rev-parse --short HEAD)")
+# The builder refuses a dirty tree unless BEAN_ALLOW_DIRTY=1 (jars must still be
+# version-bound to BEAN_SOURCE_SHA; dirt is recorded in the tarball README).
+BEAN_ALLOW_DIRTY ?= 0
+BEAN_DIRTY_FLAG = $(if $(filter 1,$(BEAN_ALLOW_DIRTY)),--allow-dirty)
+
+.PHONY: bean-dist-tar bean-flake-tar
+
+bean-dist-tar: ## build bean-<version>-<system>.tar.gz for BEAN_DIST_SYSTEMS into BEAN_DIST_OUT
+	@for sys in $(BEAN_DIST_SYSTEMS); do \
+	  scripts/make-bean-dist-tarball.sh --source-sha "$(BEAN_SOURCE_SHA)" \
+	    --system "$$sys" --output-dir "$(BEAN_DIST_OUT)" $(BEAN_DIRTY_FLAG); \
+	done
+
+bean-flake-tar: ## build the bean-<version>.tar.gz flake tarball into BEAN_DIST_OUT
+	@scripts/make-bean-flake-tarball.sh --version "$(BEAN_DIST_VERSION)" --output-dir "$(BEAN_DIST_OUT)"
 
 # ===== BEGIN agent C: turbo-sync end-to-end and nightly perf (docs/CI wave) ===========================
 .PHONY: turbo-sync-e2e bench-nightly bench-compare bench-baseline

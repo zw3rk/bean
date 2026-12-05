@@ -63,6 +63,8 @@ public final class BlockProducer {
     NOT_LED,
     FORGED,
     NO_ETA,
+    /** Led, but the empty chain is past the ledger-view forecast horizon (no upstream forge). */
+    EMPTY_CHAIN_PAST_HORIZON,
     NO_SIGMA,
     KES_EXPIRED,
     FORGE_VETO,
@@ -108,6 +110,24 @@ public final class BlockProducer {
   @FunctionalInterface
   public interface FollowEpochNonce {
     byte[] forEpoch(long epoch);
+
+    /**
+     * Whether the follow is still on the empty chain and {@code slot} is at or past the
+     * ledger-view forecast horizon ({@code ceil(3k/f)} slots after system start) — where upstream
+     * refuses the slot with {@code TraceNoLedgerView} instead of forging. Default: never (only
+     * the from-genesis empty-chain source enforces it).
+     */
+    default boolean isEmptyChainPastHorizon(long slot) {
+      return false;
+    }
+
+    /**
+     * Log the past-horizon refusal, throttled to one line per epoch. Returns whether a line was
+     * logged. Default: nothing.
+     */
+    default boolean logEmptyChainPastHorizonOncePerEpoch(long slot, long epoch) {
+      return false;
+    }
   }
 
   /** Maintain-own-nonces mode (sole-producer devnet / unit tests). */
@@ -170,6 +190,14 @@ public final class BlockProducer {
 
     byte[] epochNonce;
     if (followEpochNonce != null) {
+      // Match upstream's forecast horizon on an empty chain: past ceil(3k/f) slots after system
+      // start upstream refuses the slot (TraceNoLedgerView) instead of forging, so bean refuses
+      // exactly there too — with a distinct reason, not a bare NO_ETA.
+      if (followEpochNonce.isEmptyChainPastHorizon(slot)) {
+        followEpochNonce.logEmptyChainPastHorizonOncePerEpoch(slot, epoch);
+        lastOutcomeReason = OutcomeReason.EMPTY_CHAIN_PAST_HORIZON;
+        return Optional.empty();
+      }
       // Forge with the FOLLOW's live η (the network's). Skip the slot if the follow has not yet
       // reached this epoch — better a missed slot than a block with a stale η the network rejects.
       epochNonce = followEpochNonce.forEpoch(epoch);

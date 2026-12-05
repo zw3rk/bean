@@ -227,6 +227,9 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
    * <p>A consequence to keep in mind: a gap in bean's own decoders now stops the follower at the
    * block that shows it, where it used to cost one transaction and the forge.
    *
+   * @param decoderVersion the block's decoder version; for a pre-Conway block its era's own version
+   *     when the caller knows it (Babbage 7), which the outputs' addresses are read at ({@code
+   *     ConwayOutputCodec#outputAddressVersion}), else 9
    * @param dijkstra the era judge of a Dijkstra block, or {@code null} for a block of any earlier
    *     era, whose decoder is the Conway one at {@code preConway}
    */
@@ -236,13 +239,23 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
       byte[] auxBytes,
       boolean valid,
       boolean preConway,
+      int decoderVersion,
       TxLevelProjection dijkstra) {
     // Below PV 9 an empty redeemer list is legal. Conway (PV 9–11) requires a present container
     // to be non-empty and still accepts the list form. Only the segregated Conway/pre-Conway body
     // reaches here with a boolean era flag; the Dijkstra non-segregated body has its own major-
     // aware overload below (WS51 L1) since a fixed major, unlike this pre/post-Conway split, was
     // wrong there — a non-segregated body only ever exists on a Dijkstra tip.
-    return pairAtMajor(bodyBytes, witnessBytes, auxBytes, valid, preConway ? 8 : 9, dijkstra);
+    // A pre-Conway body is read at the block's own version (its rules change only at 12, and its
+    // outputs' addresses follow the era); a Conway-shaped one at 9, as before.
+    return pairAtMajor(
+        bodyBytes,
+        witnessBytes,
+        auxBytes,
+        valid,
+        preConway ? 8 : 9,
+        preConway ? decoderVersion : CONWAY_DECODER_VERSION,
+        dijkstra);
   }
 
   /**
@@ -252,11 +265,14 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
    * over one transaction's body and witness set. Used by {@code Mempool.admitFromEra} as the
    * source-era decode upstream runs before {@code matchTx}.
    *
+   * @param eraDecoderVersion the source era's decoder version ({@code eraProtVerLow}), which its
+   *     outputs' addresses are read at as on the block path
    * @throws RuntimeException when the block path would refuse the transaction
    */
-  static void requireHistoricalTxDecodes(byte[] bodyBytes, byte[] witnessBytes) {
+  static void requireHistoricalTxDecodes(
+      byte[] bodyBytes, byte[] witnessBytes, int eraDecoderVersion) {
     try {
-      pairAtMajor(bodyBytes, witnessBytes, null, true, 8, null);
+      pairAtMajor(bodyBytes, witnessBytes, null, true, 8, eraDecoderVersion, null);
     } catch (StackOverflowError deep) {
       throw decodeOverflowed(deep);
     }
@@ -279,13 +295,29 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
       boolean valid,
       int protocolMajor,
       TxLevelProjection dijkstra) {
+    return pairAtMajor(
+        bodyBytes,
+        witnessBytes,
+        auxBytes,
+        valid,
+        protocolMajor,
+        com.zw3rk.bean.cbor.TxEnvelope.decoderVersionFor(protocolMajor),
+        dijkstra);
+  }
+
+  /** As above, the body read at an explicit {@code bodyDecoderVersion} (see {@link #pair}). */
+  private static BlockTransaction pairAtMajor(
+      byte[] bodyBytes,
+      byte[] witnessBytes,
+      byte[] auxBytes,
+      boolean valid,
+      int protocolMajor,
+      int bodyDecoderVersion,
+      TxLevelProjection dijkstra) {
     try {
       Transaction tx =
           ConwayTx.decodeBody(
-              bodyBytes,
-              protocolMajor < 9,
-              ConwayTx.BodyLevel.TOP_LEVEL,
-              com.zw3rk.bean.cbor.TxEnvelope.decoderVersionFor(protocolMajor));
+              bodyBytes, protocolMajor < 9, ConwayTx.BodyLevel.TOP_LEVEL, bodyDecoderVersion);
       WitnessSet witnessSet = ConwayTx.decodeWitnessSet(witnessBytes, protocolMajor);
       if (dijkstra != null && dijkstra.claimsRawParts(bodyBytes, witnessBytes)) {
         // M2: the Conway reader decoded a body whose only Dijkstra novelty it silently drops (a
@@ -382,11 +414,15 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
    * The parts stay verbatim (transaction id, sizes, hashes); each is decoded through {@link
    * TxPartGrammar#normalize}.
    *
-   * <p>{@code decoderVersion} frames the parts only. The typed field rules ({@code pair}) read at
-   * major 8 or 9, so the hard-fork bound there is the Conway one (12). That is not a divergence at
-   * the Leios pin: a segregated Dijkstra ranking block is not a block shape the pin decodes ({@code
-   * block = [header, block_body]}, {@code dijkstra.cddl:3, :109-113}); a Dijkstra block body goes
-   * through {@link #decodeNonSegregated(byte[], int)}, which passes its major.
+   * <p>{@code decoderVersion} frames the parts. The typed field rules ({@code pair}) read at major
+   * 8 or 9, so the hard-fork bound there is the Conway one (12). One rule reads it too: a
+   * pre-Conway block passed at its era's own version (Babbage 7, {@code
+   * TxPartGrammar.decoderVersionOfBlockArm}) has its outputs' addresses judged at that version
+   * ({@code ConwayOutputCodec#outputAddressVersion}); at {@link #CONWAY_DECODER_VERSION} its era is
+   * not known and they keep the lenient reading. That is not a divergence at the Leios pin: a
+   * segregated Dijkstra ranking block is not a block shape the pin decodes ({@code block = [header,
+   * block_body]}, {@code dijkstra.cddl:3, :109-113}); a Dijkstra block body goes through {@link
+   * #decodeNonSegregated(byte[], int)}, which passes its major.
    */
   public static ConwayBlockBody decode(
       List<byte[]> segments, boolean preConway, int decoderVersion) {
@@ -502,6 +538,7 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
               auxByIndex.get(i),
               !invalid.contains(i),
               preConway,
+              decoderVersion,
               eraJudge));
     }
     return new ConwayBlockBody(transactions);

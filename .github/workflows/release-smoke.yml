@@ -4,8 +4,10 @@ name: release-smoke
 # and without a release. release.yml calls this workflow and creates its DRAFT only when every job
 # here passed; dispatch it by hand on any branch to test the packaging.
 #
-#   natives       libsodium-vrf, blst, libsecp256k1 from pinned source archives, NO Nix, one job per
-#                 platform (scripts/build-portable-natives.sh); Windows is cross-built with MinGW-w64
+#   natives       libsodium-vrf, blst, libsecp256k1 from flake packages.<system>.portable-natives
+#                 (Nix), one job per platform; until that build is green on every platform the job
+#                 FALLS BACK to the pinned-source script (scripts/build-portable-natives.sh), then
+#                 the fallback goes away. Windows is cross-built with MinGW-w64
 #   jars          the jars, once, with Gradle inside `nix develop` (jars are platform-independent)
 #   assemble      one package per platform from those jars + natives (scripts/stage-local-node-
 #                 distribution.sh), in the release asset layout: the archive unprefixed, the four
@@ -39,7 +41,7 @@ on:
         required: false
         default: ubuntu-24.04
       mainnet:
-        description: Also run the mainnet Mithril sync (needs a runner with >= 32 GB RAM)
+        description: Also run the mainnet Mithril sync (needs a runner with >= 16 GB RAM)
         type: boolean
         default: false
       mainnet-runner:
@@ -84,12 +86,16 @@ jobs:
       matrix:
         include:
           # ubuntu-22.04: glibc 2.35 is the oldest glibc the Linux packages need.
-          - { platform: linux-x86_64, runner: ubuntu-22.04 }
-          - { platform: linux-aarch64, runner: ubuntu-22.04-arm }
+          # nix_package is the flake output for that platform
+          # (packages.<system>.portable-natives; the Windows cross build is served from
+          # x86_64-linux). The derivation itself is owned by the flake; this column is the
+          # contract it must satisfy (docs/nix-natives-ci.md).
+          - { platform: linux-x86_64, runner: ubuntu-22.04, nix_package: portable-natives }
+          - { platform: linux-aarch64, runner: ubuntu-22.04-arm, nix_package: portable-natives }
           # macos-14 is "not supported" for this repository (probed 2026-11-13); the deployment
           # target (11.0), not the build host, sets the oldest macOS the dylibs load on.
-          - { platform: darwin-aarch64, runner: macos-15 }
-          - { platform: windows-x86_64, runner: ubuntu-22.04 }
+          - { platform: darwin-aarch64, runner: macos-15, nix_package: portable-natives }
+          - { platform: windows-x86_64, runner: ubuntu-22.04, nix_package: portable-natives-windows-x86_64 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     steps:
@@ -97,7 +103,15 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ inputs.ref }}
-      - name: Stock toolchain (Linux)
+      # Owner CI rule: stock Nix via cachix/install-nix-action plus the Nix store cache
+      # (nix-community/cache-nix-action), through the local ./.github/actions/setup-nix action.
+      # Nothing from DeterminateSystems or FlakeHub is used, here or anywhere in CI.
+      - uses: ./.github/actions/setup-nix
+        with:
+          cache-key-suffix: release
+      # The FALLBACK script path needs a stock toolchain until the Nix build is green on every
+      # platform and the fallback is removed; then these two steps go away with it.
+      - name: Stock toolchain (Linux, FALLBACK path)
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
@@ -107,19 +121,35 @@ jobs:
           fi
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends "${pkgs[@]}"
-      - name: Stock toolchain (macOS)
+      - name: Stock toolchain (macOS, FALLBACK path)
         if: runner.os == 'macOS'
         run: HOMEBREW_NO_AUTO_UPDATE=1 brew install autoconf automake libtool
-      - name: Build the natives from pinned source archives (no Nix)
+      - name: 'Build the natives with Nix (FALLBACK: pinned-source script)'
         env:
-          # Homebrew's libtool installs libtoolize as glibtoolize (harmless on Linux).
+          # Homebrew's libtool installs libtoolize as glibtoolize (harmless on Linux; only the
+          # FALLBACK path uses it).
           LIBTOOLIZE: ${{ runner.os == 'macOS' && 'glibtoolize' || 'libtoolize' }}
         run: |
           set -euo pipefail
-          scripts/build-portable-natives.sh --platform "${{ matrix.platform }}" \
-            --output "$RUNNER_TEMP/natives-${{ matrix.platform }}"
-          cat "$RUNNER_TEMP/natives-${{ matrix.platform }}/natives.properties"
-          scripts/check-distribution-portable.sh "$RUNNER_TEMP/natives-${{ matrix.platform }}"
+          out="$RUNNER_TEMP/natives-${{ matrix.platform }}"
+          if nix build ".#${{ matrix.nix_package }}" --out-link "$RUNNER_TEMP/nix-natives"; then
+            echo "Nix built ${{ matrix.nix_package }}; staging it as the natives directory"
+            rm -rf "$out"
+            mkdir -p "$out"
+            cp -R "$RUNNER_TEMP/nix-natives/." "$out/"
+            chmod -R u+w "$out"
+          else
+            # FALLBACK until the Nix build is green on every platform; then this branch goes
+            # away and scripts/build-portable-natives.sh is marked deprecated.
+            echo "::warning::Nix build of ${{ matrix.nix_package }} failed; FALLBACK to scripts/build-portable-natives.sh"
+            scripts/build-portable-natives.sh --platform "${{ matrix.platform }}" --output "$out"
+          fi
+          cat "$out/natives.properties"
+      - name: Gate the natives (metadata, no /nix/store, system-only, -O guard)
+        run: |
+          set -euo pipefail
+          scripts/check-natives-portable.sh "$RUNNER_TEMP/natives-${{ matrix.platform }}" \
+            --platform "${{ matrix.platform }}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: natives-${{ matrix.platform }}

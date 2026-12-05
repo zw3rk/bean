@@ -119,6 +119,10 @@ public final class GovernanceTracker implements BlockSink {
       // when empty, the CommitteeMemberResigned marker.
       java.util.Map<Credential, java.util.Optional<java.util.Optional<Credential>>>
           priorCommitteeHot,
+      // DEBUG-EPOCHSTATE: the resignation-anchor bytes immediately before this checkpoint's
+      // folds (empty = it held no anchor; undo removes the entry). The anchor twin of
+      // priorCommitteeHot.
+      java.util.Map<Credential, java.util.Optional<byte[]>> priorCommitteeAnchors,
       // WS48 L2: the committee credentials folded by the ranking block AFTER the tick (the
       // post-tick side), as of this checkpoint. Only these are exempt from the epoch-boundary
       // committee prune: a pre-tick EB-closure authorization for a non-member must not shield
@@ -201,6 +205,31 @@ public final class GovernanceTracker implements BlockSink {
 
   private java.util.Map<Credential, java.util.Optional<java.util.Optional<Credential>>>
       pendingCommitteeHot = new java.util.LinkedHashMap<>();
+
+  /**
+   * DEBUG-EPOCHSTATE live assembly: the verbatim resignation-anchor item bytes per cold
+   * credential that resigned WITH an anchor (canonical {@code 82 url hash} form — the VState
+   * committee map re-emits them). A resignation without an anchor ({@code SNothing}) and an
+   * authorization both clear the entry (upstream overwrites the overlay in place, and
+   * authorizing afterwards fails closed per {@code GovCert.hs:273-277}), so absence means "no
+   * anchor", exactly like the provider fold's gate-2 map.
+   */
+  private java.util.Map<Credential, byte[]> committeeResignationAnchors =
+      new java.util.LinkedHashMap<>();
+
+  /**
+   * The seeded resignation anchors {@link #rollbackTo} restores when a reorg is deeper than the
+   * retained history — the anchor twin of {@link #seedCommitteeHotKeys}.
+   */
+  private java.util.Map<Credential, byte[]> seedCommitteeResignationAnchors = java.util.Map.of();
+
+  /**
+   * First-touch prior anchor bytes per cold credential the open window changed (empty = it held
+   * no anchor). Committed into each {@link Checkpoint} for rollback, the anchor twin of {@link
+   * #pendingCommitteeHot}.
+   */
+  private java.util.Map<Credential, java.util.Optional<byte[]>> pendingCommitteeAnchors =
+      new java.util.LinkedHashMap<>();
 
   /**
    * WS48 L2: the committee credentials the open window folded AFTER the tick (the ranking-block
@@ -469,6 +498,14 @@ public final class GovernanceTracker implements BlockSink {
   private LedgerPoint seedPoint;
 
   /**
+   * HC21: the point the seed state is at ({@link #seedPointStateAnchor}), or null — what {@link
+   * #pointState} names while no checkpoint has been dropped. Kept apart from {@link #seedAnchor}
+   * (the mithril-boot-stall seed for {@link #govStateAt} before the first fold), which a TRUST
+   * resume deliberately leaves unset; both name the snapshot point on a fresh snapshot boot.
+   */
+  private LedgerPoint pointStateAnchor;
+
+  /**
    * The snapshot's forced {@code RatifyState}, for the one boundary after the snapshot. Not updated
    * from followed blocks. A from-genesis boot leaves this null: freezing epoch 0 before its first
    * block would change {@code Regression_kenactseed_from_genesis_returns_enacted_deposit}, which is
@@ -580,6 +617,40 @@ public final class GovernanceTracker implements BlockSink {
   }
 
   /**
+   * Seed the resignation anchors a boot already knows (the snapshot's {@code VState}, via {@code
+   * SnapshotGovStateLoader#decodeCommitteeResignationAnchors}); the fold then stores every later
+   * anchored resignation and clears on anchorless resignations and authorizations. A from-genesis
+   * boot seeds nothing and folds everything.
+   *
+   * <p>Call before the first {@link #applyBlock}, alongside {@link #seedCommitteeHotAuthorizations}:
+   * this is a seed, not a fold, so it takes no undo delta; a rollback below the retained
+   * history restores the seeded map.
+   */
+  public synchronized void seedCommitteeResignationAnchors(
+      java.util.Map<Credential, byte[]> anchors) {
+    committeeResignationAnchors = new java.util.LinkedHashMap<>(anchors);
+    seedCommitteeResignationAnchors = java.util.Map.copyOf(committeeResignationAnchors);
+  }
+
+  /**
+   * DEBUG-EPOCHSTATE: whether {@link #committeeResignationAnchors} is complete. Sticky false
+   * once a TRUST resume starts without them (the sidecar never carried anchors): the VState
+   * committee map is then unservable and tag 8 refuses. A snapshot boot seeds them and a
+   * from-genesis boot folds every certificate, so both stay complete.
+   */
+  private boolean committeeAnchorsKnown = true;
+
+  /** See {@link #committeeAnchorsKnown}. */
+  public synchronized void markCommitteeAnchorsUnknown() {
+    committeeAnchorsKnown = false;
+  }
+
+  /** See {@link #committeeAnchorsKnown}. */
+  public synchronized boolean committeeAnchorsKnown() {
+    return committeeAnchorsKnown;
+  }
+
+  /**
    * NDC-B11: whether {@link #committeeHotAuthorizations} carries every resigned member's marker.
    * False only after a TRUST resume from a sidecar that predates the marker ({@link
    * #markCommitteeMarkersUnknown}): its hot keys are exact, but a member that resigned before the
@@ -662,6 +733,18 @@ public final class GovernanceTracker implements BlockSink {
   public synchronized java.util.Map<Credential, java.util.Optional<Credential>>
       committeeHotAuthorizations() {
     return new java.util.LinkedHashMap<>(committeeHotKeys);
+  }
+
+  /**
+   * DEBUG-EPOCHSTATE live assembly: the live resignation-anchor bytes per cold credential that
+   * resigned WITH an anchor (canonical {@code 82 url hash} form), seeded from the snapshot's
+   * {@code VState} and folded off every later tag-15 certificate. Absent for anchorless
+   * resignations and authorizations. A defensive copy (arrays cloned).
+   */
+  public synchronized java.util.Map<Credential, byte[]> committeeResignationAnchors() {
+    java.util.Map<Credential, byte[]> out = new java.util.LinkedHashMap<>();
+    committeeResignationAnchors.forEach((cold, anchor) -> out.put(cold, anchor.clone()));
+    return out;
   }
 
   @Override
@@ -1050,10 +1133,10 @@ public final class GovernanceTracker implements BlockSink {
 
   /**
    * CON5-1: apply the uncommitted {@code pending*} undo delta, restoring {@link #govState}, {@link
-   * #delegationState}, {@link #committeeHotKeys}, and {@link #protocolMajor} to their pre-window
-   * values and clearing the window. The merge is the same newest-first absolute assignment {@link
-   * #rollbackTo} uses for committed checkpoints — only the source differs (the open window instead
-   * of retained history). A no-op with no open window.
+   * #delegationState}, {@link #committeeHotKeys}, {@link #committeeResignationAnchors}, and {@link
+   * #protocolMajor} to their pre-window values and clearing the window. The merge is the same
+   * newest-first absolute assignment {@link #rollbackTo} uses for committed checkpoints — only the
+   * source differs (the open window instead of retained history). A no-op with no open window.
    */
   private void unwindPendingChanges() {
     if (pendingTabled.isEmpty()
@@ -1063,6 +1146,7 @@ public final class GovernanceTracker implements BlockSink {
         && pendingRegistered.isEmpty()
         && pendingDrepDelegs.isEmpty()
         && pendingCommitteeHot.isEmpty()
+        && pendingCommitteeAnchors.isEmpty()
         && pendingPostTickCommitteeHot.isEmpty()
         && pendingMajor == null
         && pendingDRepActivity == null) {
@@ -1082,6 +1166,14 @@ public final class GovernanceTracker implements BlockSink {
             committeeHotKeys.remove(cold);
           }
         });
+    pendingCommitteeAnchors.forEach(
+        (cold, anchor) -> {
+          if (anchor.isPresent()) {
+            committeeResignationAnchors.put(cold, anchor.get().clone());
+          } else {
+            committeeResignationAnchors.remove(cold);
+          }
+        });
     if (pendingMajor != null) {
       protocolMajor = pendingMajor;
       delegationState = delegationState.withEnactedMajor(pendingMajor);
@@ -1093,6 +1185,7 @@ public final class GovernanceTracker implements BlockSink {
     pendingRegistered = new java.util.LinkedHashMap<>();
     pendingDrepDelegs = new java.util.LinkedHashMap<>();
     pendingCommitteeHot = new java.util.LinkedHashMap<>();
+    pendingCommitteeAnchors = new java.util.LinkedHashMap<>();
     pendingPostTickCommitteeHot = new java.util.LinkedHashSet<>();
     pendingMajor = null;
     pendingDRepActivity = null;
@@ -1582,6 +1675,7 @@ public final class GovernanceTracker implements BlockSink {
             pendingRegistered,
             pendingDrepDelegs,
             pendingCommitteeHot,
+            pendingCommitteeAnchors,
             pendingPostTickCommitteeHot,
             prePrune,
             pendingMajor,
@@ -1596,6 +1690,7 @@ public final class GovernanceTracker implements BlockSink {
     pendingRegistered = new java.util.LinkedHashMap<>();
     pendingDrepDelegs = new java.util.LinkedHashMap<>();
     pendingCommitteeHot = new java.util.LinkedHashMap<>();
+    pendingCommitteeAnchors = new java.util.LinkedHashMap<>();
     pendingPostTickCommitteeHot = new java.util.LinkedHashSet<>();
     pendingMajor = null;
     pendingDRepActivity = null;
@@ -1619,7 +1714,8 @@ public final class GovernanceTracker implements BlockSink {
               + c.priorDelegations().size()
               + c.priorRegistered().size()
               + c.priorDrepDelegs().size()
-              + c.priorCommitteeHot().size();
+              + c.priorCommitteeHot().size()
+              + c.priorCommitteeAnchors().size();
     }
     return total;
   }
@@ -1680,6 +1776,8 @@ public final class GovernanceTracker implements BlockSink {
     for (DelegationCerts.CommitteeCert c : d.committeeCerts()) {
       pendingCommitteeHot.computeIfAbsent(
           c.cold(), cold -> java.util.Optional.ofNullable(committeeHotKeys.get(cold)));
+      pendingCommitteeAnchors.computeIfAbsent(
+          c.cold(), cold -> java.util.Optional.ofNullable(committeeResignationAnchors.get(cold)));
       if (!inPreTickClosure) {
         // Post-tick ranking-block touch: the epoch-boundary prune exempts exactly these.
         pendingPostTickCommitteeHot.add(c.cold());
@@ -1772,6 +1870,7 @@ public final class GovernanceTracker implements BlockSink {
               newest.priorRegistered(),
               newest.priorDrepDelegs(),
               newest.priorCommitteeHot(),
+              newest.priorCommitteeAnchors(),
               newest.postTickCommitteeHot(),
               newest.prePrune() != null ? newest.prePrune() : before,
               newest.priorMajor(),
@@ -1842,9 +1941,17 @@ public final class GovernanceTracker implements BlockSink {
         removed.add(cold);
       }
     }
+    java.util.Map<Credential, java.util.Optional<byte[]>> anchorUndo =
+        newest != null ? newest.priorCommitteeAnchors() : pendingCommitteeAnchors;
     for (Credential cold : removed) {
       undo.computeIfAbsent(cold, c -> java.util.Optional.ofNullable(committeeHotKeys.get(c)));
+      anchorUndo.computeIfAbsent(
+          cold, c -> java.util.Optional.ofNullable(committeeResignationAnchors.get(c)));
       committeeHotKeys.remove(cold);
+      // The prune intersects the committee state with the enacted members; an anchor belongs to
+      // a resignation entry, so a pruned member's anchor goes with it (a re-added member must
+      // authorize — and resign — again).
+      committeeResignationAnchors.remove(cold);
     }
     if (newest == null && !removed.isEmpty()) {
       commitCheckpoint(point, null); // a boundary block this tracker did not fold (see javadoc)
@@ -1861,6 +1968,14 @@ public final class GovernanceTracker implements BlockSink {
   private void applyCommitteeCerts(DelegationCerts.TxDelegations d) {
     for (DelegationCerts.CommitteeCert c : d.committeeCerts()) {
       committeeHotKeys.put(c.cold(), c.hot());
+      // Gate-2 overlay rule, live: a resignation stores its anchor verbatim (canonical 82 form
+      // from the decoder); an authorization and an anchorless resignation clear the entry, so
+      // the map never serves a stale anchor after the member moved on.
+      if (c.hot().isEmpty() && c.anchorCbor().isPresent()) {
+        committeeResignationAnchors.put(c.cold(), c.anchorCbor().orElseThrow());
+      } else {
+        committeeResignationAnchors.remove(c.cold());
+      }
     }
   }
 
@@ -2014,6 +2129,8 @@ public final class GovernanceTracker implements BlockSink {
     java.util.Map<Credential, Set<Credential>> drepSetOverrides = new java.util.LinkedHashMap<>();
     java.util.Map<Credential, java.util.Optional<java.util.Optional<Credential>>>
         committeeOverrides = new java.util.LinkedHashMap<>();
+    java.util.Map<Credential, java.util.Optional<byte[]>> anchorOverrides =
+        new java.util.LinkedHashMap<>();
     GovState orderBase = null; // L-GOVPRUNE: the OLDEST undone pre-prune state, if any
     Integer majorBase = null; // WS37 L1: the OLDEST undone prior major, if any
     // The DRep activity at the target: the value from before the OLDEST undone change, or, when
@@ -2039,6 +2156,7 @@ public final class GovernanceTracker implements BlockSink {
       registeredOverrides.putAll(c.priorRegistered());
       drepSetOverrides.putAll(c.priorDrepDelegs());
       committeeOverrides.putAll(c.priorCommitteeHot());
+      anchorOverrides.putAll(c.priorCommitteeAnchors());
     }
     // X18: whether the state below is the one at the target. Only a reorg deeper than the bounded
     // history is not; it keeps the Conway translation decided, so it stays untracked (seed below).
@@ -2053,6 +2171,8 @@ public final class GovernanceTracker implements BlockSink {
       govState = seedGovState;
       delegationState = seedDelegationState;
       committeeHotKeys = new java.util.LinkedHashMap<>(seedCommitteeHotKeys);
+      committeeResignationAnchors =
+          new java.util.LinkedHashMap<>(seedCommitteeResignationAnchors);
       historyFloor = null;
     } else {
       // N11: this is also the branch for a rollback that undoes EVERY retained checkpoint down to
@@ -2077,6 +2197,16 @@ public final class GovernanceTracker implements BlockSink {
               committeeHotKeys.remove(cold); // it had never authorised
             }
           });
+      // The resignation anchors undo the same way: restore each touched cold credential to the
+      // bytes it held immediately before the undone range.
+      anchorOverrides.forEach(
+          (cold, anchor) -> {
+            if (anchor.isPresent()) {
+              committeeResignationAnchors.put(cold, anchor.get().clone());
+            } else {
+              committeeResignationAnchors.remove(cold); // it held no anchor
+            }
+          });
     }
     if (majorBase != null) {
       protocolMajor = majorBase;
@@ -2096,10 +2226,131 @@ public final class GovernanceTracker implements BlockSink {
     pendingRegistered = new java.util.LinkedHashMap<>();
     pendingDrepDelegs = new java.util.LinkedHashMap<>();
     pendingCommitteeHot = new java.util.LinkedHashMap<>();
+    pendingCommitteeAnchors = new java.util.LinkedHashMap<>();
     pendingPostTickCommitteeHot = new java.util.LinkedHashSet<>();
     pendingMajor = null;
     pendingDRepActivity = null;
     activityHole = false;
+  }
+
+  /**
+   * HC21: the governance a LocalStateQuery at a past point reads — proposals and votes, the vote
+   * delegations and the DRep activity — as values that stay exact however the tracker moves on.
+   */
+  public record PointState(GovState govState, VoteDelegationState delegationState) {}
+
+  /**
+   * One-line retained range for the wbheld ancestor diagnostic ({@code
+   * -Dcardano.bean.multipeer.ledgerGate.ancestorDiag=true}): the checkpoint history window, the
+   * history floor, the bound, and the applied tip. Read-only; callers log it when a fork's
+   * ancestor has no governance state.
+   */
+  public synchronized String diagRetainedRange() {
+    String window =
+        history.isEmpty()
+            ? "none"
+            : history.peekFirst().point().slot()
+                + ".."
+                + history.peekLast().point().slot()
+                + "#"
+                + history.size();
+    return "history=["
+        + window
+        + "] floor="
+        + (historyFloor == null ? "none" : String.valueOf(historyFloor.slot()))
+        + " maxHistory="
+        + maxHistory
+        + " tip="
+        + (currentPoint == null ? "none" : String.valueOf(currentPoint.slot()));
+  }
+
+  /**
+   * HC21: the governance at {@code point}, read-only: the current point, any retained checkpoint's
+   * point, or the history floor (the point just below the oldest retained checkpoint, whose state
+   * every retained delta together reconstructs). Empty for any other point. Both values are
+   * immutable or persistent, so the caller may keep them.
+   */
+  public synchronized java.util.Optional<PointState> pointState(LedgerPoint point) {
+    if (point == null) {
+      return java.util.Optional.empty();
+    }
+    if (!pendingDelegations.isEmpty()
+        || !pendingRegistered.isEmpty()
+        || !pendingDrepDelegs.isEmpty()
+        || !pendingTabled.isEmpty()
+        || !pendingMeta.isEmpty()
+        || !pendingVotes.isEmpty()
+        || pendingMajor != null
+        || pendingDRepActivity != null) {
+      // An open (uncommitted) window: the live values are between two points. A query acquires
+      // under the adoption lock, so this is not reached; refuse rather than mix.
+      return java.util.Optional.empty();
+    }
+    if (currentPoint != null && currentPoint.equals(point)) {
+      return java.util.Optional.of(new PointState(govState, delegationState));
+    }
+    java.util.Map<Governance.GovActionId, java.util.Optional<Governance.ProposalProcedure>>
+        tabledOverrides = new java.util.LinkedHashMap<>();
+    java.util.Map<Governance.GovActionId, java.util.Optional<GovState.ProposalMeta>> metaOverrides =
+        new java.util.LinkedHashMap<>();
+    java.util.Map<Governance.GovActionId, java.util.Map<Governance.Voter, Governance.Vote>>
+        votesOverrides = new java.util.LinkedHashMap<>();
+    java.util.Map<Credential, java.util.Optional<DelegationCerts.DRep>> delegationOverrides =
+        new java.util.LinkedHashMap<>();
+    java.util.Map<Credential, Boolean> registeredOverrides = new java.util.LinkedHashMap<>();
+    java.util.Map<Credential, Set<Credential>> drepSetOverrides = new java.util.LinkedHashMap<>();
+    GovState orderBase = null;
+    Integer majorBase = null;
+    DRepActivity activityAtPoint = govState.drepActivity();
+    boolean found = false;
+    for (java.util.Iterator<Checkpoint> it = history.descendingIterator(); it.hasNext(); ) {
+      Checkpoint c = it.next();
+      if (c.point().equals(point)) {
+        found = true;
+        break;
+      }
+      if (c.point().slot() <= point.slot()) {
+        break;
+      }
+      if (c.prePrune() != null) {
+        orderBase = c.prePrune();
+      }
+      if (c.priorMajor() != null) {
+        majorBase = c.priorMajor();
+      }
+      if (c.priorDRepActivity() != null) {
+        activityAtPoint = c.priorDRepActivity();
+      }
+      tabledOverrides.putAll(c.priorTabled());
+      metaOverrides.putAll(c.priorMeta());
+      votesOverrides.putAll(c.priorVotes());
+      delegationOverrides.putAll(c.priorDelegations());
+      registeredOverrides.putAll(c.priorRegistered());
+      drepSetOverrides.putAll(c.priorDrepDelegs());
+    }
+    // The state below the oldest retained checkpoint: the floor's, or — while no checkpoint has
+    // been dropped — the seed's, at the anchor the boot named (pointStateAnchor).
+    boolean belowOldest =
+        (historyFloor != null
+                ? historyFloor.equals(point)
+                : pointStateAnchor != null && pointStateAnchor.equals(point))
+            && (history.isEmpty() || history.peekFirst().point().slot() > point.slot());
+    if (!found && !belowOldest) {
+      return java.util.Optional.empty();
+    }
+    GovState gov =
+        reconstructGovState(
+                orderBase != null ? orderBase : govState,
+                tabledOverrides,
+                metaOverrides,
+                votesOverrides)
+            .withDRepActivity(activityAtPoint);
+    VoteDelegationState delegations =
+        reconstructDelegationState(delegationOverrides, registeredOverrides, drepSetOverrides);
+    if (majorBase != null) {
+      delegations = delegations.withEnactedMajor(majorBase);
+    }
+    return java.util.Optional.of(new PointState(gov, delegations));
   }
 
   /**
@@ -2144,7 +2395,19 @@ public final class GovernanceTracker implements BlockSink {
       metaOverrides.putAll(checkpoint.priorMeta());
       votesOverrides.putAll(checkpoint.priorVotes());
     }
-    if (!found) {
+    // H2/N3: only an ORIGIN query against an ORIGIN anchor or floor resolves below the
+    // oldest retained checkpoint — the young genesis window, where the seed is the genesis
+    // governance. A snapshot or TRUST boot's point-state anchor (or a history floor at any
+    // other point) keeps reading empty here, exactly as on master: only pointState (the LSQ
+    // path) answers those. The walk above already undid every checkpoint, so the base it
+    // reconstructs from is the genesis state.
+    boolean belowOldest =
+        LedgerPoint.ORIGIN.equals(point)
+            && (historyFloor != null
+                ? LedgerPoint.ORIGIN.equals(historyFloor)
+                : LedgerPoint.ORIGIN.equals(pointStateAnchor))
+            && (history.isEmpty() || history.peekFirst().point().slot() > point.slot());
+    if (!found && !belowOldest) {
       return java.util.Optional.empty();
     }
     return java.util.Optional.of(
@@ -2266,6 +2529,19 @@ public final class GovernanceTracker implements BlockSink {
    */
   public synchronized void seedPoint(LedgerPoint point) {
     this.seedPoint = point;
+  }
+
+  /**
+   * HC21: name the point the seed state is at (the snapshot or resume point, which the ledger
+   * journal names as its anchor), so {@link #pointState} answers there while no checkpoint has
+   * been dropped: the state below the oldest retained checkpoint is then the seed. Ignored once a
+   * block is folded. Separate from {@link #seedPoint}, which only the TRUST resume sets (CON11-1),
+   * and from {@link #seedAnchor} (see {@link #pointStateAnchor}).
+   */
+  public synchronized void seedPointStateAnchor(LedgerPoint point) {
+    if (point != null && history.isEmpty() && historyFloor == null && currentPoint == null) {
+      this.pointStateAnchor = point;
+    }
   }
 
   /** The vote-delegation state (staker → DRep, registered DReps) as of the last applied block. */
@@ -2399,6 +2675,7 @@ public final class GovernanceTracker implements BlockSink {
               newest.priorRegistered(),
               newest.priorDrepDelegs(),
               newest.priorCommitteeHot(),
+              newest.priorCommitteeAnchors(),
               newest.postTickCommitteeHot(),
               newest.prePrune(),
               priorMajor,

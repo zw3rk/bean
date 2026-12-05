@@ -195,10 +195,12 @@ public final class ScriptIntegrity {
    * @param languages the languages of the Plutus scripts the transaction needs and supplies
    *     (upstream's {@code plutusLanguagesUsed})
    * @param costModels the deployed cost models of the protocol parameters in force
-   * @param protocolMajor the protocol major version, which selects the empty-redeemers default
+   * @param eraMajor the judging era's major, which selects the empty-redeemers default (Conway and
+   *     later: {@code 0xA0}; pre-Conway: {@code 0x80}). This is the decoder/era major, not the
+   *     enacted ledger major: on a Conway-born chain at major 8 the default is {@code 0xA0}.
    */
   public static Optional<byte[]> scriptDataHash(
-      byte[] rawWitnessSet, Set<Language> languages, CostModels costModels, int protocolMajor) {
+      byte[] rawWitnessSet, Set<Language> languages, CostModels costModels, int eraMajor) {
     byte[][] pieces = witnessPieces(rawWitnessSet);
     byte[] redeemers = pieces[0];
     byte[] datums = pieces[1];
@@ -217,7 +219,7 @@ public final class ScriptIntegrity {
       views.put(lang, byLang.get((int) langTag(lang)));
     }
     byte[] redeemerBytes =
-        redeemers != null ? redeemers : new byte[] {(byte) (protocolMajor >= 9 ? 0xA0 : 0x80)};
+        redeemers != null ? redeemers : new byte[] {(byte) (eraMajor >= 9 ? 0xA0 : 0x80)};
     return Optional.of(Blake2b.hash256(preimage(redeemerBytes, datums, languageViews(views))));
   }
 

@@ -74,7 +74,7 @@ import org.junit.jupiter.api.Test;
  * keeps refusing.
  *
  * <p>bean judges the datum rule in the script-purpose plan, which the hierarchy's validators run
- * under {@link ScriptPurposePlan#ENFORCE_PROPERTY}; it is set for each test here.
+ * under {@link ScriptPurposePlan#ENFORCE_UNRAISED_PROPERTY}; it is set for each test here.
  */
 final class Regression_lf4_w41_parent_supplemental_datums_include_sub_transactions {
 
@@ -93,15 +93,15 @@ final class Regression_lf4_w41_parent_supplemental_datums_include_sub_transactio
 
   @BeforeEach
   void enforceThePlan() {
-    previous = System.setProperty(ScriptPurposePlan.ENFORCE_PROPERTY, "true");
+    previous = System.setProperty(ScriptPurposePlan.ENFORCE_UNRAISED_PROPERTY, "true");
   }
 
   @AfterEach
   void restore() {
     if (previous == null) {
-      System.clearProperty(ScriptPurposePlan.ENFORCE_PROPERTY);
+      System.clearProperty(ScriptPurposePlan.ENFORCE_UNRAISED_PROPERTY);
     } else {
-      System.setProperty(ScriptPurposePlan.ENFORCE_PROPERTY, previous);
+      System.setProperty(ScriptPurposePlan.ENFORCE_UNRAISED_PROPERTY, previous);
     }
   }
 

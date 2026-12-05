@@ -20,15 +20,15 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.StrictCborReader;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.network.protocols.era.Era;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 
 /**
- * The chain-{@link com.zw3rk.bean.network.protocols.Point Point} inputs extracted from a
- * block header — {@code blockNo}, {@code slot}, {@code prevHash}, and the {@code headerHash} that
- * names the block on the wire. This is what a from-genesis sync needs from each ChainSync header to
- * drive BlockFetch, for <em>every</em> era — unlike {@link BlockHeader}, which fully parses Conway
- * only.
+ * The chain-{@link com.zw3rk.bean.network.protocols.Point Point} inputs extracted from a block
+ * header — {@code blockNo}, {@code slot}, {@code prevHash}, and the {@code headerHash} that names
+ * the block on the wire. This is what a from-genesis sync needs from each ChainSync header to drive
+ * BlockFetch, for <em>every</em> era — unlike {@link BlockHeader}, which fully parses Conway only.
  *
  * <p><b>Segwit eras (Shelley→Conway, arms 2–7) share a common front.</b> Whether TPraos
  * (Shelley/Allegra/Mary/Alonzo) or Praos (Babbage/Conway), the header is {@code [header_body,
@@ -63,10 +63,15 @@ public record EraHeaderPoint(
   /**
    * Decode the chain-point fields from a bare segwit era header — the {@code [header_body,
    * body_signature]} CBOR (already era-resolved, not era-tagged). The point hash is {@code
-   * Blake2b-256} of exactly these bytes (the on-chain block identity).
+   * Blake2b-256} of exactly these bytes (the on-chain block identity) — except a Dijkstra header
+   * under {@link PraosHeaderCodec.Rules#W49}, which hashes as Blake2b-256 over the original {@code
+   * header_body} bytes followed by the raw KES signature (cardano-ledger {@code 40ab7c15}), the
+   * same W49 identity {@link BlockHeader#headerHash} and {@code HeaderFacts} apply. Every
+   * ChainStore/BlockFetch point for a W49 Dijkstra block flows through here, so the follow links
+   * {@code prevHash} to the same identity the header paths use.
    *
-   * @param eraArm the cardanoBlock union arm this header came from (informational; the field layout
-   *     is identical across segwit eras)
+   * @param eraArm the cardanoBlock union arm this header came from (Dijkstra is {@code
+   *     Era.DIJKSTRA.blockArm()}; the field layout is identical across segwit eras)
    * @throws IllegalArgumentException for a Byron arm (0/1) — Byron headers are not decoded here
    */
   public static EraHeaderPoint fromSegwitHeader(int eraArm, byte[] headerCbor) {
@@ -74,7 +79,7 @@ public record EraHeaderPoint(
       throw new IllegalArgumentException(
           "fromSegwitHeader does not handle Byron arm " + eraArm + " (different header/hash)");
     }
-    byte[] headerHash = Blake2b.hash256(headerCbor);
+    byte[] headerHash = headerHashForArm(eraArm, headerCbor);
     CborReader h = new CborReader(MemorySegment.ofArray(headerCbor));
     h.readArrayHeader(); // header = [header_body, body_signature]
     h.readArrayHeader(); // header_body (TPraos/Praos both start block_number, slot, prev_hash, …)
@@ -82,6 +87,26 @@ public record EraHeaderPoint(
     long slot = h.readUInt(); // 1 slot
     byte[] prevHash = readPrevHash(h); // 2 prev_hash ($hash32 / nil at the chain start)
     return new EraHeaderPoint(eraArm, blockNo, slot, prevHash, headerHash);
+  }
+
+  /**
+   * The identity hash for a segwit header of cardanoBlock arm {@code eraArm}: whole-header
+   * Blake2b-256, except Dijkstra under W49 rules, which re-reads the header with the full codec and
+   * hashes the original {@code header_body} bytes with the raw KES signature — exactly {@link
+   * BlockHeader#headerHash}. Any other arm, or any rules other than W49, keeps the historical
+   * whole-header identity.
+   */
+  private static byte[] headerHashForArm(int eraArm, byte[] headerCbor) {
+    if (eraArm == Era.DIJKSTRA.blockArm()
+        && PraosHeaderCodec.rules() == PraosHeaderCodec.Rules.W49) {
+      PraosHeaderCodec.Header full =
+          PraosHeaderCodec.read(
+              new CborReader(MemorySegment.ofArray(headerCbor)),
+              BlockHeader.DIJKSTRA_ERA,
+              PraosHeaderCodec.Rules.W49);
+      return PraosHeaderCodec.w49DijkstraHeaderHash(full.bodyBytes(), full.kesSignature());
+    }
+    return Blake2b.hash256(headerCbor);
   }
 
   /** prev_hash is a 32-byte hash, or nil for the first block (then an empty array). */

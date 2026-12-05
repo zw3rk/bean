@@ -140,12 +140,19 @@ public final class ParallelSettledReplay {
     boolean announced = false;
     long t0 = System.nanoTime();
     timers.replayStarted();
+    // Restart-wedge repair (live 2026-12-01): read the pre-repair point before the walk; the
+    // caller holds the adoption ordering lock across this whole replay, so no forge can
+    // interleave a second jump between the rollback and the window fold.
+    Optional<LedgerPoint> preRepair = sink.appliedPoint();
+    boolean repaired = false;
     try {
       List<StoredBlock> batch = new ArrayList<>(BATCH_BLOCKS);
       Optional<StoredBlock> cursor = SettledSinkReplay.readOrStop(() -> chainDb.next(null), -1L);
       if (SettledSinkReplay.refusesGenesisSuffix(chainDb, resumeFrom, cursor)) {
         return 0L; // ZD66: never fold a front-pruned suffix onto the genesis seed
       }
+      // Restart-wedge repair (live 2026-12-01): roll a jumped-ahead sink back before the walk.
+      repaired = SettledSinkReplay.repairJumpedSink(sink, resumeFrom);
       boolean metResume = false; // the walk has passed resumeFrom itself
       while (cursor.isPresent()) {
         StoredBlock b = cursor.get();
@@ -174,7 +181,9 @@ public final class ParallelSettledReplay {
             folded += out.applied();
             batch.clear();
             if (out.stopped()) { // a block failed to re-fold — the sink stopped forward of the snapshot
-              return reportStop(sink, folded);
+              long clean = reportStop(sink, folded);
+              SettledSinkReplay.failShortfallIfBelow(sink, preRepair, repaired);
+              return clean;
             }
             if (folded / PROGRESS_EVERY > before / PROGRESS_EVERY) {
               LOG.log(
@@ -195,7 +204,9 @@ public final class ParallelSettledReplay {
         BatchOutcome out = applyBatch(pool, sink, batch, timers);
         folded += out.applied();
         if (out.stopped()) {
-          return reportStop(sink, folded);
+          long clean = reportStop(sink, folded);
+          SettledSinkReplay.failShortfallIfBelow(sink, preRepair, repaired);
+          return clean;
         }
       }
     } finally {
@@ -203,6 +214,9 @@ public final class ParallelSettledReplay {
       timers.replayEnded();
       SettledSinkReplay.logSummary("parallel", folded, System.nanoTime() - t0);
     }
+    // A repaired walk that stopped below its pre-repair point made things worse: fail closed
+    // instead of serving a silently wrong ledger (the follow would resume forward from there).
+    SettledSinkReplay.failShortfallIfBelow(sink, preRepair, repaired);
     if (folded > 0) {
       LOG.log(
           System.Logger.Level.INFO,

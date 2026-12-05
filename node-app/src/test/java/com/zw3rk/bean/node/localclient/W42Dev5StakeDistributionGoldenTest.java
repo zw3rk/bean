@@ -50,9 +50,11 @@ import org.junit.jupiter.api.Test;
  * <p>The oracle is ouroboros-consensus {@code 840e789b}
  * {@code Result_Dijkstra_StakeDistribution2} (byte-identical at {@code 7db3f7c0}). Its leading
  * {@code 81} is the cardano example wrapper {@code [result]}. The {@code PoolDistr} under it is one
- * keyless pool: three fields, ratio 1/1, coin 1, total 1. {@code PoolDistr.hs} at {@code 9df9f98c}
- * and at {@code d93c6546} writes {@code SNothing} as 3 fields and {@code SJust} as 4. The trailing
- * {@code 80} form is the tag-36 API {@code QueryResultIndividualPoolStake}, not this query.
+ * keyless pool with ratio 1/1, coin 1, total 1 — but its ROW is stale: the golden was generated
+ * against the pre-gate ledger, so its row is 3 fields, while the pinned cardano-ledger {@code
+ * a8202cd7f3} ({@code PoolDistr.hs:89-96}) encodes every Dijkstra row as 4 fields with {@code
+ * SNothing} as {@code 80} (what the Dijkstra client decodes at version 12). This test reuses the
+ * golden's pool id, VRF, and arithmetic, and pins the version-12 row shape around them.
  *
  * <p>An empty distribution's total is still {@code knownNonZeroCoin @1} ({@code 82 a0 01}). This
  * golden is populated, so that check is the literal default. Writing {@code 0} is what {@code
@@ -71,25 +73,32 @@ final class W42Dev5StakeDistributionGoldenTest {
   }
 
   @Test
-  void keylessPoolMatchesThe840e789bResult() throws IOException {
+  void keylessPoolMatchesThe840e789bResultAtVersion12() throws IOException {
+    // Pool id, VRF, and 1/1 arithmetic come from the vendored 840e789b golden (still valid); the
+    // row SHAPE is the pinned ledger's version-12 gate (r1: a8202cd7f3 PoolDistr.hs:89-96) — 4
+    // fields with SNothing as 80 — not the golden's stale 3-field row. Red before the fix: bean
+    // emits the 3-field presence-rule form.
     byte[] wrapped = golden();
     assertEquals(75, wrapped.length);
     assertEquals(0x81, wrapped[0] & 0xff, "cardano query-result wrapper [result]");
     byte[] poolDistr = Arrays.copyOfRange(wrapped, 1, wrapped.length);
     assertEquals(0x82, poolDistr[0] & 0xff);
-    assertEquals(0x83, poolDistr[32] & 0xff, "SNothing is 3 fields");
+    assertEquals(0x83, poolDistr[32] & 0xff, "the vendored golden's row is the stale 3-field form");
     assertEquals(0x01, poolDistr[38] & 0xff, "individualTotalPoolStake");
     assertEquals(0x01, poolDistr[73] & 0xff, "total is the byte after the VRF");
+    byte[] poolId = Arrays.copyOfRange(poolDistr, 4, 32);
+    byte[] vrf = Arrays.copyOfRange(poolDistr, 41, 73);
     byte[] out =
         StakingQueryCodec.encodePoolDistr(
-            List.of(
-                new StakingQueryCodec.IndividualPoolStake(
-                    Arrays.copyOfRange(poolDistr, 4, 32),
-                    1L,
-                    Arrays.copyOfRange(poolDistr, 41, 73))),
-            1L,
-            true);
-    assertArrayEquals(poolDistr, out);
+            List.of(new StakingQueryCodec.IndividualPoolStake(poolId, 1L, vrf)), 1L, true);
+    // Same bytes as the golden, except the row header 83 → 84 and an 80 after the VRF.
+    byte[] expected = new byte[poolDistr.length + 1];
+    System.arraycopy(poolDistr, 0, expected, 0, 32);
+    expected[32] = (byte) 0x84;
+    System.arraycopy(poolDistr, 33, expected, 33, 40);
+    expected[73] = (byte) 0x80;
+    expected[74] = poolDistr[73];
+    assertArrayEquals(expected, out);
   }
 
   /**

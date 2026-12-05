@@ -144,13 +144,18 @@ final class FinishStage {
         enforceExactChainExtensions,
         snapshotPostureRow);
 
+    // R7/B1: on --peers the single-peer header monitor is dead weight (forge η is the
+    // LiveEpochNonce seeded from the checkpoint at C; nothing reads the monitor), so the replay
+    // runs without it — the gap guard never fires where there is nothing to protect.
     replaySettledChainIntoCoreSink(
         snapshotStateBytes,
         settledReplayCoreSink,
         snapshotUtxo,
         chainDb,
         replaySink,
-        bootConfig.syncTimers());
+        peers.isEmpty() ? headerMonitor : null,
+        bootConfig.syncTimers(),
+        followSinks.localAdoptionSink());
 
     // WS44: the re-applied window records its forfeited collateral too, so a block the previous
     // run added to the chain store but never applied gets its record for the next boot's σ fold.
@@ -163,7 +168,8 @@ final class FinishStage {
             ? foldedUtxoSink
             : NodeBootstrap.recordingUtxoSlot(
                 foldedUtxoSink, snapshotUtxo, bootStorage.collateralFees()),
-        chainDb);
+        chainDb,
+        followSinks.localAdoptionSink());
 
     // ZD54: the replays above drive the Leios UTxO fold sink with no closure stall; the live follow
     // that starts next gets it.

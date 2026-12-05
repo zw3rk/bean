@@ -66,6 +66,7 @@ final class Regression_tables_v2_rebuilds_a_swapped_datum_hash {
         SnapshotGeneration.openOrBuild(
             cache,
             tables,
+            /* auxiliaryFile= */ null,
             PRE_FIX_SOURCE_KIND,
             0,
             point,
@@ -82,6 +83,7 @@ final class Regression_tables_v2_rebuilds_a_swapped_datum_hash {
         SnapshotGeneration.openOrBuild(
             cache,
             tables,
+            /* auxiliaryFile= */ null,
             SnapshotGeneration.SOURCE_KIND_TABLES,
             0,
             point,
@@ -93,6 +95,59 @@ final class Regression_tables_v2_rebuilds_a_swapped_datum_hash {
     try (RawUtxoStore store = rebuilt.store()) {
       assertArrayEquals(corrected, store.get(txId, 0).orElseThrow());
     }
+  }
+
+  /**
+   * WB-27: the tables generation identity is stable. The key for a tables source is exactly the
+   * tables digest (no auxiliary input), so generations published before the auxiliary key existed
+   * still match — a key change here would force every snapshot-seeded node to rebuild its raw
+   * base and refold. The golden pins the full key format; update it deliberately if the key ever
+   * changes on purpose.
+   */
+  @Test
+  void tablesGenerationIdentityIsStableAcrossBoots(@TempDir Path root) throws Exception {
+    byte[] value = wordReverse(SWAPPED);
+    byte[] txId = new byte[32];
+    txId[0] = 7;
+    Path tables = Files.write(root.resolve("tables"), new byte[] {9});
+    Path cache = root.resolve("utxo");
+    LedgerPoint point = new LedgerPoint(123724741L, new byte[32]);
+
+    AtomicInteger builds = new AtomicInteger();
+    String identity;
+    SnapshotGeneration.Opened first =
+        SnapshotGeneration.openOrBuild(
+            cache,
+            tables,
+            /* auxiliaryFile= */ null,
+            SnapshotGeneration.SOURCE_KIND_TABLES,
+            0,
+            point,
+            hashFactory(builds, txId, value),
+            true,
+            ignored -> {});
+    assertFalse(first.reused(), "a fresh cache builds");
+    identity = first.identity();
+    first.store().close();
+    assertEquals(
+        "485734e343d835518e43cc5d007b2b3b08ca585336c637a2703bbfc6e696acb7",
+        identity,
+        "the tables key format is pinned: a change here rebuilds every snapshot-seeded base");
+    SnapshotGeneration.Opened second =
+        SnapshotGeneration.openOrBuild(
+            cache,
+            tables,
+            /* auxiliaryFile= */ null,
+            SnapshotGeneration.SOURCE_KIND_TABLES,
+            0,
+            point,
+            hashFactory(builds, txId, value),
+            true,
+            ignored -> {});
+    assertTrue(second.reused(), "the same tables bytes reuse the published generation");
+    assertEquals(identity, second.identity());
+    second.store().close();
+    assertEquals(1, builds.get(), "one build across both boots");
   }
 
   /**

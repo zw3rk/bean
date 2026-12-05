@@ -128,7 +128,44 @@ public final class Phase2Validator {
       int protocolMajor,
       ScriptPurposePlan.Plan plan) {
     return evaluateScripts(
-        tx, witnessSet, pparams, utxo, slotTime, protocolMajor, plan, configuredTextMeasure());
+        tx,
+        witnessSet,
+        pparams,
+        utxo,
+        slotTime,
+        protocolMajor,
+        protocolMajor,
+        plan,
+        configuredTextMeasure());
+  }
+
+  /**
+   * As above, with the judging era's major beside the enacted protocol major. The enacted major
+   * selects the Plutus cost-model variant and the version-gated context rules (bootstrap phase,
+   * Conway tag 15); the era major selects the era-indexed context rules (the V1/V2 validity
+   * closure, the V1/V2 reference-input translation). Live paths pass the birth-era floor above the
+   * enacted major; every other overload passes {@code protocolMajor} for both, preserving the
+   * legacy single-major behavior.
+   */
+  public static Result evaluateScripts(
+      Transaction tx,
+      WitnessSet witnessSet,
+      ProtocolParams pparams,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      SlotTime slotTime,
+      int protocolMajor,
+      int eraMajor,
+      ScriptPurposePlan.Plan plan) {
+    return evaluateScripts(
+        tx,
+        witnessSet,
+        pparams,
+        utxo,
+        slotTime,
+        protocolMajor,
+        eraMajor,
+        plan,
+        configuredTextMeasure());
   }
 
   /**
@@ -161,6 +198,25 @@ public final class Phase2Validator {
       Map<Transaction.Input, UtxoEntry> utxo,
       SlotTime slotTime,
       int protocolMajor,
+      ScriptPurposePlan.Plan plan,
+      CostModel.TextMeasureMode textMeasure) {
+    return evaluateScripts(
+        tx, witnessSet, pparams, utxo, slotTime, protocolMajor, protocolMajor, plan, textMeasure);
+  }
+
+  /**
+   * As above, with the judging era's major beside the enacted protocol major (see the {@code int
+   * eraMajor} overload above for which rules read which). Live paths pass the birth-era floor above
+   * the enacted major.
+   */
+  public static Result evaluateScripts(
+      Transaction tx,
+      WitnessSet witnessSet,
+      ProtocolParams pparams,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      SlotTime slotTime,
+      int protocolMajor,
+      int eraMajor,
       ScriptPurposePlan.Plan plan,
       CostModel.TextMeasureMode textMeasure) {
 
@@ -198,6 +254,7 @@ public final class Phase2Validator {
                 utxo,
                 slotTime,
                 protocolMajor,
+                eraMajor,
                 plan,
                 textMeasure,
                 allScripts,
@@ -218,6 +275,7 @@ public final class Phase2Validator {
       Map<Transaction.Input, UtxoEntry> utxo,
       SlotTime slotTime,
       int protocolMajor,
+      int eraMajor,
       ScriptPurposePlan.Plan plan,
       CostModel.TextMeasureMode textMeasure,
       List<WitnessSet.PlutusScript> allScripts,
@@ -226,7 +284,8 @@ public final class Phase2Validator {
     // One redeemer-independent TxInfo (+ sorted inputs) build per language per transaction: the
     // context prefix is identical for every redeemer, so share it through a per-transaction cache.
     ScriptContextBuilder.TxContextCache txContexts =
-        new ScriptContextBuilder.TxContextCache(tx, witnessSet, utxo, slotTime, protocolMajor);
+        new ScriptContextBuilder.TxContextCache(
+            tx, witnessSet, utxo, slotTime, protocolMajor, eraMajor);
     // Witness and reference scripts indexed by hash once per transaction (instead of rescanning
     // both for every redeemer).
     Map<BytesKey, WitnessSet.PlutusScript> scriptIndex =
@@ -422,7 +481,7 @@ public final class Phase2Validator {
             throw new IllegalArgumentException(cachedScopeFailure.message());
           }
           try {
-            checkScope(applied);
+            checkScope(applied, rules, plutusMajor);
           } catch (RuntimeException e) {
             if (cacheKey != null) {
               PlutusProgramCache.install(
@@ -499,7 +558,7 @@ public final class Phase2Validator {
                 + redeemer.tag()
                 + "): "
                 + e.getMessage());
-        maybeCapture(script, redeemer, tx, witnessSet, utxo, slotTime, protocolMajor, e);
+        maybeCapture(script, redeemer, tx, witnessSet, utxo, slotTime, eraMajor, e);
         failed.set(i);
         return Result.planInvalid(errors, failed);
       } catch (Throwable e) {
@@ -518,7 +577,7 @@ public final class Phase2Validator {
                 + "): "
                 + e.getMessage()
                 + traceExplanation(traceTerm, traceParams, traceCost));
-        maybeCapture(script, redeemer, tx, witnessSet, utxo, slotTime, protocolMajor, e);
+        maybeCapture(script, redeemer, tx, witnessSet, utxo, slotTime, eraMajor, e);
         failed.set(i);
         allValid = false;
       }
@@ -673,22 +732,31 @@ public final class Phase2Validator {
     throw new InvalidReturnValue();
   }
 
+  /** plutus {@code dijkstraPV} ({@code PlutusLedgerApi/Common/ProtocolVersions.hs:90-91}). */
+  private static final int DIJKSTRA_PV = 12;
+
   /**
-   * Upstream's scope check ({@code UntypedPlutusCore/Check/Scope.hs:28-55}), run by {@code
-   * mkTermToEvaluate} ({@code PlutusLedgerApi/Common/Eval.hs:270-275}) before the CEK machine runs:
-   * every de Bruijn variable must resolve to an enclosing lambda, and every lambda binder must
-   * carry index 0. A dormant free variable inside an unevaluated {@code Delay} (or an unused
-   * argument) must still fail: the CEK machine would never look it up, so without this check such a
-   * script would wrongly succeed.
+   * Upstream's scope check ({@code UntypedPlutusCore/Check/Scope.hs}), run by {@code
+   * mkTermToEvaluate} ({@code PlutusLedgerApi/Common/Eval.hs:127-134} at 1.73.0.0) before the CEK
+   * machine runs: every de Bruijn variable must resolve to an enclosing lambda, and every lambda
+   * binder must carry index 0. A dormant free variable inside an unevaluated {@code Delay} (or an
+   * unused argument) must still fail: the CEK machine would never look it up, so without this check
+   * such a script would wrongly succeed.
+   *
+   * <p>Upstream checks the <em>applied</em> term in one of two modes: {@code NoCaseConstr} below
+   * {@code dijkstraPV} (the {@code Constr}/{@code Case} subtrees are not traversed) and {@code
+   * Full} from {@code dijkstraPV} on (fields, scrutinee and branches are traversed too). Only the
+   * 1.73 rules know {@code Full} (1.68 and 1.71 predate {@code ScopeCheckMode}), so the full walk
+   * applies exactly under {@code DIJKSTRA_1_73} at protocol 12 on.
    *
    * <p>Iterative over an explicit work stack so even a 100,000-deep term cannot overflow the call
-   * stack. {@code Constr} and {@code Case} subtrees are not traversed (upstream's {@code _ -> pure
-   * ()} wildcard), so this is never stricter than {@code cardano-node} there.
+   * stack.
    *
    * @throws IllegalArgumentException {@code DeBruijnError: FreeIndex i} on the first out-of-scope
    *     variable or non-zero binder
    */
-  static void checkScope(UplcAst.Term root) {
+  static void checkScope(UplcAst.Term root, PlutusRules rules, int plutusMajor) {
+    boolean full = rules.isDijkstra173() && plutusMajor >= DIJKSTRA_PV;
     record Frame(UplcAst.Term term, int level) {}
     ArrayDeque<Frame> stack = new ArrayDeque<>();
     stack.push(new Frame(root, 0));
@@ -715,8 +783,27 @@ public final class Phase2Validator {
         }
         case UplcAst.Term.Force(var body) -> stack.push(new Frame(body, level));
         case UplcAst.Term.Delay(var body) -> stack.push(new Frame(body, level));
+        case UplcAst.Term.Constr(var tag, var fields) -> {
+          // Full (dijkstraPV on): a free variable in a field fails even when never forced.
+          if (full) {
+            for (UplcAst.Term field : fields) {
+              stack.push(new Frame(field, level));
+            }
+          }
+        }
+        case UplcAst.Term.Case(var scrutinee, var branches) -> {
+          // Full (dijkstraPV on): the scrutinee and every branch body are in scope too, at the
+          // case's own level — a branch's leading lambdas bind its fields as usual, exactly as
+          // upstream's {@code go lvl} per branch (the {@code bindings} list binds nothing).
+          if (full) {
+            stack.push(new Frame(scrutinee, level));
+            for (UplcAst.Term.Branch branch : branches) {
+              stack.push(new Frame(branch.body(), level));
+            }
+          }
+        }
         default -> {
-          // Constant, Builtin, Error, Constr, Case: nothing to check (upstream wildcard).
+          // Constant, Builtin, Error: nothing to check (upstream wildcard).
         }
       }
     }
@@ -836,7 +923,7 @@ public final class Phase2Validator {
         }
         if (freshDecode) {
           try {
-            checkScope(applied);
+            checkScope(applied, rules, plutusMajor);
           } catch (RuntimeException e) {
             PlutusProgramCache.install(
                 cacheKey, new PlutusProgramCache.ScopeFailed(flat, program, e.getMessage()));
@@ -1016,7 +1103,7 @@ public final class Phase2Validator {
           throw new IllegalArgumentException(cachedScopeFailure.message());
         }
         try {
-          checkScope(applied);
+          checkScope(applied, rules, plutusMajor);
         } catch (RuntimeException e) {
           if (cacheKey != null) {
             PlutusProgramCache.install(
@@ -1175,6 +1262,9 @@ public final class Phase2Validator {
    * protocol version alone, selects them.
    */
   static PlutusRules plutusRules(LeiosPrototype generation) {
+    if (generation.atLeast(LeiosPrototype.W49)) {
+      return PlutusRules.DIJKSTRA_1_73;
+    }
     return generation.atLeast(LeiosPrototype.W42)
         ? PlutusRules.DIJKSTRA_1_71
         : PlutusRules.LEGACY_1_68;
@@ -1877,7 +1967,7 @@ public final class Phase2Validator {
       WitnessSet ws,
       Map<Transaction.Input, UtxoEntry> utxo,
       SlotTime slotTime,
-      int protocolMajor,
+      int eraMajor,
       Throwable err) {
     String dir = System.getProperty("cardano.bean.phase2.capture");
     WitnessSet.Redeemer.Tag tag = redeemer.tag();
@@ -1887,9 +1977,13 @@ public final class Phase2Validator {
     }
     try {
       java.util.HexFormat hex = java.util.HexFormat.of();
+      // WB-11: the captured context is built at the same era major the evaluation used, so on
+      // a floored chain it carries the translated (Conway) shape, not the Babbage refusal. (V3
+      // scripts never evaluate below the enacted 9 — the language stays version-gated — so the
+      // bootstrap-deposit gate cannot disagree here.)
       byte[] ctx =
           ScriptContextBuilder.buildContext(
-              script.language(), redeemer, tx, ws, utxo, slotTime, protocolMajor);
+              script.language(), redeemer, tx, ws, utxo, slotTime, eraMajor);
       // The validator hash the redeemer SHOULD resolve to (mint policy id, or the spent output's
       // payment credential). If this differs from script.scriptHash() bean ran the wrong script.
       String expected = expectedValidatorHash(tag, redeemer, tx, utxo);

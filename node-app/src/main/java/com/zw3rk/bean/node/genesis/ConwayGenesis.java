@@ -18,11 +18,13 @@ package com.zw3rk.bean.node.genesis;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
+import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.ConwayProtocolParams;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -46,8 +48,12 @@ import java.util.Optional;
  * enacted governance actions were never returned on the from-genesis producer.
  *
  * <p>The document shape (cardano-node's Conway genesis; only the fields RATIFY reads are modelled,
- * everything else — the constitution, the Plutus v3 cost model, {@code minFeeRefScriptCostPerByte}
- * — is ignored here because no rule in {@code RatifyLoop} consults it):
+ * everything else — the Plutus v3 cost model, {@code minFeeRefScriptCostPerByte} — is ignored
+ * here because no rule in {@code RatifyLoop} consults it). The constitution IS modelled
+ * ({@code constitution.anchor} verbatim plus the optional guardrails hash): the monitor threads
+ * the
+ * enacted constitution forward, and DebugEpochState serves it, so a from-genesis boot must know
+ * the genesis value rather than start unknown:
  *
  * <pre>
  *   "poolVotingThresholds":  { "motionNoConfidence": …, "committeeNormal": …, … }
@@ -82,7 +88,8 @@ public record ConwayGenesis(
     long dRepDeposit,
     long dRepActivity,
     List<Ratio> poolVotingThresholds,
-    List<Ratio> dRepVotingThresholds) {
+    List<Ratio> dRepVotingThresholds,
+    SnapshotGovStateLoader.Constitution constitution) {
 
   /** The sibling file name a node's shelley-genesis path resolves against. */
   public static final String FILE_NAME = "conway-genesis.json";
@@ -196,7 +203,52 @@ public record ConwayGenesis(
         uint(root, "dRepDeposit", null, seeds),
         uint(root, "dRepActivity", null, seeds),
         pool,
-        drep);
+        drep,
+        constitution(root.get("constitution")));
+  }
+
+  /**
+   * DEBUG-EPOCHSTATE gate 10 (R2): the genesis constitution, or null when the document carries
+   * none (the narrower sibling). Upstream shape (cardano-ledger a8202cd7f3, {@code
+   * Conway/Genesis.hs:107} + {@code BaseTypes.hs:1020-1024}): {@code constitution: {anchor: {url,
+   * dataHash}, script?}} — the anchor re-encoded to its canonical {@code [url, hash]} bytes
+   * ({@link Cert.Anchor#toCbor}, the same bytes a snapshot carries), the script hash as its 28 bytes. A
+   * present-but-malformed constitution is refused: silently starting unknown would serve a wrong
+   * EpochState later.
+   */
+  private static SnapshotGovStateLoader.Constitution constitution(Object raw) {
+    if (raw == null) {
+      return null;
+    }
+    Map<?, ?> constitution = asObject(raw);
+    Object anchorRaw = constitution.get("anchor");
+    if (!(anchorRaw instanceof Map<?, ?> anchor)) {
+      throw new IllegalArgumentException("conway-genesis constitution misses anchor: " + raw);
+    }
+    Object url = anchor.get("url");
+    Object dataHash = anchor.get("dataHash");
+    if (!(url instanceof String urlText) || !(dataHash instanceof String hashHex)) {
+      throw new IllegalArgumentException("conway-genesis constitution anchor misses url/dataHash");
+    }
+    byte[] hash = HexFormat.of().parseHex(hashHex);
+    if (hash.length != 32) {
+      throw new IllegalArgumentException(
+          "conway-genesis constitution anchor hash must be 32 bytes, got " + hash.length);
+    }
+    byte[] anchorCbor = new Cert.Anchor(urlText, hash).toCbor();
+    Object script = constitution.get("script");
+    if (script == null) {
+      return new SnapshotGovStateLoader.Constitution(anchorCbor, Optional.empty());
+    }
+    if (!(script instanceof String scriptHex)) {
+      throw new IllegalArgumentException("conway-genesis constitution script is not a hex string");
+    }
+    byte[] guardrails = HexFormat.of().parseHex(scriptHex);
+    if (guardrails.length != 28) {
+      throw new IllegalArgumentException(
+          "conway-genesis constitution script must be 28 bytes, got " + guardrails.length);
+    }
+    return new SnapshotGovStateLoader.Constitution(anchorCbor, Optional.of(guardrails));
   }
 
   /**

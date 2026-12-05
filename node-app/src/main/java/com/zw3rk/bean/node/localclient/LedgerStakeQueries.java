@@ -19,6 +19,7 @@ package com.zw3rk.bean.node.localclient;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.FutureStakePool;
 import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -180,5 +181,145 @@ final class LedgerStakeQueries {
               p.poolId(), p.activeStake(), p.vrfKeyHash(), p.rawBlsKey()));
     }
     return StakingQueryCodec.encodePoolDistr(pools, circulationOpt.get(), dijkstra);
+  }
+
+  /**
+   * {@code GetPoolDistr2} (GetCBOR inner tag 36) — {@code querySetSnapshotStakePoolDistr} for {@code
+   * query leadership-schedule --current} (cardano-ledger {@code a8202cd7f3} {@code
+   * Api/State/Query.hs:825-833}): the {@code nesPd} the VRF leader check consumes, i.e. bean's
+   * {@link LedgerState#poolDistributionForEpoch} for the current epoch (the {@code set} snapshot's
+   * pool distribution — upstream's {@code ssStakeMarkPoolDistr}, frozen one boundary back and
+   * rotated into {@code set} at the boundary, {@code Shelley/Rules/NewEpoch.hs:170-194}; the epoch
+   * and the snapshot advance together in one {@code StakeSnapshots#rotate}, so reading both inside
+   * one {@code LedgerReadGate#read} hold is the boundary-moment {@code nesPd} too).
+   *
+   * <p>Each row's ratio is {@code poolStake / totalActiveStake} of the <em>set</em> snapshot (the
+   * σ {@code checkLeaderNatValue} consumes — NOT live stake over circulation, which is tag 37's
+   * {@link #stakeDistribution} source), {@code individualTotalPoolStake} is the pool's snapshot
+   * stake, and the trailing total is the snapshot's {@code totalActiveStake}. Restricted to {@code
+   * filter} ({@code null} or empty ⇒ all pools, like upstream's {@code Set.null poolIds ⇒ nesPd}
+   * rule): requested pools absent from the distribution are omitted (upstream's {@code
+   * Map.restrictKeys}), while the trailing total stays the <em>full</em> snapshot total. {@code
+   * null} when no ledger is bound or the snapshots are not seeded; the dispatcher then emits the
+   * empty {@code PoolDistr} ({@code [{}, 1]}).
+   *
+   * @param dijkstra selects the row encoding version: {@code false} (Conway, version 9) drops the
+   *     BLS field; {@code true} (Dijkstra, version 12) always writes it — the snapshot-frozen key
+   *     wrapped, or {@code 80} ({@code SNothing}) for a keyless pool
+   */
+  static byte[] poolDistr2(LedgerState ls, boolean dijkstra, Set<String> filter) {
+    PoolDistrRows rows = poolDistrRows(ls, filter, dijkstra);
+    if (rows == null) {
+      return null;
+    }
+    return StakingQueryCodec.encodePoolDistr(rows.pools(), rows.total(), dijkstra, rows.total());
+  }
+
+  /**
+   * {@code GetPoolDistr} (GetCBOR inner tag 21) — {@code queryPoolDistribution} for {@code query
+   * leadership-schedule --current} on cardano-cli 10.x (cardano-api {@code 10.17} {@code
+   * Query/Internal/Type/QueryInMode.hs:614}: {@code QueryPoolDistribution poolIds -> GetCBOR
+   * (Consensus.GetPoolDistr ...)}; decoded client-side as {@code Consensus.PoolDistr}). Upstream
+   * answers it by delegating to {@code GetPoolDistr2} and converting ({@code ouroboros-consensus
+   * Shelley/Ledger/Query.hs:450-451}: {@code GetPoolDistr mPoolIds -> fromLedgerPoolDistr $
+   * GetPoolDistr2 mPoolIds}), so the source is the same set-snapshot distribution as {@link
+   * #poolDistr2} and the filter rule is the same ({@code null}/empty ⇒ all pools; absent pools
+   * omitted). The result is the consensus-copy {@code PoolDistr} (a BARE map {@code poolId →
+   * [individualPoolStake, individualPoolStakeVrf]}, no trailing total — {@link
+   * StakingQueryCodec#encodeLegacyPoolDistr}), i.e. {@code fromLedgerPoolDistr} drops the ledger
+   * total and the per-row coin, keeping each row's ratio (against the snapshot's {@code
+   * totalActiveStake}) and VRF key hash. The BLS key plays no role (the copy predates it). {@code
+   * null} under the same conditions as {@link #poolDistr2}; the dispatcher wraps the empty bare
+   * map in the same tag-24 framing.
+   */
+  static byte[] poolDistr1(LedgerState ls, Set<String> filter) {
+    PoolDistrRows rows = poolDistrRows(ls, filter, false);
+    if (rows == null) {
+      return null;
+    }
+    return StakingQueryCodec.encodeLegacyPoolDistr(rows.pools(), rows.total());
+  }
+
+  /**
+   * The shared set-snapshot distribution rows for {@link #poolDistr2} (tag 36) and {@link
+   * #poolDistr1} (tag 21): bean's {@link LedgerState#poolDistributionForEpoch} for the current
+   * epoch, restricted to {@code filter} ({@code null} or empty ⇒ all pools). {@code null} when no
+   * ledger is bound or the snapshots are not seeded.
+   */
+  private record PoolDistrRows(List<StakingQueryCodec.IndividualPoolStake> pools, long total) {}
+
+  private static PoolDistrRows poolDistrRows(LedgerState ls, Set<String> filter, boolean dijkstra) {
+    if (ls == null) {
+      return null;
+    }
+    long current = ls.currentEpoch();
+    if (current < 0) {
+      return null; // snapshots not seeded yet
+    }
+    var distrOpt = ls.poolDistributionForEpoch(current);
+    if (distrOpt.isEmpty()) {
+      return null;
+    }
+    PoolDistribution distr = distrOpt.get();
+    long total = distr.totalActiveStake();
+    // Upstream's `maybe Set.empty id` rule: Nothing AND Just ∅ both mean "all pools".
+    Set<String> wanted = (filter == null || filter.isEmpty()) ? null : filter;
+    List<StakingQueryCodec.IndividualPoolStake> pools = new ArrayList<>(distr.pools().size());
+    for (PoolDistribution.PoolStake p : distr.pools()) {
+      String hex = HEX.formatHex(p.poolId());
+      if (wanted != null && !wanted.contains(hex)) {
+        continue;
+      }
+      // The BLS key upstream reads is the snapshot-frozen one (`spssBlsKey`); bean's frozen pool
+      // params (`setSnapshotPoolParametersOf`) hold exactly that. Only a legacy snapshot without
+      // frozen params falls back to the current registration (documented best-effort: keys change
+      // only on re-registration). Conway drops the field entirely.
+      var bls = dijkstra ? snapshotBlsKey(ls, hex) : java.util.Optional.<byte[]>empty();
+      pools.add(
+          new StakingQueryCodec.IndividualPoolStake(
+              p.poolId(), p.stakeNumerator(), p.vrfKeyHash(), bls));
+    }
+    return new PoolDistrRows(pools, total);
+  }
+
+  /**
+   * The snapshot-frozen BLS/Leios key of pool {@code poolHex} for a tag-36 Dijkstra row: the
+   * frozen registration when the snapshot carries it, else the current registration (legacy
+   * snapshots predate frozen params), else empty ({@code SNothing} → {@code 80}).
+   */
+  private static java.util.Optional<byte[]> snapshotBlsKey(LedgerState ls, String poolHex) {
+    var frozen = ls.setSnapshotPoolParametersOf(poolHex);
+    if (frozen.frozen()) {
+      return frozen.params().flatMap(com.zw3rk.bean.ledger.conway.PoolParameters::rawLeiosKey);
+    }
+    return ls.currentPoolParametersOf(poolHex)
+        .flatMap(com.zw3rk.bean.ledger.conway.PoolParameters::rawLeiosKey);
+  }
+
+  /**
+   * The deprecated {@code GetStakeDistribution} (tag 5) rows: the same pools and circulation as
+   * {@link #stakeDistribution}, encoded with the consensus-copy {@code PoolDistr} codec (bare map,
+   * 2-field values, no total — {@link StakingQueryCodec#encodeLegacyPoolDistr}). {@code null} under
+   * the same conditions; the dispatcher then emits the empty legacy form (the bare empty map).
+   */
+  static byte[] stakeDistributionLegacy(LedgerState ls, long maxLovelaceSupply) {
+    if (ls == null) {
+      return null;
+    }
+    var circulationOpt = ls.circulation(maxLovelaceSupply);
+    if (circulationOpt.isEmpty()) {
+      return null;
+    }
+    List<LedgerState.TotalStakePool> distr = ls.totalStakeFractionDistribution();
+    if (distr.isEmpty()) {
+      return null;
+    }
+    List<StakingQueryCodec.IndividualPoolStake> pools = new ArrayList<>(distr.size());
+    for (LedgerState.TotalStakePool p : distr) {
+      pools.add(
+          new StakingQueryCodec.IndividualPoolStake(
+              p.poolId(), p.activeStake(), p.vrfKeyHash(), p.rawBlsKey()));
+    }
+    return StakingQueryCodec.encodeLegacyPoolDistr(pools, circulationOpt.get());
   }
 }

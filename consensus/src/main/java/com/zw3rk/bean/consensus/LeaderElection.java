@@ -44,6 +44,9 @@ public final class LeaderElection {
   /** {@code certNatMax = 2^256} — the leader value ranges over a Blake2b-256 hash. */
   public static final BigInteger CERT_NAT_MAX = BigInteger.TWO.pow(256);
 
+  /** TPraos leader certificates range over {@code 2^512} (the raw 64-byte VRF output). */
+  public static final BigInteger TPRAOS_CERT_NAT_MAX = BigInteger.TWO.pow(512);
+
   /** Memoized {@code ln(1 - f)}: the VRF leadership check recomputes it per slot per pool. */
   private record CachedLnOneMinusF(Ratio f, FixedPoint c) {}
 
@@ -106,6 +109,25 @@ public final class LeaderElection {
    * takes that verdict as {@code issuerAbsent}.
    */
   public static boolean isLeader(BigInteger leaderValue, Ratio sigma, Ratio f) {
+    return isLeader(leaderValue, sigma, f, CERT_NAT_MAX);
+  }
+
+  /**
+   * The same exact ledger threshold check with the protocol's certificate value range. Praos uses
+   * {@link #CERT_NAT_MAX}; TPraos uses {@link #TPRAOS_CERT_NAT_MAX} because its leader value is the
+   * raw 64-byte VRF output rather than {@code Blake2b256("L" || output)}.
+   */
+  public static boolean isLeader(
+      BigInteger leaderValue, Ratio sigma, Ratio f, BigInteger certNatMax) {
+    if (leaderValue == null
+        || sigma == null
+        || f == null
+        || certNatMax == null
+        || certNatMax.signum() <= 0
+        || leaderValue.signum() < 0
+        || leaderValue.compareTo(certNatMax) >= 0) {
+      return false;
+    }
     if (f.compareTo(Ratio.ONE) >= 0) {
       return true;
     }
@@ -122,7 +144,7 @@ public final class LeaderElection {
     FixedPoint c = lnOneMinusF(f);
     FixedPoint x =
         FixedPoint.ofRational(sigma.numerator(), sigma.denominator()).multiply(c).negate();
-    FixedPoint recipQ = FixedPoint.ofRational(CERT_NAT_MAX, CERT_NAT_MAX.subtract(leaderValue));
+    FixedPoint recipQ = FixedPoint.ofRational(certNatMax, certNatMax.subtract(leaderValue));
     return NonIntegral.taylorExpCmp(TAYLOR_BOUND, recipQ, x) == NonIntegral.CompareResult.BELOW;
   }
 

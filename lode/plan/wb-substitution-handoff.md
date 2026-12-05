@@ -435,3 +435,126 @@ Suites: `NetworkTargetTest` 12/0, `Regression_...` 10/0,
 `PeerlessBootHarnessTest` 2/0, `:node-diffusion:test` green, `selftest.sh`
 57/0, `wb-boot-contract-test.sh` PASSED; live probe refuses again (exit 1)
 with the rebuilt dist. Hardening item closed.
+
+## Pilot note, 2026-11-23 (wb-bench-1123 fanout, interim)
+
+- Profile for the locli pilot is `ci-test` (2 producers; `fast-solo` rejected —
+  one node yields no observer CDF, which is what Q1 needs).
+- `locli` 3.0 at cardano-node HEAD had no realized binary (only `.drv`s); a
+  12-min `nix build .#locli` produced nothing. Build locli first (tee the log,
+  longer timeout) before any `*-autonix` reference run.
+- `make ci-test-autonix` needs a ~2 h window on this box: 45 min died inside
+  `workbench-shell` instantiation (`plan-to-nix` fetch + `db.sqlite is busy`
+  under parallel nix contention). Do not run heavy nix builds in sibling legs
+  at the same time. Do NOT substitute the stale 11.1.0 store binaries for the
+  11.2.2 reference without owner sign-off.
+- Full evidence: `bean-agent-work/claude/wb-bench-1123/` (`toolchain.md`,
+  `haskell-ci-test/BLOCKER.md`, `bean-ci-test/PREP.md`, interim `REPORT.md`).
+
+## Pilot result, 2026-11-23 (bean ci-test run, Q1 traces ready, locli pending)
+
+Two keyed bean producers (ci-test: magic 42, 1s slots, epoch 600) booted
+through `scripts/cardano-node-compat/cardano-node.sh` under supervisord
+(ports 14111/14112, per-node `BEAN_LOCLI_TRACE` file sinks, A1 gate
+`ENFORCE` — installReport line `multi-peer branch ledger gate: ENFORCE (A1,
+the default since C5)` on both nodes), drove tx-generator 2.17
+(`json_highlevel`, 9000 tx @ 15 tps, `TXG_EXIT=0`, `ssTxSent=9000`,
+`ssFailures=[]`), and converged: 27 forge events, 26 canonical blocks 0–25
+visible in both traces, one orphan (competing block-1s: node0 slot 58 vs
+node1 slot 120; node1 `SwitchedToAFork` onto node0's fork), every observer
+first-sighting `ChainSync.Client.DownloadedHeader` (27/27). Traces
+(`bean-ci-test/run/traces/node{0,1}.jsonl`, ~3.3 MB each), generator log,
+configs, and tails in `bean-ci-test/`; pending only the `locli`
+BlockProp pass (no realized binary — see the note above).
+
+Run-recipe fixes (all in the shim/config layer, no node change):
+
+- Conway-born config must OMIT `TestDijkstraHardForkAtEpoch`: with all seven
+  fork epochs at 0 the shim reads the chain as Dijkstra-born and exits 2
+  against a major-10 (Conway) shelley genesis. Workbench `nodes.nix`
+  likewise omits it for the Conway era.
+- tx-generator `json_highlevel` reads the node config and hard-errors
+  (`AesonException ... LastKnownBlockVersion-Alt not found`) without the
+  legacy `-Alt` key — add `"LastKnownBlockVersion-Alt": 0` next to the
+  workbench fork schedule. Flat config that worked: `era: Conway`,
+  both producers as `targetNodes`, `localNodeSocketPath` = node-0 socket,
+  `sigKey` = `utxo-keys/utxo1/utxo.skey`, ci-test generator block verbatim.
+- Pool keys: stage only `kes.skey`, `vrf.skey`, `opcert.cert` per pool dir.
+  `cold.vkey`/`vrf.vkey` are optional (derived from the opcert / the vrf
+  secret and cross-checked when present — `PoolKeys.loadOrDerive`), so the
+  old cold-key envelope→raw conversion step is unnecessary.
+- `cardano-cli` 11.2.2.0 `query tip` fails against bean N2C
+  (`DeserialiseFailure ... expected list len or indef`) — a CLI-side decode
+  mismatch, not a bean outage: tx-generator phase 1 (N2C funds + pparams)
+  and N2N submission both succeed. Do not use `query tip` as the readiness
+  probe for a bean cluster.
+- macOS unix-socket limit: keep the supervisord socket path short
+  (e.g. `/tmp/bcs/supervisor.sock`); the 100-char run-dir node sockets are
+  fine, the >104-char supervisor socket is refused.
+
+## Round 5 (2026-11-24/25, worktree `wb/locli-pilot` @ `354dcaf51`)
+
+Bean is now a workbench node package (the IOG-agreed path): `flake.nix`
+`packages.<system>.bean-node` (installDist + Temurin 25 + native libs) and
+`.cardano-node` (the shim, no PATH lookup); `nix/bean-release.json` carries
+`{version,url,sha256}` plus a worktree-local override. The workbench side is a
+separate local-only branch (`wb/bean-node-override` in the handoff clone):
+optional bean flake input, `NODE=bean` knob, `BEAN_JAVA_OPTS` passthrough
+(back-pressure flag etc.). `round5/workbench-patch.md` in the docs dir carries
+the diff + rationale.
+
+Supersedes / updates from earlier notes above:
+
+- `query tip` WORKS against bean now (F6 `ca17afbeb`): the old CLI-decode
+  mismatch note no longer holds; do not route around it.
+- `+RTS -N<X>` is honoured: the shim maps it to
+  `-XX:ActiveProcessorCount=X` (bare `-N` = all cores); every CPU-scalable
+  pool follows implicitly (`round5/thread-pools.md`). Live legs ran `-N2`.
+- Wrapper stdout contract holds: with `BEAN_LOCLI_TRACE` pointed at fd 1,
+  bean emits cardano-node-format JSON (envelope `at/ns/data/sev/thread/host`)
+  to stdout, human log to stderr; the workbench healthcheck passes unmodified.
+  Parity table: `round5/parity.md`. Still absent by design (no fabrication):
+  `ForgeTickedLedgerState`, `ForgingMempoolSnapshot`, `LedgerMetrics`,
+  `TookSnapshot`, `rollBackTo`, `newSuffixSelectView`, Benchmark summary.
+- Campaign recipe (darwin-5, `make …-autonix`, one cluster at a time): guard
+  `supervisor.sh is-running` with `$WB_FOREIGN_NODE_MARKER` when a foreign
+  cardano-node shares the host; pre-generate profile-data with null shutdown
+  flags (the overlay renames the profile but stock data keeps
+  `shutdown_on_block_synced: 8`); select bean-baked vs haskell-baked services
+  per NODE; generate per-leg start scripts (make + `/bin/sh` double `$`
+  expansion). Expect timer-terminated ~30 min runs; bean handles SIGTERM
+  cleanly. Full results: `round5/REPORT-5.md` + `round5/summary.json`.
+- Known load behavior (open, bean team; no semantics changed): bean forges at
+  the Haskell rate but ~90% empty blocks (inclusion gap under back-pressure,
+  admission cascade under default eviction — E1: 28k `input not found in UTxO`
+  rejects); one transient boot-time peer ban per P1/P3 with converged chains;
+  tx-generator split phase stalls against bean, so allow longer splits or
+  pre-split UTxO before comparing timings.
+
+## Round 6 (2026-11-25, F10 cut `4172f04af`, campaign binary `0.1.0-cut.4172f04af7df`)
+
+F10 (owner-approved "Offer Origin while young", commit `4172f04af` on
+`wb/locli-pilot`): `MultiPeerFollower.openFragment` also offers `Point.ORIGIN`
+last, only while `chainDb.settledTip()` is empty; the empty-anchor fast-forward
+accepts a genesis-compatible seed in that window. SEC-F-3, A1 gate, ledger
+validation, seed/provenance gates untouched (provenance guard still bans
+unoffered points and `IntersectNotFound`). Regression tests red-without /
+green-with fix (`MultiPeerFollowerTest` + intersect classes + `LocliN2n*` green).
+
+Substitution state (darwin-5 `~/wb-bench-1124`): bean checkout branch
+`wb/locli-pilot-6` at the F10 cut; `nix/bean-release.json` local override
+repointed at `round6-dist/bean-0.1.0-cut.4172f04af7df-aarch64-darwin.tar.gz`;
+profile data `profile-data-ci-test-30m-bean-r6` = round-5 bean profile data with
+the baked `cardano-node` store path repointed at the F10 cut (the path is baked
+into `node-services.json` — a fresh binary needs this re-point, verified by
+process inspection; the first P4 attempt ran the stale cut and was discarded).
+Legs: `legs/leg-6-run.sh` (batch names `r6-*`, `round6-runs/`). Campaign
+`P4 → H4 → P5 → H5 → P6 → E2` on the F10 cut: BANNED 0/0 on every bean leg
+(boot-time bans gone; forgers balanced), P legs still stall in splits (F11, see
+below), E2 runs the full benchmark. Full results: docs dir `round6/REPORT-6.md`.
+
+Known collisions on the shared hosts (not ours, do not touch): darwin-5
+`wb/locli-pilot-6` has since been fast-forwarded to a round-7 mempool
+back-pressure fix, and `profile-data-ci-test-30m-bean-r6` was once overwritten
+with that cut (restored for the E2/P6 legs; verify by grep before launching).
+The round-6 dist + legs are F10-cut artifacts; the round-7 fix is separate work.

@@ -27,8 +27,9 @@ import com.zw3rk.bean.plutus.uplc.CostModelParamOrder.PlutusLanguage;
  * <em>functions</em> a script may name, this one gates the language version the program header
  * declares. Both are keyed on the (ledger language, protocol version) pair.
  *
- * <p><b>Upstream, verbatim</b> — {@code IntersectMBO/plutus@252301cbb76fab8b764f26338e9c0682275b05a4},
- * {@code plutus-ledger-api/src/PlutusLedgerApi/Common/Versions.hs:341-362}:
+ * <p><b>Upstream, verbatim</b> — {@code
+ * IntersectMBO/plutus@252301cbb76fab8b764f26338e9c0682275b05a4}, {@code
+ * plutus-ledger-api/src/PlutusLedgerApi/Common/Versions.hs:341-362}:
  *
  * <pre>
  *   plcVersionsIntroducedIn :: PlutusLedgerLanguage -&gt; Map.Map MajorProtocolVersion (Set.Set Version)
@@ -56,9 +57,9 @@ import com.zw3rk.bean.plutus.uplc.CostModelParamOrder.PlutusLanguage;
  * <p>with {@code alonzoPV = 5}, {@code vasilPV = 7}, {@code changPV = 9}, {@code vanRossemPV = 11}
  * ({@code PlutusLedgerApi/Common/ProtocolVersions.hs:62,68,77,86}) and {@code plcVersion100 =
  * Version 1 0 0}, {@code plcVersion110 = Version 1 1 0} ({@code PlutusCore/Version.hs:63,67}).
- * {@code collectUpTo} unions every entry whose PV is {@code <= thisPv} ({@code Versions.hs:123-131}),
- * so membership is a {@code >=} comparison against the introducing PV, exactly as {@link
- * BuiltinAvailability#isAvailable} does for builtins.
+ * {@code collectUpTo} unions every entry whose PV is {@code <= thisPv} ({@code
+ * Versions.hs:123-131}), so membership is a {@code >=} comparison against the introducing PV,
+ * exactly as {@link BuiltinAvailability#isAvailable} does for builtins.
  *
  * <p><b>The table is the plutus release's ({@link PlutusRules}).</b> plutus 1.68.0.0 ({@code
  * 0768946c}, the live Leios testnet) has the same PlutusV1-V3 rows ({@code Versions.hs:362-382})
@@ -154,7 +155,8 @@ public final class PlcVersionAvailability {
     if (version.equals(UplcAst.Version.V1_2_0)) {
       return switch (rules) {
         case LEGACY_1_68 -> NEVER; // not in 1.68's knownVersions
-        case DIJKSTRA_1_71 -> DIJKSTRA_PV; // the same row for V1, V2 and V3
+        // 1.71 admits it in V1/V2/V3 at Dijkstra; 1.73 keeps that and adds V4 (which rides V3).
+        case DIJKSTRA_1_71, DIJKSTRA_1_73 -> DIJKSTRA_PV;
       };
     }
     boolean v100 = version.major() == 1 && version.minor() == 0 && version.patch() == 0;

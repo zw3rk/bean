@@ -255,7 +255,9 @@ final class ForgePendingWaitTest {
   }
 
   @Test
-  void aHigherValidatedChainNoLongerSkipsTheSlotWhenWaitingIsOn() {
+  void oneAboveForgesWithAndWithoutTheWait_vetoge2() {
+    // vetoge2 (peer ≥2 ahead): exactly one block above is a fair slot battle (Leios slot 3819712)
+    // — the forgeOnPendingCandidate flag no longer decides it; both wirings forge.
     SelectView ourTip = new SelectView(900, 5_000, new byte[0], 0, new byte[0]);
     BestCandidateTip ahead = candidate(901, 5_003);
     for (boolean waitOn : new boolean[] {false, true}) {
@@ -272,7 +274,8 @@ final class ForgePendingWaitTest {
               ChainOrder.conway(),
               true,
               waitOn);
-      assertEquals(waitOn ? LegacySkip.NONE : LegacySkip.TIP_TOO_STALE, skip);
+      assertEquals(
+          LegacySkip.NONE, skip, "one above forges with the wait " + (waitOn ? "on" : "off"));
     }
     // The equal-height VRF fork gate is untouched by the flag: a level winning sibling still skips.
     BestCandidateTip level =
@@ -303,9 +306,10 @@ final class ForgePendingWaitTest {
               true),
           "gap " + gap + " cannot be caught up by waiting");
     }
-    // one block above but from the led slot or later is not the adjacent sibling race either
+    // one block above from the led slot is a same-slot battle — the fairest kind — so it
+    // forges too (vetoge2: only a gap of two or more skips).
     assertEquals(
-        LegacySkip.TIP_TOO_STALE,
+        LegacySkip.NONE,
         ForgeSyncGate.legacyForgeSkip(
             ForgeVetoMode.OFF,
             5_000,

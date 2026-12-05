@@ -22,6 +22,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * The {@link FullNodeMain} command-line configuration — parsed once from {@code args} by {@link
@@ -41,6 +42,10 @@ public record NodeConfig(
     boolean insecureSnapshot,
     Path ancillaryVkey,
     boolean producerMode,
+    // --allow-debug-epoch-state: serve GetCBOR(DebugEpochState) (tag 8) even when running as a
+    // producer. Default-refused on a producer: the gather materialises O(accounts + snapshots)
+    // under the tracker lock and stalls block application for its whole duration (R6/F5).
+    boolean allowDebugEpochState,
     List<Path> poolKeysDirs,
     int producerProtocolMajor,
     int listenPort,
@@ -65,8 +70,17 @@ public record NodeConfig(
     String immutableChunk,
     ForgeVetoMode forgeVetoMode,
     long forgeMaxSlotsBehind,
+    // Stale-tip redesign 2026-11-28: whether the operator explicitly set --forge-max-slots-behind
+    // (CLI or env). Explicit ⇒ the value wins verbatim as the lag threshold; unset ⇒ the threshold
+    // is derived from the chain's f and forgeVetoStalePBound (ForgeSyncGate).
+    boolean forgeMaxSlotsBehindSet,
+    // Stale-tip redesign 2026-11-28: the veto-eligibility probability bound P — veto-eligible only
+    // when (1−f)^L < P. Default 1e-4 (ForgeSyncGate.DEFAULT_STALE_TIP_P_BOUND).
+    double forgeVetoStalePBound,
     long forgeLateSpinMillis,
     ForgeVetoMode aheadForkVetoMode,
+    ForgeVetoMode noDeliveryVetoMode,
+    long noDeliveryVetoWindowMillis,
     int followPipelineDepth,
     PeerGovernorMode peerGovernorMode,
     boolean peerSharingDiscovery,
@@ -393,6 +407,16 @@ public record NodeConfig(
 
   /** Parse the command-line arguments into a {@link NodeConfig}. */
   public static NodeConfig parse(String[] args) {
+    return parse(args, System.getenv());
+  }
+
+  /**
+   * As {@link #parse(String[])}, with the environment supplied by the caller instead of the live
+   * process environment. The test seam for env-sourced flags (e.g. {@code
+   * BEAN_FORGE_MAX_SLOTS_BEHIND}): pass a map, never mutate the real environment. A missing key
+   * reads exactly like an unset variable ({@code null}).
+   */
+  static NodeConfig parse(String[] args, Map<String, String> env) {
     String network = "preview";
     Path socket = null;
     Path snapshotState = null; // optional Conway snapshot `state` file → real pparams over N2C
@@ -416,7 +440,7 @@ public record NodeConfig(
     // e293→tip incl. PV10→PV11, Preview e1325→tip, 0 real rejects). See
     // lode/runbooks/enforcement-flips.md. KILL-SWITCH: BEAN_ENFORCE_VALIDATION=0 (or --monitor)
     // reverts to monitor mode.
-    boolean enforceValidation = !isEnvFalse(System.getenv("BEAN_ENFORCE_VALIDATION"));
+    boolean enforceValidation = !isEnvFalse(env.get("BEAN_ENFORCE_VALIDATION"));
     // --peers host:port,host:port (experimental): follow MULTIPLE peers and run bean's own Praos
     // fork choice across their candidate chains (MultiPeerFollower) instead of trusting one peer
     // (NodeFollower). OFF by default — gate it on the fork-choice soak. Requires --snapshot (the
@@ -432,19 +456,20 @@ public record NodeConfig(
     // σ under-credit collapses the sqrt-weighted sample); preview/preprod leave it 0 (unchanged).
     int ledgerPeerMinDistinct =
         parseIntEnv(
-            "BEAN_LEDGER_PEER_MIN_DISTINCT", System.getenv("BEAN_LEDGER_PEER_MIN_DISTINCT"), 0);
+            "BEAN_LEDGER_PEER_MIN_DISTINCT", env.get("BEAN_LEDGER_PEER_MIN_DISTINCT"), 0);
     // ADR-0013 track 1/2: verify the snapshot's Mithril ancillary signature, certificate chain,
     // beacon binding, and digests before trusting it. Public-network producers fail closed unless
     // these artifacts verify. --insecure-snapshot (or BEAN_INSECURE_SNAPSHOT=1) skips verification
     // only for devnets/hand-built snapshots; public producers additionally require the explicit
     // dev/test override BEAN_ALLOW_INSECURE_PUBLIC_PRODUCER_SNAPSHOT=1.
-    boolean insecureSnapshot = isEnvTrue(System.getenv("BEAN_INSECURE_SNAPSHOT"));
+    boolean insecureSnapshot = isEnvTrue(env.get("BEAN_INSECURE_SNAPSHOT"));
     Path ancillaryVkey = null;
     // --producer (G7): forge blocks as a stake pool on the followed/validated tip, using the live η
     // + this pool's live σ. Loads the pool keys from --pool-keys (default wallet/<network>). Forges
     // only slots the pool leads — needs active stake on a real network (a sole-pool devnet leads
     // every eligible slot). Requires --snapshot (the producer seeds η/σ from it).
     boolean producerMode = false;
+    boolean allowDebugEpochState = false;
     // --pool-keys accepts one or more key dirs (comma-separated, or the flag repeated): one
     // producer
     // per pool, all sharing the ChainDb + the live follow-η, each with its own σ/VRF/opcert (Q3
@@ -469,7 +494,7 @@ public record NodeConfig(
     // expose the bean.block propagation/adoption CDFs + resource gauges on /metrics (Prometheus
     // text via the JDK httpserver — no new dependency) and print a periodic one-line summary. 0 ⇒
     // off (zero overhead: no RecordingStream is opened; the per-block follow log is unchanged).
-    int metricsPort = parseIntEnv("BEAN_METRICS_PORT", System.getenv("BEAN_METRICS_PORT"), 0);
+    int metricsPort = parseIntEnv("BEAN_METRICS_PORT", env.get("BEAN_METRICS_PORT"), 0);
     // --metrics-bind <addr> (env BEAN_METRICS_BIND): the interface the /metrics server binds
     // (A-MED-19). null ⇒ LOOPBACK ONLY, the safe default — the endpoint is unauthenticated
     // telemetry (tip, adoption/propagation CDFs, per-peer ingest liveness), and it used to bind the
@@ -477,11 +502,11 @@ public record NodeConfig(
     // an operator to skip the firewall rule. Exposing it off-box is an explicit opt-in: name the
     // interface (e.g. a private-vSwitch address like 20.0.0.21, or 0.0.0.0 for every interface),
     // and the startup line then states the REAL bind address plus an unauthenticated warning.
-    String metricsBind = trimToNull(System.getenv("BEAN_METRICS_BIND"));
+    String metricsBind = trimToNull(env.get("BEAN_METRICS_BIND"));
     // --peers-expose (env BEAN_PEERS_EXPOSE=true): the SEPARATE opt-in that publishes the /peers
     // topology JSON on an off-box metrics bind (O-PEERS). Default false: an operator who moves
     // /metrics to a private vSwitch address must not thereby publish their producer's peer graph.
-    boolean peersExpose = "true".equalsIgnoreCase(trimToNull(System.getenv("BEAN_PEERS_EXPOSE")));
+    boolean peersExpose = "true".equalsIgnoreCase(trimToNull(env.get("BEAN_PEERS_EXPOSE")));
     // --target host:port:magic overrides the named-network relay — to follow a specific relay or a
     // local devnet (e.g. 127.0.0.1:3001:42), as the multi-node perf-cluster harness does. --network
     // stays the label (db dir + era config); without --snapshot a devnet target is follow-only.
@@ -492,7 +517,7 @@ public record NodeConfig(
     // drops it; LENIENT surfaces it (incl. malformed/invalid) to a passive observer instead of
     // dropping silently — the substrate for a passive listener. Neither admits invalid txs to the
     // forge/diffuse set. Settable via BEAN_ADMISSION_MODE.
-    AdmissionMode admissionMode = AdmissionMode.parse(System.getenv("BEAN_ADMISSION_MODE"));
+    AdmissionMode admissionMode = AdmissionMode.parse(env.get("BEAN_ADMISSION_MODE"));
     // --forge-spin-to-boundary (#71): the producer's per-slot wakeup is Thread.sleep, which
     // overshoots the slot boundary by the OS timer granularity (~12 ms under macOS timer
     // coalescing) — the `wake` term in forge-metrics. When enabled, the loop instead sleeps to
@@ -502,11 +527,11 @@ public record NodeConfig(
     // else the sleep lands past the boundary and the spin never engages — default 15 ms clears the
     // observed ~12 ms; raise it (or lower if a host wakes tighter) by watching forge-metrics
     // wake_ms.
-    boolean forgeSpinToBoundary = isEnvTrue(System.getenv("BEAN_FORGE_SPIN_TO_BOUNDARY"));
+    boolean forgeSpinToBoundary = isEnvTrue(env.get("BEAN_FORGE_SPIN_TO_BOUNDARY"));
     long forgeSpinPreBoundaryMillis =
         parseIntEnv(
             "BEAN_FORGE_SPIN_PRE_BOUNDARY_MS",
-            System.getenv("BEAN_FORGE_SPIN_PRE_BOUNDARY_MS"),
+            env.get("BEAN_FORGE_SPIN_PRE_BOUNDARY_MS"),
             15);
     // --history-retention <months|days|hours|epochs|slots|none> (ADR-0020): bound the on-disk block
     // store by GC'ing settled segments older than the window. null/none ⇒ archival (keep all). The
@@ -516,22 +541,40 @@ public record NodeConfig(
     // null ⇒ default 512MB byte budget that also breaks at the epoch boundary (epoch-aligned
     // chunks).
     String immutableChunk = null;
-    // --forge-veto <off|monitor|enforce> + --forge-max-slots-behind <K> + --forge-late-spin-ms <W>
-    // (#137): the event-driven forge veto. K = slots behind wall-clock past which the adopted tip
-    // is a guaranteed-orphan parent; W = millis past the leader slot to wait (woken by a fresh tip)
-    // before skipping. Defaults: OFF (no behaviour change), K=45 (separates the live orphans, 62-87
-    // behind, from landings, 3-17), W=2000 (< the Δ=5s VRF-tiebreak window). See ForgeSyncGate.
-    ForgeVetoMode forgeVetoMode = ForgeVetoMode.parse(System.getenv("BEAN_FORGE_VETO"));
-    long forgeMaxSlotsBehind =
-        parseIntEnv(
-            "BEAN_FORGE_MAX_SLOTS_BEHIND", System.getenv("BEAN_FORGE_MAX_SLOTS_BEHIND"), 45);
+    // --forge-veto <off|monitor|enforce> + --forge-max-slots-behind <K> +
+    // --forge-veto-stale-p-bound <P> + --forge-late-spin-ms <W> (#137, stale-tip redesign
+    // 2026-11-28): the event-driven forge veto. The stale-tip lag threshold is DERIVED from the
+    // chain's active-slot coefficient f (genesis) and the bound P — the smallest L with
+    // (1−f)^L < P (f=0.05, P=1e-4 ⇒ L=180) — unless the operator explicitly set K (CLI or env),
+    // which wins verbatim. W = millis past the leader slot to wait (woken by a fresh tip) before
+    // skipping. Defaults: OFF (no behaviour change), P=1e-4, W=2000 (< the Δ=5s VRF-tiebreak
+    // window). See ForgeSyncGate.
+    ForgeVetoMode forgeVetoMode = ForgeVetoMode.parse(env.get("BEAN_FORGE_VETO"));
+    String forgeMaxSlotsBehindEnv = env.get("BEAN_FORGE_MAX_SLOTS_BEHIND");
+    long forgeMaxSlotsBehind = parseIntEnv("BEAN_FORGE_MAX_SLOTS_BEHIND", forgeMaxSlotsBehindEnv, 45);
+    boolean forgeMaxSlotsBehindSet = trimToNull(forgeMaxSlotsBehindEnv) != null;
+    double forgeVetoStalePBound =
+        parseDoubleEnv(
+            "BEAN_FORGE_VETO_STALE_P_BOUND",
+            env.get("BEAN_FORGE_VETO_STALE_P_BOUND"),
+            ForgeSyncGate.DEFAULT_STALE_TIP_P_BOUND);
     long forgeLateSpinMillis =
-        parseIntEnv("BEAN_FORGE_LATE_SPIN_MS", System.getenv("BEAN_FORGE_LATE_SPIN_MS"), 2_000);
+        parseIntEnv("BEAN_FORGE_LATE_SPIN_MS", env.get("BEAN_FORGE_LATE_SPIN_MS"), 2_000);
     // leios-512 fix #1 (lode/plan/forge-veto-ahead-on-private-fork.md): an INDEPENDENT
     // AHEAD-on-a-private-fork forge veto, default OFF (owner-gated MONITOR→ENFORCE). Kept separate
     // from --forge-veto because that flag's legacy skips are active in OFF; this must ship OFF.
     ForgeVetoMode aheadForkVetoMode =
-        ForgeVetoMode.parse(System.getenv("BEAN_FORGE_VETO_AHEAD_FORK"));
+        ForgeVetoMode.parse(env.get("BEAN_FORGE_VETO_AHEAD_FORK"));
+    // Forge-on-partition guard (b): suppress a leader slot once no network-delivered block has
+    // landed for the window, default OFF (owner-gated MONITOR→ENFORCE). It fires behind
+    // or level, where frozen peer views keep evidence-gated vetoes quiet.
+    ForgeVetoMode noDeliveryVetoMode =
+        ForgeVetoMode.parse(env.get("BEAN_FORGE_NO_DELIVERY_VETO"));
+    long noDeliveryVetoWindowMillis =
+        parseIntEnv(
+            "BEAN_FORGE_NO_DELIVERY_WINDOW_MS",
+            env.get("BEAN_FORGE_NO_DELIVERY_WINDOW_MS"),
+            (int) ForgeSyncGate.NO_DELIVERY_FORGE_VETO_WINDOW_MILLIS);
     // --follow-pipeline-depth <N> (env BEAN_FOLLOW_PIPELINE_DEPTH): the multi-peer follow's
     // pipelined-ChainSync window depth per peer (adoption-latency.md). 16 (default, the fast path;
     // owner directive 2026-10-07, lode/plan/2026-10-07-fast-sync-node-default.md W1) keeps up to 16
@@ -540,20 +583,20 @@ public record NodeConfig(
     // the legacy synchronous consume loop, byte-identical to the pre-pipelining follow. The library
     // default of MultiPeerConfig.Builder stays 1 (unit-test fixtures stay synchronous).
     int followPipelineDepth =
-        parseIntEnv("BEAN_FOLLOW_PIPELINE_DEPTH", System.getenv("BEAN_FOLLOW_PIPELINE_DEPTH"), 16);
+        parseIntEnv("BEAN_FOLLOW_PIPELINE_DEPTH", env.get("BEAN_FOLLOW_PIPELINE_DEPTH"), 16);
     // --peer-governor <off|shadow> (peer-selection-governor rollout, SHADOW stage): OFF (default,
     // no behaviour change) ⇒ the live curation path is the sole peer-selection authority; SHADOW ⇒
     // the PeerSelectionGovernor's would-be decision is computed + LOGGED each reconcile cycle but
     // changes nothing about which peers are followed. flag/enforce are reserved (parse throws). See
     // lode/plan/peer-governor-rollout.md. Settable via BEAN_PEER_GOVERNOR.
-    PeerGovernorMode peerGovernorMode = PeerGovernorMode.parse(System.getenv("BEAN_PEER_GOVERNOR"));
+    PeerGovernorMode peerGovernorMode = PeerGovernorMode.parse(env.get("BEAN_PEER_GOVERNOR"));
     // --peer-rank <adoption|tip-delivery> (env BEAN_PEER_RANK): rank/evict followed peers by
     // tip-delivery latency (Increment 3 of adoption-latency.md Part B). ADOPTION (default) ⇒
     // byte-identical selection; TIP_DELIVERY ⇒ StickyPeers retains the fastest deliverers +
     // PeerHealth
     // adds a slow-tip eviction. Instant-revertible (the pipelining de-risk pattern). Never touches
     // chain adoption (bestPeer/ChainOrder). Only meaningful with --ledger-peers (a curated follow).
-    PeerRankMode peerRank = PeerRankMode.parse(System.getenv("BEAN_PEER_RANK"));
+    PeerRankMode peerRank = PeerRankMode.parse(env.get("BEAN_PEER_RANK"));
     // #100: live PeerSharing client discovery — ask established peers for the peers they know and
     // blend the routable results into the follow set. Opt-in (default off) so the default follow
     // path is unchanged; only meaningful with --ledger-peers (it blends into that follow set).
@@ -563,7 +606,7 @@ public record NodeConfig(
     // connect-all follow. ON ⇒ oversample the ledger-peer set to ~1.5× and only promote the best
     // HOT_TARGET to a consuming "hot" peer; the rest stay "warm" (connected + diffusing our chain,
     // not consuming theirs). See lode/plan/peer-governor-rollout.md.
-    boolean warmPool = isEnvTrue(System.getenv("BEAN_WARM_POOL"));
+    boolean warmPool = isEnvTrue(env.get("BEAN_WARM_POOL"));
     // #63 --inbound-forwarded: the producer's inbound peers arrive behind a WG/SSH forwarder that
     // collapses every remote peer to one source IP, so the per-IP eclipse cap would throttle the
     // whole legitimate surface. When set, RelayServer waives the per-IP cap (as it does for the
@@ -571,7 +614,7 @@ public record NodeConfig(
     boolean inboundForwarded = false;
     // --expect-proxy-header (env BEAN_EXPECT_PROXY_HEADER): read HAProxy PROXY v1/v2 on inbound
     // N2N so the peer label is the real client IP. Default off — byte-identical un-proxied accept.
-    boolean expectProxyHeader = isEnvTrue(System.getenv("BEAN_EXPECT_PROXY_HEADER"));
+    boolean expectProxyHeader = isEnvTrue(env.get("BEAN_EXPECT_PROXY_HEADER"));
     // Topology (i) (#58): relays the producer dials out to + serves its chain over
     // (RelayUpstreamClient).
     List<String> relays = List.of();
@@ -581,7 +624,7 @@ public record NodeConfig(
     long relayHealthTimeoutSeconds =
         parseIntEnv(
             "BEAN_RELAY_HEALTH_TIMEOUT_SECONDS",
-            System.getenv("BEAN_RELAY_HEALTH_TIMEOUT_SECONDS"),
+            env.get("BEAN_RELAY_HEALTH_TIMEOUT_SECONDS"),
             90);
     // --db-dir <path> (T1.3 #49): the per-node state directory under which EVERYTHING this instance
     // owns lives — ChainDb (immutable/volatile), the off-heap UTxO base, the LSM overlay + its
@@ -593,7 +636,7 @@ public record NodeConfig(
     // LF1 --leios (env BEAN_LEIOS=1): the Dijkstra era and the Leios prototype, default OFF. The
     // sub-switches that only act with it on are collected as the operator wrote them, so a boot
     // without the flag can refuse them by name (requireLeiosForSubSwitches, after argv).
-    boolean leios = isEnvTrue(System.getenv("BEAN_LEIOS"));
+    boolean leios = isEnvTrue(env.get("BEAN_LEIOS"));
     List<String> leiosSubSwitches = new ArrayList<>();
     // --leios-produce (M9 T2 live): turn this producer into a full Ouroboros Leios participant —
     // forge Endorser Blocks from the mempool, serve + diffuse them, cast committee votes, aggregate
@@ -605,7 +648,7 @@ public record NodeConfig(
     // meaningful
     // together with --producer (it has no effect on a non-forging node). Settable via
     // BEAN_LEIOS_PRODUCE.
-    boolean leiosProduce = isEnvTrue(System.getenv("BEAN_LEIOS_PRODUCE"));
+    boolean leiosProduce = isEnvTrue(env.get("BEAN_LEIOS_PRODUCE"));
     // LF1: null ⇒ not given; after argv it becomes NONE without --leios, CIP (the bean↔bean devnet
     // default) with it.
     LeiosWire leiosWire = null;
@@ -613,7 +656,7 @@ public record NodeConfig(
     // equal-height self-abandon ON for a producer that owns a --relay (the leios/magic-164 case).
     // OFF by default so preview/preprod keep the strict VRF tiebreak they win with the relay
     // assumption; only the leios supervisor sets it. See abandonOwnForkAtEqualHeight().
-    boolean abandonEqualHeightFork = isEnvTrue(System.getenv("BEAN_ABANDON_EQUAL_HEIGHT_FORK"));
+    boolean abandonEqualHeightFork = isEnvTrue(env.get("BEAN_ABANDON_EQUAL_HEIGHT_FORK"));
     // #144 --churn-interval-seconds <N> (env BEAN_CHURN_INTERVAL_SECONDS): the base gap between
     // proactive follow-set churns. Default 3300 (the PeerSelection/Churn.hs deadline cadence) ⇒ the
     // follow set is fully sticky between churns and rotates only a small reference fraction
@@ -623,37 +666,37 @@ public record NodeConfig(
     // still evicted fast by PeerHealth regardless — this knob governs only the proactive rotation.
     int churnIntervalSeconds =
         parseIntEnv(
-            "BEAN_CHURN_INTERVAL_SECONDS", System.getenv("BEAN_CHURN_INTERVAL_SECONDS"), 3300);
+            "BEAN_CHURN_INTERVAL_SECONDS", env.get("BEAN_CHURN_INTERVAL_SECONDS"), 3300);
     // #168 (LX2) --leios-header-mode auto|v1|v2 (env BEAN_LEIOS_HEADER_MODE): DEFAULT auto ⇒ the
     // deployed forge auto-detects the network format and stays byte-identical to today (10-field)
     // until the network moves. The legacy --leios-header-v2 / BEAN_LEIOS_HEADER_V2 maps to v2. See
     // the record-field comment above.
     com.zw3rk.bean.consensus.LeiosHeaderMode leiosHeaderMode =
         com.zw3rk.bean.consensus.LeiosHeaderMode.parse(
-            System.getenv("BEAN_LEIOS_HEADER_MODE"));
-    if (isEnvTrue(System.getenv("BEAN_LEIOS_HEADER_V2"))) {
+            env.get("BEAN_LEIOS_HEADER_MODE"));
+    if (isEnvTrue(env.get("BEAN_LEIOS_HEADER_V2"))) {
       leiosHeaderMode = com.zw3rk.bean.consensus.LeiosHeaderMode.V2; // legacy env → v2
     }
     if (leiosProduce) {
       leiosSubSwitches.add("BEAN_LEIOS_PRODUCE");
     }
-    if (trimToNull(System.getenv("BEAN_LEIOS_HEADER_MODE")) != null) {
+    if (trimToNull(env.get("BEAN_LEIOS_HEADER_MODE")) != null) {
       leiosSubSwitches.add("BEAN_LEIOS_HEADER_MODE");
     }
-    if (isEnvTrue(System.getenv("BEAN_LEIOS_HEADER_V2"))) {
+    if (isEnvTrue(env.get("BEAN_LEIOS_HEADER_V2"))) {
       leiosSubSwitches.add("BEAN_LEIOS_HEADER_V2");
     }
     // --tip-sink-api-key (env BEAN_TIP_SINK_API_KEY, preferred): read the secret from the
     // environment by default, NOT argv — a CLI arg is visible to any local user via `ps`/
     // `/proc/<pid>/cmdline`, so a secret must never have to be spelled on the command line.
     // --tip-sink-api-key remains available as an explicit override (e.g. local testing).
-    String tipSinkApiKey = trimToNull(System.getenv("BEAN_TIP_SINK_API_KEY"));
-    String tipSinkNodeId = trimToNull(System.getenv("BEAN_TIP_SINK_NODE_ID"));
-    String tipSinkPlatform = trimToNullOr(System.getenv("BEAN_TIP_SINK_PLATFORM"), "bean");
+    String tipSinkApiKey = trimToNull(env.get("BEAN_TIP_SINK_API_KEY"));
+    String tipSinkNodeId = trimToNull(env.get("BEAN_TIP_SINK_NODE_ID"));
+    String tipSinkPlatform = trimToNullOr(env.get("BEAN_TIP_SINK_PLATFORM"), "bean");
     // Bean-native Mithril signer — OFF by default (BEAN_MITHRIL_SIGN kill-switch to preset on).
-    boolean mithrilSign = isEnvTrue(System.getenv("BEAN_MITHRIL_SIGN"));
-    String mithrilAggregator = System.getenv("BEAN_MITHRIL_AGGREGATOR");
-    String mithrilPartyId = System.getenv("BEAN_MITHRIL_PARTY_ID");
+    boolean mithrilSign = isEnvTrue(env.get("BEAN_MITHRIL_SIGN"));
+    String mithrilAggregator = env.get("BEAN_MITHRIL_AGGREGATOR");
+    String mithrilPartyId = env.get("BEAN_MITHRIL_PARTY_ID");
     // LF1 --mempool-capacity-bytes <N> (exact bytes, N >= 1): 0 ⇒ not given (see the record field).
     long mempoolCapacityBytes = 0;
     // LF4 --leios-min-offer-lead <slots> (N >= 0): see the record field.
@@ -692,6 +735,7 @@ public record NodeConfig(
         case "--insecure-snapshot" -> insecureSnapshot = true;
         case "--mithril-ancillary-vkey" -> ancillaryVkey = Path.of(args[++i]);
         case "--producer" -> producerMode = true;
+        case "--allow-debug-epoch-state" -> allowDebugEpochState = true;
         case "--pool-keys" -> {
           for (String d : parseCommaList("--pool-keys", args[++i])) {
             poolKeysDirs.add(Path.of(d));
@@ -713,7 +757,14 @@ public record NodeConfig(
         case "--immutable-chunk" -> immutableChunk = args[++i];
         case "--forge-veto" -> forgeVetoMode = ForgeVetoMode.parse(args[++i]);
         case "--forge-veto-ahead-fork" -> aheadForkVetoMode = ForgeVetoMode.parse(args[++i]);
-        case "--forge-max-slots-behind" -> forgeMaxSlotsBehind = Long.parseLong(args[++i]);
+        case "--forge-no-delivery-veto" -> noDeliveryVetoMode = ForgeVetoMode.parse(args[++i]);
+        case "--forge-no-delivery-window-ms" ->
+            noDeliveryVetoWindowMillis = Long.parseLong(args[++i]);
+        case "--forge-max-slots-behind" -> {
+          forgeMaxSlotsBehind = Long.parseLong(args[++i]);
+          forgeMaxSlotsBehindSet = true;
+        }
+        case "--forge-veto-stale-p-bound" -> forgeVetoStalePBound = Double.parseDouble(args[++i]);
         case "--forge-late-spin-ms" -> forgeLateSpinMillis = Long.parseLong(args[++i]);
         case "--follow-pipeline-depth" -> followPipelineDepth = Integer.parseInt(args[++i]);
         case "--peer-governor" -> peerGovernorMode = PeerGovernorMode.parse(args[++i]);
@@ -802,6 +853,13 @@ public record NodeConfig(
         forgeMaxSlotsBehind,
         0L,
         1_000_000L);
+    requireRange(
+        "--forge-veto-stale-p-bound/BEAN_FORGE_VETO_STALE_P_BOUND",
+        forgeVetoStalePBound,
+        0.0,
+        1.0,
+        false,
+        false);
     requireRange("--forge-late-spin-ms/BEAN_FORGE_LATE_SPIN_MS", forgeLateSpinMillis, 0L, 60_000L);
     requireRange(
         "--forge-spin-pre-boundary-ms/BEAN_FORGE_SPIN_PRE_BOUNDARY_MS",
@@ -833,7 +891,7 @@ public record NodeConfig(
               ? NetworkTarget.fromSpec(targetSpec)
               : resolveLeiosGateTarget(network, shelleyGenesis);
       refuseLeiosOnPublicNetwork(
-          leiosTarget.magic(), isEnvTrue(System.getenv(ALLOW_PUBLIC_NETWORK_LEIOS_ENV)));
+          leiosTarget.magic(), isEnvTrue(env.get(ALLOW_PUBLIC_NETWORK_LEIOS_ENV)));
     }
     LOG.log(leios ? System.Logger.Level.WARNING : System.Logger.Level.INFO, leiosBanner(leios));
     LOG.log(System.Logger.Level.INFO, followPipelineDepthBanner(followPipelineDepth));
@@ -849,6 +907,7 @@ public record NodeConfig(
         insecureSnapshot,
         ancillaryVkey,
         producerMode,
+        allowDebugEpochState,
         poolKeysDirs,
         producerProtocolMajor,
         listenPort,
@@ -863,8 +922,12 @@ public record NodeConfig(
         immutableChunk,
         forgeVetoMode,
         forgeMaxSlotsBehind,
+        forgeMaxSlotsBehindSet,
+        forgeVetoStalePBound,
         forgeLateSpinMillis,
         aheadForkVetoMode,
+        noDeliveryVetoMode,
+        noDeliveryVetoWindowMillis,
         followPipelineDepth,
         peerGovernorMode,
         peerSharingDiscovery,
@@ -1061,6 +1124,42 @@ public record NodeConfig(
       throw new IllegalArgumentException(name + ": expected " + min + "…" + max + ", got " + value);
     }
     return value;
+  }
+
+  /**
+   * {@link #requireRange(String, int, int, int)} for a {@code double}-valued knob, with explicit
+   * endpoint control: a probability bound must lie strictly inside (0,1) — 0 would veto every
+   * idle slot, 1 would veto none via the lag axis and silently disable the rule.
+   */
+  static double requireRange(
+      String name, double value, double min, double max, boolean minInclusive, boolean maxInclusive) {
+    boolean lowOk = minInclusive ? value >= min : value > min;
+    boolean highOk = maxInclusive ? value <= max : value < max;
+    if (!(lowOk && highOk)) {
+      throw new IllegalArgumentException(
+          name + ": expected " + (minInclusive ? "[" : "(") + min + "…" + max
+              + (maxInclusive ? "]" : ")") + ", got " + value);
+    }
+    return value;
+  }
+
+  /**
+   * As {@link #parseIntEnv}, for a {@code double}-valued knob. Fails loudly on a non-numeric
+   * value rather than silently running the default.
+   */
+  static double parseDoubleEnv(String name, String value, double dflt) {
+    String v = trimToNull(value);
+    if (v == null) {
+      return dflt;
+    }
+    try {
+      return Double.parseDouble(v);
+    } catch (NumberFormatException e) {
+      throw new IllegalArgumentException(
+          name + ": expected a number, got \"" + value
+              + "\" — failing loudly rather than silently running the default (" + dflt + ")",
+          e);
+    }
   }
 
   /** Trim an env value; {@code null}/blank becomes {@code null} (the "unset" sentinel). */

@@ -264,7 +264,79 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
 
   /** The producer's η source view of this engine — {@code forEpoch} with the same contract. */
   public BlockProducer.FollowEpochNonce followSource() {
-    return this::forEpoch;
+    FromGenesisEpochNonce self = this;
+    return new BlockProducer.FollowEpochNonce() {
+      @Override
+      public byte[] forEpoch(long epoch) {
+        return self.forEpoch(epoch);
+      }
+
+      @Override
+      public boolean isEmptyChainPastHorizon(long slot) {
+        return self.isEmptyChainPastHorizon(slot);
+      }
+
+      @Override
+      public boolean logEmptyChainPastHorizonOncePerEpoch(long slot, long epoch) {
+        return self.logEmptyChainPastHorizonOncePerEpoch(slot, epoch);
+      }
+    };
+  }
+
+  /**
+   * The ledger-view forecast horizon on an empty chain: {@code ceil(3k/f)} slots after system
+   * start. Upstream's forge loop forecasts the ledger view first and exits the slot with {@code
+   * TraceNoLedgerView} once the slot is at or past {@code maxFor = addSlots swindow
+   * (succWithOrigin tipSlot)} — on an empty chain the tip is {@code Origin}, {@code
+   * succWithOrigin Origin = 0}, and {@code swindow = ceil(3k/f)} — so slots {@code [0, N)} forge
+   * and slots {@code >= N} refuse.
+   */
+  public synchronized long forecastHorizon() {
+    return replay.tpraosBabbageStabilityWindow();
+  }
+
+  /**
+   * Whether the fold is still the pristine η₀ seed with nothing adopted — the only state in
+   * which the forecast-horizon gate applies. Any folded contribution or recorded hole disables
+   * it, and a full unwind back to genesis re-enables it (the gate compares the fold <em>state</em>,
+   * not a block counter).
+   */
+  public synchronized boolean isEmptyChain() {
+    return holes.isEmpty() && replay.state().equals(initialState);
+  }
+
+  /**
+   * Whether {@code slot} is one upstream would refuse on this (empty) chain: still empty and at
+   * or past {@link #forecastHorizon()}. Non-empty chains never refuse here (unchanged behaviour).
+   */
+  public synchronized boolean isEmptyChainPastHorizon(long slot) {
+    return isEmptyChain() && slot >= forecastHorizon();
+  }
+
+  /** The throttled past-horizon refusal line (pure, so the exact wording is unit-testable). */
+  public static String emptyChainPastHorizonMessage(long slot, long horizon) {
+    return String.format(
+        "⚒️ cannot forge: empty chain past the forecast horizon (slot %d >= ceil(3k/f)=%d after"
+            + " system start); arm producers within %d slots of system start",
+        slot, horizon, horizon);
+  }
+
+  /** The epoch the past-horizon refusal was last logged for ({@code MIN_VALUE} = none yet). */
+  private long lastHorizonLogEpoch = Long.MIN_VALUE;
+
+  /**
+   * Log the past-horizon refusal once per epoch (not per slot). Returns whether a line was
+   * logged.
+   */
+  public synchronized boolean logEmptyChainPastHorizonOncePerEpoch(long slot, long epoch) {
+    if (epoch == lastHorizonLogEpoch) {
+      return false;
+    }
+    lastHorizonLogEpoch = epoch;
+    LOG.log(
+        System.Logger.Level.WARNING,
+        emptyChainPastHorizonMessage(slot, forecastHorizon()));
+    return true;
   }
 
   // ---- BlockSink (stays current with the live follow) -----------------------------------------
@@ -926,6 +998,15 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
     // #110/#111 next-epoch gate) so a not-yet-stable candidate is never forged with.
     if (epoch == cur + 1 && replay.nextEpochNonceFrozen()) {
       return replay.nextEpochNonce().value();
+    }
+    // Empty chain: the ticked nonce is the η₀ fixed point for EVERY epoch — upstream's tick
+    // runs on the boolean isNewEpoch transition (one step however many empty epochs are
+    // skipped) and computes candidate ⭒ lastEpochBlock = η₀ ⭒ neutral = η₀ — so the producer
+    // forges any inside-horizon slot with η₀ exactly like cardano-node. Past-horizon slots
+    // never reach here: the producer's horizon gate refuses them per slot (TraceNoLedgerView
+    // parity) before asking.
+    if (holes.isEmpty() && replay.state().equals(initialState)) {
+      return replay.epochNonce().value();
     }
     // A further-future or already-passed epoch: unknowable from the fold ⇒ null (the producer skips
     // the slot rather than forge a stale/undefined-η block — better a missed slot than a reject).

@@ -35,6 +35,11 @@ package com.zw3rk.bean.node;
  * and {@link #networkTipSlot} are {@link Long#MIN_VALUE} until known. Byte arrays returned by
  * {@link #forEpoch}/{@link #nextEpochNonce} are read-only references — callers must not mutate
  * them.
+ *
+ * <p>One named exception: the from-genesis empty-chain source serves the η₀ fixed point for any
+ * epoch while the chain is still empty (no block ever folded, no hole recorded) — the ticked
+ * nonce upstream computes for those slots. Whether an empty-chain slot may actually forge is a
+ * separate per-slot forecast-horizon gate in the producer, not part of this interface.
  */
 public interface EpochNonceView {
 

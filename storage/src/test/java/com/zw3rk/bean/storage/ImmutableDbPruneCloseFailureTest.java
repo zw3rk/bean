@@ -21,8 +21,14 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
 import java.lang.reflect.Field;
+import java.nio.ByteBuffer;
+import java.nio.MappedByteBuffer;
 import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.nio.channels.ReadableByteChannel;
+import java.nio.channels.WritableByteChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Locale;
@@ -39,16 +45,15 @@ final class ImmutableDbPruneCloseFailureTest {
         db.append(i, i, hash(i), new byte[] {1}, new byte[] {2});
       }
       Segment oldest = db.segmentForTest(0);
-      // Install a closed descriptor so close's metadata force fails.
+      // Install a channel whose close-time metadata force throws a non-interrupt IOException (E43
+      // intentionally treats a closed channel as an interrupted reader rather than a force error).
       Field channelField = Segment.class.getDeclaredField("channel");
       channelField.setAccessible(true);
       FileChannel previous = (FileChannel) channelField.get(oldest);
       if (previous != null) {
         previous.close();
       }
-      FileChannel closed = FileChannel.open(segmentFile(dir, 0));
-      closed.close();
-      channelField.set(oldest, closed);
+      channelField.set(oldest, failingForceChannel(segmentFile(dir, 0)));
 
       assertThrows(StorageException.class, () -> db.pruneBelow(3));
       assertEquals(3, db.size(), "the removed segment is counted even when close throws");
@@ -88,5 +93,99 @@ final class ImmutableDbPruneCloseFailureTest {
 
   private static Path segmentFile(Path dir, int id) {
     return dir.resolve(String.format(Locale.ROOT, "seg-%08d.dat", id));
+  }
+
+  private static FileChannel failingForceChannel(Path path) throws IOException {
+    FileChannel delegate = FileChannel.open(path);
+    return new FileChannel() {
+      @Override
+      public void force(boolean metaData) throws IOException {
+        throw new IOException("injected close force failure");
+      }
+
+      @Override
+      protected void implCloseChannel() throws IOException {
+        delegate.close();
+      }
+
+      @Override
+      public int read(ByteBuffer dst) throws IOException {
+        return delegate.read(dst);
+      }
+
+      @Override
+      public long read(ByteBuffer[] dsts, int offset, int length) throws IOException {
+        return delegate.read(dsts, offset, length);
+      }
+
+      @Override
+      public int read(ByteBuffer dst, long position) throws IOException {
+        return delegate.read(dst, position);
+      }
+
+      @Override
+      public int write(ByteBuffer src) throws IOException {
+        return delegate.write(src);
+      }
+
+      @Override
+      public long write(ByteBuffer[] srcs, int offset, int length) throws IOException {
+        return delegate.write(srcs, offset, length);
+      }
+
+      @Override
+      public int write(ByteBuffer src, long position) throws IOException {
+        return delegate.write(src, position);
+      }
+
+      @Override
+      public long position() throws IOException {
+        return delegate.position();
+      }
+
+      @Override
+      public FileChannel position(long newPosition) throws IOException {
+        delegate.position(newPosition);
+        return this;
+      }
+
+      @Override
+      public long size() throws IOException {
+        return delegate.size();
+      }
+
+      @Override
+      public FileChannel truncate(long size) throws IOException {
+        delegate.truncate(size);
+        return this;
+      }
+
+      @Override
+      public long transferTo(long position, long count, WritableByteChannel target)
+          throws IOException {
+        return delegate.transferTo(position, count, target);
+      }
+
+      @Override
+      public long transferFrom(ReadableByteChannel src, long position, long count)
+          throws IOException {
+        return delegate.transferFrom(src, position, count);
+      }
+
+      @Override
+      public MappedByteBuffer map(MapMode mode, long position, long size) throws IOException {
+        return delegate.map(mode, position, size);
+      }
+
+      @Override
+      public FileLock lock(long position, long size, boolean shared) throws IOException {
+        return delegate.lock(position, size, shared);
+      }
+
+      @Override
+      public FileLock tryLock(long position, long size, boolean shared) throws IOException {
+        return delegate.tryLock(position, size, shared);
+      }
+    };
   }
 }

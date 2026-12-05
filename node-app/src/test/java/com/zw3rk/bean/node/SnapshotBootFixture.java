@@ -94,11 +94,20 @@ final class SnapshotBootFixture {
 
   /** Write the snapshot {@code state} blob: {@code [1, [ledgerState, headerState]]}. */
   static void writeState(Path file) throws IOException {
+    writeStateWithPrev(file, null);
+  }
+
+  /**
+   * DEBUG-EPOCHSTATE gate 10 (R1): as {@link #writeState}, but the snapshot's {@code
+   * ConwayGovState} carries {@code prevPParams} as a 5th field (verbatim {@code prevPParams}, or
+   * the 4-field form when null). Existing callers keep the 4-field form, byte-identical.
+   */
+  static void writeStateWithPrev(Path file, byte[] prevPParams) throws IOException {
     CborWriter w = new CborWriter();
     w.writeArrayHeader(2)
         .writeUInt(1) // snapshot encoding version
         .writeArrayHeader(2); // [ledgerState, headerState]
-    writeLedgerState(w);
+    writeLedgerState(w, prevPParams);
     writeHeaderState(w);
     Files.write(file, w.toByteArray());
   }
@@ -113,7 +122,7 @@ final class SnapshotBootFixture {
    * mirroring SnapshotLoaderTest.walksToProtocolParams. The bound triple and inner tip are
    * placeholders the walk only skips.
    */
-  private static void writeLedgerState(CborWriter w) {
+  private static void writeLedgerState(CborWriter w, byte[] prevPParams) {
     w.writeArrayHeader(1) // telescope = [conwayCurrentEra]
         .writeArrayHeader(2) // current era = [bound, versioned]
         .writeArrayHeader(3)
@@ -124,27 +133,27 @@ final class SnapshotBootFixture {
         .writeUInt(2) // versioned = [2, shelleyLedgerState]
         .writeArrayHeader(2)
         .writeUInt(0); // shelleyLedgerState = [tip (skipped), NewEpochState]
-    writeNewEpochState(w);
+    writeNewEpochState(w, prevPParams);
   }
 
   /** {@code NES = [nesEL, nesBprev, nesBcur, EpochState, nesRu, nesPd]}. */
-  private static void writeNewEpochState(CborWriter w) {
+  private static void writeNewEpochState(CborWriter w, byte[] prevPParams) {
     w.writeArrayHeader(6)
         .writeUInt(EPOCH) // [0] nesEL
         .writeMapHeader(0) // [1] nesBprev (BlocksMade)
         .writeMapHeader(0); // [2] nesBcur (BlocksMade)
-    writeEpochState(w); // [3] EpochState
+    writeEpochState(w, prevPParams); // [3] EpochState
     w.writeArrayHeader(1).writeUInt(0); // [4] nesRu — skippable placeholder (never read at boot)
     w.writeArrayHeader(2).writeMapHeader(0).writeUInt(0); // [5] nesPd = PoolDistr [{}, 0]
   }
 
   /** {@code EpochState = [AccountState, LedgerState, Snapshots]}. */
-  private static void writeEpochState(CborWriter w) {
+  private static void writeEpochState(CborWriter w, byte[] prevPParams) {
     w.writeArrayHeader(3)
         .writeArrayHeader(2)
         .writeUInt(0)
         .writeUInt(0); // AccountState = [treasury, reserves] (loadPots)
-    writeLedgerStateInner(w); // LedgerState = [CertState, UTxOState]
+    writeLedgerStateInner(w, prevPParams); // LedgerState = [CertState, UTxOState]
     // Snapshots = [mark, set, go, fee]; each SnapShot = [stakeAndDelegation{}, poolParams{}]
     // (loadStakeSnapshot reads both maps; loadPots reads the trailing ssFee).
     w.writeArrayHeader(4);
@@ -155,7 +164,7 @@ final class SnapshotBootFixture {
   }
 
   /** {@code LedgerState = [CertState, UTxOState]}. */
-  private static void writeLedgerStateInner(CborWriter w) {
+  private static void writeLedgerStateInner(CborWriter w, byte[] prevPParams) {
     w.writeArrayHeader(2);
     // CertState = [VState, PState, DState]
     w.writeArrayHeader(3)
@@ -171,15 +180,19 @@ final class SnapshotBootFixture {
         .writeArrayHeader(1)
         .writeMapHeader(0); // DState = [accounts{}]
     // UTxOState = [utxo{}, deposited, fees, ConwayGovState]; GovState = [0,0,0, PParams]
+    // (+ PParams as field 4 when the fixture carries previous parameters).
     w.writeArrayHeader(4)
         .writeMapHeader(0)
         .writeUInt(0)
         .writeUInt(0)
-        .writeArrayHeader(4)
+        .writeArrayHeader(prevPParams == null ? 4 : 5)
         .writeUInt(0)
         .writeUInt(0)
         .writeUInt(0);
     writePParams(w);
+    if (prevPParams != null) {
+      w.writeEncoded(prevPParams);
+    }
   }
 
   /** Append a tag-30 nonnegative_interval {@code 30([num, den])} — the pparams rational form. */

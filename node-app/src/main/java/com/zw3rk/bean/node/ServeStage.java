@@ -16,10 +16,13 @@
  */
 package com.zw3rk.bean.node;
 
+import static com.zw3rk.bean.node.FullNodeMain.runBoundedShutdownSteps;
 import static com.zw3rk.bean.node.FullNodeMain.runIsolatedShutdownSteps;
 
 import com.zw3rk.bean.consensus.utxo.LiveUtxo;
+import com.zw3rk.bean.consensus.utxo.MultiForkUtxoSink;
 import com.zw3rk.bean.diagnostics.checkpoint.SettledLedgerCheckpointer;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.MonitoredRule;
 import com.zw3rk.bean.network.protocols.Point;
@@ -32,10 +35,15 @@ import com.zw3rk.bean.node.perf.MetricsServer;
 import com.zw3rk.bean.node.perf.PeersJson;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.EbTxStore;
+import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import com.zw3rk.bean.storage.RawUtxoStore;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongFunction;
 
 /**
  * Boot stage 4 of {@link FullNodeMain#run}, the first inside the listeners' try-with-resources:
@@ -51,6 +59,17 @@ final class ServeStage {
   private static final System.Logger LOG = System.getLogger(FullNodeMain.class.getName());
 
   private ServeStage() {}
+
+  /**
+   * Emits {@code Shutdown.Requesting} with the real trigger as the reason (the JVM shutdown
+   * sequence — SIGTERM or an in-process {@code System.exit}). Called first in the shutdown hook,
+   * while the trace sink is still open; a no-op when the locli trace is off. Package-visible so
+   * the healthcheck predicate match (namespace plus {@code kind}) is pinned by test.
+   */
+  static void emitShutdownRequesting(String reason) {
+    LocliTraceHookup.emit(
+        () -> com.zw3rk.bean.observability.trace.TraceEvents.shutdownRequesting(reason));
+  }
 
   /** The context this stage hands to the stages after it. */
   record Serving(java.util.concurrent.atomic.AtomicReference<Runnable> mithrilSignerStop) {}
@@ -70,6 +89,190 @@ final class ServeStage {
         new ShutdownStep("drain demo-mirror observer", drainDemoObserver),
         new ShutdownStep("close EB tx sidecar", closeEbTxSidecar),
         new ShutdownStep("close chain db", closeChainDb));
+  }
+
+  /**
+   * M3: the shutdown hook's non-blocking pre-steps, in the order the hook runs them.
+   * Package-visible so the mempool-shutdown regression test drives the production order instead
+   * of a mirror. The mempool step runs first: parked back-pressure submitters (N2N
+   * TxSubmission2 and N2C submit threads) wake at once with a SHUT_DOWN reject instead of
+   * waiting for a drain that never comes.
+   *
+   * @param mempool the node's mempool, or null on paths without one; a null mempool is a no-op
+   */
+  static List<ShutdownStep> shutdownPreSteps(
+      java.util.concurrent.atomic.AtomicReference<Runnable> mithrilSignerStop,
+      MetricsServer metricsServer,
+      LiveMetrics liveMetrics,
+      Mempool mempool) {
+    return List.of(
+        new ShutdownStep(
+            "shut down mempool admission waits",
+            () -> {
+              if (mempool != null) {
+                mempool.shutdown();
+              }
+            }),
+        new ShutdownStep(
+            "stop mithril signer",
+            () -> {
+              Runnable stop = mithrilSignerStop == null ? null : mithrilSignerStop.get();
+              if (stop != null) {
+                stop.run();
+              }
+            }),
+        new ShutdownStep(
+            "close metrics server",
+            () -> {
+              if (metricsServer != null) {
+                metricsServer.close();
+              }
+            }),
+        new ShutdownStep(
+            "close live metrics",
+            () -> {
+              if (liveMetrics != null) {
+                liveMetrics.close();
+              }
+            }));
+  }
+
+  /**
+   * H1 + round-2 A: the shutdown hook's checkpoint-alignment trio (seal η, persist the UTxO
+   * overlay, fold the settled ledger checkpoint), in the order the hook runs them. Package-visible
+   * so the seal-timeout regression test drives the production order instead of a mirror.
+   *
+   * <p>{@code sealOutcome} receives the seal step's frozen outcome (attempted + sealed block,
+   * or null while the seal worker is still parked). Steps 2–3 read that single ref instead of
+   * re-reading the live seal state twice — a seal completing between step 2's check and step 3's
+   * would otherwise fold σ at the sealed block while the overlay skipped, the exact
+   * three-files-at-three-points shape the skip exists to prevent
+   * ({@link ShutdownCheckpointAlignment#skipUnsealedShutdown},
+   * {@link ShutdownCheckpointAlignment.SealOutcome}).
+   */
+  static List<ShutdownStep> shutdownAlignmentSteps(
+      AtomicReference<LongFunction<Optional<StoredBlock>>> nonceSeal,
+      AtomicReference<MultiForkUtxoSink> multiForkSinkRef,
+      LiveUtxo snapshotUtxo,
+      AtomicReference<SettledLedgerCheckpointer> ledgerCheckpointerRef,
+      ChainDb chainDb,
+      AtomicReference<ShutdownCheckpointAlignment.SealOutcome> sealOutcome) {
+    return List.of(
+        new ShutdownStep(
+            "seal settled nonce checkpoint",
+            () -> {
+              // H1: η is written here for the last time; the next two steps
+              // write the overlay and the ledger checkpoint at this block.
+              LongFunction<Optional<StoredBlock>> seal =
+                  nonceSeal == null ? null : nonceSeal.get();
+              Optional<LedgerPoint> applied =
+                  ShutdownCheckpointAlignment.overlayApplied(
+                      multiForkSinkRef == null ? null : multiForkSinkRef.get(), snapshotUtxo);
+              boolean attempted = seal != null && applied.isPresent();
+              Optional<StoredBlock> sealed =
+                  ShutdownCheckpointAlignment.sealNonceCheckpoint(seal, applied);
+              // First publication wins; a late duplicate from an abandoned worker is dropped
+              // (it can only repeat the skip — the interrupt guard already stopped its η write).
+              sealOutcome.compareAndSet(
+                  null, new ShutdownCheckpointAlignment.SealOutcome(attempted, sealed));
+            }),
+        new ShutdownStep(
+            "final UTxO-overlay checkpoint",
+            () -> {
+              // Round-2 A: no sealed block after an attempted seal — the bundle on disk is the
+              // aligned 60 s one; re-writing here would advance the overlay alone. The decision
+              // is the seal step's frozen outcome (or the timeout case while it is still
+              // parked), read once here and once in step 3 — never re-read live twice.
+              ShutdownCheckpointAlignment.SealOutcome read = sealOutcome.get();
+              ShutdownCheckpointAlignment.SealOutcome outcome =
+                  read != null ? read : ShutdownCheckpointAlignment.SealOutcome.unsealed();
+              if (ShutdownCheckpointAlignment.skipUnsealedShutdown(
+                  outcome.attempted(), outcome.sealed())) {
+                LOG.log(
+                    System.Logger.Level.INFO,
+                    "skipping final UTxO-overlay checkpoint: the seal produced no block, the"
+                        + " on-disk bundle stays the last aligned one");
+                return;
+              }
+              // Option C: bound the shutdown checkpoint to the chain store's
+              // DURABLE (immutable) tip too — even a clean close leaves the
+              // ChainDb's < k volatile fragment unflushed (ChainDb.settleLoop
+              // close-drain settles only beyond k), so a live-tip checkpoint
+              // here would also realign on the next start. Read the durable tip
+              // before chainDb.close() below.
+              long durableSlot =
+                  ShutdownCheckpointAlignment.overlayBound(
+                      chainDb.immutable().tipSlot().orElse(Long.MIN_VALUE), outcome.sealed());
+              MultiForkUtxoSink finalSink =
+                  multiForkSinkRef == null ? null : multiForkSinkRef.get();
+              if (finalSink != null) {
+                // ADR-0023 A1: fold + checkpoint via the multi-fork sink,
+                // bounded to the tip.
+                finalSink.persistUpTo(durableSlot);
+              } else if (snapshotUtxo != null) {
+                // checkpoint ≤ durable tip → RESUME
+                snapshotUtxo.persistUpTo(durableSlot);
+              }
+            }),
+        new ShutdownStep(
+            "final settled ledger checkpoint",
+            () -> {
+              // Round-2 A: as above — the same frozen outcome, so step 3 cannot disagree
+              // with step 2 about whether the seal produced a block.
+              ShutdownCheckpointAlignment.SealOutcome outcome =
+                  sealOutcome.get() != null
+                      ? sealOutcome.get()
+                      : ShutdownCheckpointAlignment.SealOutcome.unsealed();
+              if (ShutdownCheckpointAlignment.skipUnsealedShutdown(
+                  outcome.attempted(), outcome.sealed())) {
+                LOG.log(
+                    System.Logger.Level.INFO,
+                    "skipping final settled ledger checkpoint: the seal produced no block, the"
+                        + " on-disk bundle stays the last aligned one");
+                return;
+              }
+              // #157 WP-D: final settled σ+gov checkpoint at the same durable
+              // tip (best-effort; self-gated on the #78 η checkpoint, so
+              // never a torn set). A SIGKILL/OOM that skips this hook just
+              // leaves a stale/absent bundle ⇒ the next boot fresh-folds.
+              // X13: waits (bounded) for a periodic pass that is still folding,
+              // never folds alongside it.
+              // H1: at the sealed block when there is one.
+              ShutdownCheckpointAlignment.finalLedgerCheckpoint(
+                  ledgerCheckpointerRef == null ? null : ledgerCheckpointerRef.get(),
+                  chainDb,
+                  outcome.sealed());
+            }));
+  }
+
+  /**
+   * Round-2 C discriminator, logged once at SIGINT before any step runs. Every read is lock-free
+   * (an atomic fragment snapshot, volatile fields), so this never blocks behind the fold that may
+   * hold the chain monitor: on a slow stop it shows whether the settler has a backlog (volatile
+   * depth past k), how far the live tip is past the durable tip, and who last held the monitor.
+   */
+  private static void logShutdownBacklog(ChainDb chainDb) {
+    try {
+      int depth = chainDb.volatileDepth();
+      long beyondK = Math.max(0, depth - chainDb.maxRollbackDepth());
+      String liveTip =
+          chainDb.tip().map(t -> "block " + t.blockNo() + " slot " + t.slotNo()).orElse("<none>");
+      java.util.OptionalLong durableTip = chainDb.immutable().tipSlot();
+      LOG.log(
+          System.Logger.Level.INFO,
+          "node-shutdown: SIGINT entered — volatile depth "
+              + depth
+              + " (beyond-k settler backlog "
+              + beyondK
+              + "), live tip "
+              + liveTip
+              + ", durable tip "
+              + (durableTip.isPresent() ? "slot " + durableTip.getAsLong() : "<none>")
+              + ", chain monitor holder: "
+              + chainDb.monitorHolderDescription());
+    } catch (RuntimeException e) {
+      LOG.log(System.Logger.Level.WARNING, "node-shutdown: backlog probe failed: " + e);
+    }
   }
 
   /**
@@ -217,77 +420,59 @@ final class ServeStage {
     // without the signer leaves it null and the step is a no-op.
     final java.util.concurrent.atomic.AtomicReference<Runnable> mithrilSignerStop =
         new java.util.concurrent.atomic.AtomicReference<>();
+    // H1 + round-2 A: the seal step's frozen outcome (ShutdownCheckpointAlignment.SealOutcome).
+    // Steps 2-3 read this single ref — never the live seal state twice — so they cannot disagree
+    // about whether the seal produced a block.
+    final AtomicReference<ShutdownCheckpointAlignment.SealOutcome> sealOutcome =
+        new AtomicReference<>();
+    final AtomicReference<LongFunction<Optional<StoredBlock>>> nonceSeal =
+        localServices.nonceCheckpointSeal();
     Runtime.getRuntime()
         .addShutdownHook(
             new Thread(
                 () -> {
                   running.set(false);
+                  // The workbench healthcheck's last_shutdown_requesting reads
+                  // Shutdown.Requesting/RequestingShutdown off stdout: emit first, while the
+                  // trace sink is still open.
+                  emitShutdownRequesting("JVM shutdown hook");
+                  // Round-2 C discriminator, before any step runs (all reads lock-free).
+                  logShutdownBacklog(chainDb);
                   // A-MED-22: every step is ISOLATED. These are all failure-capable (persistUpTo
                   // throws transiently — the periodic checkpoint loop above guards and retries it
                   // for exactly that reason), and an unguarded throw killed the hook thread, so
                   // chainDb.close()/ebTxStore.close()/rawUtxo.close() never ran: an unclean
                   // ImmutableDb close, an unflushed last-k sidecar and #193 EB sidecar, and a
                   // staler resume on the next boot. A failure now logs; the rest still run.
-                  runIsolatedShutdownSteps(
-                      List.of(
-                          new ShutdownStep(
-                              "stop mithril signer",
-                              () -> {
-                                Runnable stop = mithrilSignerStop.get();
-                                if (stop != null) {
-                                  stop.run();
-                                }
-                              }),
-                          new ShutdownStep(
-                              "close metrics server",
-                              () -> {
-                                if (metricsServer != null) {
-                                  metricsServer.close();
-                                }
-                              }),
-                          new ShutdownStep(
-                              "close live metrics",
-                              () -> {
-                                if (liveMetrics != null) {
-                                  liveMetrics.close();
-                                }
-                              }),
-                          new ShutdownStep(
-                              "final UTxO-overlay checkpoint",
-                              () -> {
-                                // Option C: bound the shutdown checkpoint to the chain store's
-                                // DURABLE (immutable) tip too — even a clean close leaves the
-                                // ChainDb's < k volatile fragment unflushed (ChainDb.settleLoop
-                                // close-drain settles only beyond k), so a live-tip checkpoint
-                                // here would also realign on the next start. Read the durable tip
-                                // before chainDb.close() below.
-                                long durableSlot =
-                                    chainDb.immutable().tipSlot().orElse(Long.MIN_VALUE);
-                                MultiForkUtxoSink finalSink = multiForkSinkRef.get();
-                                if (finalSink != null) {
-                                  // ADR-0023 A1: fold + checkpoint via the multi-fork sink,
-                                  // bounded to the tip.
-                                  finalSink.persistUpTo(durableSlot);
-                                } else if (snapshotUtxo != null) {
-                                  // checkpoint ≤ durable tip → RESUME
-                                  snapshotUtxo.persistUpTo(durableSlot);
-                                }
-                              }),
-                          new ShutdownStep(
-                              "final settled ledger checkpoint",
-                              () -> {
-                                // #157 WP-D: final settled σ+gov checkpoint at the same durable
-                                // tip (best-effort; self-gated on the #78 η checkpoint, so
-                                // never a torn set). A SIGKILL/OOM that skips this hook just
-                                // leaves a stale/absent bundle ⇒ the next boot fresh-folds.
-                                // X13: waits (bounded) for a periodic pass that is still folding,
-                                // never folds alongside it.
-                                SettledLedgerCheckpointer finalLedgerCk =
-                                    ledgerCheckpointerRef.get();
-                                if (finalLedgerCk != null) {
-                                  finalLedgerCk.advanceAtShutdown(chainDb);
-                                }
-                              })));
+                  // SIGINT-after-fold: the checkpoint steps below are also TIME-BOUNDED. After a
+                  // full ledger fold a periodic pass may still hold the sink/nonce monitor in a
+                  // long fold, and an unbounded wait on it held SIGINT for minutes. A timed-out
+                  // re-write is interrupted and abandoned (every checkpoint file is an atomic
+                  // tmp+rename, so the bundle stays the last complete one); the store closes after
+                  // it stay unbounded — those are durability and must complete.
+                  // Round-2 C worst case against the 180 s grace: all seven bounded steps can
+                  // each take the full 30 s bound — 7 × 30 s = 210 s in the pathological case
+                  // where every step times out, before the unbounded store closes even start.
+                  // In practice the mempool shutdown pre-step returns at once (it only takes
+                  // spaceLock and wakes parked submitters), so the bound is rarely approached.
+                  // In practice the three checkpoint re-writes (seal, overlay, ledger) are the
+                  // ones that can take the full bound (90 s), while the signer/metrics pre-steps
+                  // are non-blocking stop/close calls that return at once — so a SIGINT that
+                  // hangs past 90 s with no "shutdown step timed out" WARN is in the close phase
+                  // (its entry/exit lines name the stuck close), provided the pre-steps returned
+                  // at once as usual.
+                  List<ShutdownStep> checkpointSteps = new ArrayList<>();
+                  checkpointSteps.addAll(
+                      shutdownPreSteps(mithrilSignerStop, metricsServer, liveMetrics, mempool));
+                  checkpointSteps.addAll(
+                      shutdownAlignmentSteps(
+                          nonceSeal,
+                          multiForkSinkRef,
+                          snapshotUtxo,
+                          ledgerCheckpointerRef,
+                          chainDb,
+                          sealOutcome));
+                  runBoundedShutdownSteps(checkpointSteps, FullNodeMain.SHUTDOWN_STEP_TIMEOUT);
                   // The store-closing steps run next, in storeCloseSteps' order.
                   runIsolatedShutdownSteps(
                       storeCloseSteps(

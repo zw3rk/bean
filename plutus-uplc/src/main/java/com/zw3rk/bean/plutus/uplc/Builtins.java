@@ -249,6 +249,13 @@ public final class Builtins {
       case UN_VALUE_DATA -> BuiltinValue.unValueData(args);
       case SCALE_VALUE -> BuiltinValue.scaleValue(args);
 
+      // ---- Batch 7 (Dijkstra/PV12, plutus 1.73) ----
+      case MULTI_INDEX_ARRAY -> BuiltinValue.multiIndexArray(args);
+      case POLICIES -> BuiltinValue.policies(args);
+      case ASSET_COUNT -> BuiltinValue.assetCount(args);
+      case KEEP_POLICIES -> BuiltinValue.keepPolicies(args);
+      case DROP_POLICIES -> BuiltinValue.dropPolicies(args);
+
       // ---- Unimplemented builtins (throw UnsupportedOperationException) ----
       default ->
           throw new UnsupportedOperationException("builtin " + builtin + " not yet implemented");

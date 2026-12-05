@@ -36,7 +36,11 @@ could still win if its follow catches up a beat later. Two coupled mechanisms:
    orphan.
 
 Both `K` and `W` are **configurable** (`--forge-max-slots-behind`, `--forge-late-spin-ms`); sensible
-defaults `K≈45` slots, `W≈2000` ms (see *Tuning*).
+defaults `K≈45` slots, `W≈2000` ms (see *Tuning*). **2026-11-28 redesign:** the fixed `K` is
+superseded — the lag threshold is now *derived* from the chain's active-slot coefficient `f`
+(genesis) and `--forge-veto-stale-p-bound` (default `1e-4`; `f=0.05 ⇒ L=180`), and an explicitly
+set `--forge-max-slots-behind` (CLI or env) wins verbatim as the operator override. `W` is
+unchanged. (See *Flags*.)
 
 ## Why event-driven
 
@@ -112,6 +116,13 @@ Preview/mainnet: `f=0.05`, 1 s slots ⇒ inter-block gap ~`Exp(mean 20 s)`; VRF-
   **K is coupled to follow reliability:** with today's flaky follow, `lag>K` usually means a stall ⇒
   keep `K` tight; once the follow is reliable (#135 peer curation / keep-tip-fresh), `lag>K` reliably
   means a *real* gap ⇒ `K` can loosen (~80–90) and bean can trust itself to forge gap-enders.
+  **2026-11-28: this fixed-`K` tuning is superseded.** The `K≈45` that separated the observed
+  orphans (62–87) from landings (3–17 s) sat *inside* normal Poisson spacing on the low-density
+  Leios net (a block every ~22 s at `f=0.05`), so it vetoed 76 adopted blocks in 40 h on darwin-2
+  (vetocompare 2026-11-28). The threshold is now `L = ceil(ln P / ln(1−f))` from the chain's own
+  `f` (genesis, never a bean constant) with `P = 1e-4` by default (`f=0.05 ⇒ L=180`); the numbers
+  above survive only as the history of why 45 was chosen, and as the explicit-override value live
+  producers still pin (see *Flags*).
 - **`W` (late-spin window):** sweet spot ~1–2 slots (small handicap); hard cap `< Δ=5 s`. Default
   `2000 ms`. The spin only ever forges on a *fresh* parent — a partial recovery (still `>K` behind)
   keeps WAITing, never forges a half-stale block.
@@ -178,7 +189,8 @@ step. What shipped:
 | Flag | Env | Default | Meaning |
 |---|---|---|---|
 | `--forge-veto off\|monitor\|enforce` | `BEAN_FORGE_VETO` | `off` | rollout mode (OFF = legacy gate, no behaviour change) |
-| `--forge-max-slots-behind <K>` | `BEAN_FORGE_MAX_SLOTS_BEHIND` | `45` | tip > K slots behind wall-clock ⇒ guaranteed-orphan parent |
+| `--forge-max-slots-behind <K>` | `BEAN_FORGE_MAX_SLOTS_BEHIND` | unset (override) | explicit stale-tip lag threshold: a tip more than K slots behind wall-clock is veto-eligible. Only takes effect when explicitly set (CLI or env — a set value, however arrived, wins verbatim over the derived rule); the pre-redesign value `45` survives only as the `NodeConfig` parse default. **Every live producer that still passes this flag pins the OLD threshold by design** |
+| `--forge-veto-stale-p-bound <P>` | `BEAN_FORGE_VETO_STALE_P_BOUND` | `1e-4` | veto-eligibility probability bound: a tip L slots behind wall-clock is veto-eligible only when P(no block in L slots) = (1−f)^L falls below P, with f the chain's active-slot coefficient from genesis (`f=0.05 ⇒ L=180`). Must lie strictly inside (0,1); degenerate inputs fail the lag axis open |
 | `--forge-late-spin-ms <W>` | `BEAN_FORGE_LATE_SPIN_MS` | `2000` | wait up to W past the leader slot for a fresh tip (woken by `TipEvents`) before skipping |
 
 `MONITOR` computes + **logs** the bounded late-spin FORGE/SKIP decision
@@ -194,13 +206,14 @@ skip a slot the old guard would have skipped. `ENFORCE` runs the bounded spin
 # T7 monitor (de-risk, ≥1 epoch): forge unchanged, log the would-decide; compare vs on-chain outcome
 --producer … --forge-veto monitor
 # T11 enforce (owner-gated): the veto decides — forge late on recovery, else skip the born-orphan
---producer … --forge-veto enforce            # K/W default 45/2000; tune via the two flags
+--producer … --forge-veto enforce            # L derived (f=0.05 ⇒ 180), W default 2000; explicit K wins verbatim, tune P via --forge-veto-stale-p-bound
 ```
 
 ### Regression
 `Regression_137_forge_on_fork_stale_tip` pins the exact incident (block 4410509 on an 87-behind
 frozen tip): wall-clock alone SKIPs it **with every peer signal failed-open**, WAITs (never FORGE)
-with a window open, lands the fresh crest (~10 behind), the K=45 boundary, and sole-producer
+with a window open, lands the fresh crest (~10 behind), the K=45 boundary (passed explicitly, so
+it now pins the explicit-override path), and sole-producer
 fail-open.
 
 ## Cross-refs

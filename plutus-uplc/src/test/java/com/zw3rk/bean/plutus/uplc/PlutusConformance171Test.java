@@ -214,9 +214,7 @@ final class PlutusConformance171Test {
    * The cost parameters fold onto bean's variant-G template into exactly upstream's 1.71 variant-E
    * model: every leaf of the PlutusV3 parameter order has a value in the vendored JSON, and the
    * reconstructed machine costs and builtin cost functions (shapes and numbers) equal the vendored
-   * JSON for every builtin bean prices — the five batch-7 builtins plutus 1.71 adds beyond bean's
-   * 350-name order ({@code assetCount}, {@code dropPolicies}, {@code keepPolicies}, {@code
-   * multiIndexArray}, {@code policies}) are the only entries left out, and no case uses them.
+   * JSON for every builtin bean prices, batch-7 builtins included (bean's order names all 369).
    */
   @Test
   void theCostParametersAreUpstreamsVariantEAtTheRelease() throws IOException {
@@ -228,12 +226,8 @@ final class PlutusConformance171Test {
             parameterVector(machine, builtins),
             CostModelTemplate.VARIANT_G);
     assertEquals(machine, folded.machine(), "CEK machine costs");
-    Map<String, Object> priced = new TreeMap<>(builtins);
-    Set<String> batch7 =
-        Set.of("assetCount", "dropPolicies", "keepPolicies", "multiIndexArray", "policies");
-    assertTrue(priced.keySet().containsAll(batch7), "1.71 prices the batch-7 builtins");
-    priced.keySet().removeAll(batch7);
-    assertEquals(priced, new TreeMap<>(folded.builtins()), "builtin cost functions");
+    assertEquals(
+        new TreeMap<>(builtins), new TreeMap<>(folded.builtins()), "builtin cost functions");
   }
 
   // ── evaluation under the 1.71 profile ───────────────────────────────────

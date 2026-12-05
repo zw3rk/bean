@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
+import com.zw3rk.bean.consensus.utxo.MultiForkUtxoSink;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
@@ -286,15 +287,15 @@ final class Regression_c5_default_gate_judges_before_adopt {
     MemorySettled genesis = new MemorySettled();
     genesis.put(SETTLED_ID, 0, keyTxOut(1_000), 0);
     return new MultiForkUtxoSink(
-        new MultiForkUtxo(genesis, "main"), "main", null, FullNodeMain.GENESIS_POINT, 8, 8);
+        new MultiForkUtxo(genesis, "main"), "main", null, LedgerPoint.GENESIS, 8, 8);
   }
 
   @Test
   void theFirstBlockOfASnapshotLessChainIsJudgedAndAdopted(@TempDir Path dir) {
-    // (−) before: an empty chain store whose ledger sits at GENESIS_POINT (32 zero bytes) and a
-    // first block whose parent is the origin (an empty prev_hash) matched no known ancestor, so an
-    // enforcing gate held block 0 for ever: a fresh snapshot-less boot (the magic-164 path) could
-    // never adopt anything.
+    // (−) before: an empty chain store whose ledger sits at LedgerPoint.GENESIS (32 zero bytes)
+    // and a first block whose parent is the origin (an empty prev_hash) matched no known ancestor,
+    // so an enforcing gate held block 0 for ever: a fresh snapshot-less boot (the magic-164 path)
+    // could never adopt anything.
     MultiForkUtxoSink origin = atOrigin();
     try (ChainDb db = originChainDb(dir)) {
       BuiltBlock first =

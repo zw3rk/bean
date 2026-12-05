@@ -41,11 +41,12 @@ import java.util.Set;
  *       BlsVote#demoVoteSecretKeyFromPoolId}. Use {@link #fromPoolId} so bean votes as that pool
  *       with no extra credential (the cold key <em>is</em> the vote key). The standalone {@code
  *       LeiosVotingKey}/{@code make leios-keygen} is the CIP-0164 end state, not the prototype.
- *   <li><b>Signing.</b> {@code sk · H_DST(0x58 0x20 ‖ rb_header_hash)} in G1 under the IETF POP
- *       DST, no augmentation ({@link BlsVote#signDemoVote}) — the prototype's {@code signDSIGN
- *       leiosSignContext announcingRbHash sk}. The 34-byte preimage is {@link #signableMessage}:
- *       the CBOR bytes-encoding of the 32-byte <b>announcing RB header hash</b> ({@code
- *       SignableRepresentation RbHash}). No slot, no EB hash.
+ *   <li><b>Signing.</b> {@code sk · H_DST(message)} in G1 under the IETF POP DST, no
+ *       augmentation ({@link BlsVote#signDemoVote}) — the prototype's {@code signDSIGN
+ *       leiosSignContext announcingRbHash sk}. The message is {@link #signableMessage}: the raw
+ *       32-byte <b>announcing RB header hash</b> under {@code W49} (upstream {@code
+ *       Voting.hs:661-667}), the 34-byte CBOR bytes-encoding ({@code 0x58 0x20 ‖
+ *       rb_header_hash(32)}) before it. No slot, no EB hash.
  *   <li><b>Wire.</b> a {@link DemoLeiosNotify.Vote} {@code [rb_hash, word16 voter_id, 48-byte G1
  *       sig]} for diffusion over {@code LeiosNotify} (inject into a {@code LeiosRelayStore}).
  * </ul>
@@ -181,14 +182,14 @@ public final class LeiosVoteCaster {
   }
 
   /**
-   * The respin signable representation of a vote: exactly <b>34 bytes</b> {@code 0x58 0x20 ‖
-   * rb_header_hash(32)} — the CBOR byte-string encoding of the 32-byte announcing-RB header hash
-   * (the Haskell {@code getSignableRepresentation (MkRbHash bytes) = toStrictByteString
-   * (encodeBytes bytes)}, {@code LeiosDemoTypes.hs:161-164}). <b>Not</b> a CBOR array, no slot, no
-   * EB hash.
+   * The signable representation of a vote: the generation's {@link
+   * com.zw3rk.bean.consensus.leios.LeiosVoteTally#signableMessage(byte[]) message} — the raw
+   * 32-byte announcing-RB hash under {@code W49} (upstream {@code Voting.hs:661-667}), the 34-byte
+   * CBOR byte-string encoding ({@code 0x58 0x20 ‖ rb_header_hash(32)}) before it. <b>Not</b> a
+   * CBOR array, no slot, no EB hash.
    */
   public static byte[] signableMessage(byte[] rbHash) {
-    return new CborWriter(2 + rbHash.length).writeBytes(rbHash).toByteArray();
+    return com.zw3rk.bean.consensus.leios.LeiosVoteTally.signableMessage(rbHash);
   }
 
   /**

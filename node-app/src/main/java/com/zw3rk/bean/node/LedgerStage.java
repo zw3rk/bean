@@ -23,6 +23,7 @@ import static com.zw3rk.bean.node.FullNodeMain.seedFromGenesisDRepMajor;
 import static com.zw3rk.bean.node.GovernanceBoot.bindLiveLedgerIntoQueries;
 import static com.zw3rk.bean.node.SnapshotBoot.rebuildFromGenesisCertState;
 
+import com.zw3rk.bean.consensus.ledger.LiveLedger;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
@@ -78,8 +79,7 @@ final class LedgerStage {
       Mempool mempoolForEnact,
       ProtocolVersionEnactor pvEnactor,
       // WS39: wraps the live follow composite; identity when no settled checkpointer is armed.
-      java.util.function.UnaryOperator<com.zw3rk.bean.consensus.runtime.BlockSink>
-          settledBracket,
+      java.util.function.UnaryOperator<com.zw3rk.bean.consensus.runtime.BlockSink> settledBracket,
       // WS56: the RATIFY monitor this stage armed for the from-genesis rebuild (null when the boot
       // has no RATIFY seed), and whether it did; ValidationStage then uses it instead of building
       // one.
@@ -98,7 +98,11 @@ final class LedgerStage {
       // B1 (shadow only): the from-genesis parameter shadow, or null.
       GenesisParamShadow genesisParams,
       // The from-genesis mempool's parameter follower (OWNER 2026-11-02), or null.
-      FromGenesisParamFollower paramFollower) {}
+      FromGenesisParamFollower paramFollower,
+      // S4a (fold-l0): the LiveLedger, filled by FollowSinkStage once the composite (and its
+      // ordering lock and tip publisher) exists; empty while the pre-follow tracker wiring
+      // serves the readers.
+      java.util.concurrent.atomic.AtomicReference<LiveLedger> liveLedger) {}
 
   /**
    * WS39: the settled checkpointer over its own σ+gov pair, and the decorator the live follow
@@ -224,6 +228,103 @@ final class LedgerStage {
   }
 
   /**
+   * CKD instrumentation, off unless {@code -Dcardano.bean.ledger.checkpoint.shareStats=true}: every
+   * 10 minutes, one line with both trackers' indexed outputs and how many of the settled tracker's
+   * entries are the live tracker's instances. Diagnostics only; it reads under each tracker's
+   * monitor.
+   */
+  /**
+   * CKD heap instrumentation, off unless {@code -Dcardano.bean.ledger.checkpoint.heapGauges=true}:
+   * registers the per-structure size gauges for the settled tracker and checkpointer on {@code
+   * /metrics} (live+settled index/credential/gov sizes, checkpointer resumable slot). Every
+   * scrape-time read is O(1); diagnostics only.
+   */
+  static void startHeapGauges(
+      LedgerStateTracker live,
+      LedgerStateTracker settled,
+      com.zw3rk.bean.consensus.runtime.GovernanceTracker liveGov,
+      com.zw3rk.bean.consensus.runtime.GovernanceTracker settledGov,
+      java.util.concurrent.atomic.AtomicReference<
+              com.zw3rk.bean.diagnostics.checkpoint.SettledLedgerCheckpointer>
+          checkpointerRef) {
+    if (!com.zw3rk.bean.node.localclient.CheckpointHeapGauges.enabled()) {
+      return;
+    }
+    com.zw3rk.bean.node.localclient.CheckpointHeapGauges.register(
+        () -> readHeapSnapshot(live, settled, liveGov, settledGov, checkpointerRef));
+  }
+
+  /**
+   * One scrape-time snapshot of the live and settled pairs plus the checkpointer cursor. Reads
+   * under each tracker's monitor through the same accessors the share-stats log uses; all sizes are
+   * O(1) (map/set sizes, a volatile slot).
+   */
+  static com.zw3rk.bean.node.localclient.CheckpointHeapGauges.Snapshot readHeapSnapshot(
+      LedgerStateTracker live,
+      LedgerStateTracker settled,
+      com.zw3rk.bean.consensus.runtime.GovernanceTracker liveGov,
+      com.zw3rk.bean.consensus.runtime.GovernanceTracker settledGov,
+      java.util.concurrent.atomic.AtomicReference<
+              com.zw3rk.bean.diagnostics.checkpoint.SettledLedgerCheckpointer>
+          checkpointerRef) {
+    try {
+      com.zw3rk.bean.ledger.conway.LedgerState liveState = live.ledgerState();
+      com.zw3rk.bean.ledger.conway.LedgerState settledState = settled.ledgerState();
+      com.zw3rk.bean.ledger.conway.GovState liveGovState = liveGov.govState();
+      com.zw3rk.bean.ledger.conway.GovState settledGovState = settledGov.govState();
+      com.zw3rk.bean.ledger.conway.VoteDelegationState liveDeleg = liveGov.delegationState();
+      com.zw3rk.bean.ledger.conway.VoteDelegationState settledDeleg = settledGov.delegationState();
+      com.zw3rk.bean.diagnostics.checkpoint.SettledLedgerCheckpointer checkpointer =
+          checkpointerRef == null ? null : checkpointerRef.get();
+      long resumable = checkpointer == null ? -1L : checkpointer.resumableSlot().orElse(-1L);
+      return new com.zw3rk.bean.node.localclient.CheckpointHeapGauges.Snapshot(
+          liveState.incrementalStakeIndexedOutputs(),
+          settledState.incrementalStakeIndexedOutputs(),
+          liveState.stakeCredentialCount(),
+          settledState.stakeCredentialCount(),
+          liveGovState.tabledCount(),
+          settledGovState.tabledCount(),
+          liveDeleg.drepDelegs().size(),
+          settledDeleg.drepDelegs().size(),
+          liveDeleg.registeredDReps().size(),
+          settledDeleg.registeredDReps().size(),
+          resumable,
+          checkpointer == null ? 0L : 1L);
+    } catch (RuntimeException e) {
+      return com.zw3rk.bean.node.localclient.CheckpointHeapGauges.Snapshot.empty();
+    }
+  }
+
+  static void startShareStatsLog(LedgerStateTracker live, LedgerStateTracker settled) {
+    if (!Boolean.getBoolean("cardano.bean.ledger.checkpoint.shareStats")) {
+      return;
+    }
+    Thread.ofVirtual()
+        .name("ckd-share-stats")
+        // WS78: node-wide diagnostics: an unhandled failure halts the node.
+        .uncaughtExceptionHandler(com.zw3rk.bean.network.mux.NodeFatal.HANDLER)
+        .start(
+            () -> {
+              while (!Thread.currentThread().isInterrupted()) {
+                try {
+                  Thread.sleep(600_000);
+                  long liveSize = live.ledgerState().incrementalStakeIndexedOutputs();
+                  long[] s = settled.incrementalStakeShareStats(live.ledgerState());
+                  LOG.log(
+                      System.Logger.Level.INFO,
+                      String.format(
+                          "📊 CKD: live index %d, settled index %d, shared %d (%.1f%%)",
+                          liveSize, s[0], s[1], s[0] == 0 ? 100.0 : 100.0 * s[1] / s[0]));
+                } catch (InterruptedException e) {
+                  return;
+                } catch (RuntimeException e) {
+                  LOG.log(System.Logger.Level.WARNING, "CKD share stats skipped: " + e);
+                }
+              }
+            });
+  }
+
+  /**
    * WS39: arm the settled checkpointer so its own pair reaches the state the live pair reaches at
    * the same settled point. {@code drepMajor} is the major the live pair is seeded with on this
    * boot ({@link StatefulValidationWiring#drepMajorAtBoot}). Package-visible for the regression.
@@ -262,6 +363,9 @@ final class LedgerStage {
       LedgerPoint seedPoint,
       java.util.function.UnaryOperator<com.zw3rk.bean.consensus.runtime.BlockSink>
           certifiedClosureFold) {
+    // HC21 (re-check R1): nothing ever pins the settled tracker, so its journal records no typed
+    // priors; without this it paid the full prior cost (a mainnet boundary frame included).
+    settledSigma.disableTypedPriors();
     // WS37 H1: the live pair gets this major from StatefulValidationWiring, and σ follows through
     // the listener ValidationStage attaches. Give the settled pair the same two calls, before its
     // first fold. Unseeded it folded vote delegations at major 9 on PV10 chains.
@@ -577,6 +681,10 @@ final class LedgerStage {
     // enacting it against an unbounded pot.
     java.util.concurrent.atomic.AtomicReference<LedgerStateTracker> treasurySource =
         new java.util.concurrent.atomic.AtomicReference<>();
+    // S4a (fold-l0): filled by FollowSinkStage with the LiveLedger once the composite exists.
+    // Until then every reader below serves from the tracker, exactly as today.
+    java.util.concurrent.atomic.AtomicReference<LiveLedger> liveLedger =
+        new java.util.concurrent.atomic.AtomicReference<>();
     // WS46 (b): a TRUST resume seeds both governance trackers with the committee hot keys at the
     // checkpoint's settled point, not the snapshot's.
     final Optional<java.util.Map<Credential, Optional<Credential>>> resumedCommitteeHotKeys =
@@ -619,7 +727,10 @@ final class LedgerStage {
                 tracker.stageEnactedRewardParams(effectiveEpoch, pp);
               }
             },
-            resumedCommitteeHotKeys);
+            resumedCommitteeHotKeys,
+            // WB-11: the schedule's birth era keeps the seed's version exact on a
+            // configuration-triggered boot (no 9.0 assumption).
+            ProducerWiring.birthEraFor(bootConfig.nodeConfig(), shelleyGenesis));
     SnapshotLedgerStateFactory.GovernanceSeed govSeed = govWiring.govSeed();
     // PARAM-RESTORE (phase 2): on a snapshot boot the governed-parameter schedules start from the
     // snapshot's array (not the genesis file), and a TRUST resume adds the enacted history stored
@@ -647,9 +758,7 @@ final class LedgerStage {
                     ? 0L
                     : govWiring.govEpochs().epochOf(basePoint.slot()),
                 dbDir,
-                sigmaResume && ledgerResume.isPresent()
-                    ? ledgerResume.get().settledPoint()
-                    : null);
+                sigmaResume && ledgerResume.isPresent() ? ledgerResume.get().settledPoint() : null);
     GovernanceTracker governanceTracker = govWiring.governanceTracker();
     if (committeeMarkersLost && governanceTracker != null) {
       governanceTracker.markCommitteeMarkersUnknown();
@@ -709,8 +818,7 @@ final class LedgerStage {
       // WS44: σ reads each phase-2-invalid transaction's forfeited collateral from the record the
       // UTxO sink wrote, before any fold below (the from-genesis rebuild, the boot replay).
       ledgerStateTracker.setCollateralFeeSource(
-          com.zw3rk.bean.consensus.runtime.CollateralFeeSource.of(
-              bootStorage.collateralFees()));
+          com.zw3rk.bean.consensus.runtime.CollateralFeeSource.of(bootStorage.collateralFees()));
     }
     // Mithril boot stall (2026-11-18): a snapshot-seeded tracker IS the ledger state at the
     // snapshot point until it folds a block. Say so, so the branch ledger gate can judge the first
@@ -768,14 +876,23 @@ final class LedgerStage {
     // 60s cadence + shutdown hook drive its advance() (set above via ledgerCheckpointerRef).
     // Cost:
     // a second σ+gov seed + fold — opt-in behind the default-OFF flag, owner-gated per network.
-    java.util.function.UnaryOperator<com.zw3rk.bean.consensus.runtime.BlockSink>
-        settledBracket = live -> live;
+    java.util.function.UnaryOperator<com.zw3rk.bean.consensus.runtime.BlockSink> settledBracket =
+        live -> live;
     if (ledgerCheckpointMode.enabled()
         && snapshotStateBytes != null
         && snapshotUtxo != null
         && ledgerStateTracker != null
         && governanceTracker != null) {
       try {
+        // CKD (owner decision 2026-11-23) + CKD-cred (owner decision 2026-11-24): the
+        // settled tracker's incremental stake and credential-keyed accounting maps are a sharing
+        // copy of the live tracker's, which was seeded from the same UTxO at the same point and has
+        // folded nothing yet; both trackers then hold one set of per-output entries and one set of
+        // credential keys/values instead of two
+        // (mainnet: 10.5 GB live heap with the checkpoint, 5.0 GB without; rel-mithril heap-b2).
+        // Should the live tracker have folded already, the settled one scans the UTxO as before.
+        final LedgerStateTracker liveSigmaForShare = ledgerStateTracker;
+        final LiveUtxo utxoForSeed = snapshotUtxo;
         LedgerStateTracker settledSigma =
             buildLedgerStateTracker(
                 snapshotStateBytes,
@@ -788,7 +905,17 @@ final class LedgerStage {
                 null,
                 sigmaResume ? ledgerResume : Optional.empty(),
                 genesisGovActionLifetime, // sigma-8b
-                securityParamK); // K-KPARAM
+                securityParamK, // K-KPARAM
+                settledState -> {
+                  if (!liveSigmaForShare.shareIncrementalStakeWith(settledState)) {
+                    LOG.log(
+                        System.Logger.Level.WARNING,
+                        "↻ #157 settled checkpointer: the live tracker has already folded a"
+                            + " block, so the settled tracker scans the UTxO for its own"
+                            + " incremental stake (no sharing)");
+                    utxoForSeed.forEachLiveOutput(settledState::seedUtxo);
+                  }
+                });
         GovernanceTracker settledGov =
             settledGovernance(
                 sigmaResume ? ledgerResume : Optional.empty(),
@@ -821,6 +948,13 @@ final class LedgerStage {
                           FoldSinkStage.parentAnnouncement(chainDb)));
           settledBracket = settled.bracket();
           ledgerCheckpointerRef.set(settled.checkpointer());
+          startShareStatsLog(ledgerStateTracker, settledSigma);
+          startHeapGauges(
+              ledgerStateTracker,
+              settledSigma,
+              governanceTracker,
+              settledGov,
+              ledgerCheckpointerRef);
           LOG.log(
               System.Logger.Level.INFO,
               String.format(
@@ -889,7 +1023,9 @@ final class LedgerStage {
                 true,
                 shelleyGenesis,
                 network,
-                bootConfig.leiosParamsForEpoch()));
+                bootConfig.leiosParamsForEpoch(),
+                // S4c: the LiveLedger FollowSinkStage fills later; reads use it when bound.
+                liveLedger::get));
       }
       // B1: the from-genesis parameter state. The mempool runs on it (OWNER 2026-11-02: the
       // network's parameters, every enacted key), handed over before the re-fold so the re-fold
@@ -920,11 +1056,24 @@ final class LedgerStage {
                 + " state)");
       }
       armHeaderEnvelope(follower, chainQueryState, bootStorage.headerMonitor(), blockValidator);
-      if (shelleyGenesis.filter(FromGenesisParamFollower::bornInConway).isPresent()) {
+      // Conway bindings follow the schedule-aware BirthEra verdict (b1.birth), never the raw
+      // genesis-major bornInConway probe: an earlier-born schedule with Conway siblings is not
+      // Conway-born and must not bind Conway parameters or an era floor of 9.
+      boolean conwayBorn =
+          b1.birth().filter(e -> e == com.zw3rk.bean.network.protocols.era.Era.CONWAY).isPresent();
+      if (conwayBorn) {
         bindConwayParameters(
             follower,
             chainQueryState,
             FullNodeMain.followEpochSchedule(true, shelleyGenesis, network));
+      }
+      // WB-11: serve B1's array over N2C (GetCurrentPParams) on a Conway-born boot — the
+      // genesis-derived parameters (ledger version, cost models, limits) the chain enacts, read
+      // live per query so a later boundary's enactment is served, not the boot array. The
+      // governed (W42) Dijkstra path keeps its previous source untouched.
+      if (follower != null && chainQueryState != null && conwayBorn) {
+        chainQueryState.bindGenesisPParams(
+            () -> follower.state().servedArrayFor(follower.currentEpoch()));
       }
       genesisParams = genesisParamShadow(bootConfig, bootStorage, govWiring, mempool, b1, follower);
       final GenesisParamShadow shadow = genesisParams;
@@ -979,8 +1128,13 @@ final class LedgerStage {
       markIncompleteRefold(blockValidator, refoldComplete);
     } else if (bootStorage.fromGenesisMempoolBase() != null) {
       // A mempool armed from genesis with no ledger tracker to fold enactments: say it is frozen.
+      // The birth era still travels with it (Astra final N2), so the decoder floor arms even
+      // though no parameter state is built.
       FromGenesisParamFollower.arm(
-          FromGenesisParamFollower.Built.notBuilt("no ledger state tracker on this boot"),
+          new FromGenesisParamFollower.Built(
+              null,
+              "no ledger state tracker on this boot",
+              ProducerWiring.birthEraFor(bootConfig.nodeConfig(), shelleyGenesis)),
           mempool,
           true);
     }
@@ -1005,7 +1159,9 @@ final class LedgerStage {
         ledgerStateTracker,
         poolKeysDirs,
         dbDir,
-        mithrilSignerStop);
+        mithrilSignerStop,
+        // S4c (fold-l0): the LiveLedger once FollowSinkStage builds it.
+        liveLedger::get);
 
     bindLiveLedgerIntoQueries(
         snapshotQueryState,
@@ -1016,7 +1172,10 @@ final class LedgerStage {
         snapshotStateBytes,
         shelleyGenesis
             .map(ShelleyGenesis::maxLovelaceSupply)
-            .orElse(FullNodeMain.MAX_LOVELACE_SUPPLY));
+            .orElse(FullNodeMain.MAX_LOVELACE_SUPPLY),
+        // S4c (fold-l0): the LiveLedger FollowSinkStage fills once the composite exists; the
+        // N2C staking projections read through it from the first query after that.
+        liveLedger::get);
 
     return new LedgerContext(
         blockValidatorForEnact,
@@ -1035,7 +1194,8 @@ final class LedgerStage {
         refoldAttempted,
         paramSeed,
         genesisParams,
-        paramFollower);
+        paramFollower,
+        liveLedger);
   }
 
   /**
@@ -1073,8 +1233,8 @@ final class LedgerStage {
 
   /**
    * C4: whether the from-genesis re-fold really rebuilt the governed schedules, from what the
-   * replay did. An empty store folds nothing and is complete (a cold boot). A non-empty store
-   * folds at least its genesis block; a replay that folded none of {@code storedBlocks} refused it
+   * replay did. An empty store folds nothing and is complete (a cold boot). A non-empty store folds
+   * at least its genesis block; a replay that folded none of {@code storedBlocks} refused it
    * (front-pruned, STO25-1), so the schedules hold genesis values only.
    */
   static boolean refoldRan(boolean monitorArmed, long storedBlocks, long replayFolded) {
@@ -1082,8 +1242,8 @@ final class LedgerStage {
   }
 
   /**
-   * ZD58: arm the header-envelope checks (K-OBSOLETE's enacted protocol major, HDR27-1's max
-   * header size) on a snapshot-less boot, where no served pparams exist for them. The from-genesis
+   * ZD58: arm the header-envelope checks (K-OBSOLETE's enacted protocol major, HDR27-1's max header
+   * size) on a snapshot-less boot, where no served pparams exist for them. The from-genesis
    * parameter follower is the source: its enacted array gives the major, its current parameters the
    * header bound. Both checks equal upstream's unconditional envelope checks (consensus {@code
    * EnvelopeChecks}); on magic-164 the enacted major is the genesis 12, which the {@code --leios}
@@ -1097,10 +1257,10 @@ final class LedgerStage {
   }
 
   /**
-   * As above. With {@code blockValidator} (the from-genesis validator the follower feeds per
-   * epoch) the single-peer header monitor reads the header bound in force at each header's slot,
-   * as a snapshot boot's monitor does, not the flat bound of the live tip (ZD58 lag, HDR27-1 armed
-   * on this boot path); without it the monitor takes the follower's current bound.
+   * As above. With {@code blockValidator} (the from-genesis validator the follower feeds per epoch)
+   * the single-peer header monitor reads the header bound in force at each header's slot, as a
+   * snapshot boot's monitor does, not the flat bound of the live tip (ZD58 lag, HDR27-1 armed on
+   * this boot path); without it the monitor takes the follower's current bound.
    */
   static void armHeaderEnvelope(
       FromGenesisParamFollower follower,
@@ -1111,9 +1271,9 @@ final class LedgerStage {
       System.getLogger(LedgerStage.class.getName())
           .log(
               System.Logger.Level.WARNING,
-              "⚠️  ZD58 header envelope: K-OBSOLETE (enacted protocol major) and HDR27-1 (max header"
-                  + " size) are NOT armed on this snapshot-less boot: there is no from-genesis"
-                  + " parameter follower to read them from");
+              "⚠️  ZD58 header envelope: K-OBSOLETE (enacted protocol major) and HDR27-1 (max"
+                  + " header size) are NOT armed on this snapshot-less boot: there is no"
+                  + " from-genesis parameter follower to read them from");
       return;
     }
     java.util.function.LongSupplier major = follower.enactedProtocolMajor();
@@ -1145,8 +1305,8 @@ final class LedgerStage {
 
   /**
    * B1 (shadow only): {@code first} followed by the shadow, so both governed schedules are already
-   * updated for the epoch when the shadow compares with them. {@code first} may be null. The
-   * shadow runs even when {@code first} throws (a schedule or the mempool follower failed), so the
+   * updated for the epoch when the shadow compares with them. {@code first} may be null. The shadow
+   * runs even when {@code first} throws (a schedule or the mempool follower failed), so the
    * disagreement that failure leaves is compared and counted; the failure still propagates.
    */
   static java.util.function.BiConsumer<Long, List<byte[]>> withShadow(
@@ -1234,21 +1394,27 @@ final class LedgerStage {
     }
   }
 
-  /** The parameter seed for a Conway or governed (W42) Dijkstra genesis boot. Never throws. */
-  private static FromGenesisParamFollower.Built genesisParamState(
+  /**
+   * B1's state for a from-genesis boot, or why there is none. The {@link
+   * com.zw3rk.bean.node.genesis.BirthEra} verdict inside {@link FromGenesisParamFollower#build}
+   * decides: a Dijkstra birth (or a legacy Dijkstra-major genesis) builds the 54-entry Dijkstra
+   * state, a Conway birth (scheduled, or a legacy Conway-major genesis) the 31-entry Conway state,
+   * and anything unbootable — or unreadable — stays unbuilt. The boot's located node config travels
+   * in (not a re-located sibling) so B1 judges the schedule the forge judges. Never throws.
+   */
+  static FromGenesisParamFollower.Built genesisParamState(
       BootConfigStage.BootConfig bootConfig) {
     if (bootConfig.shelleyGenesisFile() == null || bootConfig.shelleyGenesis().isEmpty()) {
       return FromGenesisParamFollower.Built.notBuilt("no shelley genesis file");
     }
-    ShelleyGenesis shelleyGenesis = bootConfig.shelleyGenesis().get();
-    if (FromGenesisParamFollower.bornInConway(shelleyGenesis)) {
-      return FromGenesisParamFollower.buildConway(bootConfig.shelleyGenesisFile(), shelleyGenesis);
-    }
-    if (bootConfig.leiosParamsSchedule() == null) {
-      return FromGenesisParamFollower.Built.notBuilt(
-          "no governed (W42) dijkstra genesis on this boot");
-    }
-    return FromGenesisParamFollower.build(bootConfig.shelleyGenesisFile(), shelleyGenesis);
+    // The schedule-aware BirthEra verdict inside FromGenesisParamFollower.build decides (see the
+    // javadoc above): no raw bornInConway / leiosParamsSchedule bypasses — an earlier-born
+    // schedule must degrade exactly as before this matrix, and a Conway birth builds the
+    // Conway state through the same schedule the forge judges.
+    return FromGenesisParamFollower.build(
+        bootConfig.shelleyGenesisFile(),
+        bootConfig.shelleyGenesis().get(),
+        bootConfig.nodeConfig());
   }
 
   /**

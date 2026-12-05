@@ -84,20 +84,35 @@ public final class LocalStateQueryServer {
    * @return the session-pinned handler for an accepted acquisition, else {@code null}
    */
   private LocalStateQueryHandler acquire(byte[] pointCbor, boolean immutableTip) {
-    LocalStateQueryHandler.AcquireOutcome outcome =
-        immutableTip
-            ? handler.acquireImmutableTip()
-            : (pointCbor == null
-                ? LocalStateQueryHandler.AcquireOutcome.ACQUIRED
-                : handler.acquire(pointCbor));
-    if (outcome == LocalStateQueryHandler.AcquireOutcome.ACQUIRED) {
-      channel.send(LocalStateQuery.acquired());
-      // NET3-2: bind the point-pinned view for this session (also for a volatile-tip acquire):
-      // every MsgQuery below is answered from this snapshot, not from the live tip.
-      return handler.snapshotForSession();
+    LocalStateQueryHandler.Acquisition acquisition;
+    try {
+      acquisition = handler.acquireSession(pointCbor, immutableTip);
+    } catch (RuntimeException failed) {
+      // HC21 F8.6: a past-point acquire reads storage (the UTxO pin, the chain store's headers);
+      // a storage failure there is node-wide, as on the Query path (WS81 item 3). Otherwise the
+      // connection ends, as for any failure handling a message.
+      NodeFatal.failIfNodeWide("local-state-query server (acquire)", failed);
+      throw failed;
     }
-    channel.send(LocalStateQuery.failure(outcome.failureCode()));
+    if (acquisition.outcome() == LocalStateQueryHandler.AcquireOutcome.ACQUIRED) {
+      // HC21: the session is bound before MsgAcquired goes out, so it answers exactly the state the
+      // acquire resolved (NET3-2 bound it afterwards, so a block adopted in between moved it).
+      held = acquisition.release();
+      channel.send(LocalStateQuery.acquired());
+      return acquisition.session();
+    }
+    channel.send(LocalStateQuery.failure(acquisition.outcome().failureCode()));
     return null;
+  }
+
+  /** HC21: releases the state the current acquisition holds; a no-op when nothing is held. */
+  private Runnable held = () -> {};
+
+  /** HC21: release the held state (upstream closes the forker: Server.hs:68-72). */
+  private void release() {
+    Runnable r = held;
+    held = () -> {};
+    r.run();
   }
 
   /**
@@ -116,8 +131,20 @@ public final class LocalStateQueryServer {
     }
   }
 
-  /** Serve queries until the client sends {@code MsgDone} or the channel closes. */
+  /**
+   * Serve queries until the client sends {@code MsgDone} or the channel closes. HC21: whatever the
+   * session still holds is released on the way out, as upstream's per-connection resource
+   * registry releases a held forker.
+   */
   public void run() {
+    try {
+      serve();
+    } finally {
+      release();
+    }
+  }
+
+  private void serve() {
     LocalStateQueryHandler pinned = null;
     while (true) {
       LocalStateQueryMessage message;
@@ -153,15 +180,29 @@ public final class LocalStateQueryServer {
             if (pinned == null) {
               failState("LocalStateQuery: ReAcquire is not valid in StIdle");
             }
+            pinned = null;
+            release(); // upstream: close; handleAcquire (Server.hs:68)
             pinned = acquire(a.pointCbor(), a.immutableTip());
           }
           case LocalStateQueryMessage.Query q -> {
             if (pinned == null) {
               throw new ProtocolException("LocalStateQuery: Query before Acquire");
             }
-            byte[] result;
+            boolean streamed;
             try {
-              result = pinned.answer(q.queryCbor(), () -> !channel.isClosed());
+              // Buffered: the streamed reply's framing heads are single bytes, and one send is
+              // one mux chunk — buffer them into 64 KiB chunks (the spool pump already is).
+              java.io.BufferedOutputStream chunked =
+                  new java.io.BufferedOutputStream(new ChannelMessageStream(channel), 65536);
+              streamed =
+                  pinned.answerTo(q.queryCbor(), chunked, () -> !channel.isClosed());
+              if (streamed) {
+                try {
+                  chunked.flush();
+                } catch (java.io.IOException e) {
+                  throw new java.io.UncheckedIOException(e);
+                }
+              }
             } catch (RuntimeException unsupported) {
               // A query bean cannot decode or does not serve (e.g. a query tag bean doesn't
               // implement yet — ADR-0007's "deliberately partial surface"): fatal, per the class
@@ -175,7 +216,22 @@ public final class LocalStateQueryServer {
               channel.mux().close();
               return;
             }
-            channel.send(LocalStateQuery.result(result));
+            if (!streamed) {
+              // No streamed form: the materialised path, unchanged (a false from answerTo
+              // wrote nothing).
+              byte[] result;
+              try {
+                result = pinned.answer(q.queryCbor(), () -> !channel.isClosed());
+              } catch (RuntimeException unsupported) {
+                NodeFatal.failIfNodeWide("local-state-query server", unsupported);
+                LOG.log(
+                    System.Logger.Level.WARNING,
+                    "n2c lsq: unsupported/failed query, closing the connection: " + unsupported);
+                channel.mux().close();
+                return;
+              }
+              channel.send(LocalStateQuery.result(result));
+            }
           }
           // NET3-2: leaving the Acquired state drops the snapshot; the next Acquire binds a
           // fresh one. (Done ends the run, so clearing there is belt-and-braces.)
@@ -184,6 +240,7 @@ public final class LocalStateQueryServer {
               failState("LocalStateQuery: Release is not valid in StIdle");
             }
             pinned = null;
+            release();
           }
           case LocalStateQueryMessage.Done ignored -> {
             if (pinned != null) {
@@ -205,6 +262,37 @@ public final class LocalStateQueryServer {
         closeMux();
         return;
       }
+    }
+  }
+
+  /**
+   * An {@link java.io.OutputStream} that sends each write as one mux message chunk (R4/B2: the
+   * streamed tag-8 reply). The receiver reassembles the channel bytes and frames the one CBOR
+   * item, so consecutive chunks concatenate into the single message — the same layering the
+   * mux's own SDU split already relies on. Empty writes are skipped (a zero-length SDU is a
+   * protocol violation, ZD145). Each send copies synchronously into the egress frame, so the
+   * caller's buffer may be reused after the write returns.
+   */
+  static final class ChannelMessageStream extends java.io.OutputStream {
+    private final MuxChannel channel;
+
+    ChannelMessageStream(MuxChannel channel) {
+      this.channel = channel;
+    }
+
+    @Override
+    public void write(int b) {
+      channel.send(new byte[] {(byte) b});
+    }
+
+    @Override
+    public void write(byte[] b, int off, int len) {
+      if (len <= 0) {
+        return;
+      }
+      byte[] chunk = new byte[len];
+      System.arraycopy(b, off, chunk, 0, len);
+      channel.send(chunk);
     }
   }
 }

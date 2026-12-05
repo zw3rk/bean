@@ -238,7 +238,10 @@ final class Regression_ndc3_vote_on_expired_action_is_refused {
         new Transaction(
             txId,
             List.of(in),
-            List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.noCredential(), Transaction.Value.ada(1_000))),
+            List.of(
+                new Transaction.Output(
+                    com.zw3rk.bean.testkit.TestAddresses.noCredential(),
+                    Transaction.Value.ada(1_000))),
             0,
             0,
             0,
@@ -399,6 +402,7 @@ final class Regression_ndc3_vote_on_expired_action_is_refused {
               GovState govStatePass,
               boolean govStateRequired,
               LedgerValidator.PoolVrfKeyHashSource poolVrfKeyHashSource,
+              LedgerValidator.PoolBlsKeyHashSource poolBlsKeyHashSource,
               boolean phase2Valid,
               Phase1Context context) {
             seen.add(new long[] {slot, context.admissionExpirySlot()});

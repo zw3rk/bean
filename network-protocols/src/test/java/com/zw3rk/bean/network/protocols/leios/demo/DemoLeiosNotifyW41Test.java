@@ -84,10 +84,10 @@ final class DemoLeiosNotifyW41Test {
           + "40";
 
   private static final DemoLeiosNotify.Vote VOTE =
-      new DemoLeiosNotify.Vote(filled(32, 0x11), 7, filled(48, 0x22));
+      new DemoLeiosNotify.Vote(filled(32, 0x11), 7, filled(48, 0xA2)); // A2: the flag is set
 
   private static final String VOTE_HEX =
-      "83" + "5820" + "11".repeat(32) + "07" + "5830" + "22".repeat(48);
+      "83" + "5820" + "11".repeat(32) + "07" + "5830" + "a2".repeat(48);
 
   private static DemoLeiosNotify.BlockAnnouncement announcement() {
     return new DemoLeiosNotify.BlockAnnouncement(
@@ -152,6 +152,15 @@ final class DemoLeiosNotifyW41Test {
       assertThrows(IllegalArgumentException.class, () -> msg.encode(WireGeneration.W36));
       assertThrows(IllegalArgumentException.class, msg::encode);
     }
+  }
+
+  @Test
+  @DisplayName("(+) W41 keeps decoding the empty vote batch the pre-freeze wire always decoded")
+  void w41DecoderStillAcceptsTheEmptyVoteBatch() {
+    // [7, []]: the frozen W49 wire refuses this (leiosnotify.cddl [1*16 vote]); W41 does not.
+    assertEquals(
+        new DemoLeiosNotify.Votes(List.of()),
+        DemoLeiosNotify.decode(HEX.parseHex("8207" + "80"), WireGeneration.W41));
   }
 
   @Test

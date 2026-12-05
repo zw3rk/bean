@@ -113,6 +113,9 @@ final class Regression_shed_root_walk_rescans_a_protected_prefix {
   @DisplayName("(+) absent the flag the walk is unbounded — today's behaviour, prefix and all")
   void disarmedKeepsTheUnboundedWalk() {
     Mempool mempool = pinnedPoolWithProtectedPrefix();
+    // Owner Decision 5B applies a bounded 256-probe budget by default; the pre-5B unbounded
+    // walk this test pins is budget 0.
+    mempool.setShedRootProbeBudget(0);
 
     long probesBefore = mempool.shedRootProbeCount();
     assertInstanceOf(Mempool.Accepted.class, mempool.admit(stx(baseInput(CAP + 1)), false));
@@ -154,6 +157,9 @@ final class Regression_shed_root_walk_rescans_a_protected_prefix {
     Mempool mempool = new Mempool(baseOf(CAP + ADMITS + 8), null, -1, 1 << 26);
     mempool.setMaxTxCount(CAP);
     mempool.setAtCapShedOldest(true);
+    // Owner Decision 5B arms the I8 leaf fallback by default; the pre-5B tests in this file
+    // pin the I6-without-I8 posture (re-armed explicitly where the fallback is under test).
+    mempool.setAtCapShedLeafFallback(false);
     for (int i = 0; i < PREFIX; i++) {
       assertInstanceOf(Mempool.Accepted.class, mempool.admit(stx(baseInput(i)), true), "local");
     }

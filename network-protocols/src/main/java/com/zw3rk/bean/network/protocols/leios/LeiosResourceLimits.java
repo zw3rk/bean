@@ -141,6 +141,12 @@ public final class LeiosResourceLimits {
    *       answer shape is per remote host, on the node's relay store, defaulting to the tag pin.
    *       Every other LeiosFetch and LeiosNotify message stays on the W41 table, so {@code
    *       atLeast(W41)} still selects those rules.
+   *   <li>{@link #W49}: rc-2026w49. Ordered after {@link #W42}, with the same limits and the
+   *       same tag numbers, but only the frozen shapes: {@code MsgLeiosBlock} is {@code [2,
+   *       #6.24(eb)]}, the request bitmap maps chunk index to 8-byte bitstring, {@code
+   *       MsgLeiosBlockTxs} is the non-empty tag pin only, and {@code MsgLeiosVotes} carries
+   *       1..16 votes. {@code atLeast(W41)} still selects the shared table; {@code atLeast(W49)}
+   *       selects the frozen shapes.
    * </ul>
    */
   public enum WireGeneration {
@@ -153,6 +159,21 @@ public final class LeiosResourceLimits {
         W41_MAX_BLOCK_TXS_MESSAGE_BYTES),
     /** Same limits and tag numbers as {@link #W41}. {@code MsgLeiosBlockTxs} is the W42 shape. */
     W42(
+        W41_MAX_TXS_PER_EB,
+        1,
+        W41_MAX_BITMAP_ENTRIES,
+        W41_MAX_BLOCK_MESSAGE_BYTES,
+        W41_MAX_BLOCK_TXS_MESSAGE_BYTES),
+    /**
+     * {@code rc-2026w49} (ouroboros-leios {@code b7e5a9447}, the {@code leios-main} freeze).
+     * LeiosNotify uses the W41 tag table with votes held to 1..16 per batch ({@code
+     * maxLeiosVotesPerMessage}); LeiosFetch uses the same tags with the frozen shapes: {@code
+     * MsgLeiosBlock} carries the EB CBOR-in-CBOR ({@code #6.24}), the transaction-request bitmap
+     * is a map of chunk index to 8-byte bitstring, and {@code MsgLeiosBlockTxs} is the tag pin
+     * only ({@code [4, [* #6.24(bytes)]]}, non-empty) — the published-binary echo shape is
+     * refused. Same decoded-resource limits as {@link #W41}/{@link #W42}.
+     */
+    W49(
         W41_MAX_TXS_PER_EB,
         1,
         W41_MAX_BITMAP_ENTRIES,

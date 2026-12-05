@@ -55,6 +55,7 @@ final class LeiosNotifyWindowTest {
     java.util.Arrays.fill(rbHash, (byte) 7);
     byte[] sig = new byte[48];
     java.util.Arrays.fill(sig, (byte) seat);
+    sig[0] |= (byte) 0x80; // the vote decoder requires the compressed-G1 flag
     return new DemoLeiosNotify.Vote(rbHash, seat, sig);
   }
 

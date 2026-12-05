@@ -27,7 +27,10 @@ import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.node.ForgeAdoptionLedger;
+import com.zw3rk.bean.node.LocliTraceHookup;
+import com.zw3rk.bean.node.StrayInterrupt;
 import com.zw3rk.bean.node.perf.jfr.ForgeEvents;
+import com.zw3rk.bean.observability.trace.TraceEvents;
 import com.zw3rk.bean.storage.ChainDb;
 import java.io.IOException;
 import java.lang.management.ManagementFactory;
@@ -340,8 +343,7 @@ public final class ProducerService {
     Path metrics =
         com.zw3rk.bean.node.MetricsCsvPath.fromProperty(
             FORGE_CSV_PROPERTY, network, FORGE_CSV_BASE);
-    return com.zw3rk.bean.node.MetricsCsvPath.sibling(
-        metrics, network, FORGE_SCHEDULE_BUILD_BASE);
+    return com.zw3rk.bean.node.MetricsCsvPath.sibling(metrics, network, FORGE_SCHEDULE_BUILD_BASE);
   }
 
   /**
@@ -350,8 +352,7 @@ public final class ProducerService {
    * -Dbean.forge.csv} override's directory is preserved).
    */
   static Path stageDetailPath(Path forgeCsv, String network) {
-    return com.zw3rk.bean.node.MetricsCsvPath.sibling(
-        forgeCsv, network, FORGE_STAGE_DETAIL_BASE);
+    return com.zw3rk.bean.node.MetricsCsvPath.sibling(forgeCsv, network, FORGE_STAGE_DETAIL_BASE);
   }
 
   /**
@@ -766,7 +767,10 @@ public final class ProducerService {
       // for this pool's ForgeLoop, so the forge auto-switches 10→12-field with no operator action.
       com.zw3rk.bean.consensus.LeiosHeaderFormatDetector leiosHeaderDetector,
       // The pool's pre-built forge body cache (null = none); handed to the producer loop.
-      ForgeBodyPrebuild prebuild) {
+      ForgeBodyPrebuild prebuild,
+      // WB-11: the schedule's birth era (empty when unconfigured). The forge shapes its blocks
+      // by this era, not by the stamped ledger major.
+      java.util.Optional<com.zw3rk.bean.network.protocols.era.Era> birthEra) {
     /** The shape without a pre-build cache. */
     public PoolProducerSpec(
         ChainDb chainDb,
@@ -789,7 +793,8 @@ public final class ProducerService {
         IntSupplier protocolMajorForForge,
         java.util.function.LongSupplier maxBlockBodySize,
         com.zw3rk.bean.consensus.LeiosHeaderMode leiosHeaderMode,
-        com.zw3rk.bean.consensus.LeiosHeaderFormatDetector leiosHeaderDetector) {
+        com.zw3rk.bean.consensus.LeiosHeaderFormatDetector leiosHeaderDetector,
+        java.util.Optional<com.zw3rk.bean.network.protocols.era.Era> birthEra) {
       this(
           chainDb,
           keys,
@@ -812,7 +817,8 @@ public final class ProducerService {
           maxBlockBodySize,
           leiosHeaderMode,
           leiosHeaderDetector,
-          null);
+          null,
+          birthEra);
     }
   }
 
@@ -879,6 +885,11 @@ public final class ProducerService {
       loop.setLeiosCertSource(leiosCertSource);
     }
     loop.setProtocolMajorSupplier(protocolMajorForForge);
+    // WB-11: the schedule's birth era shapes the forged blocks (empty ⇒ the legacy rule judges
+    // the stamped major alone). Read per forge through the spec, as the ForgeLoop documents —
+    // the scheduled birth is fixed at boot, but the indirection keeps tests (and any future
+    // dynamic spec) honest.
+    loop.setBirthEra(spec::birthEra);
     loop.setMaxBlockBodySizeSupplier(maxBlockBodySize);
     // #168 (LX2): the --leios-header-mode gate. AUTO (default) reads the shared detector's live
     // verdict (10-field until the network definitively moves to 12-field, then auto-switch); v1/v2
@@ -1004,8 +1015,7 @@ public final class ProducerService {
   }
 
   static Path loopHealthPath(Path forgeCsv, String network) {
-    return com.zw3rk.bean.node.MetricsCsvPath.sibling(
-        forgeCsv, network, FORGE_LOOP_HEALTH_BASE);
+    return com.zw3rk.bean.node.MetricsCsvPath.sibling(forgeCsv, network, FORGE_LOOP_HEALTH_BASE);
   }
 
   static String loopHealthRow(
@@ -1146,7 +1156,7 @@ public final class ProducerService {
       monitorForgeVetoTelemetry.set(telemetry);
     }
     return Thread.ofPlatform()
-        .name("block-producer")
+        .name(PRODUCER_THREAD_NAME)
         // WS78: node-wide (the forge loop): an unhandled failure halts the node.
         .uncaughtExceptionHandler(NodeFatal.HANDLER)
         // BEAN-AR-20260818-22: DAEMON, like every other worker this node starts
@@ -1182,6 +1192,17 @@ public final class ProducerService {
                 long nextKesCheck = 0;
                 java.util.Map<String, Integer> kesWarnedPeriod = new java.util.HashMap<>();
                 while (running.getAsBoolean()) {
+                  // Stray interrupts (lode/postmortem/2026-11-21-lsm-shared-arena-close-
+                  // interrupts-reader.md): nothing in bean interrupts this thread to stop it — it
+                  // stops when `running` goes false, within one slot. An interrupt while `running`
+                  // holds used to end the loop silently (the node ran on and never forged again).
+                  // It is absorbed now (cleared, counted, logged) and the loop carries on; a
+                  // status still set here is cleared before the produce pass's channel writes.
+                  // An interrupted wait re-reads the clock: inside the slot already produced the
+                  // ZD75 guard below only waits out the boundary, so no slot is produced twice.
+                  if (!StrayInterrupt.absorbPending(PRODUCER_THREAD_NAME, running.getAsBoolean())) {
+                    return;
+                  }
                   long slot = Long.MIN_VALUE;
                   boolean produceAttempted = false;
                   try {
@@ -1207,7 +1228,8 @@ public final class ProducerService {
                                   + " #104)",
                               lastSlot, slot, leaped, lastSlot + 1, slot - 1));
                     }
-                    // ZD75: the boundary wake can land a sub-millisecond INSIDE the slot just produced
+                    // ZD75: the boundary wake can land a sub-millisecond INSIDE the slot just
+                    // produced
                     // (the non-spin sleep floors its millisecond count). Re-running the pass then
                     // would re-count the slot's led/adoption bookkeeping; the slot was handled, so
                     // only wait out the boundary.
@@ -1265,6 +1287,10 @@ public final class ProducerService {
                         scheduled.isPresent()
                             ? produceScheduledForLocalSlot(pools, scheduled.get(), clock, mayForge)
                             : produceAllForLocalSlot(pools, clock, mayForge);
+                    // A2: the schedule's per-pool verdict for this slot (null on the
+                    // no-schedule fallback, where every pool went through produce()).
+                    boolean[] scheduledElected =
+                        scheduled.map(ids -> scheduledLeaders(pools.size(), ids)).orElse(null);
                     // #165 (FT2): the ANNOUNCE instant — sampled the moment produce() (which
                     // announces first, #141) returns, BEFORE the per-outcome bookkeeping below.
                     // This
@@ -1281,6 +1307,8 @@ public final class ProducerService {
                           // bean.forge.* (live-perf D9): a per-slot, per-pool leadership outcome
                           // (the same one event each pool's own thread used to emit), and the forge
                           // metrics when led.
+                          maybeEmitScheduleSkippedLeadership(
+                              currentSlot, scheduledElected, pools, pf);
                           emitLeadership(currentSlot, pf);
                           String tsIso = now.toString();
                           // #165 (FT2): off the forge thread — the synchronized led-slot disk write
@@ -1328,8 +1356,9 @@ public final class ProducerService {
                         slotClock.slotLength().toMillis());
                     waitForBoundary(spinToBoundary, spinPreBoundaryMillis, nextBoundary, loopClock);
                   } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    return;
+                    if (!StrayInterrupt.absorb(PRODUCER_THREAD_NAME, running.getAsBoolean())) {
+                      return;
+                    }
                   } catch (RuntimeException e) {
                     if (e instanceof LocalAdoptionFailure) {
                       return; // already reported fatal; do not continue after a returning halter
@@ -1357,8 +1386,11 @@ public final class ProducerService {
                               : Math.max(1L, Math.min(50L, toBoundaryMs));
                       loopClock.sleepMillis(backoffMs);
                     } catch (InterruptedException ie) {
-                      Thread.currentThread().interrupt();
-                      break;
+                      // The rest of this back-off is skipped; produceAttempted's slot is still
+                      // guarded by ZD75 at the top of the next pass.
+                      if (!StrayInterrupt.absorb(PRODUCER_THREAD_NAME, running.getAsBoolean())) {
+                        break;
+                      }
                     } catch (RuntimeException ignored) {
                     }
                   }
@@ -1375,9 +1407,13 @@ public final class ProducerService {
             });
   }
 
+  /** The consolidated loop's thread name (thread dumps, {@link StrayInterrupt}'s count). */
+  public static final String PRODUCER_THREAD_NAME = "block-producer";
+
   /**
-   * Whether the consolidated loop already produced {@code slot} (ZD75): {@code slot} is not past the
-   * last slot it handled. A non-advancing clock read inside a handled slot must not re-run the pass.
+   * Whether the consolidated loop already produced {@code slot} (ZD75): {@code slot} is not past
+   * the last slot it handled. A non-advancing clock read inside a handled slot must not re-run the
+   * pass.
    */
   static boolean slotAlreadyProduced(long lastSlot, long slot) {
     return lastSlot >= 0 && slot <= lastSlot;
@@ -1676,6 +1712,43 @@ public final class ProducerService {
   }
 
   /**
+   * A2: the locli per-slot leadership trace for a pool the schedule-driven pass did not send
+   * through {@code produce()}. A pool that went through {@code produce()} already emitted its
+   * {@code StartLeadershipCheck}, the context trio and the verdict from {@code ForgeLoop} —
+   * re-emitting here would double-count the slot in locli — so this only fires when the pool's
+   * producer did not run this slot ({@code lastSlot} is older) and forged nothing. The check, the
+   * trio ({@code BlockContext} from the live tip, {@code LedgerState}, {@code LedgerView}) and the
+   * verdict are the schedule-driven equivalents of the live path's lines, in upstream's order. The
+   * verdict is the precomputed schedule's: the consolidated loop only elects the pools the schedule
+   * names, and the schedule's election is bit-identical to the live forge's, so the check the forge
+   * skipped is exactly this lookup. A no-schedule pass ({@code electedOrNull} null) emits nothing:
+   * every pool ran the live VRF check there (or its leadership is unknown). Public for tests (the
+   * consolidated loop is its only production caller).
+   */
+  public static void maybeEmitScheduleSkippedLeadership(
+      long slot, boolean[] electedOrNull, List<PoolProducer> pools, PoolForge outcome) {
+    if (electedOrNull == null || outcome.forged().isPresent()) {
+      return;
+    }
+    if (outcome.pool().producer().lastSlot() == slot) {
+      return;
+    }
+    int idx = pools.indexOf(outcome.pool());
+    if (idx < 0 || idx >= electedOrNull.length) {
+      return;
+    }
+    boolean elected = electedOrNull[idx];
+    LocliTraceHookup.emit(() -> TraceEvents.forgeStartLeadershipCheck(slot));
+    // F2: the per-slot forge context trio (BlockContext/LedgerState/LedgerView), in upstream's
+    // order between the check and the verdict — the same lines the ForgeLoop leadership callback
+    // emits on a produced slot, so locli sees the trio on every checked slot, not just led ones.
+    // The verdict below is unchanged: the schedule's election for a pool that never ran produce().
+    com.zw3rk.bean.node.ProducerWiring.emitForgeSlotContext(slot);
+    LocliTraceHookup.emit(
+        () -> elected ? TraceEvents.forgeNodeIsLeader(slot) : TraceEvents.forgeNodeNotLeader(slot));
+  }
+
+  /**
    * Adopt each appended block before emitting its isolated per-pool bookkeeping. Telemetry failures
    * may skip a row; local adoption failures cannot leave production running on stale derived state.
    */
@@ -1757,7 +1830,8 @@ public final class ProducerService {
     }
     BlockProducer.OutcomeReason producerReason = pp.producer().lastOutcomeReason();
     if (producerReason == BlockProducer.OutcomeReason.NO_ETA
-        || producerReason == BlockProducer.OutcomeReason.NO_SIGMA) {
+        || producerReason == BlockProducer.OutcomeReason.NO_SIGMA
+        || producerReason == BlockProducer.OutcomeReason.EMPTY_CHAIN_PAST_HORIZON) {
       return producerReason;
     }
     if (pp.loop() == null) {
@@ -1794,7 +1868,7 @@ public final class ProducerService {
           EXCEPTION ->
           Boolean.TRUE;
       case NOT_LED -> Boolean.FALSE;
-      case NO_ETA, NO_SIGMA, CHAIN_VETO, LOCAL_SLOT_SUPPRESSED -> null;
+      case NO_ETA, NO_SIGMA, EMPTY_CHAIN_PAST_HORIZON, CHAIN_VETO, LOCAL_SLOT_SUPPRESSED -> null;
     };
   }
 

@@ -38,9 +38,14 @@ import java.util.Locale;
  * cardano-ledger#6048) from its key directory.
  *
  * <pre>
- *   bean-leios-key-cert --pool-keys DIR [--pubkey HEX96] [--out FILE] [--prototype w36|w42]
+ *   bean-leios-key-cert --pool-keys DIR [--pubkey HEX96] [--out FILE] [--prototype w42|w49]
  *                       [--dijkstra-genesis FILE | --shelley-genesis FILE]
  * </pre>
+ *
+ * <p><b>W42 only.</b> The {@code leios-main} line (rc-2026w49) has no tag-19 certificate: with a
+ * W49 generation (explicit or from the genesis) this tool refuses and points at {@code bean-wallet
+ * bls-registration-certificate}, which builds the W49 pool re-registration carrying the verified
+ * uncompressed {@code bls_key}.
  *
  * <p>At the respin every pool has to submit one of these in its first hour — the key does not
  * become committee-visible for two more epoch boundaries, so the clock starts when the certificate
@@ -130,15 +135,15 @@ public final class LeiosKeyRegistrationMain {
         }
         case "--prototype" -> {
           if (++i >= args.length) {
-            return usage(err, "--prototype needs w42");
+            return usage(err, "--prototype needs w42|w49");
           }
           try {
             explicitPrototype = LeiosPrototype.resolveOverride(args[i]).orElse(null);
           } catch (IllegalArgumentException bad) {
-            return usage(err, "--prototype must be w42, got " + args[i]);
+            return usage(err, "--prototype must be w42|w49, got " + args[i]);
           }
           if (explicitPrototype == null) {
-            return usage(err, "--prototype must be w42, got a blank value");
+            return usage(err, "--prototype must be w42|w49, got a blank value");
           }
         }
         case "--dijkstra-genesis" -> {
@@ -165,11 +170,24 @@ public final class LeiosKeyRegistrationMain {
       Path sibling = shelleyGenesis.resolveSibling(DijkstraGenesis.FILE_NAME);
       dijkstraGenesis = Files.isReadable(sibling) ? sibling : null;
     }
+    LeiosPrototype generation;
     BlsVote.PopDst popDst;
     try {
-      popDst = resolvePopDst(explicitPrototype, dijkstraGenesis);
+      generation = resolveGeneration(explicitPrototype, dijkstraGenesis);
+      popDst =
+          generation != null
+              ? LeiosPopDst.forPrototype(generation)
+              : LeiosPopVerifier.activePopDst();
     } catch (IllegalArgumentException refused) {
       err.println(refused.getMessage());
+      return 2;
+    }
+    if (generation != null && generation.atLeast(LeiosPrototype.W49)) {
+      err.println(
+          "this tool emits the W42 bls_key_registration_cert (tag 19), which does not exist on"
+              + " W49 (leios-main) networks: upstream registers the BLS key inside pool_params"
+              + " (cardano-ledger #6290). Build the pool re-registration with"
+              + " bean-wallet bls-registration-certificate instead.");
       return 2;
     }
 
@@ -295,6 +313,20 @@ public final class LeiosKeyRegistrationMain {
    * @throws IllegalArgumentException when the generation is refused
    */
   static BlsVote.PopDst resolvePopDst(LeiosPrototype explicitPrototype, Path dijkstraGenesis) {
+    LeiosPrototype generation = resolveGeneration(explicitPrototype, dijkstraGenesis);
+    return generation != null
+        ? LeiosPopDst.forPrototype(generation)
+        : LeiosPopVerifier.activePopDst();
+  }
+
+  /**
+   * The Leios generation the tool works under: an explicit {@code --prototype}, or the generation
+   * the given {@code dijkstra-genesis.json} declares ({@link DijkstraGenesis#recognisedPrototype}),
+   * or {@code null} with no Leios context (the process's own resolution then applies, as before).
+   *
+   * @throws IllegalArgumentException when the generation is refused
+   */
+  static LeiosPrototype resolveGeneration(LeiosPrototype explicitPrototype, Path dijkstraGenesis) {
     LeiosPrototype fromGenesis = null;
     if (dijkstraGenesis != null) {
       String json;
@@ -312,8 +344,8 @@ public final class LeiosKeyRegistrationMain {
                         new IllegalArgumentException(
                             dijkstraGenesis
                                 + " names no Leios generation this tool knows (24 top-level keys is"
-                                + " W42). Refusing to guess: pass --prototype w42"
-                                + " with a genesis that agrees"));
+                                + " W42 or W49). Refusing to guess: pass --prototype w42 or"
+                                + " --prototype w49 with a genesis that agrees"));
       } catch (IllegalArgumentException refused) {
         throw new IllegalArgumentException(
             "refusing " + dijkstraGenesis + ": " + refused.getMessage(), refused);
@@ -329,17 +361,18 @@ public final class LeiosKeyRegistrationMain {
               + fromGenesis
               + ". Refusing: a proof under the wrong tag seats the pool KEYLESS");
     }
-    LeiosPrototype generation = explicitPrototype != null ? explicitPrototype : fromGenesis;
-    return generation != null
-        ? LeiosPopDst.forPrototype(generation)
-        : LeiosPopVerifier.activePopDst();
+    return explicitPrototype != null ? explicitPrototype : fromGenesis;
   }
 
   private static int usage(PrintStream err, String problem) {
     err.println(problem);
     err.println(
         "usage: bean-leios-key-cert --pool-keys DIR [--pubkey HEX96] [--out FILE]"
-            + " [--prototype w42] [--dijkstra-genesis FILE | --shelley-genesis FILE]");
+            + " [--prototype w42|w49] [--dijkstra-genesis FILE | --shelley-genesis FILE]");
+    err.println(
+        "W42 only: --prototype w49 (or a W49 dijkstra-genesis.json) is refused with a pointer to"
+            + " bean-wallet bls-registration-certificate, which builds the W49 pool"
+            + " re-registration.");
     return 1;
   }
 }

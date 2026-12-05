@@ -396,15 +396,15 @@ final class Regression_x54_v3_result_must_be_unit {
   }
 
   private static void withEnforcement(Runnable body) {
-    String prior = System.getProperty(ScriptPurposePlan.ENFORCE_PROPERTY);
+    String prior = System.getProperty(ScriptPurposePlan.ENFORCE_UNRAISED_PROPERTY);
     try {
-      System.setProperty(ScriptPurposePlan.ENFORCE_PROPERTY, "true");
+      System.setProperty(ScriptPurposePlan.ENFORCE_UNRAISED_PROPERTY, "true");
       body.run();
     } finally {
       if (prior == null) {
-        System.clearProperty(ScriptPurposePlan.ENFORCE_PROPERTY);
+        System.clearProperty(ScriptPurposePlan.ENFORCE_UNRAISED_PROPERTY);
       } else {
-        System.setProperty(ScriptPurposePlan.ENFORCE_PROPERTY, prior);
+        System.setProperty(ScriptPurposePlan.ENFORCE_UNRAISED_PROPERTY, prior);
       }
     }
   }

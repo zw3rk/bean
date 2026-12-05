@@ -214,7 +214,12 @@ final class LeiosLiveProduceIT {
       BigInteger sk = operatorSecret(pid(i));
       entries.add(
           new LeiosBlsStake(
-              pid(i), 100, 100, totalStake, BlsVote.publicKey(sk), BlsVote.possessionProof(sk)));
+              pid(i),
+              100,
+              100,
+              totalStake,
+              BlsVote.publicKey(sk),
+              BlsVote.possessionProof(sk, BlsVote.PopDst.SIGNING_SUITE)));
     }
     // The quorum denominator is the ledger's own total, carried alongside the entries — here every
     // pool is listed, so it coincides with Σ(listed stake).

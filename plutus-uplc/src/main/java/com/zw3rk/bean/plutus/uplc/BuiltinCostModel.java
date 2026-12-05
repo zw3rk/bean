@@ -357,7 +357,7 @@ public final class BuiltinCostModel {
   }
 
   /**
-   * Whether {@code fn} has a per-builtin special size measure in {@link #sizeOf} (the only six
+   * Whether {@code fn} has a per-builtin special size measure in {@link #sizeOf} (the only nine
    * builtins whose costing reads an argument through a non-default measure).
    */
   private static boolean hasSpecialMeasure(UplcAst.BuiltinFunction fn) {
@@ -367,7 +367,10 @@ public final class BuiltinCostModel {
           LOOKUP_COIN,
           INSERT_COIN,
           UN_VALUE_DATA,
-          DROP_LIST ->
+          DROP_LIST,
+          POLICIES,
+          KEEP_POLICIES,
+          DROP_POLICIES ->
           true;
       default -> false;
     };
@@ -444,6 +447,19 @@ public final class BuiltinCostModel {
       case DROP_LIST -> {
         if (i == 0 && a instanceof UplcAst.Const.IntegerValue(var w)) {
           return ExMemory.integerLiterally(w);
+        }
+      }
+      case POLICIES -> {
+        // linear_in_x over ValueOuterSize: the number of policies, not the entry total.
+        if (i == 0 && a instanceof UplcAst.Const.ValueValue(var v)) {
+          return ExMemory.valueOuterSize(v);
+        }
+      }
+      case KEEP_POLICIES, DROP_POLICIES -> {
+        // multiplied_sizes over (id-list length, ValueOuterDepth): arg 0 keeps the default list
+        // measure; arg 1 is the outer-map depth (1 for the empty value, never 0).
+        if (i == 1 && a instanceof UplcAst.Const.ValueValue(var v)) {
+          return ExMemory.valueOuterDepth(v);
         }
       }
       default -> {}

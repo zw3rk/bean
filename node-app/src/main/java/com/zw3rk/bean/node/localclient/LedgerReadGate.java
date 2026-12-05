@@ -16,6 +16,8 @@
  */
 package com.zw3rk.bean.node.localclient;
 
+import com.zw3rk.bean.consensus.ledger.LedgerView;
+import com.zw3rk.bean.consensus.ledger.LiveLedger;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import java.util.Objects;
 import java.util.function.Function;
@@ -67,9 +69,26 @@ public final class LedgerReadGate {
 
   private final Supplier<LedgerState> source;
 
-  private LedgerReadGate(Object monitor, Supplier<LedgerState> source) {
+  /** S4c: the ledger a live-backed gate reads through; {@code null} for the tracker forms. */
+  private final Supplier<LiveLedger> live;
+
+  /** S4c: the tracker gate a live-backed tip gate falls back to; {@code null} otherwise. */
+  private final LedgerReadGate fallback;
+
+  /** S4c: the capture a past-point gate reads through; {@code null} otherwise. */
+  private final LedgerView view;
+
+  private LedgerReadGate(
+      Object monitor,
+      Supplier<LedgerState> source,
+      Supplier<LiveLedger> live,
+      LedgerReadGate fallback,
+      LedgerView view) {
     this.monitor = monitor;
     this.source = Objects.requireNonNull(source, "source");
+    this.live = live;
+    this.fallback = fallback;
+    this.view = view;
   }
 
   /**
@@ -86,7 +105,7 @@ public final class LedgerReadGate {
    *     node)
    */
   public static LedgerReadGate over(Object monitor, Supplier<LedgerState> source) {
-    return new LedgerReadGate(Objects.requireNonNull(monitor, "monitor"), source);
+    return new LedgerReadGate(Objects.requireNonNull(monitor, "monitor"), source, null, null, null);
   }
 
   /**
@@ -95,7 +114,7 @@ public final class LedgerReadGate {
    * follow thread concurrently folds re-opens A-MED-24; production must use {@link #over}.
    */
   public static LedgerReadGate confined(Supplier<LedgerState> source) {
-    return new LedgerReadGate(null, source);
+    return new LedgerReadGate(null, source, null, null, null);
   }
 
   /**
@@ -107,6 +126,20 @@ public final class LedgerReadGate {
    *     seeded for the query, which the dispatcher turns into the era-correct empty reply)
    */
   public <R> R read(Function<LedgerState, R> projection) {
+    if (view != null) {
+      return view.readCore(projection);
+    }
+    if (live != null) {
+      LiveLedger ledger = live.get();
+      if (ledger != null) {
+        try (LedgerView capture = ledger.atTip()) {
+          return capture.readCore(projection);
+        } catch (LiveLedger.StateUnavailable evicted) {
+          // The capture outran retention; answer from the tracker, exactly as today.
+        }
+      }
+      return fallback.read(projection);
+    }
     if (monitor == null) {
       return projection.apply(source.get());
     }
@@ -115,8 +148,54 @@ public final class LedgerReadGate {
     }
   }
 
-  /** Whether reads through this gate are serialized against the fold (the {@link #over} form). */
+  /** Whether reads through this gate are serialized against the fold. */
   public boolean serialized() {
-    return monitor != null;
+    // A live-backed gate holds the fold's monitor on every served read: the tracker monitor
+    // through readCore while bound, the fallback's hold while unbound.
+    return view != null || (live != null ? live.get() != null || fallback.serialized() : monitor != null);
+  }
+
+  /**
+   * ---- fold-l0 S4c: the N2C/relay reads through the {@link LiveLedger} ----
+   *
+   * <p>The tip form: while {@code live} supplies a ledger, each {@link #read} opens one {@link
+   * LiveLedger#atTip()} capture and runs the projection through {@link LedgerView#readCore},
+   * which holds the same tracker monitor the {@code fallback} gate holds (no ordering lock on
+   * the reader, M1). When no ledger is bound yet (a boot with no stateful stack), or the
+   * capture outruns retention under a concurrent rollback (today's {@code historyPinStale}
+   * rule), the read falls back to the {@code fallback} gate — today's exact semantics.
+   *
+   * @param live the bound ledger, or {@code null} while the follow has not started it
+   * @param fallback today's serialized gate over the tracker, used until the ledger binds
+   */
+  public static LedgerReadGate overLive(Supplier<LiveLedger> live, LedgerReadGate fallback) {
+    Objects.requireNonNull(live, "live");
+    Objects.requireNonNull(fallback, "fallback");
+    return new LedgerReadGate(
+        null,
+        () -> {
+          throw new UnsupportedOperationException("a live-backed gate reads through the LiveLedger");
+        },
+        live,
+        fallback,
+        null);
+  }
+
+  /**
+   * The past-point form: every {@link #read} runs through {@code view}'s {@link
+   * LedgerView#readCore} (typed-priors posture, Q5). The caller owns the view's lifecycle: it
+   * must stay open for the session and be closed on release — a read after that throws, as a
+   * released UTxO pin does.
+   */
+  public static LedgerReadGate overView(LedgerView view) {
+    Objects.requireNonNull(view, "view");
+    return new LedgerReadGate(
+        null,
+        () -> {
+          throw new UnsupportedOperationException("a view-backed gate reads through the view");
+        },
+        null,
+        null,
+        view);
   }
 }

@@ -514,6 +514,30 @@ public final class ChainDb implements AutoCloseable {
     this(immutable, k, settleAppender, (Path) null, null);
   }
 
+  /**
+   * Package-private test seam: an injectable {@link SettleAppender} on a genesis-bootstrapped
+   * store, for tests that need an unsettled fragment deeper than {@code k} (the production
+   * settler would otherwise settle it out from under the test — see L1).
+   */
+  ChainDb(
+      ImmutableDb immutable,
+      int k,
+      SettleAppender settleAppender,
+      ChainExtension.Parent bootstrapParent) {
+    this(
+        immutable,
+        k,
+        settleAppender,
+        null,
+        null,
+        immutable::sync,
+        SYNC_INTERVAL_MS,
+        bootstrapParent,
+        bootstrapParent,
+        false,
+        null);
+  }
+
   /** WS78 test seam: the settle and durability seams plus the background-failure handler. */
   ChainDb(
       ImmutableDb immutable,
@@ -642,6 +666,10 @@ public final class ChainDb implements AutoCloseable {
       Thread.UncaughtExceptionHandler backgroundFailure) {
     if (syncIntervalMillis <= 0) {
       throw new IllegalArgumentException("syncIntervalMillis must be positive");
+    }
+    if (bootstrapParent != null && bootstrapParent != verifiedAnchorParent) {
+      throw new IllegalArgumentException(
+          "bootstrapParent must be null or the verified anchor (admission context, not position)");
     }
     this.immutable = immutable;
     this.k = k;
@@ -1646,6 +1674,29 @@ public final class ChainDb implements AutoCloseable {
       }
       return true;
     }
+    // Round 8 item 1: a rollback to Origin (the empty hash) clears the whole volatile fragment
+    // back to genesis. Admitted only while nothing is settled — the settled store is never
+    // truncated — and only on a genesis-booted store (a snapshot chain is never abandoned to
+    // genesis). Like the settled-tip clear below, a clear that could displace an in-flight
+    // settle defers to the fenced path (SECURITY CON-1).
+    // L1: the k depth bound its fragment and settled-tip siblings apply (measured from block -1,
+    // like the switchToFork origin branch below).
+    if (hash.length == 0
+        && immutable.tipParent().isEmpty()
+        && isGenesisBootstrapped()
+        && (allowDeepRollback || !rollbackDepthExceedsK(-1))) {
+      if (!fenceHeld && settleInFlight) {
+        return null; // the clear could drop the settling front — defer to the fenced path
+      }
+      List<StoredBlock> evicted = fragment.toList();
+      boolean changed = fragment.clear();
+      if (changed) {
+        // STO14-1: the whole volatile fragment was evicted back to the origin.
+        recordEvictedRollbackAnchors(evicted, Optional.empty());
+        signalTipRolledBack(); // FOLLOW-13: a pure rollback moved the tip — wake awaitTipChange
+      }
+      return true;
+    }
     // Not in the fragment: the only other valid target is the settled tip, and only when it is
     // within k of the maximum observed tip. During a settle backlog the settled tip is itself >k
     // deep, so the same depth bound refuses the whole-fragment clear. A trusted deep re-anchor
@@ -1670,6 +1721,36 @@ public final class ChainDb implements AutoCloseable {
       return true;
     }
     return false;
+  }
+
+  /**
+   * Round 8 item 1: whether this store was booted from genesis (its first block's parent is the
+   * origin at block -1) — the only posture in which a rollback to Origin is meaningful. A
+   * snapshot-booted store never rolls back to origin (that would abandon the snapshot chain).
+   *
+   * <p>wbfork (major-8 cross-adoption): the anchor position on every posture is {@code
+   * verifiedAnchorParent} (the verified snapshot AnnTip, or the origin placeholder on a
+   * snapshot-less genesis boot), so the genesis check reads it — not {@code bootstrapParent},
+   * which the production constructor nulls whenever the owner-gated admission posture is off.
+   * Reading only the admission parent would always answer false in the field even on
+   * snapshot-less genesis boots, refusing every Origin-anchored rollback while the round-8
+   * tests (whose harnesses set an explicit origin parent) stay green. Admission context
+   * stays on {@code bootstrapParent} (deliberately null-gated by 9d98df8a1/e7b06131e, ADR-03).
+   *
+   * <p>Edge: the placeholder means "no snapshot was given on <i>this</i> boot", not "this store
+   * is rooted at genesis" — a snapshot chain restarted without {@code --snapshot-state} before
+   * anything settles would also read true. Four things contain it: the volatile-sidecar reload
+   * drops a suffix that does not link to the origin, any real snapshot chain sits far above k
+   * so the depth bound refuses, the executor's own settled-tip/fallback guard still applies,
+   * and the Origin fork's first block must still satisfy exact succession against the anchor
+   * (so only a genuine block 0 with an empty prev hash can open it).
+   */
+  private boolean isGenesisBootstrapped() {
+    return isOriginPlaceholder(verifiedAnchorParent);
+  }
+
+  private static boolean isOriginPlaceholder(ChainExtension.Parent parent) {
+    return parent != null && parent.blockNo() == -1 && parent.hash().length == 0;
   }
 
   /**
@@ -1771,6 +1852,17 @@ public final class ChainDb implements AutoCloseable {
   }
 
   /**
+   * Round-2 C (SIGINT discriminator): the volatile fragment depth right now — the settler's backlog
+   * source (blocks past {@code k} still awaiting settle). A lock-free atomic snapshot ({@link
+   * VolatileFragment#view}), so the shutdown hook logs it without taking the instance monitor
+   * (which a long fold may hold). Pair with {@link #tip}, {@link #monitorHolderDescription} and
+   * the durable tip to tell the checkpoint phase from the close phase on a slow stop.
+   */
+  public int volatileDepth() {
+    return fragment.view().size();
+  }
+
+  /**
    * HC62 follow-up: after a TRUSTED deep re-anchor ({@code allowDeepRollback}, #183/#184b) has
    * committed, re-seat the CON-22 high-water mark on the new tip when the re-anchor went more than
    * {@code k} below it. The old mark belonged to the chain the operator-trusted seed just told us
@@ -1837,18 +1929,38 @@ public final class ChainDb implements AutoCloseable {
    */
   public boolean switchToFork(
       byte[] commonAncestorHash, List<Block> newBlocks, boolean allowDeepRollback) {
+    return switchToForkReporting(commonAncestorHash, newBlocks, allowDeepRollback).switched();
+  }
+
+  /** Outcome of a fork switch, including whether an applied switch displaced any stored blocks. */
+  public enum ForkSwitch {
+    REFUSED,
+    APPLIED,
+    APPLIED_DISPLACING_BLOCKS;
+
+    public boolean switched() {
+      return this != REFUSED;
+    }
+  }
+
+  /**
+   * As {@link #switchToFork(byte[], List, boolean)}, with displacement reported from the suffix
+   * saved for restoration under the same store monitor as the switch.
+   */
+  public ForkSwitch switchToForkReporting(
+      byte[] commonAncestorHash, List<Block> newBlocks, boolean allowDeepRollback) {
     if (!allowDeepRollback) {
       // Structural fast path, one acquisition: an ancestor still in the volatile fragment rolls
       // back via a tail-trim ({@code truncateAfter}), which can never displace the settling
       // front — so no settle fence is needed and none is taken. The check and the body share this
       // acquisition, so the ancestor cannot settle out from under us in between. (A {@code null}
       // body result is impossible here — the ancestor is in the fragment — but falls through to
-      // the fenced path rather than unboxing to an NPE.)
+      // the fenced path.)
       synchronized (this) {
         if (fragment.byHash(commonAncestorHash) != null) {
           enterSlowPath("switchToFork(fast)");
           try {
-            Boolean fast = switchToForkLocked(commonAncestorHash, newBlocks, false, false);
+            ForkSwitch fast = switchToForkLocked(commonAncestorHash, newBlocks, false, false);
             if (fast != null) {
               return fast;
             }
@@ -1871,22 +1983,24 @@ public final class ChainDb implements AutoCloseable {
     // (see rollbackTo); the settler pause is taken under `this` first, so no new settle can slip
     // in before the locked switch body.
     if (!beginReanchor()) {
-      return false;
+      return ForkSwitch.REFUSED;
     }
     try {
       synchronized (this) {
         if (closed) {
-          return false;
+          return ForkSwitch.REFUSED;
         }
         enterSlowPath("switchToFork(fenced)");
         try {
-          boolean switched =
-              Boolean.TRUE.equals(
-                  switchToForkLocked(commonAncestorHash, newBlocks, allowDeepRollback, true));
-          if (switched && allowDeepRollback) {
+          ForkSwitch result =
+              switchToForkLocked(commonAncestorHash, newBlocks, allowDeepRollback, true);
+          if (result == null) {
+            return ForkSwitch.REFUSED;
+          }
+          if (result.switched() && allowDeepRollback) {
             reseatHighWaterAfterTrustedReanchor();
           }
-          return switched;
+          return result;
         } finally {
           exitSlowPath();
         }
@@ -1937,9 +2051,9 @@ public final class ChainDb implements AutoCloseable {
               return new GuardedFork(true, false, List.of());
             }
             List<StoredBlock> displaced = probe.get();
-            Boolean fast = switchToForkLocked(commonAncestorHash, newBlocks, false, false);
+            ForkSwitch fast = switchToForkLocked(commonAncestorHash, newBlocks, false, false);
             if (fast != null) {
-              return new GuardedFork(false, fast, displaced);
+              return new GuardedFork(false, fast.switched(), displaced);
             }
           } finally {
             exitSlowPath();
@@ -1963,9 +2077,9 @@ public final class ChainDb implements AutoCloseable {
             return new GuardedFork(true, false, List.of());
           }
           List<StoredBlock> displaced = probe.get();
-          boolean switched =
-              Boolean.TRUE.equals(
-                  switchToForkLocked(commonAncestorHash, newBlocks, allowDeepRollback, true));
+          ForkSwitch result =
+              switchToForkLocked(commonAncestorHash, newBlocks, allowDeepRollback, true);
+          boolean switched = result != null && result.switched();
           if (switched && allowDeepRollback) {
             reseatHighWaterAfterTrustedReanchor();
           }
@@ -1988,7 +2102,7 @@ public final class ChainDb implements AutoCloseable {
    * pause instead of re-entering it. A {@code null} return means "no mutation happened, take the
    * fenced path instead".
    */
-  private Boolean switchToForkLocked(
+  private ForkSwitch switchToForkLocked(
       byte[] commonAncestorHash,
       List<Block> newBlocks,
       boolean allowDeepRollback,
@@ -1997,28 +2111,28 @@ public final class ChainDb implements AutoCloseable {
     // One publication for the whole switch (rollback + N appends, and the restore on the failure
     // path): a lock-free tip reader must see the pre-switch chain or the post-switch chain, never
     // the chain part-way through a reorg. Balanced in the finally below.
-    Boolean switched;
+    ForkSwitch result;
     fragment.beginBulk();
     try {
-      switched = switchToForkBody(commonAncestorHash, newBlocks, allowDeepRollback, fenceHeld);
+      result = switchToForkBody(commonAncestorHash, newBlocks, allowDeepRollback, fenceHeld);
     } finally {
       fragment.endBulk();
     }
-    if (Boolean.TRUE.equals(switched)) {
+    if (result != null && result.switched()) {
       // The switch is committed and its tip published (endBulk above): report each new block,
       // oldest first (the adoption seam), still under the monitor so reports stay in chain order.
-      // A refused or failed switch (false/null, or a throw) reports nothing.
+      // A refused, deferred or failed switch reports nothing.
       for (Block b : newBlocks) {
         notifyAdopted(b);
       }
     }
-    return switched;
+    return result;
   }
 
   /**
    * The switch proper, run inside {@link VolatileFragment#beginBulk}'s single-publication scope.
    */
-  private Boolean switchToForkBody(
+  private ForkSwitch switchToForkBody(
       byte[] commonAncestorHash,
       List<Block> newBlocks,
       boolean allowDeepRollback,
@@ -2051,8 +2165,19 @@ public final class ChainDb implements AutoCloseable {
                         java.util.Arrays.equals(t.hash(), commonAncestorHash)
                             && (allowDeepRollback || !rollbackDepthExceedsK(t.blockNo())))
                 .orElse(false);
-    if (!empty && !ancestorInVolatile && !ancestorIsSettledTip) {
-      return false;
+    // Round 8 item 1: the Origin anchor (the empty hash) is a valid rollback target while
+    // nothing is settled and the store was genesis-booted — two 1-block forks from genesis
+    // converge by rolling our own unsettled blocks back to origin. The depth bound above is
+    // positional, so it still refuses an origin reorg past k; once anything settles (or on a
+    // snapshot-booted store) the historical refusal stands.
+    boolean ancestorIsOrigin =
+        !empty
+            && commonAncestorHash.length == 0
+            && immutable.tipParent().isEmpty()
+            && isGenesisBootstrapped()
+            && (allowDeepRollback || !rollbackDepthExceedsK(-1));
+    if (!empty && !ancestorInVolatile && !ancestorIsSettledTip && !ancestorIsOrigin) {
+      return ForkSwitch.REFUSED;
     }
 
     // Validate the whole branch through the same contextual extension predicate used by normal
@@ -2060,14 +2185,16 @@ public final class ChainDb implements AutoCloseable {
     ChainExtension.Parent expectedParent =
         ancestorInFragment != null
             ? parentOf(ancestorInFragment)
-            : ancestorIsSettledTip ? immutable.tipParent().orElse(null) : bootstrapParent;
+            : ancestorIsSettledTip
+                ? immutable.tipParent().orElse(null)
+                : ancestorIsOrigin ? verifiedAnchorParent : bootstrapParent;
     if (expectedParent == null && enforceExactChainExtensions) {
-      return false;
+      return ForkSwitch.REFUSED;
     }
     if (empty
         && expectedParent != null
         && !java.util.Arrays.equals(expectedParent.hash(), commonAncestorHash)) {
-      return false;
+      return ForkSwitch.REFUSED;
     }
     for (Block b : newBlocks) {
       // CON-7: exact succession wherever the parent is positioned (in particular the first
@@ -2081,17 +2208,22 @@ public final class ChainDb implements AutoCloseable {
       if (expectedParent != null
           && !ChainExtension.isExtension(
               expectedParent, b.blockNo(), b.slotNo(), b.prevHash(), true, requireExact)) {
-        return false;
+        return ForkSwitch.REFUSED;
       }
       if (expectedParent == null && !java.util.Arrays.equals(b.prevHash(), commonAncestorHash)) {
-        return false;
+        return ForkSwitch.REFUSED;
       }
       expectedParent = new ChainExtension.Parent(b.blockNo(), b.slotNo(), b.hash());
     }
 
     // Snapshot the displaced suffix (the volatile blocks after the ancestor, in order) for restore.
+    // From Origin everything we hold is displaced.
     List<StoredBlock> displaced =
-        empty ? List.of() : suffixAfter(commonAncestorHash, ancestorIsSettledTip);
+        empty
+            ? List.of()
+            : ancestorIsOrigin
+                ? fragment.toList()
+                : suffixAfter(commonAncestorHash, ancestorIsSettledTip);
 
     long originalMaxTipBlockNo = maxTipBlockNo;
     try {
@@ -2106,7 +2238,7 @@ public final class ChainDb implements AutoCloseable {
         // The depth bound refused the roll (unreachable after the ancestor check above, but never
         // re-append onto a chain that was NOT rolled back). rollbackTo refusing means it mutated
         // nothing, so the chain is already intact — no restore needed.
-        return false;
+        return ForkSwitch.REFUSED;
       }
       Runnable midSwitchHook = midSwitchHookForTest;
       if (midSwitchHook != null) {
@@ -2121,7 +2253,7 @@ public final class ChainDb implements AutoCloseable {
           throw new IllegalStateException("validated fork block unexpectedly failed to link");
         }
       }
-      return true;
+      return displaced.isEmpty() ? ForkSwitch.APPLIED : ForkSwitch.APPLIED_DISPLACING_BLOCKS;
     } catch (RuntimeException failure) {
       restoreVolatileSuffix(commonAncestorHash, displaced);
       maxTipBlockNo = originalMaxTipBlockNo;
@@ -2129,7 +2261,7 @@ public final class ChainDb implements AutoCloseable {
       if (storeFailure != null || immutable.durabilityFailed()) {
         throw failure;
       }
-      return false;
+      return ForkSwitch.REFUSED;
     }
   }
 
@@ -2498,6 +2630,32 @@ public final class ChainDb implements AutoCloseable {
   }
 
   /**
+   * The header hashes of the newest {@code max} blocks of the current chain, newest first (fewer
+   * when the chain holds fewer). Upstream's {@code take n . AF.toNewestFirst <$> getCurrentChain},
+   * used for the rc-2026w47 Leios vote window. Unlike upstream's volatile-only fragment it walks
+   * into the settled store, so with a short volatile fragment it can name up to {@code max} blocks
+   * where upstream names fewer (wider, never narrower). Index-only, like {@link
+   * #recentCheckpointParents}: no block body is read. Under the monitor, so the list is one chain,
+   * never a mix of two sides of a concurrent switch.
+   */
+  public synchronized List<byte[]> newestHashes(int max) {
+    Optional<ChainExtension.Parent> tip = tipParent();
+    if (tip.isEmpty() || max <= 0) {
+      return List.of();
+    }
+    List<byte[]> hashes = new ArrayList<>(max);
+    long tipNo = tip.get().blockNo();
+    for (long n = tipNo; hashes.size() < max && n >= 0; n--) {
+      Optional<ChainExtension.Parent> at = atNumberParent(n);
+      if (at.isEmpty()) {
+        break; // walked past the earliest retained block (snapshot-bootstrapped start / genesis)
+      }
+      hashes.add(at.get().hash());
+    }
+    return hashes;
+  }
+
+  /**
    * The chain position and hash at chain number {@code blockNo} across both stores, resolved from
    * the in-memory indices alone with the same frontier rule as {@link #atNumber}. Caller holds the
    * monitor (like every other fragment-side read here).
@@ -2567,6 +2725,35 @@ public final class ChainDb implements AutoCloseable {
     return first == null
         ? java.util.OptionalLong.empty()
         : java.util.OptionalLong.of(first.slotNo());
+  }
+
+  /**
+   * The oldest retained block across both stores, or empty when empty. The chain-density trace
+   * needs its number (the fragment's {@code firstBlock}). Mirrors {@link #firstSlot}: the
+   * settled store first, the live fragment front otherwise, with the same non-straddling
+   * guarantee. A pruned-away settled head resolves through the fragment front instead of
+   * reporting empty — the oldest RETAINED block is what the density fragment starts at.
+   */
+  public synchronized java.util.Optional<StoredBlock> firstBlock() {
+    if (immutable.size() > 0) {
+      java.util.OptionalLong n = immutable.firstNumber();
+      if (n.isPresent()) {
+        java.util.Optional<StoredBlock> first = immutable.atNumber(n.getAsLong());
+        if (first.isPresent()) {
+          return first;
+        }
+      }
+    }
+    return java.util.Optional.ofNullable(fragment.liveFront());
+  }
+
+  /**
+   * The store's chain anchor — the point the retained chain is anchored at (the snapshot or
+   * recovery point on a bootstrapped store). Empty on a from-genesis store, whose anchor is the
+   * origin. The chain-density trace reads the anchor slot from this (genesis ⇒ 0).
+   */
+  public java.util.Optional<ChainExtension.Parent> storeAnchor() {
+    return java.util.Optional.ofNullable(verifiedAnchorParent);
   }
 
   /**

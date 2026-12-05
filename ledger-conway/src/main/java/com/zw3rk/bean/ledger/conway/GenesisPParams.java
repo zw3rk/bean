@@ -68,6 +68,9 @@ public final class GenesisPParams {
   /** Entries of the W42 Dijkstra parameter array. */
   public static final int WIDTH = 54;
 
+  /** Entries of a Conway-born chain's parameter array (Conway indices 0-30, no Dijkstra keys). */
+  public static final int CONWAY_WIDTH = 31;
+
   /** Index of {@code protocolVersion} (no update key). */
   public static final int PROTOCOL_VERSION_INDEX = 12;
 
@@ -204,6 +207,28 @@ public final class GenesisPParams {
     return List.copyOf(entries);
   }
 
+  /**
+   * The parameter array of a Conway-born chain (WB-11): indices 0-30 exactly as {@link #build}
+   * produces them before the Dijkstra section — a Conway era has no update keys 34-56, so a
+   * Dijkstra tail would be undecodable up there. The {@code dijkstra} input is ignored (a
+   * Conway-born chain stages no dijkstra genesis) and must be null.
+   *
+   * @param in the genesis inputs; {@code dijkstra} must be null
+   */
+  public static List<byte[]> buildConway(Inputs in) {
+    if (in.dijkstra() != null) {
+      throw new IllegalArgumentException("buildConway takes no Dijkstra inputs");
+    }
+    List<byte[]> out =
+        conwayEntries(in.shelley(), in.alonzo(), in.conway(), in.conwayExtras());
+    finishCostModels(out, in.extraCostModels());
+    if (out.size() != CONWAY_WIDTH) {
+      throw new IllegalStateException(
+          "expected " + CONWAY_WIDTH + " entries, built " + out.size());
+    }
+    return List.copyOf(out);
+  }
+
   private static List<byte[]> conwayEntries(
       Shelley shelleyParams,
       HardForkPParams.AlonzoGenesisParams alonzoParams,
@@ -228,13 +253,16 @@ public final class GenesisPParams {
   }
 
   private static void finishCostModels(List<byte[]> entries, Map<Integer, long[]> extraCostModels) {
-    // Alonzo extraConfig applies after the era translations and replaces per language.
+    // Cost models last (R7): the alonzo extraConfig applies after the era translations and
+    // replaces per language.
     if (!extraCostModels.isEmpty()) {
       entries.set(
           COST_MODELS_INDEX,
           CostModels.updateEncoded(
               entries.get(COST_MODELS_INDEX), new CostModels(extraCostModels).encodeCbor()));
     }
+    // Served arrays match the Haskell node's encoding (see upstreamCostModels); the shared
+    // CostModels encoder is left alone.
     entries.set(COST_MODELS_INDEX, upstreamCostModels(entries.get(COST_MODELS_INDEX)));
   }
 

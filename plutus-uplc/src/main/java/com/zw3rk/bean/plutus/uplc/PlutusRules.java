@@ -50,20 +50,36 @@ public enum PlutusRules {
    */
   LEGACY_1_68,
 
-  /** plutus 1.71.0.0: rc-2026w41 (generation W41). */
-  DIJKSTRA_1_71;
+  /** plutus 1.71.0.0: rc-2026w41 (generations W42 through W45). */
+  DIJKSTRA_1_71,
+
+  /**
+   * plutus 1.73.0.0: rc-2026w49 (generation W49, ouroboros-leios {@code b7e5a9447}). Adds the
+   * batch-7 builtins (tags 101..105, live at Dijkstra PV 12 in every language), the 1.73 {@code
+   * keepPolicies}/{@code dropPolicies} filter bounds, the recalibrated {@code unionValue} costs,
+   * the every-PV deserialisation limits, and the PV≥12 scope check.
+   */
+  DIJKSTRA_1_73;
 
   /**
    * The major protocol version this release reads its tables at when the ledger is at {@code
    * ledgerMajor}: the protocol version the decoder, the cost-model template selection and the
    * machine are given. Under 1.68 a ledger protocol version above {@code vanRossemPV} is read as
    * {@code vanRossemPV}, which is exactly what 1.68 does there for PlutusV1-V3 (it has no later
-   * row); under 1.71 it is the ledger's own. Idempotent.
+   * row); under 1.71 and 1.73 it is the ledger's own. Idempotent.
    */
   public int protocolVersion(int ledgerMajor) {
     return switch (this) {
       case LEGACY_1_68 -> Math.min(ledgerMajor, CostModelFromFlat.VAN_ROSSEM_PV);
-      case DIJKSTRA_1_71 -> ledgerMajor;
+      case DIJKSTRA_1_71, DIJKSTRA_1_73 -> ledgerMajor;
     };
+  }
+
+  /**
+   * Whether this release's evaluator follows the plutus 1.73 semantics (batch-7 builtins, 1.73
+   * value-filter bounds): exactly the W49 release.
+   */
+  public boolean isDijkstra173() {
+    return this == DIJKSTRA_1_73;
   }
 }

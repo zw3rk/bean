@@ -16,7 +16,6 @@
  */
 package com.zw3rk.bean.node;
 
-import static com.zw3rk.bean.node.FullNodeMain.GENESIS_POINT;
 import static com.zw3rk.bean.node.FullNodeMain.MAX_LOVELACE_SUPPLY;
 import static com.zw3rk.bean.node.FullNodeMain.spoVotingPoolStakes;
 
@@ -40,6 +39,7 @@ import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.node.FullNodeMain.GovernanceWiring;
 import com.zw3rk.bean.node.FullNodeMain.LiveCommittee;
 import com.zw3rk.bean.node.genesis.ConwayGenesis;
@@ -217,16 +217,18 @@ final class GovernanceBoot {
                   mempoolForEnact.setProtocolParams(en);
                 }
               }
-              sqs.enact(pp); // N2C-served pparams (GetCurrentPParams) — committed last
+              // N2C-served pparams (GetCurrentPParams) — committed last. HC21 F5: keyed by the
+              // epoch this boundary (or, on a rollback, the boundary it undoes) enters.
+              sqs.enactInEpoch(effectiveEpoch, pp);
             }
             // WS76 F2 (owner decision 2026-10-01): without the flag every other candidate parameter
             // stays deferred, but the protocol MAJOR the monitor enacts reaches the same consumers
             // it already reaches in governance (adoptDelegatedProtocolMajor in the sink below).
-            : enactedMajorSink(
+            : enactedMajorSinkInEpoch(
                 blockValidatorForEnact,
                 mempoolForEnact,
                 sqs == null ? null : sqs::protocolParametersCbor,
-                sqs == null ? null : sqs::enact);
+                sqs == null ? null : sqs::enactInEpoch);
     // The enact sink writes the candidate pparams into the CONSENSUS-VISIBLE consumers, so it stays
     // gated on both the flip flag AND a snapshot (there is nothing to write into without one).
     java.util.function.BiConsumer<Long, byte[]> ratifyEnactSink =
@@ -301,9 +303,14 @@ final class GovernanceBoot {
     // forward enactment uses (a no-op without the flag, or without a snapshot).
     ratifyMonitor.trackConsensusParams(consensusParamsSink);
     // NDC-3/NDC-4: the constitution the seed was read from, for the GOV guardrails rule. In memory
-    // only (RatifyMonitor.EnactedChain): a TRUST resume does not know it until a fresh fold.
+    // only (RatifyMonitor.EnactedChain): a TRUST resume restores it from the installed freeze's
+    // trailing constitution field instead — unknown (never guessed) when the payload predates
+    // that field, until a boundary enacts a constitution or a fresh fold reads the snapshot.
+    // TRUST-constitution: the seed carries the anchor with the hash (a snapshot that decoded both
+    // halves), so the first export already names the enacted constitution; an anchorless seed boots
+    // hash-only, exactly as before.
     if (seed.bootGuardrails() != null) {
-      ratifyMonitor.bootGuardrails(seed.bootGuardrails().script());
+      ratifyMonitor.bootGuardrails(seed.bootGuardrails().script(), seed.bootConstitutionAnchor());
     }
     if (seed.committee() != null) {
       // WS48: every freeze records the committee its seats are, and a TRUST resume's installed
@@ -533,6 +540,13 @@ final class GovernanceBoot {
     if (snapshotQueryState != null) {
       snapshotQueryState.bindPulserProposals(
           ratifyMonitor::pulserProposals, seed.epochs()::epochOf);
+      // DEBUG-EPOCHSTATE (tag 8): the enacted chain (EnactState committee/version gates), the
+      // constitution in force, the frozen pulsing inputs per epoch and the enacted withdrawals —
+      // all refuse-gated by the splice when absent.
+      snapshotQueryState.bindEnactedChain(ratifyMonitor::enactedChain);
+      snapshotQueryState.bindConstitution(ratifyMonitor::constitutionInForce);
+      snapshotQueryState.bindPulsingInputs(ratifyMonitor::pulsingInputsForEpoch);
+      snapshotQueryState.bindEnactedWithdrawals(ratifyMonitor::enactedTreasuryWithdrawalsForEpoch);
     }
     // Q10: the block path, the mempool and (through it) the forge re-check judge a
     // HardForkInitiation's version against one source: the served protocol version, which every
@@ -712,10 +726,12 @@ final class GovernanceBoot {
    * NDC-3/NDC-4: the enacted view GOV judges a proposal's parent and its guardrails script against
    * (see {@link LedgerValidator.EnactedGovView}), from the source {@link #wireHardForkBase} reads:
    * the roots of {@code enactedChain}'s relation, and its constitution's guardrails when the chain
-   * knows them. Answered, as the hard-fork base is, only when the served pparams are of the chain's
-   * own instant ({@link RatifyMonitor.EnactedChain#standsAt}), so the roots are never those of a
-   * boundary the served state has not reached. Unknown guardrails leave the roots answered and the
-   * guardrails rule unjudged; anything unreadable answers {@code null}.
+   * knows them — including a constitution a TRUST resume restored from the installed freeze's
+   * trailing field, which this source threads with no further wiring. Answered, as the hard-fork
+   * base is, only when the served pparams are of the chain's own instant ({@link
+   * RatifyMonitor.EnactedChain#standsAt}), so the roots are never those of a boundary the served
+   * state has not reached. Unknown guardrails leave the roots answered and the guardrails rule
+   * unjudged; anything unreadable answers {@code null}.
    *
    * <p>The roots are exactly those {@link #wireHardForkBase} takes the hard-fork root from, so the
    * two cannot disagree about a proposal. Either consumer may be {@code null}.
@@ -891,8 +907,11 @@ final class GovernanceBoot {
    *     membership and a separately-captured hot-keys map, matching {@link #committeeStateFrom})
    * @param bootGuardrails NDC-3/NDC-4: the guardrails script of the constitution the seed was read
    *     from, or {@code null} when this seed does not know it (a snapshot whose constitution does
-   *     not decode, or a boot from {@code conway-genesis.json}, which this node does not read the
-   *     constitution of)
+   *     not decode, or a genesis document without one)
+   * @param bootConstitutionAnchor TRUST-constitution: the constitution's verbatim anchor bytes
+   *     travelling with {@code bootGuardrails} (a snapshot that decoded both halves, or the
+   *     conway-genesis constitution on a from-genesis boot), or {@code null} when the seed knows no
+   *     anchor. The monitor exports the pair only when both halves are known.
    * @param conwayVersionAssumed L1: the seed's protocol version at the Conway translation is
    *     assumed, not known. A from-genesis fold learns no pre-Conway update, so a genesis that
    *     states a major below 9 is lifted to 9.0 there ({@link #atConwayTranslationMajor}), which is
@@ -915,6 +934,7 @@ final class GovernanceBoot {
       LiveCommittee committee,
       long committeeMinSize,
       RatifyMonitor.Guardrails bootGuardrails,
+      byte[] bootConstitutionAnchor,
       boolean conwayVersionAssumed) {
 
     /**
@@ -926,13 +946,11 @@ final class GovernanceBoot {
         long bootstrapEpoch,
         com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation initialRelation,
         java.util.function.Supplier<byte[]> currentPParams,
-        java.util.function.LongFunction<
-                com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs>
+        java.util.function.LongFunction<com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs>
             bestEffortInputs,
         java.util.function.Consumer<byte[]> adoptCandidatePParams,
         String origin,
-        java.util.function.BiConsumer<
-                GovState, com.zw3rk.bean.ledger.conway.RatifyLoop.Outcome>
+        java.util.function.BiConsumer<GovState, com.zw3rk.bean.ledger.conway.RatifyLoop.Outcome>
             adoptOutcome,
         LiveCommittee committee,
         long committeeMinSize,
@@ -949,7 +967,81 @@ final class GovernanceBoot {
           committee,
           committeeMinSize,
           bootGuardrails,
+          null,
           false);
+    }
+
+    /**
+     * TRUST-constitution: as above, with the constitution's verbatim anchor travelling with its
+     * guardrails (a snapshot that decoded both halves). Existing callers without an anchor keep the
+     * 11-argument form, which seeds no anchor.
+     */
+    RatifySeed(
+        EpochSchedule epochs,
+        long bootstrapEpoch,
+        com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation initialRelation,
+        java.util.function.Supplier<byte[]> currentPParams,
+        java.util.function.LongFunction<com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs>
+            bestEffortInputs,
+        java.util.function.Consumer<byte[]> adoptCandidatePParams,
+        String origin,
+        java.util.function.BiConsumer<GovState, com.zw3rk.bean.ledger.conway.RatifyLoop.Outcome>
+            adoptOutcome,
+        LiveCommittee committee,
+        long committeeMinSize,
+        RatifyMonitor.Guardrails bootGuardrails,
+        byte[] bootConstitutionAnchor) {
+      this(
+          epochs,
+          bootstrapEpoch,
+          initialRelation,
+          currentPParams,
+          bestEffortInputs,
+          adoptCandidatePParams,
+          origin,
+          adoptOutcome,
+          committee,
+          committeeMinSize,
+          bootGuardrails,
+          bootConstitutionAnchor,
+          false);
+    }
+
+    /**
+     * TRUST-constitution: the pre-existing 12-argument shape (a snapshot or genesis seed that names
+     * the guardrails but no anchor): the anchor is unknown, exactly as before. Kept so existing
+     * callers keep compiling with unchanged meaning; the last-argument types ({@code boolean} vs
+     * {@code byte[]}) keep the two 12-argument forms unambiguous.
+     */
+    RatifySeed(
+        EpochSchedule epochs,
+        long bootstrapEpoch,
+        com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation initialRelation,
+        java.util.function.Supplier<byte[]> currentPParams,
+        java.util.function.LongFunction<com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs>
+            bestEffortInputs,
+        java.util.function.Consumer<byte[]> adoptCandidatePParams,
+        String origin,
+        java.util.function.BiConsumer<GovState, com.zw3rk.bean.ledger.conway.RatifyLoop.Outcome>
+            adoptOutcome,
+        LiveCommittee committee,
+        long committeeMinSize,
+        RatifyMonitor.Guardrails bootGuardrails,
+        boolean conwayVersionAssumed) {
+      this(
+          epochs,
+          bootstrapEpoch,
+          initialRelation,
+          currentPParams,
+          bestEffortInputs,
+          adoptCandidatePParams,
+          origin,
+          adoptOutcome,
+          committee,
+          committeeMinSize,
+          bootGuardrails,
+          null,
+          conwayVersionAssumed);
     }
 
     /** Without the constitution's guardrails: they are not known to the monitor. */
@@ -958,13 +1050,11 @@ final class GovernanceBoot {
         long bootstrapEpoch,
         com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation initialRelation,
         java.util.function.Supplier<byte[]> currentPParams,
-        java.util.function.LongFunction<
-                com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs>
+        java.util.function.LongFunction<com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs>
             bestEffortInputs,
         java.util.function.Consumer<byte[]> adoptCandidatePParams,
         String origin,
-        java.util.function.BiConsumer<
-                GovState, com.zw3rk.bean.ledger.conway.RatifyLoop.Outcome>
+        java.util.function.BiConsumer<GovState, com.zw3rk.bean.ledger.conway.RatifyLoop.Outcome>
             adoptOutcome,
         LiveCommittee committee,
         long committeeMinSize) {
@@ -988,13 +1078,11 @@ final class GovernanceBoot {
         long bootstrapEpoch,
         com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation initialRelation,
         java.util.function.Supplier<byte[]> currentPParams,
-        java.util.function.LongFunction<
-                com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs>
+        java.util.function.LongFunction<com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs>
             bestEffortInputs,
         java.util.function.Consumer<byte[]> adoptCandidatePParams,
         String origin,
-        java.util.function.BiConsumer<
-                GovState, com.zw3rk.bean.ledger.conway.RatifyLoop.Outcome>
+        java.util.function.BiConsumer<GovState, com.zw3rk.bean.ledger.conway.RatifyLoop.Outcome>
             adoptOutcome) {
       this(
           epochs,
@@ -1083,6 +1171,44 @@ final class GovernanceBoot {
         conwayGenesis,
         shelleyGenesis,
         rewardParamsSink,
+        Optional.empty(),
+        Optional.empty());
+  }
+
+  /**
+   * As above, without a known birth era (a schedule-less boot): the legacy translation lift
+   * applies. Keeps the pre-WB-11 14-argument call shape compiling.
+   */
+  static GovernanceWiring buildGovernance(
+      byte[] snapshotStateBytes,
+      SnapshotNodeQueryState snapshotQueryState,
+      String network,
+      LedgerPoint basePoint,
+      boolean sigmaResume,
+      LiveUtxo snapshotUtxo,
+      Optional<LedgerCheckpointResume.Validated> ledgerResume,
+      BlockValidator blockValidator,
+      Mempool mempool,
+      java.util.function.LongSupplier treasury,
+      Optional<ConwayGenesis> conwayGenesis,
+      Optional<ShelleyGenesis> shelleyGenesis,
+      java.util.function.BiConsumer<Long, byte[]> rewardParamsSink,
+      Optional<Map<Credential, Optional<Credential>>> resumedCommitteeHotKeys) {
+    return buildGovernance(
+        snapshotStateBytes,
+        snapshotQueryState,
+        network,
+        basePoint,
+        sigmaResume,
+        snapshotUtxo,
+        ledgerResume,
+        blockValidator,
+        mempool,
+        treasury,
+        conwayGenesis,
+        shelleyGenesis,
+        rewardParamsSink,
+        resumedCommitteeHotKeys,
         Optional.empty());
   }
 
@@ -1105,7 +1231,11 @@ final class GovernanceBoot {
       Optional<ConwayGenesis> conwayGenesis,
       Optional<ShelleyGenesis> shelleyGenesis,
       java.util.function.BiConsumer<Long, byte[]> rewardParamsSink,
-      Optional<Map<Credential, Optional<Credential>>> resumedCommitteeHotKeys) {
+      Optional<Map<Credential, Optional<Credential>>> resumedCommitteeHotKeys,
+      // WB-11: the schedule's birth era (empty when unconfigured). A scheduled birth is
+      // configuration-triggered: upstream keeps the genesis protocol version across the
+      // epoch-0 transitions (no 9.0 lift), and the seed's version is known, not assumed.
+      Optional<Era> birthEra) {
     // Decode the snapshot's governance seed (tabled proposals + votes, committee, prev-action
     // roots, and the pulser's pre-computed DRep/SPO stake distributions). Defensive: a decode
     // failure disables governance enactment but never stops the node following.
@@ -1224,6 +1354,9 @@ final class GovernanceBoot {
       // CON11-1: the resumed tracker's first fold attributes its pre-tick EB closure to this
       // seeded parent point's epoch, not the incoming child block's epoch.
       governanceTracker.seedPoint(ledgerResume.get().settledPoint());
+      // HC21: the resume point is the ledger journal's anchor too (SnapshotLedgerStateFactory), the
+      // oldest point a past-point LocalStateQuery acquire can name.
+      governanceTracker.seedPointStateAnchor(ledgerResume.get().settledPoint());
       LOG.log(
           System.Logger.Level.INFO,
           String.format(
@@ -1266,11 +1399,23 @@ final class GovernanceBoot {
                   // RATIFY cannot tell an expired action from a live one (and GetProposals served
                   // meta-less proposals). The lifetime supplier reads the genesis pparams above.
                   : new GovernanceTracker(
-                      fromGenesisGovState(snapshotStateBytes, shelleyGenesis),
+                      fromGenesisGovState(snapshotStateBytes, shelleyGenesis, birthEra),
                       VoteDelegationState.EMPTY,
                       govEpochs::epochOf,
                       liveGovActionLifetime))
               : null;
+      // HC21: the snapshot point is the ledger journal's anchor (SnapshotLedgerStateFactory), the
+      // oldest point a past-point LocalStateQuery acquire can name; the seed state is the state
+      // there.
+      if (governanceTracker != null && snapshotStateBytes != null) {
+        try {
+          governanceTracker.seedPointStateAnchor(SnapshotLoader.loadChainPoint(snapshotStateBytes));
+        } catch (RuntimeException e) {
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "snapshot point unreadable: past-point acquires of the anchor fail closed: " + e);
+        }
+      }
       // WS87: seed the fresh-boot tracker with the snapshot's own pulser too (mirrors the
       // bindSnapshotPulser computation in bindLiveLedgerIntoQueries below), so a LATER
       // re-checkpoint of this SAME tracker (not just the settled one, see LedgerStage's own
@@ -1291,11 +1436,17 @@ final class GovernanceBoot {
       // X18: a chain with eras before Conway tracks its DRep expiries from the Conway translation,
       // at protocol major 9 (fromGenesisGovState). The RATIFY monitor's parameters, which hand the
       // enacted major forward to this tracker at every boundary, start there at 9 too.
+      // WB-11: a scheduled (configuration-triggered) birth keeps the genesis version across the
+      // epoch-0 transitions (upstream carries bppProtocolVersion over), so the 9.0 lift must not
+      // run there: the holder already states the version the chain enacts.
       if (governanceTracker != null
           && snapshotStateBytes == null
           && !governanceTracker.govState().drepActivity().tracked()) {
+        // Legacy (no known birth era) stores the lift in the holder, as before: RATIFY reads
+        // genesisPParams::get downstream. A scheduled birth keeps its genesis version, so the
+        // holder is only read there.
         governanceTracker.trackDRepActivityFromConwayTranslation(
-            () -> genesisPParams.updateAndGet(GovernanceBoot::atConwayTranslationMajor));
+            () -> readOrLiftStored(genesisPParams, birthEra));
       }
     }
     seedCommitteeHotKeys(governanceTracker, resumedCommitteeHotKeys, govSeed);
@@ -1347,11 +1498,11 @@ final class GovernanceBoot {
                 treasury,
                 // N21: handed over as the reversible sink, so a rollback to before the boundary
                 // puts the parent epoch's array back in the consumers nothing else rewinds.
-                oneShotEnactSink(
+                oneShotEnactSinkInEpoch(
                     blockValidator,
                     mempool,
                     rewardParamsSink,
-                    snapshotQueryState::enact,
+                    snapshotQueryState::enactInEpoch, // HC21 F5: keyed by the folded boundary
                     governanceTracker))
             : null;
     // The snapshot serialises the pulser FORCED (DRComplete = snapshot + RatifyState). That record
@@ -1447,7 +1598,8 @@ final class GovernanceBoot {
             genesisPParams,
             govEpochs,
             basePoint,
-            treasury));
+            treasury,
+            birthEra));
   }
 
   /**
@@ -1499,6 +1651,7 @@ final class GovernanceBoot {
             seed.dRepExpiry(),
             seed.poolStakes()),
         govSeed.committeeHotAuthorizations(),
+        govSeed.committeeResignationAnchors(),
         govSeed.epochs(),
         govSeed.bootstrapEpoch(),
         govSeed.committeeMinSize());
@@ -1545,21 +1698,39 @@ final class GovernanceBoot {
 
   /**
    * The governance state a tracker without a snapshot seed starts from. A chain that starts in
-   * Conway (its Shelley genesis protocol major is at least 9) is folded from its first block under
-   * the Conway rules, so nothing is registered and no epoch was dormant: {@link
-   * com.zw3rk.bean.ledger.conway.DRepActivity#EMPTY}, tracked from there. Everything else
-   * starts untracked. A snapshot boot whose governance seed did not decode does not know the DReps
-   * registered before it, and stays so. A fold from genesis of a chain with earlier eras becomes
-   * tracked at its Conway translation, where upstream starts the {@code VState} from {@code def}
-   * (X18, {@link GovernanceTracker#trackDRepActivityFromConwayTranslation}, armed in {@link
-   * #buildGovernance}); starting it here would count every pre-Conway boundary as a dormant epoch.
+   * Conway (its Shelley genesis protocol major is at least 9, or its schedule is born in Conway or
+   * later) is folded from its first block under the Conway rules, so nothing is registered and no
+   * epoch was dormant: {@link com.zw3rk.bean.ledger.conway.DRepActivity#EMPTY}, tracked from there.
+   * Everything else starts untracked. A snapshot boot whose governance seed did not decode does not
+   * know the DReps registered before it, and stays so. A fold from genesis of a chain with earlier
+   * eras becomes tracked at its Conway translation, where upstream starts the {@code VState} from
+   * {@code def} (X18, {@link GovernanceTracker#trackDRepActivityFromConwayTranslation}, armed in
+   * {@link #buildGovernance}); starting it here would count every pre-Conway boundary as a dormant
+   * epoch.
+   *
+   * @param birthEra the schedule's birth era, empty when unconfigured (the legacy major-only rule)
    */
   static GovState fromGenesisGovState(
       byte[] snapshotStateBytes, Optional<ShelleyGenesis> shelleyGenesis) {
+    return fromGenesisGovState(snapshotStateBytes, shelleyGenesis, Optional.empty());
+  }
+
+  static GovState fromGenesisGovState(
+      byte[] snapshotStateBytes, Optional<ShelleyGenesis> shelleyGenesis, Optional<Era> birthEra) {
+    // WB-11: a scheduled Conway-or-later birth starts in Conway even when its genesis major is
+    // below 9. Upstream translates the epoch-0 chain into Conway with a `def` VState (empty,
+    // tracked DRep state; Translation.hs translateCertState), and hardforkConwayBootstrapPhase
+    // (pvMajor == 9, Conway/Era.hs:257-258) is false at major 8, so DRep expiry and thresholds
+    // count from genesis. Without this the tracker would stay untracked forever — the translation
+    // hook only fires past epoch 0 — and RATIFY would run its no-expiry fallback for the life of
+    // the chain.
+    boolean scheduledBirthInConway = birthEra.map(e -> e.compareTo(Era.CONWAY) >= 0).orElse(false);
     boolean startsInConway =
         snapshotStateBytes == null
-            && shelleyGenesis.isPresent()
-            && shelleyGenesis.get().protocolMajor() >= VoteDelegationState.CONWAY_GENESIS_MAJOR;
+            && (scheduledBirthInConway
+                || (shelleyGenesis.isPresent()
+                    && shelleyGenesis.get().protocolMajor()
+                        >= VoteDelegationState.CONWAY_GENESIS_MAJOR));
     return startsInConway
         ? GovState.EMPTY.withDRepActivity(com.zw3rk.bean.ledger.conway.DRepActivity.EMPTY)
         : GovState.EMPTY;
@@ -1591,6 +1762,33 @@ final class GovernanceBoot {
               + unreadable);
       return pp;
     }
+  }
+
+  /**
+   * WB-11: the translation lift with the scheduled-birth exception. A scheduled
+   * (configuration-triggered) boot keeps its genesis version across the epoch-0 transitions
+   * (upstream carries {@code bppProtocolVersion} over), so no lift runs there; without a known
+   * birth era the legacy lift applies. Pure: the holder is read by the caller.
+   */
+  static byte[] maybeLiftTranslation(byte[] pp, java.util.Optional<Era> birthEra) {
+    if (birthEra.isPresent()) {
+      return pp;
+    }
+    return atConwayTranslationMajor(pp);
+  }
+
+  /**
+   * The holder read behind {@link #maybeLiftTranslation}: a scheduled birth only reads the holder,
+   * while the legacy path stores the lift ({@code updateAndGet}), exactly as before WB-11 — RATIFY
+   * reads {@code genesisPParams::get} downstream, so a read-only lift would silently unlift the
+   * legacy path.
+   */
+  static byte[] readOrLiftStored(
+      java.util.concurrent.atomic.AtomicReference<byte[]> holder,
+      java.util.Optional<Era> birthEra) {
+    return birthEra.isPresent()
+        ? holder.get()
+        : holder.updateAndGet(GovernanceBoot::atConwayTranslationMajor);
   }
 
   /**
@@ -1747,8 +1945,12 @@ final class GovernanceBoot {
     }
     if (resumed.isPresent()) {
       tracker.seedCommitteeHotAuthorizations(resumed.get());
+      // The TRUST sidecar never carried resignation anchors: the tracker's anchor map is
+      // incomplete from here, so tag 8 refuses rather than serving a partial committee map.
+      tracker.markCommitteeAnchorsUnknown();
     } else if (govSeed != null) {
       tracker.seedCommitteeHotAuthorizations(govSeed.committeeHotAuthorizations());
+      tracker.seedCommitteeResignationAnchors(govSeed.committeeResignationAnchors());
     }
   }
 
@@ -2003,6 +2205,20 @@ final class GovernanceBoot {
       Mempool mempool,
       java.util.function.Supplier<byte[]> servedNow,
       java.util.function.Consumer<byte[]> serve) {
+    return enactedMajorSinkInEpoch(
+        blockValidator, mempool, servedNow, serve == null ? null : (e, pp) -> serve.accept(pp));
+  }
+
+  /**
+   * As {@link #enactedMajorSink(BlockValidator, Mempool, java.util.function.Supplier,
+   * java.util.function.Consumer)}, handing the served array its epoch (HC21 F5: {@code
+   * SnapshotNodeQueryState#enactInEpoch}).
+   */
+  static java.util.function.BiConsumer<Long, byte[]> enactedMajorSinkInEpoch(
+      BlockValidator blockValidator,
+      Mempool mempool,
+      java.util.function.Supplier<byte[]> servedNow,
+      java.util.function.BiConsumer<Long, byte[]> serve) {
     return (effectiveEpoch, pp) -> {
       Governance.ProtocolVersion version;
       try {
@@ -2019,7 +2235,7 @@ final class GovernanceBoot {
       }
       byte[] served = servedNow == null ? null : servedNow.get();
       if (serve != null && served != null && !version.equals(Enact.protocolVersionOf(served))) {
-        serve.accept(Enact.applyHardFork(served, version));
+        serve.accept(effectiveEpoch, Enact.applyHardFork(served, version));
       }
     };
   }
@@ -2030,7 +2246,31 @@ final class GovernanceBoot {
       java.util.function.BiConsumer<Long, byte[]> rewardParamsSink,
       java.util.function.Consumer<byte[]> served,
       GovernanceTracker governanceTracker) {
+    return oneShotEnactSinkInEpoch(
+        blockValidator,
+        mempool,
+        rewardParamsSink,
+        (epoch, pp) -> served.accept(pp),
+        governanceTracker);
+  }
+
+  /**
+   * As {@link #oneShotEnactSink(BlockValidator, Mempool, java.util.function.BiConsumer,
+   * java.util.function.Consumer, GovernanceTracker)}, handing the served array the epoch it is in
+   * force from (HC21 F5: {@code SnapshotNodeQueryState#enactInEpoch}, for the one-shot's folded
+   * boundary). A restore names the boundary its {@code accept} was given; one this sink never
+   * accepted names {@link Long#MIN_VALUE}, i.e. the whole retained window, which then lies below
+   * the boundary.
+   */
+  static GovernanceEnactor.ReversibleSink oneShotEnactSinkInEpoch(
+      BlockValidator blockValidator,
+      Mempool mempool,
+      java.util.function.BiConsumer<Long, byte[]> rewardParamsSink,
+      java.util.function.BiConsumer<Long, byte[]> served,
+      GovernanceTracker governanceTracker) {
     return new GovernanceEnactor.ReversibleSink() {
+      private volatile long acceptedEpoch = Long.MIN_VALUE;
+
       @Override
       public void accept(Long effectiveEpoch, byte[] pp) {
         ProtocolParams enacted = SnapshotLoader.protocolParamsFromArray(pp);
@@ -2048,7 +2288,8 @@ final class GovernanceBoot {
           governanceTracker.setProtocolMajor(enactedMajor);
         }
         rewardParamsSink.accept(effectiveEpoch, pp); // L-RWPP: rho/tau/a0/nOpt
-        served.accept(pp); // N2C-served pparams (GetCurrentPParams) — committed last
+        acceptedEpoch = effectiveEpoch;
+        served.accept(effectiveEpoch, pp); // N2C-served pparams (GetCurrentPParams) — last
       }
 
       @Override
@@ -2059,7 +2300,7 @@ final class GovernanceBoot {
         // boundary still finds the parent's array and enacts for every consumer again.
         ProtocolParams parent = SnapshotLoader.protocolParamsFromArray(parentPParams);
         int parentMajor = Math.toIntExact(Enact.protocolVersionOf(parentPParams).major());
-        served.accept(parentPParams);
+        served.accept(acceptedEpoch, parentPParams);
         if (mempool != null) {
           mempool.setProtocolParamsAndMajor(parent, parentMajor);
         }
@@ -2111,7 +2352,10 @@ final class GovernanceBoot {
       java.util.concurrent.atomic.AtomicReference<byte[]> genesisPParams,
       EpochSchedule govEpochs,
       LedgerPoint basePoint,
-      java.util.function.LongSupplier treasury) {
+      java.util.function.LongSupplier treasury,
+      // WB-11: the schedule's birth era (empty when unconfigured). A scheduled birth is
+      // configuration-triggered: its version is known, not assumed at the Conway translation.
+      Optional<Era> birthEra) {
     if (governanceTracker == null) {
       return null; // RATIFY needs the live governance state on either arm
     }
@@ -2133,18 +2377,38 @@ final class GovernanceBoot {
               seed.seed().committeeThreshold(),
               seed.seed().committeeElected());
       committee.enteredEpochSeed(seed.bootstrapEpoch());
+      // DEBUG-EPOCHSTATE (tag 8): the enacted membership at the tip's epoch, or empty when the
+      // monitor has not entered it yet (boundary work pending) or a skipped tally poisons it —
+      // tag 8 refuses there instead of serving the previous epoch's committee.
+      final LiveCommittee committeeForQueries = committee;
+      if (snapshotQueryState != null) {
+        snapshotQueryState.bindCommitteeMembership(
+            tipEpoch ->
+                tipEpoch <= committeeForQueries.enteredEpoch()
+                        && tipEpoch < committeeForQueries.staleFromEpoch()
+                    ? java.util.Optional.of(
+                        new CommitteeMembership(
+                            committeeForQueries.members(),
+                            committeeForQueries.quorum(),
+                            committeeForQueries.present()))
+                    : java.util.Optional.empty());
+      }
 
       final Map<com.zw3rk.bean.ledger.conway.Governance.GovActionId, Long> seedProposedIn =
           proposedIn;
       final long seedActivity = dRepActivityOf(snapshotQueryState.protocolParametersCbor());
       // NDC-3/NDC-4: the constitution's guardrails script, for the GOV guardrails rule. Unknown,
-      // never guessed, when the snapshot's constitution does not decode.
+      // never guessed, when the snapshot's constitution does not decode. The anchor travels with
+      // it ({@link SnapshotGovStateLoader#decodeConstitution}): the snapshot arm needs only the
+      // hash, and the sidecar carries both so a TRUST resume restores the same constitution.
       RatifyMonitor.Guardrails bootGuardrails = null;
+      byte[] bootConstitutionAnchor = null;
       try {
-        bootGuardrails =
-            new RatifyMonitor.Guardrails(
-                SnapshotGovStateLoader.decodeConstitutionGuardrails(
-                    SnapshotLoader.rawConwayGovState(snapshotStateBytes)));
+        SnapshotGovStateLoader.Constitution constitution =
+            SnapshotGovStateLoader.decodeConstitution(
+                SnapshotLoader.rawConwayGovState(snapshotStateBytes));
+        bootGuardrails = new RatifyMonitor.Guardrails(constitution.guardrails());
+        bootConstitutionAnchor = constitution.anchor();
       } catch (RuntimeException e) {
         LOG.log(
             System.Logger.Level.WARNING,
@@ -2175,7 +2439,8 @@ final class GovernanceBoot {
           committee::adopt,
           committee,
           seed.committeeMinSize(),
-          bootGuardrails);
+          bootGuardrails,
+          bootConstitutionAnchor);
     }
     if (genesisPParams.get() == null) {
       return null; // no conway-genesis voting thresholds ⇒ no seed
@@ -2186,14 +2451,14 @@ final class GovernanceBoot {
     // no snapshot "boot instant" to date that from on a from-genesis boot, so basePoint is ALWAYS
     // null here (SnapshotBundleLoader assigns it only inside its snapshot-present branch); a
     // from-genesis fold has no earlier instant than the chain's own origin either, so origin
-    // (FullNodeMain.GENESIS_POINT, slot 0) dates it.
+    // (LedgerPoint.GENESIS, slot 0) dates it.
     //
     // WS56: WS52 H1 turned this arm off (owner decision 2026-09-29, "revert now, fix properly"):
     // a warm restart used to rebuild σ alone and start governance, the committee and the monitor
     // at genesis, so a monitor armed here made σ depend on restart history. The warm rebuild now
     // folds governance, σ and this monitor together (LedgerStage.rebuildFromGenesis), and a warm
     // restart equals the cold fold (Regression_ws56_warm_rebuild_equals_the_cold_fold).
-    LedgerPoint origin = basePoint != null ? basePoint : GENESIS_POINT;
+    LedgerPoint origin = basePoint != null ? basePoint : LedgerPoint.GENESIS;
     ConwayGenesis conway = conwayGenesis.orElseThrow(); // implied by a non-null genesisPParams
     LiveCommittee committee =
         new LiveCommittee(
@@ -2223,15 +2488,18 @@ final class GovernanceBoot {
         committee::adopt,
         committee,
         conway.committeeMinSize(),
-        null,
-        // L1: read before the fold lifts the holder at the Conway translation.
-        protocolMajorBelowConway(genesisPParams.get()));
+        genesisGuardrails(conway),
+        genesisConstitutionAnchor(conway),
+        // L1: read before the fold lifts the holder at the Conway translation. WB-11: a
+        // scheduled birth is configuration-triggered, so its version is known, not assumed —
+        // the flag stays down even for a genesis major below 9.
+        protocolMajorBelowConway(genesisPParams.get()) && birthEra.isEmpty());
   }
 
   /**
-   * L1: whether {@code pp} states a protocol major below 9, the first Conway major: a fold from such
-   * a genesis assumes the Conway translation's version ({@link RatifySeed#conwayVersionAssumed}).
-   * Unreadable counts as assumed.
+   * L1: whether {@code pp} states a protocol major below 9, the first Conway major: a fold from
+   * such a genesis assumes the Conway translation's version ({@link
+   * RatifySeed#conwayVersionAssumed}). Unreadable counts as assumed.
    */
   static boolean protocolMajorBelowConway(byte[] pp) {
     try {
@@ -2240,6 +2508,24 @@ final class GovernanceBoot {
     } catch (RuntimeException unreadable) {
       return true;
     }
+  }
+
+  /**
+   * DEBUG-EPOCHSTATE gate 10 (R2): the genesis constitution's guardrails half for the from-genesis
+   * seed, or null when the document carries none (the narrower sibling boots unknown, as before).
+   */
+  private static RatifyMonitor.Guardrails genesisGuardrails(ConwayGenesis conway) {
+    return conway.constitution() == null
+        ? null
+        : new RatifyMonitor.Guardrails(conway.constitution().guardrails());
+  }
+
+  /**
+   * DEBUG-EPOCHSTATE gate 10 (R2): the genesis constitution's verbatim anchor bytes for the
+   * from-genesis seed, or null when the document carries none.
+   */
+  private static byte[] genesisConstitutionAnchor(ConwayGenesis conway) {
+    return conway.constitution() == null ? null : conway.constitution().anchor();
   }
 
   /** {@code dRepActivity} (pparams idx 29) of a served Conway array, or 0 if unreadable. */
@@ -2257,11 +2543,11 @@ final class GovernanceBoot {
 
   /**
    * σ as the DRep pulser reads it beside the stake ({@link
-   * com.zw3rk.bean.ledger.conway.LiveRatifyInputs.PulserLedger}). The monitor asks while σ
-   * crosses a boundary, after its tick and its deposit returns and before the block's own
-   * transactions ({@code LedgerStateTracker.advanceEpochTo}'s {@code afterEpochTick}), which is
-   * where upstream takes the pulser ({@code setFreshDRepPulsingState} on the state after EPOCH,
-   * cardano-ledger {@code a8202cd7f3} {@code Conway/Rules/Epoch.hs:376}):
+   * com.zw3rk.bean.ledger.conway.LiveRatifyInputs.PulserLedger}). The monitor asks while σ crosses
+   * a boundary, after its tick and its deposit returns and before the block's own transactions
+   * ({@code LedgerStateTracker.advanceEpochTo}'s {@code afterEpochTick}), which is where upstream
+   * takes the pulser ({@code setFreshDRepPulsingState} on the state after EPOCH, cardano-ledger
+   * {@code a8202cd7f3} {@code Conway/Rules/Epoch.hs:376}):
    *
    * <ul>
    *   <li>the tracked proposal deposits are then exactly those of the proposals the boundary kept
@@ -2309,9 +2595,7 @@ final class GovernanceBoot {
         return -1L;
       }
       Long activity =
-          com.zw3rk.bean.ledger.conway.PParamsScalars.decode(pparams)
-              .scalars()
-              .get("dRepActivity");
+          com.zw3rk.bean.ledger.conway.PParamsScalars.decode(pparams).scalars().get("dRepActivity");
       return activity == null || activity < 0 ? -1L : activity;
     } catch (RuntimeException unreadable) {
       return -1L;
@@ -2345,8 +2629,7 @@ final class GovernanceBoot {
         active++;
       }
       seats.add(
-          new com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeMember(
-              hotKey, counts));
+          new com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeMember(hotKey, counts));
     }
     boolean elected = membership.present();
     return new com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeState(
@@ -2438,7 +2721,11 @@ final class GovernanceBoot {
       GovernanceTracker governanceTracker,
       int networkId,
       byte[] snapshotStateBytes,
-      long chainMaxLovelaceSupply) {
+      long chainMaxLovelaceSupply,
+      // S4c (fold-l0): the LiveLedger once FollowSinkStage builds it (null-safe supplier — the
+      // N2C staking projections then read through atTip().readCore, same lock, no ordering
+      // lock). Null on tool paths (PastPointOracleMain) keeps today's tracker gate.
+      java.util.function.Supplier<com.zw3rk.bean.consensus.ledger.LiveLedger> liveLedger) {
     // Wire the live staking ledger into the N2C query state so GetStakePools /
     // Delegations+Rewards
     // / StakeDelegDeposits (`query stake-pools`, `query stake-address-info`, the `transaction
@@ -2466,8 +2753,13 @@ final class GovernanceBoot {
       // maxLovelaceSupply is the basis of the GetStakeDistribution2 circulation denominator
       // (maxLovelaceSupply − reserves); 45e15 across Cardano networks.
       snapshotQueryState.setMaxLovelaceSupply(MAX_LOVELACE_SUPPLY);
+      // S4c (fold-l0 §1.1: GovernanceBoot:2668 → readCore): the staking projections read the
+      // adopted tip through the LiveLedger — the same tracker state underneath, same monitor,
+      // no ordering lock (M1). Until the ledger binds, the tracker gate below, as today.
       snapshotQueryState.bindLedgerState(
-          LedgerReadGate.over(lstForQueries, lstForQueries::ledgerState));
+          LedgerReadGate.overLive(
+              liveLedger == null ? () -> null : liveLedger,
+              LedgerReadGate.over(lstForQueries, lstForQueries::ledgerState)));
     } else if (chainQueryState != null && ledgerStateTracker != null) {
       // P1-a: the snapshot-less (from-genesis / magic-164) path. The SAME tracker folds
       // the reward / delegation / pool state here too (FullNodeMain.buildLedgerStateTracker seeds
@@ -2480,8 +2772,11 @@ final class GovernanceBoot {
       final LedgerStateTracker lstForQueries = ledgerStateTracker;
       chainQueryState.setNetworkId(networkId);
       chainQueryState.setMaxLovelaceSupply(chainMaxLovelaceSupply);
+      // S4c (fold-l0 §1.1: GovernanceBoot:2682 → readCore): as the snapshot path above.
       chainQueryState.bindLedgerState(
-          LedgerReadGate.over(lstForQueries, lstForQueries::ledgerState));
+          LedgerReadGate.overLive(
+              liveLedger == null ? () -> null : liveLedger,
+              LedgerReadGate.over(lstForQueries, lstForQueries::ledgerState)));
     }
     // Wire the live vote-delegation state (the GovernanceTracker's VoteDelegationState) into
     // GetFilteredVoteDelegatees (28) — the 3rd query `cardano-cli query stake-address-info`
@@ -2491,6 +2786,11 @@ final class GovernanceBoot {
     if (snapshotQueryState != null && governanceTracker != null) {
       final GovernanceTracker gtForQueries = governanceTracker;
       snapshotQueryState.bindVoteDelegation(gtForQueries::delegationState);
+      // DEBUG-EPOCHSTATE (tag 8): the live committee authorizations, resignation anchors and
+      // their completeness flag for the VState committee map.
+      snapshotQueryState.bindCommitteeHotAuthorizations(gtForQueries::committeeHotAuthorizations);
+      snapshotQueryState.bindCommitteeResignationAnchors(gtForQueries::committeeResignationAnchors);
+      snapshotQueryState.bindCommitteeAnchorsKnown(gtForQueries::committeeAnchorsKnown);
       // Wire GetProposals (31), the 4th query `query stake-address-info` fires (gov-deposit
       // column). WS80: it serves the DRep pulser's proposals for the tip's epoch, as a stock node
       // does — the snapshot's own pulser in the snapshot's epoch (bound here), the RATIFY monitor's

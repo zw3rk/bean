@@ -71,12 +71,28 @@ final class Regression_lrefund_drepseed_seed_and_checkpoint_v9 {
     assertTrue(certs.isEmpty(), "DRep certificates bind no stake, pool or pot");
     assertTrue(certs.hasLedgerEffect(), "but they do change the ledger state");
     var dreps = certs.drepCerts();
-    assertEquals(2, dreps.size(), "tag 18 carries no deposit and is not folded");
+    // DEBUG-EPOCHSTATE gate 1: reg (16) and update (18) anchors travel as DRepAnchorUpdate in
+    // wire order beside the registration and deregistration. Neither carries a deposit nor folds
+    // into the deposit record.
+    assertEquals(4, dreps.size(), "reg + reg-anchor + update-anchor + dereg");
     var reg = assertInstanceOf(StakeDelegationCerts.DRepRegistration.class, dreps.get(0));
     assertEquals(drep, reg.drep());
     assertEquals(DREP_DEPOSIT, reg.deposit());
+    var regAnchor = assertInstanceOf(StakeDelegationCerts.DRepAnchorUpdate.class, dreps.get(1));
+    assertEquals(drep, regAnchor.drep());
+    assertArrayEquals(
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeText("https://a")
+            .writeBytes(filled(32, 1))
+            .toByteArray(),
+        regAnchor.anchorCbor().orElseThrow(),
+        "the reg anchor is retained verbatim");
+    var updateAnchor = assertInstanceOf(StakeDelegationCerts.DRepAnchorUpdate.class, dreps.get(2));
+    assertEquals(drep, updateAnchor.drep());
+    assertTrue(updateAnchor.anchorCbor().isEmpty(), "tag 18 null anchor stores no entry");
     assertEquals(
-        drep, assertInstanceOf(StakeDelegationCerts.DRepDeregistration.class, dreps.get(1)).drep());
+        drep, assertInstanceOf(StakeDelegationCerts.DRepDeregistration.class, dreps.get(3)).drep());
   }
 
   @Test

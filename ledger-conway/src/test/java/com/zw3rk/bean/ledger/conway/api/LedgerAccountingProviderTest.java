@@ -1597,7 +1597,7 @@ final class LedgerAccountingProviderTest {
     return LedgerStateCheckpointCodec.encode(ledger.snapshot());
   }
 
-  private static byte[] rewardLedgerCheckpoint() {
+  static byte[] rewardLedgerCheckpoint() {
     byte[] pool = bytes(28, 0x7A);
     Credential delegator = Credential.keyHash(bytes(28, 0x71));
     Credential rewardAccount = Credential.keyHash(bytes(28, 0x72));
@@ -1623,7 +1623,7 @@ final class LedgerAccountingProviderTest {
     return LedgerStateCheckpointCodec.encode(ledger.snapshot());
   }
 
-  private static byte[] stakeRegistrationDelegationTx(
+  static byte[] stakeRegistrationDelegationTx(
       int credentialByte, int poolByte, long coin, long fee) {
     byte[] credential = bytes(28, credentialByte);
     byte[] address = new byte[57];
@@ -1652,7 +1652,7 @@ final class LedgerAccountingProviderTest {
         .toByteArray();
   }
 
-  private static byte[] bootstrapProtocol() {
+  static byte[] bootstrapProtocol() {
     CborWriter writer = new CborWriter().writeArrayHeader(31);
     for (int i = 0; i < 31; i++) {
       if (i == 6) {

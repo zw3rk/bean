@@ -62,6 +62,7 @@ final class ConwayOutputCodec {
             false,
             true,
             true,
+            POST_CONWAY_ADDRESS_VERSION,
             new OutputDecodeState());
     byte[] rawAddr = o.addressReadOnly();
     // Decode once: the payment credential rides along on the Shelley variant instead of being
@@ -121,12 +122,26 @@ final class ConwayOutputCodec {
    */
   static Transaction.Output decodeSizedOutput(
       CborReader r, boolean preConway, boolean allowEmptyMultiAssetTop) {
+    return decodeSizedOutput(
+        r,
+        preConway,
+        outputAddressVersion(preConway, TxEnvelope.CONWAY_DECODER_VERSION, false),
+        allowEmptyMultiAssetTop);
+  }
+
+  /**
+   * As {@link #decodeSizedOutput(CborReader, boolean, boolean)}, the address judged at {@code
+   * addressVersion} ({@link #outputAddressVersion}).
+   */
+  static Transaction.Output decodeSizedOutput(
+      CborReader r, boolean preConway, int addressVersion, boolean allowEmptyMultiAssetTop) {
     // The output carries its own wire size (TX-8), the value's size, and the reference script's
     // originalBytes size (TX-3) — measured from the raw bytes so it is present for native ref
     // scripts too (referenceScript() is null for those). A block-created output thus carries the
     // size needed for the Conway reference-script min-fee surcharge when a later transaction
     // resolves it (entryOf / LedgerDbBlockSink). decodeOutput fills all three in one pass.
-    return decodeOutput(r, preConway, false, allowEmptyMultiAssetTop, new OutputDecodeState());
+    return decodeOutput(
+        r, preConway, false, allowEmptyMultiAssetTop, addressVersion, new OutputDecodeState());
   }
 
   /**
@@ -373,6 +388,7 @@ final class ConwayOutputCodec {
       boolean preConway,
       boolean atRest,
       boolean allowEmptyMultiAssetTop,
+      int addressVersion,
       OutputDecodeState state) {
     // The output's own wire size (TX-8) spans this whole item; the map and legacy arms fill it
     // from the same start.
@@ -423,7 +439,7 @@ final class ConwayOutputCodec {
       if (state.address == null) {
         throw new IllegalStateException("transaction_output is missing the required key 0 (addr)");
       }
-      requireDecodableAddress(state.address, preConway, atRest);
+      requireDecodableAddress(state.address, addressVersion, atRest);
       if (state.value == null) {
         throw new IllegalStateException("transaction_output is missing the required key 1 (val)");
       }
@@ -450,7 +466,7 @@ final class ConwayOutputCodec {
       throw new TxFieldRefused("legacy output has " + len + " terms, expected 2 or 3");
     }
     byte[] address = bytes(r.readByteString());
-    requireDecodableAddress(address, preConway, atRest);
+    requireDecodableAddress(address, addressVersion, atRest);
     long valStart = r.position();
     Transaction.Value value = decodeValue(r, preConway, allowEmptyMultiAssetTop);
     int rawValueLen = Math.toIntExact(r.position() - valStart);
@@ -494,19 +510,23 @@ final class ConwayOutputCodec {
    *
    * <p>F4 (owner decision 2026-11-16): the mode is the one of the decoder version upstream reads
    * the output at, {@code eraProtVerLow} of the block's or the mempool transaction's era ({@code
-   * eraDecoder}, {@code Cardano/Ledger/Core/Era.hs:259-265} at {@code a8202cd7f3}; consensus
-   * {@code Shelley/Ledger/Block.hs:328,355} and {@code Mempool.hs:265} at ouroboros-consensus
-   * {@code 0ce94ef21}). A Conway or Dijkstra output ({@code !preConway}) decodes at 9 or 12
-   * ({@code Internal/Definition/Era.hs:132,140}), so it is judged at {@value
-   * #POST_CONWAY_ADDRESS_VERSION}: no trailing bytes (from v7) and a bounded 32/16/16-bit pointer
-   * (from v9) are decode failures, as upstream. A pre-Conway output keeps the lenient reading
-   * ({@value #PRE_CONWAY_ADDRESS_VERSION}, {@code fromCborBackwardsBothAddr}): {@code preConway}
-   * cannot tell Alonzo (5, lenient) from Babbage (7, no trailing bytes), and real Mary/Alonzo
-   * history carries over-wide pointers ({@code Regression_l_net_pointer_address_decode}). There
-   * the ledger rule {@code LedgerValidator#requireOutputAddress} reads the era's mode with the
-   * enacted major: it refuses on the mempool path, but on the block path it refuses only what the
-   * older shape check also refuses and merely counts the rest (a Babbage pointer address with
-   * trailing bytes) as {@code MonitoredRule.OUTPUT_ADDRESS}, which is off by default.
+   * eraDecoder}, {@code Cardano/Ledger/Core/Era.hs:259-265} at {@code a8202cd7f3}; consensus {@code
+   * Shelley/Ledger/Block.hs:328,355} and {@code Mempool.hs:265} at ouroboros-consensus {@code
+   * 0ce94ef21}). {@code addressVersion} is that version as {@link #outputAddressVersion} derives
+   * it: a Conway or Dijkstra output decodes at 9 or 12 ({@code Internal/Definition/Era.hs:132,140})
+   * and is judged at {@value #POST_CONWAY_ADDRESS_VERSION}: no trailing bytes (from v7) and a
+   * bounded 32/16/16-bit pointer (from v9) are decode failures, as upstream. A Babbage output
+   * decodes at 7 ({@code ProtVerLow BabbageEra = 7}, {@code :124}), where trailing bytes fail and
+   * the pointer stays unbounded ({@code fromCborRigorousBothAddr True}); it is judged at {@value
+   * #BABBAGE_ADDRESS_VERSION} when the caller knows the block is a Babbage one and {@value
+   * #BABBAGE_AT_V7_PROPERTY} is on. Every other pre-Conway output keeps the lenient reading
+   * ({@value #PRE_CONWAY_ADDRESS_VERSION}, {@code fromCborBackwardsBothAddr}), which is upstream's
+   * below 7 (Shelley to Alonzo, 2..5); real Mary/Alonzo history carries over-wide pointers ({@code
+   * Regression_l_net_pointer_address_decode}). Where the decoder stays lenient, the ledger rule
+   * {@code LedgerValidator#requireOutputAddress} reads the era's mode with the enacted major: it
+   * refuses on the mempool path, but on the block path it refuses only what the older shape check
+   * also refuses and merely counts the rest (a Babbage pointer address with trailing bytes) as
+   * {@code MonitoredRule.OUTPUT_ADDRESS}, which is off by default.
    *
    * <p>Refused at every version: an empty buffer; a Shelley header with any unused bit {@code
    * 0b1000_1110} set, header {@code 0x82} being a Byron address ({@code headerNonShelleyBits},
@@ -516,23 +536,81 @@ final class ConwayOutputCodec {
    * bad CRC, an attribute map that is not canonical, a network magic that is not a canonical
    * Word32). A stored output ({@code atRest}) was judged when admitted and is read as it stands.
    */
-  private static void requireDecodableAddress(byte[] address, boolean preConway, boolean atRest) {
+  private static void requireDecodableAddress(byte[] address, int addressVersion, boolean atRest) {
     if (atRest) {
       return;
     }
-    String violation =
-        Addresses.outputAddressViolation(
-            address, preConway ? PRE_CONWAY_ADDRESS_VERSION : POST_CONWAY_ADDRESS_VERSION);
+    String violation = Addresses.outputAddressViolation(address, addressVersion);
     if (violation != null) {
       throw new TxFieldRefused("transaction_output address does not decode: " + violation);
     }
   }
 
   /**
-   * The decoder version a pre-Conway output's address is judged at: below Babbage, upstream's
-   * lenient {@code fromCborBackwardsBothAddr} (trailing bytes allowed, unbounded pointer).
+   * The decoder version the outputs of a transaction body are judged at ({@link
+   * #requireDecodableAddress}). {@code eraDecoderVersion} is the version of the body's era when the
+   * caller knows it (a block decoded by its era arm, {@code
+   * TxPartGrammar.decoderVersionOfBlockArm}: 2 Shelley .. 5 Alonzo, 7 Babbage); {@link
+   * TxEnvelope#CONWAY_DECODER_VERSION} stands for "not known" on a pre-Conway body (the era-neutral
+   * entries), which keeps the lenient reading.
+   *
+   * <ul>
+   *   <li>Conway and Dijkstra ({@code !preConway}): {@value #POST_CONWAY_ADDRESS_VERSION};
+   *   <li>a Babbage body ({@code eraDecoderVersion} 7) with {@code babbageAtV7}: {@value
+   *       #BABBAGE_ADDRESS_VERSION};
+   *   <li>any other pre-Conway body: {@value #PRE_CONWAY_ADDRESS_VERSION}.
+   * </ul>
+   */
+  static int outputAddressVersion(boolean preConway, int eraDecoderVersion, boolean babbageAtV7) {
+    if (!preConway) {
+      return POST_CONWAY_ADDRESS_VERSION;
+    }
+    return babbageAtV7 && eraDecoderVersion == BABBAGE_ADDRESS_VERSION
+        ? BABBAGE_ADDRESS_VERSION
+        : PRE_CONWAY_ADDRESS_VERSION;
+  }
+
+  /**
+   * {@link #outputAddressVersion(boolean, int, boolean)} under the configured {@value
+   * #BABBAGE_AT_V7_PROPERTY}. The property is read only for a Babbage body, once per body.
+   */
+  static int outputAddressVersion(boolean preConway, int eraDecoderVersion) {
+    boolean babbage = preConway && eraDecoderVersion == BABBAGE_ADDRESS_VERSION;
+    return outputAddressVersion(preConway, eraDecoderVersion, babbage && babbageAtV7Configured());
+  }
+
+  /**
+   * Whether a Babbage block's outputs are judged at {@value #BABBAGE_ADDRESS_VERSION}: {@value
+   * #BABBAGE_AT_V7_PROPERTY}, default {@value #BABBAGE_AT_V7_DEFAULT}. Read per call, as {@link
+   * StrictWireValidation#enforcementConfigured()} is, so a test can drive both readings.
+   */
+  static boolean babbageAtV7Configured() {
+    return Boolean.parseBoolean(
+        System.getProperty(BABBAGE_AT_V7_PROPERTY, Boolean.toString(BABBAGE_AT_V7_DEFAULT)));
+  }
+
+  /** The switch of {@link #babbageAtV7Configured()}. */
+  static final String BABBAGE_AT_V7_PROPERTY = "cardano.bean.ledger.babbageOutputsAtV7";
+
+  /**
+   * On: the count-first scan of real Babbage history found no output the version-7 reading refuses
+   * and the lenient one admits (mainnet chunks 3347-6188, PreProd 163-3184, Preview 59-12920).
+   * {@code false} restores the lenient reading.
+   */
+  static final boolean BABBAGE_AT_V7_DEFAULT = true;
+
+  /**
+   * The decoder version a pre-Conway output's address is judged at when its era is not Babbage or
+   * not known: below Babbage, upstream's lenient {@code fromCborBackwardsBothAddr} (trailing bytes
+   * allowed, unbounded pointer).
    */
   static final int PRE_CONWAY_ADDRESS_VERSION = 6;
+
+  /**
+   * The decoder version of a Babbage block ({@code eraProtVerLow}): {@code fromCborRigorousBothAddr
+   * True}, no trailing bytes, unbounded pointer.
+   */
+  static final int BABBAGE_ADDRESS_VERSION = 7;
 
   /**
    * The decoder version a Conway or Dijkstra output's address is judged at: Conway's {@code

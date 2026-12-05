@@ -88,6 +88,27 @@ public final class LedgerHandle {
     return settled.lookup(key.txIdReadOnly(), key.ix());
   }
 
+  /**
+   * HC21: the verdict of the newest volatile layer above {@code floorSlot} that touched {@code key}
+   * ({@link UtxoLookup.Present} or {@link UtxoLookup.Tombstone}), or {@link UtxoLookup#ABSENT} when
+   * none did. Never reads the settled backing. Layers are slot-ordered newest→oldest, so the walk
+   * stops at the first layer at or below {@code floorSlot}.
+   */
+  public UtxoLookup lookupLayersAbove(UtxoKey key, long floorSlot) {
+    for (OverlayLayer l = head; l != null && l.slot() > floorSlot; l = l.parent()) {
+      UtxoLookup r = l.lookup(key);
+      if (!(r instanceof UtxoLookup.Absent)) {
+        return r;
+      }
+    }
+    return UtxoLookup.ABSENT;
+  }
+
+  /** HC21: whether this handle falls through to exactly {@code store} (identity). */
+  public boolean readsThrough(SettledStore store) {
+    return settled == store;
+  }
+
   /** The live value at {@code (txId, ix)}, or empty if spent (tombstoned) or absent. */
   public Optional<byte[]> get(byte[] txId, long ix) {
     return lookup(txId, ix) instanceof UtxoLookup.Present p
@@ -118,34 +139,46 @@ public final class LedgerHandle {
    */
   LedgerHandle foldThrough(long settledSlot, IdentityHashMap<OverlayLayer, OverlayLayer> shared) {
     List<OverlayLayer> survivors = new ArrayList<>(); // newest→oldest
-    Map<UtxoKey, UtxoLookup> folded = new HashMap<>(); // newest-wins (first seen walking down)
-    boolean anySettled = false;
+    List<OverlayLayer> settling = new ArrayList<>(); // newest→oldest
     for (OverlayLayer l = head; l != null; l = l.parent()) {
-      if (l.slot() > settledSlot) {
-        survivors.add(l);
-      } else {
-        anySettled = true;
-        for (Map.Entry<UtxoKey, UtxoLookup> e : l.diffs().entrySet()) {
-          folded.putIfAbsent(e.getKey(), e.getValue());
-        }
-      }
+      (l.slot() > settledSlot ? survivors : settling).add(l);
     }
-    if (!anySettled) {
+    if (settling.isEmpty()) {
       return this; // nothing is settled yet — unchanged
     }
-    // Apply the merged settled diffs to the backing, then settle them into a run.
-    folded.forEach(
-        (k, v) -> {
-          if (v instanceof UtxoLookup.Present p) {
-            settled.put(k.txId(), k.ix(), p.value(), settledSlot);
-          } else { // Tombstone
-            settled.delete(k.txId(), k.ix(), settledSlot);
-          }
-        });
+    // HC21: the settled store may watch this fold (UTxO pins log their priors before the writes).
+    // Without a watcher the floor is MAX_VALUE and no source-slot map is built.
+    long watchFloor = settled.beginFold(settledSlot);
     try {
-      settled.flush(settledSlot);
-    } catch (IOException e) {
-      throw new UncheckedIOException("folding settled UTxO layers failed", e);
+      Map<UtxoKey, UtxoLookup> folded = new HashMap<>(); // newest-wins (first seen walking down)
+      Map<UtxoKey, Long> announced = watchFloor == Long.MAX_VALUE ? null : new HashMap<>();
+      for (OverlayLayer l : settling) {
+        boolean watched = announced != null && l.slot() > watchFloor;
+        for (Map.Entry<UtxoKey, UtxoLookup> e : l.diffs().entrySet()) {
+          if (folded.putIfAbsent(e.getKey(), e.getValue()) == null && watched) {
+            announced.put(e.getKey(), l.slot()); // this layer's verdict is the one written
+          }
+        }
+      }
+      if (announced != null && !announced.isEmpty()) {
+        settled.beforeFoldWrites(settledSlot, announced); // before the first write
+      }
+      // Apply the merged settled diffs to the backing, then settle them into a run.
+      folded.forEach(
+          (k, v) -> {
+            if (v instanceof UtxoLookup.Present p) {
+              settled.put(k.txId(), k.ix(), p.value(), settledSlot);
+            } else { // Tombstone
+              settled.delete(k.txId(), k.ix(), settledSlot);
+            }
+          });
+      try {
+        settled.flush(settledSlot);
+      } catch (IOException e) {
+        throw new UncheckedIOException("folding settled UTxO layers failed", e);
+      }
+    } finally {
+      settled.endFold(settledSlot);
     }
     // Rebuild the surviving (volatile) layers oldest→newest, re-anchored (the bottom's parent
     // null), sharing rebuilt instances through the caller's memo (STO5-2).

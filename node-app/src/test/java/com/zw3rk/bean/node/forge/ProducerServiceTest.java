@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.forge;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -26,14 +27,19 @@ import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.Sum6Kes;
 import com.zw3rk.bean.crypto.Vrf;
+import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.node.LocliTraceHookup;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -291,6 +297,174 @@ final class ProducerServiceTest {
     assertEquals(0, produceCalls.get(), "produce() never runs under a veto");
   }
 
+  /**
+   * F2: the per-slot cost of the skipped-slot sequence with the trace on — one lock-free tip read
+   * plus five line builds, no lock, no ledger work. The bound is generous so it never flakes; the
+   * printed mean is the evidence for the parity report.
+   */
+  @Test
+  void skippedSlotSequenceCostsMicrosecondsWithTraceOn() {
+    AtomicInteger produceCalls = new AtomicInteger();
+    List<ProducerService.PoolProducer> pools =
+        List.of(stubPool(true, produceCalls), stubPool(true, produceCalls));
+    List<ProducerService.PoolForge> outcomes =
+        ProducerService.produceScheduled(pools, new int[] {}, CLOCK, () -> true);
+    boolean[] elected = new boolean[] {false, false};
+    com.zw3rk.bean.node.LocliForgeCapture capture = new com.zw3rk.bean.node.LocliForgeCapture();
+    capture.install();
+    com.zw3rk.bean.node.ProducerWiring.setBlockContextTip(() -> Optional.of(SKIPPED_TIP));
+    try {
+      for (ProducerService.PoolForge outcome : outcomes) {
+        ProducerService.maybeEmitScheduleSkippedLeadership(5L, elected, pools, outcome);
+      }
+      int reps = 3000;
+      long start = System.nanoTime();
+      for (int i = 0; i < reps; i++) {
+        for (ProducerService.PoolForge outcome : outcomes) {
+          ProducerService.maybeEmitScheduleSkippedLeadership(5L + i, elected, pools, outcome);
+        }
+      }
+      long meanNanos = (System.nanoTime() - start) / (reps * (long) outcomes.size());
+      System.out.println("F2-TRIO-NANOS-PER-SLOT=" + meanNanos);
+      assertTrue(
+          meanNanos < 1_000_000L,
+          "skipped-slot sequence must cost microseconds, got ns=" + meanNanos);
+    } finally {
+      com.zw3rk.bean.node.ProducerWiring.setBlockContextTip(null);
+      capture.uninstall();
+    }
+  }
+
+  /**
+   * A2: a slot no pool leads runs no produce()/VRF, so {@code ForgeLoop} emits nothing — the
+   * consolidated loop emits the check plus the schedule's not-leader verdict per pool instead, so
+   * locli sees every checked slot.
+   */
+  @Test
+  void scheduleSkippedPoolsEmitLeadershipCheckAndNotLeader(@TempDir Path dir) throws Exception {
+    AtomicInteger produceCalls = new AtomicInteger();
+    List<ProducerService.PoolProducer> pools =
+        List.of(stubPool(true, produceCalls), stubPool(true, produceCalls));
+
+    List<ProducerService.PoolForge> outcomes =
+        ProducerService.produceScheduled(pools, new int[] {}, CLOCK, () -> true);
+    assertEquals(0, produceCalls.get(), "a non-led slot runs no produce()/VRF for any pool");
+
+    String content = emitSkippedVerdicts(dir, outcomes, 5L, new boolean[] {false, false}, pools);
+
+    List<String> updates = content.lines().filter(line -> line.contains("Forge.Loop.")).toList();
+    assertEquals(
+        10, updates.size(), "check plus trio plus verdict per skipped pool, got: " + content);
+    assertSkippedSlotSequence(updates, 0, "Forge.Loop.NodeNotLeader", content);
+    assertSkippedSlotSequence(updates, 5, "Forge.Loop.NodeNotLeader", content);
+  }
+
+  /**
+   * A2: an elected pool that never reaches {@code ForgeLoop} (suppressed behind another pool's
+   * forge here) gets its check plus the schedule's leader verdict from the consolidated loop —
+   * never from the live VRF path, which did not run.
+   */
+  @Test
+  void scheduleElectedButSuppressedPoolEmitsLeaderVerdict(@TempDir Path dir) throws Exception {
+    AtomicInteger produceCalls = new AtomicInteger();
+    List<ProducerService.PoolProducer> pools =
+        List.of(stubPool(true, produceCalls), stubPool(true, produceCalls));
+
+    List<ProducerService.PoolForge> outcomes =
+        ProducerService.produceScheduledForLocalSlot(pools, new int[] {0, 1}, CLOCK, () -> true);
+    assertEquals(1, produceCalls.get(), "only the first elected pool forges");
+    assertTrue(outcomes.get(0).forged().isPresent());
+    assertEquals(BlockProducer.OutcomeReason.LOCAL_SLOT_SUPPRESSED, outcomes.get(1).reason());
+
+    String content = emitSkippedVerdicts(dir, outcomes, 0L, new boolean[] {true, true}, pools);
+
+    List<String> updates = content.lines().filter(line -> line.contains("Forge.Loop.")).toList();
+    assertEquals(5, updates.size(), "only the suppressed pool emits, got: " + content);
+    assertSkippedSlotSequence(updates, 0, "Forge.Loop.NodeIsLeader", content);
+  }
+
+  /**
+   * A2: a chain-vetoed slot runs no produce() either, but the schedule still decided leadership —
+   * the loop emits the check plus the schedule's verdict per pool.
+   */
+  @Test
+  void vetoedScheduledSlotStillEmitsScheduleVerdicts(@TempDir Path dir) throws Exception {
+    AtomicInteger produceCalls = new AtomicInteger();
+    List<ProducerService.PoolProducer> pools =
+        List.of(stubPool(true, produceCalls), stubPool(true, produceCalls));
+
+    List<ProducerService.PoolForge> outcomes =
+        ProducerService.produceScheduled(pools, new int[] {0}, CLOCK, () -> false);
+    assertEquals(0, produceCalls.get(), "produce() never runs under a veto");
+
+    String content = emitSkippedVerdicts(dir, outcomes, 5L, new boolean[] {true, false}, pools);
+
+    List<String> updates = content.lines().filter(line -> line.contains("Forge.Loop.")).toList();
+    assertEquals(
+        10, updates.size(), "check plus trio plus verdict per vetoed pool, got: " + content);
+    assertSkippedSlotSequence(updates, 0, "Forge.Loop.NodeIsLeader", content);
+    assertSkippedSlotSequence(updates, 5, "Forge.Loop.NodeNotLeader", content);
+  }
+
+  /** The pinned chain tip the skipped-slot trio renders (block 41 at slot 99). */
+  private static final ImmutableDb.StoredBlock SKIPPED_TIP =
+      new ImmutableDb.StoredBlock(41L, 99L, new byte[32], new byte[0], new byte[0]);
+
+  static {
+    Arrays.fill(SKIPPED_TIP.hash(), (byte) 0xab);
+  }
+
+  /**
+   * Runs the consolidated loop's schedule-verdict emit over {@code outcomes} with the trace
+   * installed on a file sink, returning the file content. Pins the BlockContext tip so the
+   * skipped-slot context trio renders deterministic real values.
+   */
+  private static String emitSkippedVerdicts(
+      Path dir,
+      List<ProducerService.PoolForge> outcomes,
+      long slot,
+      boolean[] elected,
+      List<ProducerService.PoolProducer> pools)
+      throws Exception {
+    Mempool mempool = Mempool.witnessesValid(1 << 20);
+    Path trace = dir.resolve("node.jsonl");
+    com.zw3rk.bean.node.ProducerWiring.setBlockContextTip(() -> Optional.of(SKIPPED_TIP));
+    try (var install = LocliTraceHookup.maybeInstall(mempool, trace.toString())) {
+      assertNotNull(install, "a file spec installs the hookup");
+      for (ProducerService.PoolForge outcome : outcomes) {
+        ProducerService.maybeEmitScheduleSkippedLeadership(slot, elected, pools, outcome);
+      }
+    } finally {
+      com.zw3rk.bean.node.ProducerWiring.setBlockContextTip(null);
+    }
+    return Files.readString(trace, StandardCharsets.UTF_8);
+  }
+
+  /**
+   * F2: one pool's skipped-slot lines, in upstream's order — check, context trio, verdict — with
+   * the trio's real tip values.
+   */
+  private static void assertSkippedSlotSequence(
+      List<String> updates, int from, String verdictNs, String content) {
+    assertTrue(
+        updates.get(from).contains("\"ns\":\"Forge.Loop.StartLeadershipCheck\""),
+        "check first, got: " + content);
+    assertTrue(
+        updates.get(from + 1).contains("\"ns\":\"Forge.Loop.BlockContext\"")
+            && updates.get(from + 1).contains("ab".repeat(32) + "@99")
+            && updates.get(from + 1).contains("\"tipBlockNo\":42"),
+        "context renders the live tip, got: " + content);
+    assertTrue(
+        updates.get(from + 2).contains("\"ns\":\"Forge.Loop.LedgerState\""),
+        "ledger state third, got: " + content);
+    assertTrue(
+        updates.get(from + 3).contains("\"ns\":\"Forge.Loop.LedgerView\""),
+        "ledger view fourth, got: " + content);
+    assertTrue(
+        updates.get(from + 4).contains("\"ns\":\"" + verdictNs + "\""),
+        "verdict last, got: " + content);
+  }
+
   @Test
   void scheduledLedSlotWithoutEtaStaysInTheEligibleDenominator() {
     AtomicInteger forgeFnCalls = new AtomicInteger();
@@ -342,6 +516,70 @@ final class ProducerServiceTest {
     assertEquals(BlockProducer.OutcomeReason.NO_ETA, outcomes.get(0).reason());
     assertNull(outcomes.get(0).eligibleLed(), "without a schedule, leadership is unknown");
     assertEquals(0, forgeFnCalls.get(), "missing eta skips before the forge function");
+  }
+
+  @Test
+  void scheduledLedSlotPastEmptyChainHorizonStaysInTheEligibleDenominator() {
+    // Fable nit: the EMPTY_CHAIN_PAST_HORIZON reason must pass through outcomeReason with the
+    // same eligibility mapping as NO_ETA — never forged, never a bare NO_ETA.
+    AtomicInteger forgeFnCalls = new AtomicInteger();
+    BlockProducer.FollowEpochNonce pastHorizon =
+        new BlockProducer.FollowEpochNonce() {
+          @Override
+          public byte[] forEpoch(long epoch) {
+            return new byte[] {9};
+          }
+
+          @Override
+          public boolean isEmptyChainPastHorizon(long slot) {
+            return true;
+          }
+        };
+    List<ProducerService.PoolProducer> pools =
+        List.of(
+            stubPool(true, forgeFnCalls, pastHorizon, epoch -> Ratio.of(1, 1)));
+
+    List<ProducerService.PoolForge> outcomes =
+        ProducerService.produceScheduled(pools, new int[] {0}, CLOCK, () -> true);
+
+    assertEquals(1, outcomes.size());
+    assertTrue(outcomes.get(0).forged().isEmpty());
+    assertEquals(
+        BlockProducer.OutcomeReason.EMPTY_CHAIN_PAST_HORIZON, outcomes.get(0).reason());
+    assertEquals(
+        Boolean.TRUE,
+        outcomes.get(0).eligibleLed(),
+        "a scheduled led slot skipped past the horizon remains denominator debt");
+    assertEquals(0, forgeFnCalls.get(), "a past-horizon skip never reaches the forge function");
+  }
+
+  @Test
+  void unscheduledPastEmptyChainHorizonKeepsEligibilityUnknown() {
+    AtomicInteger forgeFnCalls = new AtomicInteger();
+    BlockProducer.FollowEpochNonce pastHorizon =
+        new BlockProducer.FollowEpochNonce() {
+          @Override
+          public byte[] forEpoch(long epoch) {
+            return new byte[] {9};
+          }
+
+          @Override
+          public boolean isEmptyChainPastHorizon(long slot) {
+            return true;
+          }
+        };
+    List<ProducerService.PoolProducer> pools =
+        List.of(
+            stubPool(true, forgeFnCalls, pastHorizon, epoch -> Ratio.of(1, 1)));
+
+    List<ProducerService.PoolForge> outcomes = ProducerService.produceAll(pools, CLOCK, () -> true);
+
+    assertEquals(1, outcomes.size());
+    assertTrue(outcomes.get(0).forged().isEmpty());
+    assertEquals(
+        BlockProducer.OutcomeReason.EMPTY_CHAIN_PAST_HORIZON, outcomes.get(0).reason());
+    assertNull(outcomes.get(0).eligibleLed(), "without a schedule, leadership is unknown");
+    assertEquals(0, forgeFnCalls.get(), "a past-horizon skip never reaches the forge function");
   }
 
   @Test

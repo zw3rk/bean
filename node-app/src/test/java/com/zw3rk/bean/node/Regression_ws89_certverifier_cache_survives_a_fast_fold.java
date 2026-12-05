@@ -263,7 +263,7 @@ final class Regression_ws89_certverifier_cache_survives_a_fast_fold {
         new LedgerStateTracker(state, EpochSchedule.fromGenesis(EPOCH_LENGTH));
     LeiosLedgerCertVerifier verifier =
         LeiosBootWiring.ledgerCertVerifier(
-            tracker, true, genesis(), "ws89-unit-test", epoch -> PARAMS);
+            tracker, true, genesis(), "ws89-unit-test", epoch -> PARAMS, null);
     assertNotNull(verifier, "the real production composition must build a verifier here");
 
     byte[] parentHash = filled(32, 0x42);

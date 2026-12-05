@@ -16,7 +16,6 @@
  */
 package com.zw3rk.bean.node;
 
-import static com.zw3rk.bean.node.FullNodeMain.GENESIS_POINT;
 import static com.zw3rk.bean.node.FullNodeMain.genesisClockOverridesNamedTable;
 import static com.zw3rk.bean.node.FullNodeMain.networkSystemStart;
 import static com.zw3rk.bean.node.FullNodeMain.seedMempoolProtocolMajor;
@@ -24,6 +23,7 @@ import static com.zw3rk.bean.node.FullNodeMain.slotTimeFromGenesis;
 
 import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
+import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
@@ -80,7 +80,9 @@ final class SnapshotBoot {
       LiveUtxo snapshotUtxo,
       ChainDb chainDb,
       BlockSink replaySink,
-      SyncTimers syncTimers) {
+      HeaderMonitor replayNonceMonitor,
+      SyncTimers syncTimers,
+      BlockSink orderingSink) {
     // Fast-restart local replay (lode/research/consensus/fast-restart-rca.md): on the snapshot
     // path a live ledger tracker forces a UTxO fresh-fold from the snapshot (#157 — σ is not
     // persisted, so resuming the overlay ahead of it desyncs σ). Without this, the follow then
@@ -98,6 +100,24 @@ final class SnapshotBoot {
         && settledReplayCoreSink != null
         && snapshotUtxo != null
         && snapshotUtxo.currentPoint() != null) {
+      // The replayed headers also evolve the single-peer header monitor (NonceFoldSink): without
+      // the fold a boot from a pre-freeze snapshot after the randomness freeze leaves the
+      // candidate at its snapshot value, so the next epoch nonce η is wrong (enforce wedge at
+      // the boundary + wrong --next). A null monitor keeps the pure ledger replay for sinks
+      // that never serve nonce-derived queries (ParallelSettledReplay null-guards the sink).
+      BlockSink nonceAwareSink = new NonceFoldSink(replaySink, replayNonceMonitor);
+      // RT3: refuse to fold a gapped store. A restart that fresh-folds from the snapshot needs
+      // every block above it; history retention used to prune them (its floor was the overlay's
+      // resume point, which this path does not resume from), and the replay then folded the
+      // retained suffix straight onto the snapshot: a UTxO missing every pruned block, which
+      // refused the canonical chain ("no collateral inputs in the UTxO") and wedged the node.
+      refuseGappedReplay(chainDb, snapshotUtxo.currentPoint());
+      // R6/F3: refuse a monitor/overlay (P, C] gap. The header monitor is seeded at the snapshot
+      // (P) but the replay folds from the resumed overlay (C) — on a TRUST/relay resume C > P,
+      // the (P, C] headers never reach the monitor, and nextEpochNonceFrozen() is confidently
+      // wrong (a wrong-η enforce wedge or a wrong --next). A virgin monitor proves the gap: it
+      // was seeded at P and folded nothing, so (P, C] is truly missed.
+      refuseMonitorNonceGap(snapshotStateBytes, snapshotUtxo.currentPoint(), replayNonceMonitor);
       // Part 3 (owner directive: as CPU-bound / as fast as possible): decode the local settled
       // chain
       // in parallel across the cores while applying it in chain order — byte-identical to the
@@ -105,11 +125,132 @@ final class SnapshotBoot {
       // fold (ParallelSettledReplayTest pins UTxO + σ + η parity), just no longer
       // single-threaded.
       // Escape hatch -Dcardano.bean.replay.parallel=false restores the serial driver.
-      if (Boolean.parseBoolean(System.getProperty("cardano.bean.replay.parallel", "true"))) {
-        ParallelSettledReplay.rebuild(chainDb, replaySink, snapshotUtxo.currentPoint(), syncTimers);
-      } else {
-        SettledSinkReplay.rebuild(chainDb, replaySink, snapshotUtxo.currentPoint(), syncTimers);
+      // B1 (live 2026-12-01): hold the adoption ordering lock across the whole rebuild — repair,
+      // walk, and shortfall check. ProductionStage already started the forge, so without the lock
+      // a self-adoption could land between the rollback and the window fold and re-wedge the node.
+      // The per-call guard on the replay sink serializes single applies but not the sequence.
+      try (BlockSink.AdoptionScope ignored = ordering(orderingSink)) {
+        if (Boolean.parseBoolean(System.getProperty("cardano.bean.replay.parallel", "true"))) {
+          ParallelSettledReplay.rebuild(
+              chainDb, nonceAwareSink, snapshotUtxo.currentPoint(), syncTimers);
+        } else {
+          SettledSinkReplay.rebuild(
+              chainDb, nonceAwareSink, snapshotUtxo.currentPoint(), syncTimers);
+        }
       }
+    }
+  }
+
+  /**
+   * The ordering lock for a boot replay: the coordinator's adoption lock (the one {@code
+   * adoptLocal} and every reorg's sink phase take) or a no-op. Same downcast as {@link
+   * DeepReanchorRederive}: the replay sinks the boot passes are per-call guards, not the
+   * coordinator itself, so the coordinator arrives separately (null in tests, which need no
+   * lock). Reentrant, so nesting a replay inside an already-held lock stays safe. Lock order
+   * (E21): lock first, then the chainDb monitor briefly per store read — the replay never holds
+   * the monitor across a sink call, so there is no cycle.
+   */
+  private static BlockSink.AdoptionScope ordering(BlockSink orderingSink) {
+    return orderingSink instanceof AdoptionSinkCoordinator c
+        ? c.orderingLock()
+        : BlockSink.AdoptionScope.NONE;
+  }
+
+  /**
+   * R7/B1: seed a virgin single-peer monitor at the resume point from the resume's nonce
+   * checkpoint, closing the (P, C] gap the gap guard below would otherwise refuse. Seeds only on
+   * an exact, provable match — the checkpoint names exactly {@code resumeFrom} (slot and hash),
+   * its epoch is the epoch that slot falls in (the ZD11/ZD62 state-to-point pairing), and it is
+   * resumable on this store ({@link FullNodeMain#resumableCheckpoint}: on our chain, not ahead of
+   * our tip). Anything else (absent, another point, a mismatched epoch, unresumable) leaves the
+   * monitor virgin and returns {@code false}, so the guard below still refuses a genuinely
+   * unprovable gap. A non-virgin monitor (whatever fed it owns the (P, C] accounting) and a null
+   * monitor (the multi-peer replay, which never reads it) are left alone. Returns whether the
+   * monitor was seeded. Package-visible for tests.
+   */
+  static boolean seedMonitorAtResume(
+      HeaderMonitor monitor,
+      LedgerPoint resumeFrom,
+      Optional<PraosNonceCheckpoint> nonceCk,
+      EpochSchedule epochs,
+      ChainDb chainDb) {
+    if (monitor == null
+        || monitor.hasFolded()
+        || resumeFrom == null
+        || nonceCk == null
+        || nonceCk.isEmpty()
+        || epochs == null
+        || chainDb == null) {
+      return false;
+    }
+    PraosNonceCheckpoint ck = nonceCk.get();
+    if (ck.slot() != resumeFrom.slot() || !Arrays.equals(ck.hash(), resumeFrom.hash())) {
+      return false;
+    }
+    if (ck.epoch() != epochs.epochOf(ck.slot())) {
+      return false;
+    }
+    if (FullNodeMain.resumableCheckpoint(chainDb, ck).isEmpty()) {
+      return false;
+    }
+    monitor.seedFromCheckpoint(ck);
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "↻ seeded the header monitor at the resume point (slot %d, epoch %d) from the nonce"
+                + " checkpoint — the (snapshot, resume] headers need no re-fold",
+            ck.slot(), ck.epoch()));
+    return true;
+  }
+
+  /**
+   * RT3: stop the boot when the chain store no longer holds the blocks right above {@code base},
+   * the point the replay folds from (the gap test of {@link DeepReanchorRederive#baseGap}).
+   * Package-visible for tests.
+   */
+  static void refuseGappedReplay(ChainDb chainDb, LedgerPoint base) {
+    Optional<String> gap = DeepReanchorRederive.baseGap(chainDb, base);
+    if (gap.isPresent()) {
+      throw new IllegalStateException(
+          "the ledger folds from slot "
+              + base.slot()
+              + " at this boot, but "
+              + gap.get()
+              + " (history retention). Folding the rest would leave the UTxO without those blocks."
+              + " Move the --db-dir aside and boot from a fresh snapshot. To keep a pruned store"
+              + " restartable, run with -Dcardano.bean.ledger.checkpoint=true"
+              + " -Dcardano.bean.ledger.checkpoint.trust=true, so a restart resumes at the settled"
+              + " ledger checkpoint instead of folding from the snapshot.");
+    }
+  }
+
+  /**
+   * R6/F3: stop the boot when the replay would fold ahead of the header monitor's seed. The monitor
+   * is seeded at the snapshot (P) but the replay folds from the resumed overlay ({@code resumeFrom},
+   * C) — on a TRUST/relay resume C is past P, the (P, C] headers never reach the monitor, and
+   * {@code nextEpochNonceFrozen()} is then confidently wrong (a wrong-η enforce wedge or a wrong
+   * {@code --next}). A virgin monitor proves the gap: seeded at P, folded nothing, so (P, C] is
+   * truly missed. A {@code null} monitor (a pure ledger replay for sinks that never serve
+   * nonce-derived queries) or a non-virgin one (whatever fed it owns the (P, C] accounting) is not
+   * refused. An unloadable snapshot point ({@code null}, at-origin) cannot name P, so it is not
+   * refused either — the RT3 gap check above still guards the ledger side. Package-visible for
+   * tests.
+   */
+  static void refuseMonitorNonceGap(
+      byte[] snapshotStateBytes, LedgerPoint resumeFrom, HeaderMonitor monitor) {
+    if (monitor == null || monitor.hasFolded()) {
+      return;
+    }
+    LedgerPoint base = SnapshotLoader.loadChainPoint(snapshotStateBytes);
+    if (base != null && !resumeFrom.equals(base)) {
+      throw new IllegalStateException(
+          "the settled replay folds from the resumed overlay at slot "
+              + resumeFrom.slot()
+              + " but the header monitor was seeded at the snapshot at slot "
+              + base.slot()
+              + ": the headers in between would never fold into the monitor, leaving the next"
+              + " epoch nonce confidently wrong. Fresh-fold the overlay from the snapshot (move the"
+              + " --db-dir aside and boot from the snapshot) instead of resuming ahead of it.");
     }
   }
 
@@ -118,7 +259,11 @@ final class SnapshotBoot {
    * from {@link FullNodeMain#run}; see the comment inside for why it is confined to the LSM path.
    */
   static void replayFromGenesisUtxoWindow(
-      byte[] snapshotStateBytes, LiveUtxo snapshotUtxo, BlockSink foldedUtxoSink, ChainDb chainDb) {
+      byte[] snapshotStateBytes,
+      LiveUtxo snapshotUtxo,
+      BlockSink foldedUtxoSink,
+      ChainDb chainDb,
+      BlockSink orderingSink) {
     // From-genesis (snapshot-LESS) resume: re-apply the local UTxO volatile window (RCA:
     // lode/research/storage/utxo-resume-loses-volatile-window.md). The block above re-applies the
     // local chain into the whole core sink ONLY on the snapshot path; the from-genesis boot
@@ -138,7 +283,11 @@ final class SnapshotBoot {
         && snapshotUtxo instanceof SnapshotUtxoLsm lsmResume
         && foldedUtxoSink != null
         && lsmResume.currentPoint() != null) {
-      ResumeUtxoReplay.rebuild(chainDb, foldedUtxoSink, lsmResume.currentPoint());
+      // B1 (live 2026-12-01): same ordering lock as the settled replay above — the from-genesis
+      // window re-folds through the same repair, and the forge is live here too.
+      try (BlockSink.AdoptionScope ignored = ordering(orderingSink)) {
+        ResumeUtxoReplay.rebuild(chainDb, foldedUtxoSink, lsmResume.currentPoint());
+      }
     }
   }
 
@@ -311,7 +460,7 @@ final class SnapshotBoot {
                     + " serving a stale, off-chain UTxO set — magic-164 2026-06-25)",
                 resume == null ? -1 : resume.slot(),
                 tip.map(t -> "tip slot " + t.slot()).orElse("empty")));
-        snapshotUtxo.reset(GENESIS_POINT);
+        snapshotUtxo.reset(LedgerPoint.GENESIS);
         // The rebuild this marker asked for is now under way — clear it, or EVERY boot rebuilds.
         com.zw3rk.bean.node.leios.LeiosRefoldMarker.clear(dbDir);
       }
@@ -620,7 +769,8 @@ final class SnapshotBoot {
     long folded;
     try {
       SnapshotUtxoLsm scratch =
-          new SnapshotUtxoLsm(null, networkId, genesisUtxo, scratchOverlay, GENESIS_POINT, null);
+          new SnapshotUtxoLsm(
+              null, networkId, genesisUtxo, scratchOverlay, LedgerPoint.GENESIS, null);
       CollateralBackfillSink sink =
           new CollateralBackfillSink(
               new CollateralFeeRecorder(scratch, CollateralFeeRecorder.of(scratch), collateralFees),

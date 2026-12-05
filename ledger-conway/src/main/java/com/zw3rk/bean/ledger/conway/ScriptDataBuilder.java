@@ -404,10 +404,12 @@ public final class ScriptDataBuilder {
                 0,
                 List.of(constr(1, List.of(i(posix(vi.start().getAsLong(), slotTime)))), bool(true)))
             : constr(0, List.of(constr(0, List.of()), bool(true)));
-    // Upper-bound closure: exclusive for Conway+ (pvMajor > 8) OR whenever a lower bound is also
-    // present (the both-bounds path is unconditionally strictUpperBound in every era); inclusive
-    // only for the pre-Conway upper-bound-only case (PV1.to t in Alonzo/Babbage). Mirrors
-    // HardForks.translateUpperBoundForPlutusScripts (pvMajor pv > 8).
+    // Upper-bound closure is era-indexed (the callers pass the judging era's major, the floor
+    // above the enacted major on a born-ahead chain), not version-gated: a pre-Conway judging
+    // era keeps the inclusive upper-bound-only form (Alonzo PV1.to), while Conway uses
+    // strictUpperBound on every interval (unconditional: Conway/TxInfo.hs at a8202cd7f3).
+    // Both-bounds intervals are strict in every era. So the upper bound is exclusive whenever
+    // a lower bound is also present, or the judging era is Conway or later.
     boolean upperExclusive = hasLower || protocolMajor > 8;
     byte[] upper =
         hasUpper

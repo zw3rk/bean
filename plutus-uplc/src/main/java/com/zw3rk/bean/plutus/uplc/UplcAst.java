@@ -1076,9 +1076,16 @@ public final class UplcAst {
     UN_VALUE_DATA(99, 1),
     SCALE_VALUE(100, 2),
 
+    // --- Batch 7 (Dijkstra/PV12, plutus 1.73): value filters and indexed array reads ---
+    MULTI_INDEX_ARRAY(101, 2),
+    POLICIES(102, 1),
+    ASSET_COUNT(103, 1),
+    KEEP_POLICIES(104, 2),
+    DROP_POLICIES(105, 2),
+
     // --- Non-canonical BLS aggregate helpers (no upstream Flat tag) ---
     // Sentinel tags ≥200: addressable by name, never decodable from a real
-    // on-chain script (canonical tags only run 0..100).
+    // on-chain script (canonical tags only run 0..105).
     BLS12_381_G1_ADD_AGGREGATE(200, 1),
     BLS12_381_G2_ADD_AGGREGATE(201, 1),
     BLS12_381_G1_VERIFY_AGGREGATE(202, 2),

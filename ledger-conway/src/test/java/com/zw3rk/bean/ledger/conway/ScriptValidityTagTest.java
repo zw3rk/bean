@@ -228,12 +228,16 @@ final class ScriptValidityTagTest {
   }
 
   private static void withEnforcement(Runnable body) {
-    String prior = System.getProperty(ScriptPurposePlan.ENFORCE_PROPERTY);
+    String prior = System.getProperty(ScriptPurposePlan.ENFORCE_UNRAISED_PROPERTY);
     try {
-      System.setProperty(ScriptPurposePlan.ENFORCE_PROPERTY, "true");
+      System.setProperty(ScriptPurposePlan.ENFORCE_UNRAISED_PROPERTY, "true");
       body.run();
     } finally {
-      restoreProperty(prior);
+      if (prior == null) {
+        System.clearProperty(ScriptPurposePlan.ENFORCE_UNRAISED_PROPERTY);
+      } else {
+        System.setProperty(ScriptPurposePlan.ENFORCE_UNRAISED_PROPERTY, prior);
+      }
     }
   }
 

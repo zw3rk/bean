@@ -36,14 +36,14 @@ import java.util.TreeMap;
  * <ul>
  *   <li><b>Vote admission</b> ({@link #offer}): the vote must target this tally's {@code rbHash};
  *       its {@code voter_id} must resolve on the committee; its signature must verify under that
- *       seat's key over the 34-byte {@link #preimage} ({@code validateLeiosVote}); one vote per
- *       seat (a duplicate is dropped).
+ *       seat's key over the generation's {@link #signableMessage} ({@code validateLeiosVote});
+ *       one vote per seat (a duplicate is dropped).
  *   <li><b>Aggregation</b>: the certificate's signature is the plain G1 point-sum of the accepted
- *       48-byte vote signatures (all over the same preimage, so the sum verifies under the summed
+ *       48-byte vote signatures (all over the same message, so the sum verifies under the summed
  *       keys); the bitfield names the contributing seats MSB-first.
  *   <li><b>Verification</b> ({@link #verify}): exact-length bitfield ({@code MalformedSigners}
  *       reject otherwise), Σ(set-bit voters' stake) ≥ τ·total, then ONE pairing of the aggregate
- *       signature against the set-bit voters' aggregated G2 keys over the same preimage ({@code
+ *       signature against the set-bit voters' aggregated G2 keys over the same message ({@code
  *       verifyLeiosCert}).
  * </ul>
  *
@@ -237,15 +237,37 @@ public final class LeiosVoteTally {
             ? LeiosSeatEvidence.fingerprint(this.committeeKeys)
             : precomputedFingerprint.clone();
     this.rbHash = rbHash.clone();
-    this.preimage = preimage(rbHash);
+    this.preimage = signableMessage(rbHash);
     this.tauNum = tauNum;
     this.tauDen = tauDen;
   }
 
   /**
+   * The message votes and certificates are signed over. Under {@link LeiosPrototype#W49} it is
+   * the raw 32-byte announcing-RB hash, exactly as upstream signs it ({@code
+   * SignableRepresentation RankingBlockHash = hashToBytes . unRankingBlockHash}, {@code
+   * Voting.hs:661-667}; the vote wire carries that same hash, {@code Type.hs:260-284}). On every
+   * earlier generation it is the 34-byte {@link #preimage} ({@code 0x58 0x20 ‖ rbHash}).
+   *
+   * <p>The BLS scheme is the same on both: cardano-base's BLS12381 MinSig POP ({@code
+   * verifyDemoVote}), whose DSTs are fixed internally — only the messaged bytes change.
+   */
+  public static byte[] signableMessage(byte[] rbHash) {
+    if (rbHash.length != 32) {
+      throw new IllegalArgumentException(
+          "announcing_rb_hash must be 32 bytes, got " + rbHash.length);
+    }
+    if (com.zw3rk.bean.ledger.conway.LeiosPrototype.active()
+        == com.zw3rk.bean.ledger.conway.LeiosPrototype.W49) {
+      return rbHash.clone();
+    }
+    return preimage(rbHash);
+  }
+
+  /**
    * The respin vote/cert BLS preimage: exactly 34 bytes {@code 0x58 0x20 ‖ rb_header_hash(32)} —
    * the CBOR byte-string encoding of the announcing RB header hash ({@code SignableRepresentation
-   * RbHash}).
+   * RbHash}). The pre-W49 message; {@link #signableMessage} selects the generation's message.
    */
   public static byte[] preimage(byte[] rbHash) {
     if (rbHash.length != 32) {
@@ -316,14 +338,34 @@ public final class LeiosVoteTally {
    * return).
    */
   public boolean offer(byte[] voteRbHash, int voterId, byte[] signature) {
+    return judge(voteRbHash, voterId, signature) == Judgement.ACCEPTED;
+  }
+
+  /**
+   * What {@link #offer(byte[], int, byte[])} did with a vote. {@link Judgement#INVALID_SIGNATURE}
+   * is the one verdict about the signature itself: no committee key verifies it, or one does only
+   * at another seat than the claimed one (L-VOTEID), so it is not a vote for this seat at all. The
+   * demo relay uses it to free that seat for one more vote (owner, 2026-11-22).
+   */
+  public enum Judgement {
+    /** Counted. */
+    ACCEPTED,
+    /** Not counted for a reason other than its signature (another RB, seat range, known seat). */
+    REJECTED,
+    /** Not counted: the signature is not this seat's vote on this RB. */
+    INVALID_SIGNATURE
+  }
+
+  /** {@link #offer(byte[], int, byte[])}, reporting why a vote was not counted. */
+  public Judgement judge(byte[] voteRbHash, int voterId, byte[] signature) {
     if (!Arrays.equals(voteRbHash, rbHash)) {
-      return false; // a vote for a different announcing RB
+      return Judgement.REJECTED; // a vote for a different announcing RB
     }
     if (voterId < 0 || voterId >= committee.size()) {
-      return false; // SignerNotInCommittee (voter_id past the committee bound)
+      return Judgement.REJECTED; // SignerNotInCommittee (voter_id past the committee bound)
     }
     if (signatures.containsKey(voterId)) {
-      return false; // AlreadyKnown — one vote per network seat
+      return Judgement.REJECTED; // AlreadyKnown — one vote per network seat
     }
     if (!rejectedSignatures.isEmpty()
         && rejectedSignatures.containsKey(new RejectedSignature(signature))) {
@@ -332,7 +374,7 @@ public final class LeiosVoteTally {
       // pairing. Counted exactly like a fresh INVALID so the status-line rate stays truthful.
       resolvedVotes++;
       logInvalid(voterId, ++invalidVotes);
-      return false;
+      return Judgement.INVALID_SIGNATURE;
     }
     resolvedVotes++;
     Resolution resolution = resolveSignerSeat(voterId, signature);
@@ -345,7 +387,7 @@ public final class LeiosVoteTally {
       // pools" into "bean is short THESE pools" (throttled — see logInvalid).
       rejectedSignatures.put(new RejectedSignature(copySignature(signature)), Boolean.TRUE);
       logInvalid(voterId, ++invalidVotes);
-      return false; // no committee key verifies it (forged, wrong message, or a foreign RB's vote)
+      return Judgement.INVALID_SIGNATURE; // no committee key verifies it (forged, wrong RB)
     }
     if (signerSeat == RESOLVE_UNRECOVERABLE) {
       // WP16-instr: a real committee member signed, but at a seat whose weight is too far from
@@ -354,10 +396,10 @@ public final class LeiosVoteTally {
       // (widen it) or the vote is genuinely inconsistent.
       unrecoverableVotes++;
       logUnrecoverable(voterId, resolution.verifiedSeat());
-      return false;
+      return Judgement.INVALID_SIGNATURE;
     }
     if (countedSigners.get(signerSeat)) {
-      return false; // this pool already signed (under another claimed seat) — count it once
+      return Judgement.REJECTED; // this pool already signed (under another claimed seat)
     }
     countedSigners.set(signerSeat);
     // The stored signature is an owned copy: the caller's array is only borrowed.
@@ -366,7 +408,7 @@ public final class LeiosVoteTally {
       cachedSignedWeight += committee.members().get(signerSeat).stake();
       cachedSignedCount = signatures.size();
     }
-    return true;
+    return Judgement.ACCEPTED;
   }
 
   /** {@link #resolveSignerSeat} sentinels: no key verifies, or verified-but-not-at-the-claim. */
@@ -914,8 +956,8 @@ public final class LeiosVoteTally {
    * bitfield must be exactly {@code ⌈N/8⌉} bytes; no set bit may name a keyless seat ({@link
    * #isKeylessSeatKey}); the set-bit seats' cumulative stake must reach {@code τ·total}; and the
    * aggregate signature must verify — ONE pairing — under the set-bit seats' aggregated G2 keys
-   * over the 34-byte preimage of {@code rbHash}. Returns {@code false} (never throws) on any
-   * malformed input.
+   * over the generation's message for {@code rbHash} ({@link #signableMessage}: raw under W49,
+   * the 34-byte preimage before). Returns {@code false} (never throws) on any malformed input.
    *
    * <p>HC65: keyless bits are refused before any weight is counted, as upstream's {@code
    * SignerWithoutKey} (cardano-base fbfb3f05 cardano-crypto-leios Cardano/Crypto/Leios.hs:309-314),
@@ -964,7 +1006,9 @@ public final class LeiosVoteTally {
         return false; // InsufficientWeight
       }
       return BlsVote.verifyDemoVote(
-          BlsVote.aggregatePublicKeys(signerKeys), preimage(rbHash), cert.aggregatedSignature());
+          BlsVote.aggregatePublicKeys(signerKeys),
+          signableMessage(rbHash),
+          cert.aggregatedSignature());
     } catch (RuntimeException malformed) {
       return false; // InvalidSignature / malformed points — reject, never throw
     }

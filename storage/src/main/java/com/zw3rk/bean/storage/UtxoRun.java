@@ -132,6 +132,12 @@ public final class UtxoRun implements AutoCloseable {
    * ClosedByInterruptException} and the JDK closes that channel. So a retired run's arena is closed
    * only when no reader is inside it: by {@link #close} when it is idle, else by the last reader's
    * {@link #release}.
+   *
+   * <p>The stray interrupt is JDK 22–25 behaviour: the close has been delivered as an asynchronous
+   * exception since JDK-8310644 (JDK 22), and {@code JavaThread::install_async_exception} set the
+   * interrupt status of a platform thread until JDK-8306324 (JDK 26). JDK 21 refuses the close
+   * instead. Reproducer, version matrix and references: {@code
+   * lode/postmortem/2026-11-21-lsm-shared-arena-close-interrupts-reader.md}.
    */
   private final java.util.concurrent.atomic.AtomicInteger leases =
       new java.util.concurrent.atomic.AtomicInteger();

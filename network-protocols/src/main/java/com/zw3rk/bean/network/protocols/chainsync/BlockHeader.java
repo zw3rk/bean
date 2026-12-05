@@ -259,9 +259,15 @@ public record BlockHeader(
   }
 
   /**
-   * The block's identity hash: Blake2b-256 of the Conway header CBOR. Equals the chain-sync Point
-   * hash the relay uses to name this block (verified live in PreviewBlockHashIT), so it gives the
-   * Point needed to BlockFetch this block.
+   * The block's identity hash: Blake2b-256 of the header CBOR. Equals the chain-sync Point hash the
+   * relay uses to name this block (verified live in PreviewBlockHashIT), so it gives the Point
+   * needed to BlockFetch this block.
+   *
+   * <p>Under {@link PraosHeaderCodec.Rules#W49} a Dijkstra header instead hashes as Blake2b-256
+   * over the original {@code header_body} bytes followed by the raw KES signature (cardano-ledger
+   * {@code 40ab7c15}, for the Leios header at protocol version 12+). The bytes are re-read here
+   * with the full (non-summary) codec, which retains them verbatim; the summary read every other
+   * path uses drops them.
    */
   public byte[] headerHash() {
     // The hash is over the parsed [header_body, body_signature] bytes; valid for any Praos-shaped
@@ -274,6 +280,14 @@ public record BlockHeader(
               + " (ns8 index "
               + eraIndex
               + ")");
+    }
+    if (isDijkstra() && PraosHeaderCodec.rules() == PraosHeaderCodec.Rules.W49) {
+      PraosHeaderCodec.Header full =
+          PraosHeaderCodec.read(
+              new CborReader(MemorySegment.ofArray(rawHeader)),
+              DIJKSTRA_ERA,
+              PraosHeaderCodec.Rules.W49);
+      return PraosHeaderCodec.w49DijkstraHeaderHash(full.bodyBytes(), full.kesSignature());
     }
     return Blake2b.hash256(rawHeader);
   }

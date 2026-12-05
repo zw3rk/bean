@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -23,6 +24,7 @@ import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.storage.ChainExtension;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.util.ArrayList;
 import java.util.List;
@@ -481,6 +483,63 @@ final class ChainDbReorgExecutorTest {
           executor.execute(hash(1), forkBranch(1, hash(1), 2)));
       assertEquals(4, db.tip().orElseThrow().blockNo());
       assertTrue(sink.applied.isEmpty() || sink.applied.size() <= 5);
+    }
+  }
+
+  /**
+   * M2 (round-9 review): the CON-17 restore guard was bypassed for an Origin ancestor —
+   * {@code chainDb.get} of the empty hash is always empty, so the restore ran unguarded and
+   * clobbered a forge block that had landed on the adopted prefix without the equal-height VRF
+   * tie-break. With the guard, the restore aborts and the forged tip stands.
+   */
+  @Test
+  void originAncestorRestoreAbortsWhenTheForgeLandedOnTheAdoptedPrefix(
+      @TempDir java.nio.file.Path dir) {
+    try (ChainDb db =
+        new ChainDb(
+            new ImmutableDb(dir.resolve("immutable")),
+            3,
+            new ChainExtension.Parent(-1, -1, new byte[0]),
+            false)) {
+      RecordingSink sink = new RecordingSink();
+      // Our chain above origin: a single block 0.
+      BlockHeader our0 = forkHeader(0, 0, new byte[0]);
+      assertTrue(
+          db.addBlock(
+              new ChainDb.Block(
+                  0, 0, our0.headerHash(), new byte[0], our0.rawHeader(), new byte[] {1})),
+          "our block 0 is stored");
+      // The forge lands block 1 on the adopted prefix while the rejected branch is re-evaluated.
+      BlockHeader forged1 = forkHeader(1, 7, our0.headerHash());
+      assertTrue(
+          db.addBlock(
+              new ChainDb.Block(
+                  1,
+                  100,
+                  forged1.headerHash(),
+                  our0.headerHash(),
+                  forged1.rawHeader(),
+                  new byte[] {1})),
+          "the forged block lands");
+      ChainDbReorgExecutor executor =
+          new ChainDbReorgExecutor(db, new ReorgCoordinator(db, sink), REAL_BUILDER);
+      var displaced = List.of(db.get(our0.headerHash()).orElseThrow());
+
+      ChainDbReorgExecutor.DisplacedRestore restore =
+          executor.restoreDisplaced(
+              new byte[0],
+              LedgerPoint.ORIGIN,
+              displaced,
+              new ReorgCoordinator.RejectedBlock(
+                  1, new LedgerPoint(100, forged1.headerHash()), new RuntimeException("test")));
+
+      assertEquals(
+          ChainDbReorgExecutor.DisplacedRestore.ABORTED,
+          restore,
+          "the forged block may be the rightful head — the restore aborts instead of clobbering"
+              + " it");
+      assertArrayEquals(
+          forged1.headerHash(), db.tip().orElseThrow().hash(), "the forged tip stands");
     }
   }
 }

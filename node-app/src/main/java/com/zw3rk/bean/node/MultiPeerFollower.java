@@ -144,6 +144,12 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
   private ChainDbReorgExecutor gated(ChainDbReorgExecutor executor) {
     executor.setBranchLedgerValidator(branchLedgerValidator);
     executor.setSyncTimers(syncTimers);
+    // Round 8 item 1 (owner-approved genesis-fork fix): while the immutable tip is still genesis
+    // (nothing settled) and the validator seed is genesis-compatible — the same window and guard
+    // as F10 — the executor may resolve an empty-anchor miss to Origin instead of refusing it
+    // as too deep, so two 1-block forks from genesis converge as an ordinary sub-k switch.
+    executor.setAllowOriginAncestor(
+        chainDb.settledTip().isEmpty() && (fallbackStart == null || fallbackStart.isOrigin()));
     return executor;
   }
 
@@ -904,6 +910,19 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
   private final PeerSessionFactory factory;
   private final Point fallbackStart;
   private final long reconnectBackoffMillis;
+
+  /** M1 test seam: the redial backoff sleeper. Production parks the follow thread for real. */
+  @FunctionalInterface
+  interface RedialSleeper {
+    void sleep(long millis);
+  }
+
+  private volatile RedialSleeper redialSleeper = MultiPeerFollower::sleep;
+
+  /** M1: install a recording or no-op sleeper for the redial delay-sequence test. */
+  void setRedialSleeperForTest(RedialSleeper sleeper) {
+    redialSleeper = java.util.Objects.requireNonNull(sleeper, "sleeper");
+  }
   // FOLLOW-9 (2026-07-13 review §A): the dynamic reconcile loop's liveness heartbeat — incremented
   // once per tick. It is the monotonic proof that the loop carrying ALL the recovery machinery
   // (the #69/#88/#136/#177 stall watchdogs + health-tick eviction + reconnect) is actually running;
@@ -1112,6 +1131,104 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     this.maxBlockBodySizeForSlot = source == null ? slot -> maxBlockBodySize.getAsLong() : source;
   }
 
+  /**
+   * RT2: a point and a factory of per-peer validators whose state is the Praos state at that point.
+   * The boot seed is {@code (fallbackStart, validatorFactory)}; a live seed is the settled nonce
+   * checkpoint the node last wrote, a stored settled block.
+   */
+  record ValidatorSeed(Point point, Supplier<PeerHeaderValidator> factory) {}
+
+  /**
+   * RT2: the live seed source, empty until wired. Without it every new peer's validator is folded
+   * from the boot seed over the stored chain, so history retention could not prune past the boot
+   * seed: once it did, the fold had no start and every peer that connected was banned (#78 SEED
+   * GAP), and the node stopped following.
+   */
+  private volatile Supplier<Optional<ValidatorSeed>> liveValidatorSeed = Optional::empty;
+
+  /**
+   * RT2: seed new peers from {@code source} (the latest settled nonce checkpoint) when their anchor
+   * is at or above it, as a restart would; older anchors keep the boot seed. {@code null} unwires.
+   */
+  public void setLiveValidatorSeed(Supplier<Optional<ValidatorSeed>> source) {
+    this.liveValidatorSeed = source == null ? Optional::empty : source;
+  }
+
+  /** H1: seals the settled nonce checkpointer at shutdown; empty until wired. */
+  private volatile java.util.function.LongFunction<Optional<StoredBlock>> nonceCheckpointSeal =
+      ceiling -> Optional.empty();
+
+  /** H1: wire the settled nonce checkpointer's shutdown seal ({@code null} unwires). */
+  public void setNonceCheckpointSeal(java.util.function.LongFunction<Optional<StoredBlock>> seal) {
+    this.nonceCheckpointSeal = seal == null ? ceiling -> Optional.empty() : seal;
+  }
+
+  /**
+   * H1: seal the settled nonce checkpoint at the settled tip, but at no block above {@code
+   * ceilingSlot} (no later η write), and return the block it names, or empty. Called once by the
+   * shutdown hook ({@code ShutdownCheckpointAlignment}).
+   */
+  public Optional<StoredBlock> sealNonceCheckpoint(long ceilingSlot) {
+    return nonceCheckpointSeal.apply(ceilingSlot);
+  }
+
+  /**
+   * RT2: the slot history retention must not prune below: the slot of the seed a new peer is folded
+   * from. {@code ImmutableDb.pruneBelow} keeps every segment whose last block is at or above the
+   * horizon, so capping the horizon here keeps the seed block (a live seed) or the boot seed's
+   * successor (an unstored snapshot point). {@code 0} without a seed (nothing may be pruned).
+   */
+  public long validatorSeedFloorSlot() {
+    Optional<ValidatorSeed> live = usableLiveSeed();
+    if (live.isPresent()) {
+      return live.get().point().slotNo();
+    }
+    return fallbackStart == null || fallbackStart.isOrigin() ? 0L : fallbackStart.slotNo();
+  }
+
+  /** The live seed when it names a block this store holds. */
+  private Optional<ValidatorSeed> usableLiveSeed() {
+    Optional<ValidatorSeed> live;
+    try {
+      live = liveValidatorSeed.get();
+    } catch (RuntimeException e) {
+      LOG.log(System.Logger.Level.WARNING, "[multipeer] live validator seed unavailable: " + e);
+      return Optional.empty();
+    }
+    return live.filter(s -> s.point() != null && chainDb.get(s.point().hash()).isPresent());
+  }
+
+  /**
+   * RT2: the seed to fold a new peer's validator from up to {@code anchorHash}: the live seed when
+   * the anchor is that block or a stored block at or above it, else the boot seed. Package-visible
+   * for tests.
+   */
+  ValidatorSeed seedFor(byte[] anchorHash) {
+    return seedFor(anchorHash, usableLiveSeed());
+  }
+
+  /**
+   * As {@link #seedFor(byte[])} with the live seed read once by the caller, so the seed a peer was
+   * offered is the seed it is folded from even if the checkpointer advances meanwhile.
+   */
+  private ValidatorSeed seedFor(byte[] anchorHash, Optional<ValidatorSeed> live) {
+    ValidatorSeed boot = new ValidatorSeed(fallbackStart, validatorFactory);
+    if (live.isEmpty() || anchorHash.length == 0) {
+      return boot;
+    }
+    ValidatorSeed seed = live.get();
+    if (Arrays.equals(anchorHash, seed.point().hash())) {
+      return seed;
+    }
+    Optional<StoredBlock> anchor = chainDb.get(anchorHash);
+    Optional<StoredBlock> seedBlock = chainDb.get(seed.point().hash());
+    return anchor.isPresent()
+            && seedBlock.isPresent()
+            && anchor.get().blockNo() >= seedBlock.get().blockNo()
+        ? seed
+        : boot;
+  }
+
   // D-BSIZE: the per-block body-size judge (BlockValidator::judgeBlockBodySize). No-op until wired,
   // so tests and unwired paths are unchanged.
   private volatile BiConsumer<BlockView, Point> blockBodySizeJudge = (view, point) -> {};
@@ -1268,10 +1385,12 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
    * torn). Stamped ONLY when {@link #selectAndMaybeSwitch} commits a SWITCHED outcome (a
    * peer-fetched branch — the sole path by which network blocks reach our chain); a self-forged
    * {@code ChainDb.addBlock} append never stamps it. That separation is the whole fix for the
-   * self-forge blind spot: every stall watchdog keys on {@code tipVersion}, which our own forges
-   * bump, so a partitioned producer (peers connected, zero deliveries) reset the stall clock with
-   * its own solo forges forever. The follow loop reads this stamp to judge the network-delivery
-   * DROUGHT independently of tip movement (see the partition-watch block in {@link #follow}).
+   * self-forge blind spot: the tip-FREEZE watchdogs run on the delivery-keyed {@link
+   * #stallProgressVersion} (before the delivery baseline, on {@code tipVersion} — a partitioned
+   * producer with no baseline yet still resets on its own forges, exactly as before), while the
+   * adopt-stuck alarm and the #23 liveness shed keep {@code tipVersion} by contract. The follow
+   * loop reads this stamp to judge the network-delivery DROUGHT independently of tip movement
+   * (see the partition-watch block in {@link #follow}).
    *
    * <p>{@code appendsAtStamp} is {@link ChainDb#appendCount()} when the stamp was taken, so bean's
    * own forges since then are counted directly ({@link #selfForgedSince}) instead of as tip height
@@ -1292,6 +1411,63 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
   @Override
   public NetworkDeliveryStamp lastNetworkDeliveryStamp() {
     return lastNetworkDelivery;
+  }
+
+  /**
+   * The PROBLEM-1 delivery baseline for the forge-side drought gates ({@link
+   * ForgeSyncGate.DeliveryDroughtView#deliveryBaselineSeen}): whether ≥1 genuine network delivery
+   * was observed since process start.
+   */
+  @Override
+  public boolean deliveryBaselineSeen() {
+    return networkDeliveryBaselineSeen();
+  }
+
+  /**
+   * F1: the forge-side no-delivery veto's clock — the delivery-anchored stamp (reset ONLY on a
+   * genuine network delivery), NOT the partition watch's rebased working stamp ({@link
+   * #lastNetworkDeliveryStamp}, re-armed on every fire/reconnect). Reading the veto from the
+   * working stamp re-arms its clock faster than the window and the veto never trips.
+   */
+  @Override
+  public NetworkDeliveryStamp vetoDeliveryAnchor() {
+    return vetoDeliveryAnchor;
+  }
+
+  /**
+   * Forge-on-partition guard (b): the progress version the tip-FREEZE watchdogs run on. Once a
+   * delivery baseline exists it is the delivery epoch — which advances ONLY on a genuine
+   * peer-fetched adoption — so our own solo forges stop resetting the stall clock (the de-masked
+   * "self-forges were masking the stall watchdogs' tip-advance reset"). Before the first delivery
+   * (genesis, bootstrapping, a single-producer devnet) it is the tip version — byte-identical to
+   * today's behaviour, so a solo forger never trips its own stall watchdogs.
+   *
+   * @param baselineSeen whether ≥1 genuine network delivery was observed ({@link
+   *     #networkDeliveryBaselineSeen})
+   * @param deliveryEpoch the current {@link #networkDeliveryEpoch} value
+   * @param tipVersion the current adopted-tip version ({@code ChainDb.tipVersion()})
+   */
+  public static long stallProgressVersion(
+      boolean baselineSeen, long deliveryEpoch, long tipVersion) {
+    return baselineSeen ? deliveryEpoch : tipVersion;
+  }
+
+  /**
+   * F5: the generic (#69) watchdog's progress input — the TIP version, deliberately NOT the
+   * delivery-keyed {@link #stallProgressVersion}. #69 escalates to the blunt {@code
+   * forceReconnectAll}, which is only safe when the node makes no progress at all; a self-forge
+   * IS progress for this gate (it keeps the diffusion duplexes warm and may still land), so it
+   * must reset the window — otherwise every forging partition storm-reconnects once per window
+   * (d2: ~24 over 65 min). The evidence-gated fast paths (#177 peer-ahead, #28 delivery-drought)
+   * and the partition watch stay delivery-keyed: the partition class is theirs. A named seam (not
+   * a bare {@code tipVersion} at the call site) so the decision is pinned by {@code
+   * Regression_partition_self_forge_watchdog_blindness} and a future re-keying must touch — and
+   * re-justify — this line.
+   *
+   * @param tipVersion the current adopted-tip version ({@code ChainDb.tipVersion()})
+   */
+  static long genericWatchdogProgress(long tipVersion) {
+    return tipVersion;
   }
 
   /**
@@ -1586,6 +1762,24 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
 
   /** {@code -Dcardano.bean.forge.partitionVetoConfirmFires} — the confirm-fires bar (default 2). */
   static final String PARTITION_CONFIRM_FIRES_PROP = "cardano.bean.forge.partitionVetoConfirmFires";
+
+  /**
+   * F2: phase-2c (crossing rejoin) rollout mode — {@code -Dcardano.bean.follow.crossingRejoin}
+   * ({@code off|monitor|enforce}, default OFF). Read once at construction (immutable thereafter),
+   * like {@link #PARTITION_CONFIRM_FIRES_PROP}. OFF is byte-identical to the pre-2c abandon path.
+   */
+  static final String CROSSING_REJOIN_MODE_PROP = "cardano.bean.follow.crossingRejoin";
+
+  private final MultiPeerSelection.CrossingRejoinMode crossingRejoinMode =
+      MultiPeerSelection.CrossingRejoinMode.parse(System.getProperty(CROSSING_REJOIN_MODE_PROP));
+
+  /**
+   * F2 MONITOR throttle: the last reported would-be rejoin target (peer + height), so the soak
+   * line logs once per NEW decision instead of every selection tick while a crossing persists.
+   * Written only under {@code selectionMonitor} (the selection call sites hold it).
+   */
+  private String lastCrossingMonitorPeer;
+  private long lastCrossingMonitorHeight = Long.MIN_VALUE;
 
   /**
    * Resolve the confirm-fires bar from raw property text: a valid int {@code ≥1} is used; anything
@@ -2051,6 +2245,12 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
 
   private volatile SelectionIdleSleep selectionIdleSleep = Thread::sleep;
 
+  /** The selection ticker's thread name (thread dumps, {@link StrayInterrupt}'s count). */
+  static final String SELECT_TICKER_NAME = "chain-select";
+
+  /** The multi-peer follow loop, as {@link StrayInterrupt} counts it (it runs on {@code main}). */
+  static final String FOLLOW_LOOP_NAME = "multi-peer follow";
+
   void useSelectionIdleSleep(SelectionIdleSleep sleep) {
     this.selectionIdleSleep = sleep;
   }
@@ -2082,7 +2282,7 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
    */
   Thread startSelectionTicker(BooleanSupplier running) {
     return ConsensusScheduler.startDedicatedLoop(
-        "chain-select",
+        SELECT_TICKER_NAME,
         () -> {
           // Piece D (lode/plan/leios-adopt-throughput-under-load.md §"no inter-tick idle sleep
           // while actively catching up"): while genuinely catching up (the tick's outcome
@@ -2091,8 +2291,20 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
           // CatchupCadence.BURST_CAP so the dedicated platform thread cannot monopolise it. A
           // benign KEPT or a fetch/verify failure (CANNOT_FETCH) never moves the tip, so this
           // never busy-spins on a failing tick (see CatchupCadence for the full rule + tests).
+          //
+          // Stray interrupts (lode/postmortem/2026-11-21-lsm-shared-arena-close-interrupts-
+          // reader.md): the ticker stops ONLY when `running` goes false (follow() clears its own
+          // predicate, then interrupts to cut the idle wait short). An interrupt while `running`
+          // holds is absorbed by StrayInterrupt — cleared, counted, logged — and the ticker carries
+          // on. It used to return silently, leaving the node without fork selection. A status left
+          // set by a tick (the reorg fetch wait's InterruptedException path re-sets it, and that
+          // fetch then counts as failed) is absorbed by the idle wait or, when the wait is skipped,
+          // before the next tick, so it is never carried into a later tick's channel reads.
           int burst = 0;
           while (running.getAsBoolean()) {
+            if (!StrayInterrupt.absorbPending(SELECT_TICKER_NAME, running.getAsBoolean())) {
+              return;
+            }
             long tipBefore = chainDb.tip().map(StoredBlock::blockNo).orElse(Long.MIN_VALUE);
             runSelectionTick(this::selectAndMaybeSwitch);
             long tipAfter = chainDb.tip().map(StoredBlock::blockNo).orElse(Long.MIN_VALUE);
@@ -2105,8 +2317,9 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
             try {
               selectionIdleSleep.await(SELECTION_TICK_MILLIS);
             } catch (InterruptedException ie) {
-              Thread.currentThread().interrupt();
-              return;
+              if (!StrayInterrupt.absorb(SELECT_TICKER_NAME, running.getAsBoolean())) {
+                return; // the shutdown interrupt: running is false
+              }
             }
           }
         });
@@ -2274,7 +2487,11 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     PeerHealthMonitor health = new PeerHealthMonitor(healthThresholds, EVICT_COOLDOWN_MILLIS);
     // #104: keep the adopted tip continuously fresh OFF the forge thread (replaces the #101
     // adopt-before-forge stall). Started alongside the reconcile loop; stopped at shutdown below.
-    Thread selectTicker = startSelectionTicker(running);
+    // The ticker runs while the node runs AND this follow is live: the shutdown below clears
+    // followLive before it interrupts the ticker, so that interrupt always reads as a stop, never
+    // as a stray one (see the ticker's StrayInterrupt handling).
+    AtomicBoolean followLive = new AtomicBoolean(true);
+    Thread selectTicker = startSelectionTicker(() -> followLive.get() && running.getAsBoolean());
     long lastReconcileAtMillis = 0;
     // #136: the current quiet-stall streak — consecutive watchdog fires on the same frozen tip. A
     // quiet stall preserves diffusion at first, but a sustained one (no fresh peers ever arrive)
@@ -2380,6 +2597,18 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
         }
       }
       long stallTipVersion = chainDb.tipVersion();
+      // Forge-on-partition guard (b) — the de-masked stall progress: the EVIDENCE-GATED fast
+      // paths below (#177 peer-ahead, #28 delivery-drought) run on the delivery-keyed progress,
+      // so our own solo forges stop resetting their windows (before the first delivery this IS
+      // the tip version — genesis/bootstrapping/devnet behaviour unchanged). The generic #69
+      // watchdog deliberately stays on the TIP version (F5 decision below): its blunt reconnect
+      // is only safe when the node makes no progress at all, and a self-forge IS progress. The
+      // adopt-stuck alarm and the #23 liveness shed keep the tip version: their jobs are local
+      // adopt progress / local business, where a self-forge genuinely is progress (and the shed's
+      // reversibility is keyed on tip advance by contract).
+      long stallProgress =
+          stallProgressVersion(
+              networkDeliveryBaselineSeen(), networkDeliveryEpoch.get(), stallTipVersion);
       // The validated cross-peer height picture for this tick, sampled ONCE and shared by every
       // gate
       // below (#69/#136, #177, #23, #28). It used to be read twice — once inside the #69 stall
@@ -2396,13 +2625,25 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
       // forceReconnectAll and tear down every follow + diffusion session during the height race.
       boolean peerAheadForAFullTick = peerAheadPersisted(peerAhead, prevFastPeerAhead);
       prevFastPeerAhead = peerAhead;
-      if (watchdog.stalled(stallTipVersion, !threads.isEmpty(), watchdogNow)) {
+      // F5: the generic watchdog runs on the TIP version, not the delivery-keyed progress. On
+      // a partition WITH self-forges the delivery epoch freezes, so a delivery-keyed #69
+      // escalates to a blunt reconnect every window for the whole partition (d2: ~24
+      // forceReconnectAll over 65 min, tearing down the duplexes the landed blocks used; a
+      // permanent storm on a dominant-producer devnet). Our own forges ARE progress for this
+      // gate — they keep the diffusion duplexes warm and may still land — so a self-forge
+      // resets it, exactly as before the de-masking. The partition class stays owned by the
+      // delivery-anchored partition watch below (which still reconnects + arms the veto on a
+      // true drought).
+      if (watchdog.stalled(
+          genericWatchdogProgress(stallTipVersion), !threads.isEmpty(), watchdogNow)) {
         // #136: prefer preserving diffusion over the blunt reconnect — a blanket reconnect on a
         // quiet stall (every peer caught up to us) gets nothing new and tears down our outbound
         // diffusion duplexes, so a forge right after lands 0-pull → born-orphan. BUT a quiet stall
         // that PERSISTS (no fresh peers arrive, no peer ever surfaces a higher tip) must still
         // escalate to the reconnect or the node wedges (the d650e668 regression: stuck >30 min).
-        // Count consecutive fires on the same frozen tip; reset when the tip advances (recovery).
+        // Count consecutive fires on the same frozen tip version; reset when the tip advances
+        // (F5: a self-forge IS progress for this gate, so it resets the count — no escalating
+        // reconnect storm while the node forges through a partition).
         if (stallTipVersion != quietStallTipVersion) {
           quietStallTipVersion = stallTipVersion;
           consecutiveQuietStalls = 0;
@@ -2501,7 +2742,7 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
       // that reconnect-thrashed on ordinary gaps. Runs independently of the generic watchdog above
       // (its own frozen-window state), so a reconnect it takes advances the tip and resets both.
       if (fastPeerAheadWatchdog.stalled(
-          stallTipVersion, !threads.isEmpty() && peerAheadForAFullTick, watchdogNow)) {
+          stallProgress, !threads.isEmpty() && peerAheadForAFullTick, watchdogNow)) {
         LOG.log(
             System.Logger.Level.WARNING,
             String.format(
@@ -2512,17 +2753,16 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
         forceReconnectAll();
         lastNetworkDelivery = null; // partition watch: fresh drought window after the recovery
       }
-      // PARTITION WATCH (the self-forge blind spot; the third, delivery-keyed watchdog). Both
-      // watchdogs above key on tipVersion, which OUR OWN forges bump — so a partitioned producer
-      // (peers connected, keepalives flowing, ZERO network blocks delivered) reset their windows
-      // with its own solo forges forever and soloed a doomed fork indefinitely (observed live
-      // twice on leios/magic-164: ~2,400 blocks behind; earlier 61 orphans in ~12 min). The #177
-      // peer-ahead path could not fire either: the candidate fragments froze at the partition-time
-      // network height while the solo fork grew PAST them. So judge the NETWORK-DELIVERY drought
-      // independently of tip movement: only a SWITCHED commit (peer-fetched blocks) stamps
-      // lastNetworkDelivery; when the drought is implausible under the #197 density — expected
-      // network blocks ≈ activeSlots×drought − our own forges in it (see networkPartitionSuspected)
-      // — escalate the proven blunt reconnect. Density unconfigured (0.0 default) keeps this OFF.
+      // PARTITION WATCH (the self-forge blind spot; the third, delivery-keyed watchdog).
+      // The freeze watchdogs above now run on the delivery-keyed progress (see stallProgress
+      // above), but this watch judges the NETWORK-DELIVERY drought directly: only a SWITCHED
+      // commit (peer-fetched blocks) stamps lastNetworkDelivery; when the drought is
+      // implausible under the #197 density — expected network blocks ≈ activeSlots×drought − our
+      // own forges in it (see networkPartitionSuspected) — escalate the proven blunt
+      // reconnect (observed live twice on leios/magic-164: ~2,400 blocks behind; earlier 61
+      // orphans in ~12 min, when
+      // the tipVersion-keyed watchdogs were still masked by self-forges). Density unconfigured
+      // (0.0 default) keeps this OFF.
       // Partition forge-veto: clear the confirmation streak the instant a genuine NETWORK delivery
       // lands. networkDeliveryEpoch bumps ONLY on a SWITCHED (peer-fetched) adoption — never on a
       // self-forge — so a monotonic change proves delivery resumed and the veto must lift at once.
@@ -2610,7 +2850,7 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
                           ? " (first-suspicion, no delivery baseline yet — forge veto not armed)"
                           : " (first-suspicion — reconnecting, forge veto not yet armed)"));
           forceReconnectAll();
-          // One recovery per drought window: restart this window, and give the tipVersion-keyed
+          // One recovery per drought window: restart this window, and give the freeze
           // watchdogs a fresh window too so the blunt recoveries never stack within a few ticks.
           lastNetworkDelivery = stampAt(now, beanTipBlockNoNow);
           watchdog.restartWindow(watchdogNow);
@@ -2675,7 +2915,7 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
       }
       if (deliveryDroughtTick(
           deliveryDroughtWatchdog,
-          stallTipVersion,
+          stallProgress,
           mempoolDepth.getAsInt() > 0,
           // Deliberately the RAW sample, not the FOLLOW-4-filtered one the two reconnect gates take
           // (BEAN-ADR-20260817-07). Here peer-ahead appears NEGATED (`!peerAhead` is a
@@ -2743,11 +2983,16 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
       try {
         Thread.sleep(HEALTH_TICK_MILLIS);
       } catch (InterruptedException e) {
-        Thread.currentThread().interrupt();
-        break;
+        // Nothing in bean interrupts the follow to stop it (the node stops through `running`). A
+        // stray interrupt used to `break` here and end the whole follow — ticker and peers — while
+        // the node ran on. Absorbed now (cleared, counted, logged); a stop still ends the loop.
+        if (!StrayInterrupt.absorb(FOLLOW_LOOP_NAME, running.getAsBoolean())) {
+          break;
+        }
       }
     }
     // Shutdown: stop the selection ticker, retire every peer, then wait for the threads to drain.
+    followLive.set(false);
     selectTicker.interrupt();
     joinQuietly(selectTicker);
     wanted.values().forEach(w -> w.set(false));
@@ -3557,7 +3802,12 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     return Set.copyOf(sessions.keySet());
   }
 
-  /** Sessions open now (the 📶 sync status line). */
+  /**
+   * Sessions open now (the 📶 sync status line) — and the F3 liveness input of the forge-side
+   * no-delivery veto ({@link ForgeSyncGate.DeliveryDroughtView#connectedPeerCount}): peers
+   * present RIGHT NOW, never a sticky ever-observed flag.
+   */
+  @Override
   public int connectedPeerCount() {
     return sessions.size();
   }
@@ -4238,6 +4488,34 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     }
   }
 
+  /**
+   * Round 8 item 2: the first redial starts fast. The base redial wait a fresh failure sleeps
+   * before re-dialling; consecutive quick failures double it up to the configured bound.
+   */
+  static final long EARLY_RECONNECT_BASE_MILLIS = 1_000L;
+
+  /**
+   * Round 8 item 2: the redial wait after {@code consecutiveQuickFailures} consecutive quick
+   * failures — the base, doubling per failure, bounded by the configured steady-state backoff
+   * ({@code capMillis}). A zero cap (tests) stays zero.
+   */
+  static long reconnectDelayMillis(int consecutiveQuickFailures, long capMillis) {
+    int failures = Math.min(Math.max(consecutiveQuickFailures, 0), 30);
+    return Math.max(0L, Math.min(capMillis, EARLY_RECONNECT_BASE_MILLIS << failures));
+  }
+
+  /**
+   * Round 8 item 2: the failure count for the next redial — reset when the session just lived
+   * at least the bound (a healthy session's drop, not a flap), else grown by one (clamped so
+   * the shift in {@link #reconnectDelayMillis} can never overflow).
+   */
+  static int nextQuickFailures(long livedMillis, long capMillis, int consecutiveQuickFailures) {
+    if (livedMillis >= capMillis) {
+      return 0;
+    }
+    return Math.min(consecutiveQuickFailures + 1, 30);
+  }
+
   /** One peer's connect → intersect → follow → reconnect loop. Package-visible for testing. */
   void runPeer(String peer, BooleanSupplier running) {
     // Stage-1 default (#64): every wanted peer is HOT (consumes the chain) — byte-identical to the
@@ -4258,7 +4536,14 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
    * testing.
    */
   void runPeer(String peer, BooleanSupplier running, BooleanSupplier hot) {
+    // Round 8 item 2 (owner-approved boot redial): fast early redials — the first retry waits
+    // the base (~1 s), doubling per consecutive quick failure up to the configured bound — so a
+    // fresh cluster peers before either side forges alone, while steady-state redial stays at
+    // the bound. A session that lived at least the bound resets the growth (a healthy long
+    // session's drop is transient, not a flap), so only a quick-failure streak backs off.
+    int consecutiveQuickFailures = 0;
     while (running.getAsBoolean() && !registry.isBanned(peer)) {
+      long sessionStartMillis = watchdogNowMillis();
       try (PeerSession session = factory.connect(peer)) {
         sessions.put(peer, session);
         if (!serveWhileConnected(peer, session, running, hot)) {
@@ -4315,7 +4600,14 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
       if (registry.isBanned(peer)) {
         return; // never reconnect to a banned peer
       }
-      sleep(reconnectBackoffMillis);
+      // M1: the session's lived time is read BEFORE the backoff sleep, so the sleep never feeds
+      // the reset below. Reading it after the sleep counted the backoff as lived time: after a
+      // bound-length sleep the counter reset and the delays cycled 1/2/4/5 s against a dead peer
+      // instead of holding the bound.
+      long livedMillis = watchdogNowMillis() - sessionStartMillis;
+      redialSleeper.sleep(reconnectDelayMillis(consecutiveQuickFailures, reconnectBackoffMillis));
+      consecutiveQuickFailures =
+          nextQuickFailures(livedMillis, reconnectBackoffMillis, consecutiveQuickFailures);
     }
   }
 
@@ -4449,8 +4741,30 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     // ordinary, seedable intersection. Last means lowest priority — findIntersect takes the first
     // offered point the peer holds — so #110's real-tip lead is untouched, and a peer that shares
     // something more recent still anchors there.
+    // RT2: the live seed too (a stored settled block), in slot order among our points: the peer
+    // answers with the first offered point it holds, so a peer whose best common ancestor is just
+    // below an offered point but at or above the seed anchors at the seed and is seeded from it,
+    // not from an older point the (possibly pruned) boot seed would have to be folded to.
+    Optional<ValidatorSeed> liveSeed = usableLiveSeed();
+    if (liveSeed.isPresent() && !intersectPoints.contains(liveSeed.get().point())) {
+      insertBySlotDescending(intersectPoints, liveSeed.get().point());
+    }
     if (fallbackStart != null && !intersectPoints.contains(fallbackStart)) {
       intersectPoints.add(fallbackStart);
+    }
+    // F10 (round 6, owner-approved "Offer Origin while young"): also offer Point.ORIGIN,
+    // appended LAST (lowest priority — findIntersect takes the first offered point the peer
+    // holds — after the seed), but ONLY while the local immutable tip is still genesis: no
+    // block is k-deep yet, i.e. bean's durable-settled tip (chainDb.settledTip: the newest
+    // immutable block covered by a completed force, empty when no settled block is durable
+    // yet) is empty. Mirror of upstream: the ChainSync client's fragment is anchored at
+    // genesis until k blocks are immutable, so genesis is always selectable then. Once the
+    // immutable tip is past genesis, Origin leaves the offer (the converse regression pins
+    // this). SEC-F-3 is untouched: Origin is now an OFFERED point, so the offered-points
+    // guard below still applies — a peer answering a point we did not offer is still banned,
+    // and IntersectNotFound still bans.
+    if (chainDb.settledTip().isEmpty() && !intersectPoints.contains(Point.ORIGIN)) {
+      intersectPoints.add(Point.ORIGIN);
     }
     ChainSyncMessage intersect = session.findIntersect(intersectPoints);
     // SEC-F-3: fail closed on anchor loss. An IntersectNotFound is never an anchor — ban and
@@ -4522,12 +4836,14 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
       return null;
     }
     byte[] anchor = anchorPoint != null ? anchorPoint.hash() : new byte[0];
-    PeerHeaderValidator validator = validatorFactory.get();
+    // RT2: the live seed (the latest settled nonce checkpoint) when the anchor is at or above it.
+    ValidatorSeed seed = seedFor(anchor, liveSeed);
+    PeerHeaderValidator validator = seed.factory().get();
     // Fail-loud (incident #52, gap 2): seed the validator up to the anchor. A non-empty anchor that
     // is neither the fallback-start nor a real stored block cannot be fast-forwarded to — adopting
     // off it would follow a mis-seeded validator on a non-descending chain. Defence-in-depth behind
     // the offered-points gate above (which the empty anchor / fallback-start bootstrap passes).
-    if (!fastForwardToAnchor(validator, anchor)) {
+    if (!fastForwardToAnchor(validator, chainDb, seed.point(), anchor)) {
       registry.ban(peer);
       LOG.log(
           System.Logger.Level.WARNING,
@@ -4594,6 +4910,18 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     return new PeerState(fragment, validator);
   }
 
+  /**
+   * RT2: insert {@code point} into {@code points} (newest first) before the first point with a
+   * lower slot, or at the end. Package-visible for tests.
+   */
+  static void insertBySlotDescending(List<Point> points, Point point) {
+    int at = 0;
+    while (at < points.size() && points.get(at).slotNo() >= point.slotNo()) {
+      at++;
+    }
+    points.add(at, point);
+  }
+
   /** The empty (origin) anchor: the chain's start, which the store positions as block -1. */
   private static boolean isOriginAnchor(byte[] anchor) {
     return anchor.length == 0;
@@ -4607,22 +4935,19 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
    * <p>Returns {@code true} on a valid seed: either a legitimate no-op — the anchor is our chain's
    * start (the empty anchor, or the trusted fallback-start / snapshot point, which is not a stored
    * block) so the seed state is already correct there — or the validator was fast-forwarded through
-   * the settled headers up to a real stored anchor. Returns {@code false} <em>fail-loud</em>
+   * the settled headers up to a real stored anchor. F10 adds one more no-op: the empty anchor is
+   * also accepted while the immutable tip is still genesis (settledTip empty) with a
+   * genesis-compatible seed, so an offered Origin anchors at genesis. Returns {@code false}
+   * <em>fail-loud</em>
    * (incident #52, gap 2) when the anchor is non-empty, is NOT the fallback-start, and is absent
    * from the chain store: there is nothing to fast-forward to, so seeding a validator at it and
    * adopting off it would mis-seed against a chain that does not descend from ours — the caller
    * must reject the fragment and ban the peer rather than silently follow a mis-seeded validator.
-   * Costs one walk of the settled chain per peer connect; a shared tip-nonce cache is the future
-   * optimisation.
-   */
-  private boolean fastForwardToAnchor(PeerHeaderValidator validator, byte[] anchorHash) {
-    return fastForwardToAnchor(validator, chainDb, fallbackStart, anchorHash);
-  }
-
-  /**
-   * The body of {@link #fastForwardToAnchor(PeerHeaderValidator, byte[])} with its inputs explicit,
-   * so the settled catch-up stage seeds its validating validator over a stored chain with this very
-   * code (review R7) instead of a copy of it.
+   * Costs one walk of the stored chain from the seed per peer connect.
+   *
+   * <p>{@code fallbackStart} is the seed point: the boot seed, or the live seed of {@link #seedFor}
+   * (RT2). The settled catch-up stage seeds its validating validator over a stored chain with this
+   * very code (review R7) instead of a copy of it.
    */
   static boolean fastForwardToAnchor(
       PeerHeaderValidator validator, ChainDb chainDb, Point fallbackStart, byte[] anchorHash) {
@@ -4630,7 +4955,18 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
       // SEC-F-3: the empty (origin) anchor bootstraps ONLY from an empty store at the seed point —
       // a non-empty store has real checkpoints to anchor on, and seeding it from origin would
       // validate pre-snapshot history the validators were never seeded for.
-      return chainDb.tip().isEmpty() && (fallbackStart == null || fallbackStart.isOrigin());
+      // F10 (round 6, owner-approved "Offer Origin while young"): an OFFERED Origin (appended in
+      // openFragment while the immutable tip is still genesis) must anchor AT GENESIS, never at an
+      // invented anchor — so the empty anchor is also accepted while nothing is durable yet
+      // (settledTip empty) provided the validator seed is genesis-compatible (from-genesis cold
+      // boot passes a null seed point, or an origin one; a snapshot-seeded validator still
+      // refuses, exactly as before). The per-peer validator is fresh from the factory here, so
+      // the local volatile blocks are irrelevant: a genesis-seeded validator validates the peer's
+      // chain from block 0, as upstream's genesis-anchored fragment does until k blocks are
+      // immutable. (tip() empty implies settledTip() empty, so the old empty-store cases still
+      // pass through this same condition.)
+      return chainDb.settledTip().isEmpty()
+          && (fallbackStart == null || fallbackStart.isOrigin());
     }
     if (fallbackStart != null && Arrays.equals(anchorHash, fallbackStart.hash())) {
       return true; // bootstrap from the seed-point anchor: the seed state is already right
@@ -5124,7 +5460,34 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
       // nothing and previously paid a full copy up front. Each removal below detaches first.
       Map<String, SelectView> remainingTips = tips;
       while (!remainingTips.isEmpty()) {
-        Optional<String> winner = selection.bestPeer(ourTip, remainingTips);
+        // F2: phase 2c runs only as the configured CrossingRejoinMode directs (default OFF —
+        // byte-identical to the pre-2c path). MONITOR evaluates the would-be rejoin and logs it
+        // against the kept-ours outcome without acting (soak-then-enforce).
+        final SelectView tipForDecision = ourTip; // ourTip is re-read after a switch below
+        Optional<String> winner =
+            selection.bestPeer(
+                tipForDecision,
+                remainingTips,
+                crossingRejoinMode,
+                cross -> {
+                  // Throttled to one line per NEW would-be target: a persisting crossing must not
+                  // spam every selection tick while the soak collects it.
+                  if (!cross.peer().equals(lastCrossingMonitorPeer)
+                      || cross.candidate().blockNo() != lastCrossingMonitorHeight) {
+                    lastCrossingMonitorPeer = cross.peer();
+                    lastCrossingMonitorHeight = cross.candidate().blockNo();
+                    LOG.log(
+                        System.Logger.Level.WARNING,
+                        String.format(
+                            "[crossing-rejoin MONITOR] would rejoin to peer %s at height %d slot"
+                                + " %d (out-of-window smaller VRF, no mirror); outcome: kept ours"
+                                + " at height %d (monitor — no adopt)",
+                            cross.peer(),
+                            cross.candidate().blockNo(),
+                            cross.candidate().slot(),
+                            tipForDecision.blockNo()));
+                  }
+                });
         if (winner.isEmpty()) {
           // Fix 1 (adopt-side fork-lock escape): bestPeer kept bean's own chain. On the leios
           // producer
@@ -5213,8 +5576,8 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
         reconcileTentative();
         ChainSelection.Outcome outcome = report.outcome();
         // The shallow report stays in `report` (rollback depth and the detector's header list).
-        // A trusted deep switch replaces only the report whose committed tip is traced.
-        ChainDbReorgExecutor.ExecReport traced = report;
+        // Round 11 item 2: the committed tip is traced at the store switch, so no report needs
+        // to be carried for tracing anymore.
         boolean trustedSeedReanchorHeld = false;
         if (report.rejected() != null) {
           // A rejection that kept a prefix never reaches the SWITCHED call below. Trace that
@@ -5248,9 +5611,6 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
               ReanchorResult deep =
                   reAnchorToTrustedPeer(peer, fragment, session, report); // never ban the seed
               outcome = deep.outcome();
-              if (outcome == ChainSelection.Outcome.SWITCHED && deep.report() != null) {
-                traced = deep.report();
-              }
               // A HELD re-anchor (the ancestor settled off the store) must end the tick — see the
               // fall-through guard below.
               trustedSeedReanchorHeld = outcome != ChainSelection.Outcome.SWITCHED;
@@ -5341,7 +5701,9 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
         // latched. On the #183 trusted deep re-anchor the depth is the shallow attempt's, measured
         // over the same fork point.
         rollbackAdoptedHeaderFormat(report.rollbackDepth());
-        traceCommitted(traced);
+        // Round 11 item 2: the success case was already emitted post-commit by the coordinator;
+        // only a rejected branch's kept prefix still needs its post-hoc line (see
+        // traceCommitted).
         observeAdoptedHeaderFormat(committedHeaders(fragSnap.headers(), report));
         // FOLLOW-10: the eager winner-adopt (adoptEagerWinner) was removed — the committed chain
         // store + A1 sink already switched via the coordinator above, and the eager live-view swap
@@ -5513,7 +5875,8 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     // A-MED-14: this escape ABANDONS bean's own (higher) fork, so every adopt it observed on that
     // fork must be un-observed before the fresher branch's format is recorded.
     rollbackAdoptedHeaderFormat(report.rollbackDepth());
-    traceCommitted(report);
+    // Round 11 item 2: emitted post-commit by the coordinator; see traceCommitted for the
+    // rejected prefix.
     observeAdoptedHeaderFormat(committedHeaders(fragSnap.headers(), report));
     long adoptedRun = adopted;
     chainDb
@@ -5575,7 +5938,11 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
    */
   private boolean stillPreferredAtCommit(String peer, SelectView candidateTip) {
     SelectView currentTip = chainDbTipView().orElse(GENESIS_FLOOR);
-    return selection.bestPeer(currentTip, Map.of(peer, candidateTip)).isPresent();
+    // F2: the commit re-check honors the same staging — MONITOR must not adopt on 2c grounds a
+    // selection it never made (a null sink evaluates silently there).
+    return selection
+        .bestPeer(currentTip, Map.of(peer, candidateTip), crossingRejoinMode, null)
+        .isPresent();
   }
 
   /**
@@ -5633,8 +6000,8 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
    *     the trusted chain, {@link ChainSelection.Outcome#HELD_UNJUDGED} when the enforcing ledger
    *     gate could not judge it (C5), else {@link ChainSelection.Outcome#REJECTED_TOO_DEEP} (held,
    *     never banned). The deep report is kept either way: a rejection's retained prefix is
-   *     traced here, and a switch's committed tip is traced by the caller from this report, not
-   *     from the shallow one it still holds. A backoff returns no report.
+   *     traced here; a switch's committed tip was already traced post-commit by the coordinator
+   *     (round 11 item 2). A backoff returns no report.
    */
   private ReanchorResult reAnchorToTrustedPeer(
       String peer,
@@ -5944,14 +6311,19 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
   }
 
   /**
-   * One locli line for the tip {@code report} left appended. Nothing when the attempt appended
-   * nothing (already on chain, restored our chain, or the rejected block was first). A forward
-   * extension displaces nothing and is {@code AddedToCurrentChain}. A commit that displaced our
-   * blocks is {@code SwitchedToAFork}, even when the pre-fetch {@code rollbackDepth} was 0. One
-   * store switch is one event, for {@code report.committed()} only.
+   * Round 11 item 2: the post-hoc half of the adoption trace. The success case is emitted at the
+   * post-commit ({@link ReorgCoordinator}, one committed switch is one event); this covers only
+   * a rejected branch's kept prefix (the coordinator cannot emit there — the fold threw before
+   * the commit point). Nothing when the attempt appended nothing (already on chain, restored our
+   * chain, or the
+   * rejected block was first). A kept forward prefix is {@code AddedToCurrentChain}; a kept
+   * prefix of a displacing branch is {@code SwitchedToAFork}.
    */
   static void traceCommitted(ChainDbReorgExecutor.ExecReport report) {
+    // Round 11 item 2: only a rejected branch's kept prefix reaches this method. A success
+    // report returns here — the coordinator already emitted post-commit.
     if (report == null
+        || report.rejected() == null
         || report.appended() == ChainDbReorgExecutor.Appended.NOTHING
         || report.committed() == null) {
       return;
@@ -6206,7 +6578,10 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
           markFetchFailure(peer, session, headers, FetchFailureKind.VERIFY_FAIL);
           return Optional.empty();
         }
-        case CheckedFetch.Verified verified -> checked = verified.blocks();
+        case CheckedFetch.Verified verified -> {
+          checked = verified.blocks();
+          recordHandoff(syncTimers, verified.fetchTaskDoneNanos(), verified.blocks().size());
+        }
       }
       // Plan item 3: the body is hash-verified and not yet adopted. Fire-and-forget.
       if (!headers.isEmpty() && !checked.isEmpty()) {
@@ -6391,8 +6766,29 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     /** The body for {@code at} failed its check; the peer's connection has been ended. */
     record Rejected(BlockHeader at, Throwable cause) implements CheckedFetch {}
 
-    /** Every body matched the header that named it, in order. */
-    record Verified(List<FetchedBlockVerifier.VerifiedBlock> blocks) implements CheckedFetch {}
+    /**
+     * Every body matched the header that named it, in order. {@code fetchTaskDoneNanos} stamps
+     * when the fetch task finished the check (round 11 item 3: the follow.handoff span); 0 when
+     * the timers are off, so the resume side pays no clock read.
+     */
+    record Verified(List<FetchedBlockVerifier.VerifiedBlock> blocks, long fetchTaskDoneNanos)
+        implements CheckedFetch {}
+  }
+
+  /**
+   * Round 11 item 3: attribute the fetch task → follow thread handoff to {@link
+   * SyncTimers.Phase#FOLLOW_HANDOFF} for {@code blocks} blocks. A zero stamp (timers off) returns
+   * without reading the clock, so the resume side is free when off; {@code recordWait} itself is
+   * a no-op when off. Package-visible for tests.
+   */
+  public static void recordHandoff(SyncTimers timers, long fetchTaskDoneNanos, int blocks) {
+    if (fetchTaskDoneNanos == 0L) {
+      return;
+    }
+    timers.recordWait(
+        SyncTimers.Phase.FOLLOW_HANDOFF,
+        Math.max(0L, System.nanoTime() - fetchTaskDoneNanos),
+        blocks);
   }
 
   /**
@@ -6474,7 +6870,10 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
         timers.stop(SyncTimers.Phase.FOLLOW_BODY_CHECK, bodyCheck, 1);
       }
     }
-    return Optional.of(new CheckedFetch.Verified(verified));
+    // Round 11 item 3: stamp the fetch-task completion for the follow.handoff span. One boolean
+    // test when the timers are off (stamp 0, no clock read anywhere on this path).
+    long fetchTaskDoneNanos = syncTimers.enabled() ? System.nanoTime() : 0L;
+    return Optional.of(new CheckedFetch.Verified(verified, fetchTaskDoneNanos));
   }
 
   /**

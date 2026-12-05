@@ -90,8 +90,27 @@ public final class ChainStore implements SyncStore {
   private final GenesisFoldSeed genesisSeed; // the outputs the fold starts with at the chain start
   private final Path foldCheckpointFile; // where the fold is checkpointed; null: nowhere
 
-  /** A fold checkpoint is written once this many blocks were stored since the last one. */
-  static final long CHECKPOINT_EVERY_BLOCKS = 100_000;
+  /**
+   * A fold checkpoint is written once this many blocks were stored since the last one: 100,000, or
+   * {@code -Dcardano.bean.sync.checkpointEveryBlocks=<n>} (at least 1,000). A store pruned behind
+   * the frontier keeps every block after the newest checkpoint, so on a small disk a shorter
+   * interval bounds the store (release item 2: 100,000 Babbage/Conway blocks are several GB, which
+   * filled a 16 GB build host's disk).
+   */
+  static final long CHECKPOINT_EVERY_BLOCKS = checkpointEveryBlocks(System.getProperties());
+
+  static long checkpointEveryBlocks(java.util.Properties props) {
+    String v = props.getProperty("cardano.bean.sync.checkpointEveryBlocks");
+    if (v == null || v.isBlank()) {
+      return 100_000;
+    }
+    long n = Long.parseLong(v.trim());
+    if (n < 1_000) {
+      throw new IllegalArgumentException(
+          "cardano.bean.sync.checkpointEveryBlocks must be at least 1000, got " + n);
+    }
+    return n;
+  }
 
   private static final int REFOLD_BATCH_BLOCKS = 2_000;
   private static final long REFOLD_BATCH_BYTES = 64L << 20;
@@ -109,6 +128,13 @@ public final class ChainStore implements SyncStore {
   private boolean lastIsBoundary; // the last stored block is a Byron epoch boundary block
   private long storedBlocks;
   private long chainLinkViolations;
+  // The from-genesis validation-cost split (ValidationTimers): null unless a driver arms it with
+  // setValidationTimers. The store attributes the batch meta decode, the continuity check and the
+  // append+fsync; the ledger fold (shared {@code replay} instance) attributes its own spans.
+  private ValidationTimers validationTimers;
+  // Default off: -Dcardano.bean.sync.epochProbe=<file> writes the fold's UTxO at every epoch
+  // boundary (release item 2, the comparison with chain truth). Off, it is one applyBlocks call.
+  private final EpochLedgerProbe epochProbe = EpochLedgerProbe.fromProperty();
 
   /** Mainnet-default Byron epoch length (21600). */
   public ChainStore(MultiEraReplay replay, ImmutableDb db) {
@@ -210,8 +236,28 @@ public final class ChainStore implements SyncStore {
    * {@link #dropStoredPrefix(DecodedBatch)} and {@link #applyAndStore(DecodedBatch)} decodes every
    * block exactly once instead of re-decoding the remaining suffix after the prefix drop.
    */
+  /**
+   * Arm the from-genesis validation-cost split ({@code null} disarms). Changes no verdict: every
+   * hook is a clock read around work the store does anyway.
+   */
+  public void setValidationTimers(ValidationTimers timers) {
+    this.validationTimers = timers;
+  }
+
+  /** Start a validation-timers span, or {@code null} when they are disarmed. */
+  private ValidationTimers.Span validationSpan() {
+    ValidationTimers timers = this.validationTimers;
+    return timers != null ? timers.start() : null;
+  }
+
   DecodedBatch decodeBatch(List<byte[]> blocks) {
-    return new DecodedBatch(blocks, blocks.parallelStream().map(this::decodeMeta).toList());
+    ValidationTimers.Span decodeSpan = validationSpan();
+    DecodedBatch batch =
+        new DecodedBatch(blocks, blocks.parallelStream().map(this::decodeMeta).toList());
+    if (validationTimers != null) {
+      validationTimers.stop(ValidationTimers.Phase.BODY_DECODE, decodeSpan);
+    }
+    return batch;
   }
 
   /**
@@ -312,6 +358,7 @@ public final class ChainStore implements SyncStore {
     byte[] expectedPrev = lastHash;
     long prevSlot = lastSlot;
     boolean prevIsBoundary = lastIsBoundary;
+    ValidationTimers.Span linkSpan = validationSpan();
     Meta chainStart = null;
     for (Meta m : metas) {
       if (expectedPrev == null) {
@@ -336,6 +383,9 @@ public final class ChainStore implements SyncStore {
       prevSlot = m.slot();
       prevIsBoundary = m.arm() == BYRON_BOUNDARY_ARM;
     }
+    if (validationTimers != null) {
+      validationTimers.stop(ValidationTimers.Phase.CHAIN_LINK, linkSpan);
+    }
     // C7: the fold of a chain starts from the genesis outputs. They are put when the chain's
     // first block is taken, because only that block says whether the chain starts in Byron (the
     // Shelley initialFunds are outputs only when it does not). Putting them again after a refused
@@ -358,7 +408,7 @@ public final class ChainStore implements SyncStore {
     long valueBefore = replay.conservationViolations();
     long missingBefore = replay.missingWitnesses();
     long byronRuleBefore = replay.byronRuleViolations();
-    replay.applyBlocks(eraTaggedBlocks);
+    epochProbe.apply(replay, eraTaggedBlocks, metas);
     long batchWitnessViolations = replay.witnessViolations() - witnessesBefore;
     if (batchWitnessViolations > 0) {
       throw new ProtocolException(
@@ -426,6 +476,7 @@ public final class ChainStore implements SyncStore {
     // once at the end — the throughput lever for tiny (Byron) blocks, where a fsync per block
     // otherwise dominates. Crash-safe for a bulk sync: a power loss drops the un-fsync'd tail,
     // which the next run re-fetches from the last stored block.
+    ValidationTimers.Span commitSpan = validationSpan();
     for (int i = 0; i < metas.size(); i++) {
       Meta m = metas.get(i);
       db.append(nextBlockNo, m.slot(), m.hash(), m.header(), eraTaggedBlocks.get(i), false);
@@ -436,6 +487,9 @@ public final class ChainStore implements SyncStore {
       lastIsBoundary = m.arm() == BYRON_BOUNDARY_ARM;
     }
     db.sync();
+    if (validationTimers != null) {
+      validationTimers.stop(ValidationTimers.Phase.STORE_COMMIT, commitSpan);
+    }
     foldAhead = false;
     blocksSinceCheckpoint += metas.size();
     if (foldCheckpointFile != null && blocksSinceCheckpoint >= CHECKPOINT_EVERY_BLOCKS) {

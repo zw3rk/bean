@@ -145,6 +145,35 @@ final class ChainDbChainReaderTest {
   }
 
   @Test
+  void genesisRootedEmptyStoreKeepsAnOriginCursorServeable(@TempDir Path dir) {
+    // Round 11 item 1 (red first): a from-genesis boot with nothing stored yet. findIntersect
+    // already answers ORIGIN (liveness hole 2), so the peer's cursor IS the origin — the reader
+    // must report it serveable so the responder parks (AwaitReply) instead of ending the session
+    // (DIFF-1). Upstream blocks and waits for the chain to change here (chainSyncServerForFollower
+    // at release-ouroboros-consensus-5.4.0.1: "Follower is at the head, we have to block and wait
+    // for the chain to change").
+    try (ChainDb db = open(dir, 2)) {
+      ChainDbChainReader reader = new ChainDbChainReader(db, false, null, true);
+      Optional<Point> r = reader.findIntersect(List.of(Point.ORIGIN));
+      assertTrue(
+          r.isPresent() && r.get().isOrigin(),
+          "an empty genesis-rooted store intersects at origin (liveness hole 2)");
+      assertTrue(
+          reader.servesCursor(Point.ORIGIN),
+          "an empty genesis-rooted store must park an origin cursor (AwaitReply), not end it");
+      // A strict (snapshot-seeded / non-archival) empty store keeps refusing, exactly as today
+      // (ADR-0020): genesisRooted is false there.
+      ChainDbChainReader strict = new ChainDbChainReader(db);
+      assertTrue(
+          strict.findIntersect(List.of(Point.ORIGIN)).isEmpty(),
+          "a strict empty store still reports IntersectNotFound for origin (ADR-0020 unchanged)");
+      assertFalse(
+          strict.servesCursor(Point.ORIGIN),
+          "a strict empty store still ends an unserveable origin cursor (DIFF-1 unchanged)");
+    }
+  }
+
+  @Test
   void tipFindIntersectRollbackPointServesCursorAndNextHeaderDoNotReadSettledBlockBodies(
       @TempDir Path dir) {
     // Open ImmutableDb with a SettledContentVerifier that rejects EVERY block body. Any settled

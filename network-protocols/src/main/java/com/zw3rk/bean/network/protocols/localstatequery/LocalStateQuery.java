@@ -19,6 +19,7 @@ package com.zw3rk.bean.network.protocols.localstatequery;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.protocols.ProtocolException;
+import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 
 /** Wire codec for {@link LocalStateQueryMessage} (local-state-query.cddl). */
@@ -91,6 +92,53 @@ public final class LocalStateQuery {
     return new CborWriter().writeArrayHeader(1).writeUInt(7).toByteArray();
   }
 
+  /** The size of a Cardano header hash (the first era's, Byron's Blake2b-256). */
+  public static final int HEADER_HASH_SIZE = 32;
+
+  /**
+   * HC21: read the {@code point} of {@code MsgAcquire}/{@code MsgReAcquire} and reject it unless it
+   * is what upstream's {@code decodePoint (decodeRawHash p)} accepts: a definite list of length 0
+   * (Origin) or 2 ({@code [slot :: Word64, hash]}) with a definite byte string of exactly {@link
+   * #HEADER_HASH_SIZE} bytes (ouroboros-network 34831d6 {@code api/lib/Ouroboros/Network/Block.hs:
+   * 417-427}; ouroboros-consensus 0ce94ef21 {@code Block/Abstract.hs:307-314}). A rejected point is
+   * a decode failure, which ends the connection as upstream's {@code DecoderFailure} does, never an
+   * {@code AcquireFailure}.
+   *
+   * @return the point's raw CBOR item
+   */
+  static byte[] point(CborReader r) {
+    byte[] raw = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+    try {
+      CborReader p = new CborReader(MemorySegment.ofArray(raw));
+      if (p.peekMajorType() != 4) {
+        throw new ProtocolException("decodePoint: not a list");
+      }
+      long len = p.readArrayHeader();
+      if (len == 0) {
+        return raw;
+      }
+      if (len != 2) {
+        throw new ProtocolException("decodePoint: invalid tag " + len);
+      }
+      if (p.peekMajorType() != 0) {
+        throw new ProtocolException("decodePoint: slot is not a Word64");
+      }
+      p.readUInt();
+      if (p.peekMajorType() != 2 || p.peekHeadByte() == 0x5f) {
+        throw new ProtocolException("decodeRawHash: not a definite byte string");
+      }
+      long hashLength = p.readByteString().byteSize();
+      if (hashLength != HEADER_HASH_SIZE) {
+        throw new ProtocolException("decodeRawHash: hash has unexpected size " + hashLength);
+      }
+      return raw;
+    } catch (ProtocolException rejected) {
+      throw rejected;
+    } catch (RuntimeException malformed) {
+      throw new ProtocolException("decodePoint: " + malformed.getMessage());
+    }
+  }
+
   /** Decode one message. */
   public static LocalStateQueryMessage decode(CborReader r) {
     long arity = r.readArrayHeader();
@@ -102,7 +150,7 @@ public final class LocalStateQuery {
     return switch ((int) tag) {
       case 0 -> {
         if (arity != 2) throw new ProtocolException("Acquire expected arity 2, got " + arity);
-        yield new LocalStateQueryMessage.Acquire(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+        yield new LocalStateQueryMessage.Acquire(point(r));
       }
       case 8 -> {
         if (arity != 1)
@@ -136,7 +184,7 @@ public final class LocalStateQuery {
       }
       case 6 -> {
         if (arity != 2) throw new ProtocolException("ReAcquire expected arity 2, got " + arity);
-        yield new LocalStateQueryMessage.ReAcquire(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+        yield new LocalStateQueryMessage.ReAcquire(point(r));
       }
       case 9 -> {
         if (arity != 1)

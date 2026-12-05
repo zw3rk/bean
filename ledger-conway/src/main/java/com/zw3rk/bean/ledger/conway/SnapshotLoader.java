@@ -18,6 +18,7 @@ package com.zw3rk.bean.ledger.conway;
 
 import static com.zw3rk.bean.ledger.conway.ConwayCbor.readCredential;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
@@ -189,6 +190,45 @@ public final class SnapshotLoader {
     r.readArrayHeader(); // LedgerState = [CertState, UTxOState]
     r.readArrayHeader(); // CertState   = [VState, PState, DState]
     return r.readRawItem().toArray(ValueLayout.JAVA_BYTE); // VState (index 0)
+  }
+
+  /**
+   * The raw CBOR of the snapshot's {@code esNonMyopic} ({@code EpochState} index 3 = {@code
+   * [likelihoods, rewardPot]}): the seed of the live NonMyopic fold ({@link NonMyopicFold}) via
+   * {@link NonMyopicLikelihoods#decodeItem}. {@code EpochState = [acnt, ls, ss, nm]}
+   * (cardano-ledger {@code a8202cd7f3} {@code Shelley/LedgerState/Types.hs}, {@code EpochState}
+   * record order).
+   */
+  public static byte[] rawEsNonMyopic(byte[] stateBytes) {
+    CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
+    walkToNewEpochState(r);
+    enterAndSkipTo(r, 3); // NewEpochState -> EpochState (skip nesEL/nesBprev/nesBcur)
+    // EpochState is [acnt, ls, ss, nm] in every Shelley-derived era: a short array is a
+    // malformed snapshot, and skipping blindly would return a neighbour's bytes (the next
+    // NewEpochState field) as the seed — refuse instead.
+    if (r.readArrayHeader() != 4) {
+      throw new CborException("EpochState without esNonMyopic");
+    }
+    r.skipValue(); // acnt
+    r.skipValue(); // ls
+    r.skipValue(); // ss
+    return r.readRawItem().toArray(ValueLayout.JAVA_BYTE); // esNonMyopic (index 3)
+  }
+
+  /**
+   * The snapshot's {@code esNonMyopic} when it carries one: empty for a 3-field {@code EpochState}
+   * (synthetic boot fixtures stop at {@code ss}; their folds stay unseeded and tag 8 refuses).
+   * A present-but-undecodable arm still fails in {@link NonMyopicLikelihoods#decodeItem}, never
+   * silently.
+   */
+  public static java.util.Optional<byte[]> rawEsNonMyopicIfPresent(byte[] stateBytes) {
+    CborReader probe = new CborReader(MemorySegment.ofArray(stateBytes));
+    walkToNewEpochState(probe);
+    enterAndSkipTo(probe, 3); // NewEpochState -> EpochState
+    if (probe.readArrayHeader() != 4) {
+      return java.util.Optional.empty();
+    }
+    return java.util.Optional.of(rawEsNonMyopic(stateBytes));
   }
 
   /**
@@ -983,6 +1023,52 @@ public final class SnapshotLoader {
     r.skipValue(); // PState (pools)
     r.readArrayHeader(); // DState
     return readAccounts(r); // DState[0]: dsAccounts
+  }
+
+  /**
+   * DEBUG-EPOCHSTATE (tag 8): load the genesis delegations ({@code DState.dsGenDelegs}) — the
+   * genesis-key hash (hex) to its {@code (delegate key hash, VRF key hash)} pair. Walks the same
+   * NewEpochState path as {@link #loadAccounts}: DState index 2, after the accounts map (0) and
+   * the future genesis delegations (1). Upstream the value only ever changes through pre-Conway
+   * genesis-delegation certificates (no such certificate exists from Conway on — {@code
+   * Cert.GenesisDelegCert} is removed there), so the snapshot's value is the tip's value while the
+   * tip is in the snapshot's epoch.
+   */
+  public static java.util.Map<String, GenesisDelegations.Delegate> loadGenDelegs(
+      byte[] stateBytes) {
+    CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
+    walkToNewEpochState(r);
+    r.readArrayHeader(); // NewEpochState
+    r.readUInt(); // nesEL (epoch)
+    r.skipValue(); // nesBprev (previous blocks made)
+    r.skipValue(); // nesBcur (current blocks made)
+    r.readArrayHeader(); // EpochState
+    r.skipValue(); // AccountState (treasury, reserves)
+    r.readArrayHeader(); // LedgerState
+    r.readArrayHeader(); // CertState
+    r.skipValue(); // VState (dreps / committee / dormant)
+    r.skipValue(); // PState (pools)
+    if (r.readArrayHeader() < 3) {
+      throw new CborException("DState without dsGenDelegs");
+    }
+    r.skipValue(); // DState[0]: dsAccounts
+    r.skipValue(); // DState[1]: dsFutureGenDelegs
+    // DState[2]: dsGenDelegs = {genesisKeyHash => [delegateKeyHash, vrfKeyHash]}.
+    java.util.Map<String, GenesisDelegations.Delegate> out = new java.util.LinkedHashMap<>();
+    HexFormat hex = HexFormat.of();
+    StrictCborReader.forEachMapEntry(
+        r,
+        () -> {
+          String genesis = hex.formatHex(CborSegments.bytes(r.readByteString()));
+          long n = r.readArrayHeader();
+          if (n != 2) {
+            throw new CborException("dsGenDelegs value is not a pair: " + n);
+          }
+          String delegate = hex.formatHex(CborSegments.bytes(r.readByteString()));
+          String vrf = hex.formatHex(CborSegments.bytes(r.readByteString()));
+          out.put(genesis, new GenesisDelegations.Delegate(delegate, vrf));
+        });
+    return out;
   }
 
   /**
@@ -2138,7 +2224,7 @@ public final class SnapshotLoader {
     }
     byte[] blsKey =
         r.readRawItem().toArray(ValueLayout.JAVA_BYTE); // bksKey = BlsKey = [bstr96, bstr48]
-    PoolParameters.requireWellFormedLeiosKey(blsKey);
+    PoolParameters.requireWellFormedLeiosKeyForActiveGeneration(blsKey);
     r.skipValue(); // bksRegisteredIn (EpochNo)
     return Optional.of(blsKey);
   }

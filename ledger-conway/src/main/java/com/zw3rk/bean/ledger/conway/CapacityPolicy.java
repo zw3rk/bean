@@ -464,6 +464,12 @@ interface CapacityPolicy {
      * leaf, so the leaf loses. Steady state (exactly one missing slot) only — a runtime cap
      * decrease keeps the I6 bounded closure-only decision. Off keeps the I6 bounded reject byte for
      * byte.
+     *
+     * <p>F4 ({@code -Dcardano.bean.mempool.capacityBackpressure}, default off): when armed the
+     * mempool waits for a block drain instead of evicting or refusing, so a full pool never
+     * reaches this shed — the 2026-08-29 magic-164 flood eviction policy above stays exactly as
+     * specified while the flag is off (opt-in), and this generation governs again the moment it
+     * is disarmed.
      */
     private volatile boolean leafFallback =
         Boolean.getBoolean("cardano.bean.mempool.atCapShedLeafFallback");

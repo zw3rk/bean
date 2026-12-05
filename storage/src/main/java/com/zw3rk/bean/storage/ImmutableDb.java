@@ -739,6 +739,24 @@ public final class ImmutableDb implements AutoCloseable {
     return new long[] {blockCount, tip == null ? Long.MIN_VALUE : tip.blockNo()};
   }
 
+  /**
+   * The number of the first (oldest retained) block, or empty when the store is empty. The
+   * chain-density trace needs the oldest block number, not just its slot. Same HC16 retry as
+   * {@link #firstSlot}.
+   */
+  public OptionalLong firstNumber() {
+    while (true) {
+      long n = firstNumber;
+      Entry first = byNumber.get(n);
+      if (first != null) {
+        return OptionalLong.of(n);
+      }
+      if (firstNumber == n) {
+        return OptionalLong.empty();
+      }
+    }
+  }
+
   /** The slot of the first (oldest retained) block, or empty when the store is empty. */
   public OptionalLong firstSlot() {
     while (true) { // HC16: retry on a first number a concurrent prune moved (see readFirst)

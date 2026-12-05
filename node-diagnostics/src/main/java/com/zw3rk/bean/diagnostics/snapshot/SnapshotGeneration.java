@@ -26,6 +26,7 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -72,8 +73,12 @@ final class SnapshotGeneration {
    *
    * <p>{@code v2} = the {@code 1319f3eb2} reader: legacy top-level <i>or</i> {@code
    * extraConfig.<block>.data}, resolved per block, throwing on anything else.
+   *
+   * <p>{@code v3} = the WB-27 reader: every accepted initial-funds entry becomes a UTxO entry
+   * (zero-coin stuffed outputs kept, as {@code registerInitialFunds} inserts them), prefixed with
+   * the funded balances a sibling Byron genesis carries over the Byron→Shelley boundary.
    */
-  static final String SOURCE_KIND_GENESIS = "shelley-genesis-v2";
+  static final String SOURCE_KIND_GENESIS = "shelley-genesis-v3";
 
   /**
    * Reader-semantics token for a Mithril-snapshot {@code tables}-seeded raw base. Bump this when
@@ -135,9 +140,19 @@ final class SnapshotGeneration {
 
   private SnapshotGeneration() {}
 
+  /**
+   * @param auxiliaryFile an auxiliary source file whose bytes join the generation key (or {@code
+   *     null} when the source has no auxiliary input): a change to it — or its appearance or
+   *     disappearance — invalidates a published generation exactly like a change to {@code
+   *     sourceFile}. The genesis branch passes the Byron sibling, so a Byron edit under unchanged
+   *     Shelley bytes re-seeds instead of reusing a stale base. The auxiliary digest follows links
+   *     (unlike {@link #digestFile}, which rejects a linked primary source); a dangling or
+   *     unreadable auxiliary throws like any other source read.
+   */
   static Opened openOrBuild(
       Path root,
       Path sourceFile,
+      Path auxiliaryFile,
       String sourceKind,
       int networkId,
       LedgerPoint basePoint,
@@ -146,7 +161,7 @@ final class SnapshotGeneration {
       Consumer<FaultPoint> faults)
       throws IOException {
     requireConcreteBasePoint(basePoint);
-    String sourceDigest = digestFile(sourceFile);
+    String sourceDigest = combinedSourceDigest(sourceFile, auxiliaryFile);
     Source source = new Source(networkId, basePoint, sourceKind, sourceDigest);
     Path generations = root.resolve(GENERATIONS);
     Files.createDirectories(generations);
@@ -185,7 +200,7 @@ final class SnapshotGeneration {
               ? factory.fromTables(sourceFile, networkId, staging)
               : factory.fromGenesis(sourceFile, staging);
       built.close();
-      String sourceDigestAfterBuild = digestFile(sourceFile);
+      String sourceDigestAfterBuild = combinedSourceDigest(sourceFile, auxiliaryFile);
       if (!sourceDigest.equals(sourceDigestAfterBuild)) {
         throw new IOException("snapshot generation source changed while its raw pair was built");
       }
@@ -529,6 +544,44 @@ final class SnapshotGeneration {
     } finally {
       Files.deleteIfExists(temporary);
     }
+  }
+
+  /**
+   * The source digest over the primary file and the auxiliary file: the SHA-256 (hex, so the
+   * manifest's digest gate accepts it) of {@code "<primary-hex>|<aux-hex>"} — or {@code
+   * "<primary-hex>|absent"} when there is no auxiliary file. A Byron edit (or its appearance or
+   * disappearance) under unchanged Shelley bytes changes this digest and re-seeds.
+   */
+  private static String combinedSourceDigest(Path sourceFile, Path auxiliaryFile)
+      throws IOException {
+    if (auxiliaryFile == null) {
+      // No auxiliary input: the key is exactly the primary digest, so generations published
+      // before the auxiliary key existed (e.g. every Mithril-tables base) still match.
+      return digestFile(sourceFile);
+    }
+    String joined = digestFile(sourceFile) + "|" + digestAuxiliary(auxiliaryFile);
+    return HEX.formatHex(sha256().digest(joined.getBytes(StandardCharsets.UTF_8)));
+  }
+
+  /**
+   * The auxiliary digest: {@code "absent"} when there is no auxiliary file, else the SHA-256 of
+   * its bytes, links followed. A dangling or unreadable auxiliary throws — it is a source read
+   * like any other, and a silently re-seeded-without-it base would be the stale-generation bug
+   * the key exists to prevent.
+   */
+  private static String digestAuxiliary(Path auxiliaryFile) throws IOException {
+    if (auxiliaryFile == null) {
+      return "absent";
+    }
+    MessageDigest digest = sha256();
+    byte[] buffer = new byte[64 * 1024];
+    try (InputStream input = Files.newInputStream(auxiliaryFile)) {
+      int read;
+      while ((read = input.read(buffer)) >= 0) {
+        digest.update(buffer, 0, read);
+      }
+    }
+    return HEX.formatHex(digest.digest());
   }
 
   private static String digestFile(Path file) throws IOException {

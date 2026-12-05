@@ -21,20 +21,30 @@ import java.util.Objects;
 import java.util.TreeMap;
 
 /**
- * One trace event: a dot-joined upstream namespace plus its {@code data} object payload.
+ * One trace event: a dot-joined upstream namespace plus its {@code data} object payload and the
+ * upstream severity ({@code sev}) for the envelope.
  *
  * <p>The {@code data} map must contain the {@code kind} key; every factory in {@link TraceEvents}
  * sets it. Keys are stored in ascending order so the rendered object lists keys the way upstream's
- * aeson encoding does (aeson KeyMaps are ordered by default).
+ * aeson encoding does (aeson KeyMaps are ordered by default). {@code sev} defaults to {@code
+ * "Info"}; namespaces upstream renders at another severity pass it explicitly (Debug for the
+ * per-slot forge context and TxSubmission inbound lines, Notice for {@code AddedToCurrentChain},
+ * Warning for {@code Shutdown.Requesting}).
  */
-public record TraceEvent(String namespace, Map<String, Object> data) {
+public record TraceEvent(String namespace, Map<String, Object> data, String sev) {
 
   public TraceEvent {
     Objects.requireNonNull(namespace, "namespace");
     Objects.requireNonNull(data, "data");
+    Objects.requireNonNull(sev, "sev");
     data = new TreeMap<>(data);
     if (!data.containsKey("kind")) {
       throw new IllegalArgumentException("trace data must carry a 'kind' key");
     }
+  }
+
+  /** Convenience shape for the common {@code "Info"} severity. */
+  public TraceEvent(String namespace, Map<String, Object> data) {
+    this(namespace, data, "Info");
   }
 }

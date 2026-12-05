@@ -21,8 +21,8 @@ import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.BlsVote;
 import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
-import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.LeiosKeyRegistrationCert;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.PoolParameters;
 import java.io.IOException;
 import java.io.InputStream;
@@ -70,8 +70,8 @@ import java.util.Set;
  * Cardano/Crypto/EllipticCurve/BLS12_381/Internal.hs:1073-1083}).
  *
  * <p>So this loader accepts {@code 0 < sk < r} and nothing else. In particular it is <b>not</b>
- * {@link com.zw3rk.bean.consensus.leios.LeiosVotingKey}, whose {@code .skey} holds a 32-byte
- * IETF {@code KeyGen} <em>ikm</em> that still has to be hashed into a scalar — feeding one of those
+ * {@link com.zw3rk.bean.consensus.leios.LeiosVotingKey}, whose {@code .skey} holds a 32-byte IETF
+ * {@code KeyGen} <em>ikm</em> that still has to be hashed into a scalar — feeding one of those
  * files here would silently produce a different key and a vote nobody can verify.
  *
  * <h2>Where bean reads it from, and why</h2>
@@ -147,6 +147,77 @@ public record LeiosOperatorBlsKey(BigInteger secretKey) {
   }
 
   /**
+   * This key's W49 {@code bls_pubkey}: the 192-byte <b>uncompressed</b> G2 point (cardano-ledger <a
+   * href="https://github.com/IntersectMBO/cardano-ledger/pull/6290">#6290</a>).
+   */
+  public byte[] verificationKeyW49() {
+    return BlsVote.publicKeyW49(secretKey);
+  }
+
+  /**
+   * The W49 proof of possession to register alongside {@link #verificationKeyW49()} — {@code sk ·
+   * H_DST(compressedKey96)} in G1, 96 bytes <b>uncompressed</b> (#6290). Same message and DST as
+   * {@link #possessionProof()}; only the signature encoding is uncompressed.
+   */
+  public byte[] possessionProofW49() {
+    return BlsVote.possessionProofW49(secretKey, popDst());
+  }
+
+  /**
+   * The verbatim W49 {@code pool_params.bls_key} slot for this key — the CBOR {@code [bstr192,
+   * bstr96]} of {@link #verificationKeyW49()} and {@link #possessionProofW49()}, verified before
+   * encoding in the same structural-then-cryptographic split as {@link #verifiedRegistrationSlot}.
+   * A W49 pool re-registration attaches it with {@link
+   * com.zw3rk.bean.ledger.conway.PoolRegistrationCert#withRawLeiosKey}.
+   */
+  public byte[] blsKeyRegistrationSlotW49() {
+    return verifiedBlsSlotW49(verificationKeyW49(), possessionProofW49());
+  }
+
+  /**
+   * Encode a W49 {@code bls_key} slot, refusing a proof of possession that does not <b>verify</b>
+   * against the key — the W49 counterpart of {@link #verifiedRegistrationSlot}. The compressed
+   * 96-byte key (or the compressed 48-byte proof) is refused outright: on a W49 network those are
+   * not the wire shapes ({@code dijkstra.cddl:488}).
+   *
+   * @throws IllegalArgumentException if either component is the wrong length, or if the proof does
+   *     not verify against the key
+   */
+  public static byte[] verifiedBlsSlotW49(byte[] blsPubKey, byte[] blsPossessionProof) {
+    return verifiedBlsSlotW49(blsPubKey, blsPossessionProof, popDst());
+  }
+
+  /** {@link #verifiedBlsSlotW49(byte[], byte[])} under an explicit PoP tag. */
+  public static byte[] verifiedBlsSlotW49(
+      byte[] blsPubKey, byte[] blsPossessionProof, BlsVote.PopDst dst) {
+    // Structural gate first, so a compressed-form component gets its specific diagnostic.
+    byte[] slot =
+        com.zw3rk.bean.ledger.conway.PoolParameters.encodeBlsKeyW49(blsPubKey, blsPossessionProof);
+    if (!BlsVote.verifyPossessionProofW49(blsPubKey, blsPossessionProof, dst)) {
+      throw new IllegalArgumentException(
+          "bls_possession_proof does not verify against bls_pubkey: it must be the 96-byte"
+              + " uncompressed cardano-base createPossessionProofDSIGN proof"
+              + " (BlsVote.possessionProofW49) over the key's own COMPRESSED bytes."
+              + " Registering an unverifiable proof makes the whole pool registration invalid"
+              + " (BlsKeyInvalidProofOfPossession)");
+    }
+    return slot;
+  }
+
+  /**
+   * A W49 pool re-registration of {@code base} carrying this key: the pool's existing parameters
+   * with only the {@code bls_key} replaced — the W49 counterpart of the tag-19 {@link
+   * #registrationCert(byte[])}, mirroring what {@code cardano-cli transaction
+   * bls-registration-certificate} builds (cardano-cli #1478: it keeps the pool's parameters and
+   * replaces only its BLS key). The slot is verified by construction ({@link
+   * #blsKeyRegistrationSlotW49()}).
+   */
+  public com.zw3rk.bean.ledger.conway.PoolRegistrationCert poolReRegistrationW49(
+      com.zw3rk.bean.ledger.conway.PoolRegistrationCert base) {
+    return base.withRawLeiosKey(Optional.of(blsKeyRegistrationSlotW49()));
+  }
+
+  /**
    * Encode a {@code leios_key} slot for a pool registration, refusing a proof of possession that
    * does not <b>verify</b> against the key.
    *
@@ -171,11 +242,37 @@ public record LeiosOperatorBlsKey(BigInteger secretKey) {
    *
    * @param leiosPubKey the 96-byte compressed G2 verification key to register
    * @param leiosPossessionProof the 48-byte {@code createPossessionProofDSIGN} proof for it
-   * @return the verbatim {@code [bstr96, bstr48]} slot
+   * @return the verbatim slot: {@code [bstr96, bstr48]} — or, on a W49 boot, {@code [bstr192,
+   *     bstr96]} with the key and the proof serialized uncompressed, the form the rc-2026w49 ledger
+   *     carries (dijkstra.cddl {@code bls_key}, cardano-ledger #6290)
    * @throws IllegalArgumentException if either component is the wrong length, or if the proof does
    *     not verify against the key
    */
   public static byte[] verifiedRegistrationSlot(byte[] leiosPubKey, byte[] leiosPossessionProof) {
+    if (com.zw3rk.bean.ledger.conway.LeiosPrototype.active()
+        == com.zw3rk.bean.ledger.conway.LeiosPrototype.W49) {
+      // Structural gate first, so a wrong-sized half reports its size, not a failed proof.
+      if (leiosPubKey == null
+          || leiosPubKey.length != BlsVote.PUBLIC_KEY_SIZE
+          || leiosPossessionProof == null
+          || leiosPossessionProof.length != BlsVote.POSSESSION_PROOF_SIZE) {
+        throw new IllegalArgumentException(
+            "leios_key must be the 96-byte compressed key and the 48-byte compressed proof"
+                + " before serialization for the W49 slot");
+      }
+      if (!BlsVote.verifyPossessionProof(leiosPubKey, leiosPossessionProof, popDst())) {
+        throw new IllegalArgumentException(
+            "leios_possessionproof does not verify against leios_pubkey: it must be the 48-byte"
+                + " cardano-base createPossessionProofDSIGN proof (BlsVote.possessionProof) over"
+                + " the key's own compressed bytes. Registering an unverifiable proof leaves the"
+                + " pool's committee seat KEYLESS — seated, silently unable to vote");
+      }
+      // The proof verifies against the compressed key, whose serialization is exactly the
+      // uncompressed form — so the checks above already prove this slot.
+      return PoolParameters.encodeBlsKeyW49(
+          BlsVote.serializeG2PublicKey(leiosPubKey),
+          BlsVote.serializeG1Point(leiosPossessionProof));
+    }
     // Structural gate first, so the specific "that is the CIP-0164 form" diagnostic survives.
     byte[] slot = PoolParameters.encodeLeiosKey(leiosPubKey, leiosPossessionProof);
     if (!BlsVote.verifyPossessionProof(leiosPubKey, leiosPossessionProof, popDst())) {
@@ -230,6 +327,14 @@ public record LeiosOperatorBlsKey(BigInteger secretKey) {
   /** {@link #verifiedRegistrationCert(byte[], byte[], byte[])} under an explicit PoP tag. */
   public static LeiosKeyRegistrationCert verifiedRegistrationCert(
       byte[] poolId, byte[] leiosPubKey, byte[] leiosPossessionProof, BlsVote.PopDst dst) {
+    // The tag itself does not exist on W49 (refused here, where the operator tool builds it, as
+    // well as by the record constructor): register the key in pool_params instead.
+    if (com.zw3rk.bean.ledger.conway.LeiosPrototype.active()
+        .atLeast(com.zw3rk.bean.ledger.conway.LeiosPrototype.W49)) {
+      throw new IllegalArgumentException(
+          "bls_key_registration_cert (tag 19) does not exist on W49 networks: register the BLS"
+              + " key in pool_params (pool_registration_cert with bls_key [bstr192, bstr96])");
+    }
     // Structural gate first, so the specific "that is the CIP-0164 form" diagnostic survives.
     LeiosKeyRegistrationCert cert =
         new LeiosKeyRegistrationCert(poolId, leiosPubKey, leiosPossessionProof);
@@ -537,5 +642,4 @@ public record LeiosOperatorBlsKey(BigInteger secretKey) {
   private static BlsVote.PopDst popDst() {
     return com.zw3rk.bean.consensus.leios.LeiosPopDst.forPrototype(LeiosPrototype.active());
   }
-
 }

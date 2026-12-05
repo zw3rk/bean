@@ -114,7 +114,11 @@ final class LedgerAccountingGenesisStaking {
             stakeByCredential.merge(credential, fundCoins.get(input), Long::sum);
           }
         });
-    StakeSnapshot snapshot = new StakeSnapshot(stakeByCredential, delegations, null, poolParams);
+    // The snapshot freezes its own pool set (ssStakePoolsSnapShot, resetStakeDistribution over the
+    // genesis PState). Left null, the pool VRF keys came from the live registration map, so a
+    // genesis pool retired in epoch 0 vanished from epoch 1's distribution at the first POOLREAP.
+    StakeSnapshot snapshot =
+        new StakeSnapshot(stakeByCredential, delegations, Map.copyOf(vrfKeyHashes), poolParams);
     // Genesis operates in epoch 0; set is the snapshot that governs its leadership.
     ledger.seedSnapshots(snapshot, snapshot, snapshot, 0L);
     ledger.seedPoolVrfKeys(vrfKeyHashes);
@@ -268,6 +272,6 @@ final class LedgerAccountingGenesisStaking {
           "shelley-genesis: blsKey needs string blsPubKey and blsPossessionProof");
     }
     return Optional.of(
-        PoolParameters.encodeLeiosKey(HEX.parseHex(pubHex), HEX.parseHex(proofHex)));
+        PoolParameters.encodeGenesisBlsKey(HEX.parseHex(pubHex), HEX.parseHex(proofHex)));
   }
 }

@@ -289,6 +289,21 @@ final class GenesisParamsBootHarnessTest {
         .filter(l -> !l.contains("mem: rss="))
         // the 30 s status loop prints these when a boot happens to live long enough
         .filter(l -> !l.contains("committee pending="))
+        // The same 30 s status loop prints the leios-cert line in that iteration, next to the
+        // committee line above: present only when a boot lives past 30 s. Time-driven.
+        .filter(l -> !l.contains("🌿 leios-cert:"))
+        // The consumer summary logs once per 30 s, and logs after its sleep before it re-reads
+        // `running`, so a stopped boot's logger still prints one line up to 30 s later, into
+        // whichever capture is open then. Time-driven, not the shadow.
+        .filter(l -> !l.contains("👥 [consumers]"))
+        // The σ-drift monitor's heartbeat: first printed one 10 s sleep after the boot started it,
+        // so only by a boot that lives that long; and the monitor prints after its sleep before it
+        // re-reads `running`, so a stopped boot's monitor still prints once, up to 10 s after the
+        // unwind, into whichever capture is open then. (The unwind now clears `running`, see
+        // BootUnwindStopsItsLoopsBootHarnessTest; before, it never stopped.) Time-driven.
+        .filter(l -> !l.contains("[σ-watch] "))
+        // The same monitor's clean σ-fold census line (the DIVERGENCE alarm is kept): time-driven.
+        .filter(l -> !l.contains("[σ-fold] clean"))
         .map(l -> l.replace(boot.toString(), "<D>"))
         // the PPARAMS-SOURCE line carries the rebuild's wall-clock time
         .map(l -> l.replaceAll("took=[0-9.]+ ms", "took=<t> ms"))
@@ -303,6 +318,15 @@ final class GenesisParamsBootHarnessTest {
         .filter(l -> !l.contains("bean_phase2_differential"))
         // the follower's rebuild timers are wall-clock durations: they differ between two boots
         .filter(l -> !l.startsWith("bean_fromgenesis_pparams_") || !l.contains("rebuild_nanos"))
+        // The forge gate counts one verdict per slot tick into a process-wide counter
+        // (ProducerWiring.GATE_VERDICTS), so the second boot's render still holds the first
+        // boot's ticks, and the tick count follows each boot's duration: compare the samples, not
+        // their counts.
+        .map(
+            l ->
+                l.startsWith("bean_forge_gate_verdicts_total{")
+                    ? l.replaceAll(" \\d+$", " <n>")
+                    : l)
         .collect(Collectors.joining("\n"));
   }
 

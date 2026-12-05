@@ -73,6 +73,44 @@ public final class HeaderValidator {
 
   private HeaderValidator() {}
 
+  /** One header sub-check timed by {@link #verify} when a {@link Probe} is installed. */
+  public enum HeaderPhase {
+    /** The CBOR decode and structural accept. */
+    DECODE,
+    /** The VRF proof verification and output match (with the VRF-key binding hashes). */
+    VRF,
+    /** The hot-key KES signature. */
+    KES,
+    /** The KES-period window arithmetic and the cold-key opcert signature. */
+    OPCERT,
+    /** The leader-value and stake-threshold arithmetic. */
+    LEADER
+  }
+
+  /**
+   * The sink for one header's sub-check timings. Implemented by the validation-timers facility
+   * (which owns the window accumulators); kept here, in {@code consensus}, so this static validator
+   * needs no dependency on the node driver that owns the timers. Implementations must be
+   * thread-safe: peer validators run one per peer thread.
+   */
+  public interface Probe {
+    /** Attribute {@code nanos} of {@code phase} work. */
+    void add(HeaderPhase phase, long nanos);
+  }
+
+  /**
+   * The installed header probe, or {@code null}. A single process-wide slot (like {@link
+   * com.zw3rk.bean.crypto.Vrf}'s backend): a measurement driver installs its probe around a run and
+   * clears it after. While {@code null}, {@link #verify} pays one volatile read per header and no
+   * clock.
+   */
+  private static volatile Probe probe;
+
+  /** Install (or clear, with {@code null}) the header probe. Last writer wins. */
+  public static void setProbe(Probe probe) {
+    HeaderValidator.probe = probe;
+  }
+
   /**
    * #149 diagnostic: when {@code -Dcardano.bean.header.diag=true}, {@link #verify} names the exact
    * failing sub-check (ocert / KES-window / KES-sig / VRF / leadership) on a reject — the validator
@@ -296,7 +334,12 @@ public final class HeaderValidator {
       byte[] registeredVrfKeyHash,
       VrfKeyBinding binding,
       boolean issuerAbsent) {
+    Probe probe = HeaderValidator.probe;
+    long decodeStart = probe != null ? System.nanoTime() : 0;
     Optional<PraosHeaderCodec.Header> decoded = decodeHeader(header);
+    if (probe != null) {
+      probe.add(HeaderPhase.DECODE, System.nanoTime() - decodeStart);
+    }
     if (decoded.isEmpty()) {
       if (DIAG) {
         LOG.log(System.Logger.Level.WARNING, "[hdr-diag] REJECT MALFORMED (undecodable header)");
@@ -333,8 +376,13 @@ public final class HeaderValidator {
       byte[] registeredVrfKeyHash,
       VrfKeyBinding binding,
       boolean issuerAbsent) {
+    Probe probe = HeaderValidator.probe;
     VrfKeyBinding.Mode bindingMode = binding == null ? VrfKeyBinding.Mode.ENFORCE : binding.mode();
+    long acceptStart = probe != null ? System.nanoTime() : 0;
     Optional<PraosHeaderCodec.Header> accepted = accept(decodedHeader);
+    if (probe != null) {
+      probe.add(HeaderPhase.DECODE, System.nanoTime() - acceptStart);
+    }
     if (accepted.isEmpty()) {
       if (DIAG) {
         LOG.log(System.Logger.Level.WARNING, "[hdr-diag] REJECT MALFORMED (undecodable header)");
@@ -353,8 +401,16 @@ public final class HeaderValidator {
     if (slotsPerKesPeriod <= 0 || maxKesEvolutions <= 0) {
       return false;
     }
+    long opcertStart = probe != null ? System.nanoTime() : 0;
     long blockKesPeriod = Math.floorDiv(d.slot(), slotsPerKesPeriod);
-    if (!ocert.withinWindow(blockKesPeriod, Math.min(maxKesEvolutions, Sum6Kes.PERIODS))) {
+    boolean windowOk =
+        ocert.withinWindow(blockKesPeriod, Math.min(maxKesEvolutions, Sum6Kes.PERIODS));
+    // The cold-key opcert signature (timed together with the window check as OPCERT).
+    boolean ocertOk = windowOk && ocert.verify(d.issuerVkey());
+    if (probe != null) {
+      probe.add(HeaderPhase.OPCERT, System.nanoTime() - opcertStart);
+    }
+    if (!windowOk) {
       if (DIAG) {
         LOG.log(
             System.Logger.Level.WARNING,
@@ -369,7 +425,7 @@ public final class HeaderValidator {
       return false;
     }
     // 2. The cold key authorized the hot KES key.
-    if (!ocert.verify(d.issuerVkey())) {
+    if (!ocertOk) {
       if (DIAG) {
         LOG.log(
             System.Logger.Level.WARNING,
@@ -380,7 +436,12 @@ public final class HeaderValidator {
       return false;
     }
     int keyPeriod = Math.toIntExact(blockKesPeriod - d.kesPeriod());
-    if (!kesSignatureValid(d, keyPeriod)) {
+    long kesStart = probe != null ? System.nanoTime() : 0;
+    boolean kesOk = kesSignatureValid(d, keyPeriod);
+    if (probe != null) {
+      probe.add(HeaderPhase.KES, System.nanoTime() - kesStart);
+    }
+    if (!kesOk) {
       if (DIAG) {
         LOG.log(
             System.Logger.Level.WARNING,
@@ -408,6 +469,7 @@ public final class HeaderValidator {
     // the proof so a ground-key header is refused on identity, not on arithmetic — and so the
     // diagnostic names the real reason. Skipped when the caller has no registered hash (it has no
     // distribution to judge against, or does not assert VRFKeyUnknown: see 3-pre and the javadoc).
+    long vrfStart = probe != null ? System.nanoTime() : 0;
     if (bindingMode != VrfKeyBinding.Mode.OFF
         && registeredVrfKeyHash != null
         && !Arrays.equals(Blake2b.hash256(d.vrfVkey()), registeredVrfKeyHash)) {
@@ -447,7 +509,11 @@ public final class HeaderValidator {
     // 3. The VRF certificate is valid for this slot and yields the carried output.
     Optional<byte[]> output =
         Vrf.verify(d.vrfVkey(), LeaderElection.vrfInput(d.slot(), epochNonce), d.vrfProof());
-    if (output.isEmpty() || !Arrays.equals(output.get(), d.vrfOutput())) {
+    boolean vrfOk = output.isPresent() && Arrays.equals(output.get(), d.vrfOutput());
+    if (probe != null) {
+      probe.add(HeaderPhase.VRF, System.nanoTime() - vrfStart);
+    }
+    if (!vrfOk) {
       if (DIAG) {
         LOG.log(
             System.Logger.Level.WARNING,
@@ -467,8 +533,12 @@ public final class HeaderValidator {
     if (!checkLeadership) {
       return true;
     }
+    long leaderStart = probe != null ? System.nanoTime() : 0;
     java.math.BigInteger leaderValue = LeaderElection.leaderValue(d.vrfOutput());
     boolean led = LeaderElection.isLeader(leaderValue, sigma, activeSlotCoeff);
+    if (probe != null) {
+      probe.add(HeaderPhase.LEADER, System.nanoTime() - leaderStart);
+    }
     if (DIAG && !led) {
       // #158: print the exact leadership inputs so a marginal false-reject can be localised offline
       // —
@@ -1017,8 +1087,8 @@ public final class HeaderValidator {
         + headerEpoch;
   }
 
-  /** Whether the Leios header checks judge {@code header}: Dijkstra, under the w41 rules. */
+  /** Whether the Leios header checks judge {@code header}: Dijkstra, under w41/w49 rules. */
   private static boolean leiosHeaderChecksApply(BlockHeader header) {
-    return header.isDijkstra() && PraosHeaderCodec.rules() == PraosHeaderCodec.Rules.W41;
+    return header.isDijkstra() && PraosHeaderCodec.isLeiosRules(PraosHeaderCodec.rules());
   }
 }

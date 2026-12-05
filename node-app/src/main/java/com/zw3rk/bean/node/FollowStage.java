@@ -16,7 +16,6 @@
  */
 package com.zw3rk.bean.node;
 
-import static com.zw3rk.bean.node.FullNodeMain.GENESIS_POINT;
 import static com.zw3rk.bean.node.FullNodeMain.followEpochSchedule;
 import static com.zw3rk.bean.node.FullNodeMain.shouldOpenCipLeios;
 import static com.zw3rk.bean.node.LeiosBootWiring.maxEbTxBytesAt;
@@ -27,6 +26,7 @@ import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.consensus.utxo.LiveUtxo;
+import com.zw3rk.bean.consensus.utxo.MultiForkUtxoSink;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
@@ -157,6 +157,23 @@ final class FollowStage {
             !peers.isEmpty() ? followerRef : null,
             localServices.ledgerGateRef()),
         running::get);
+    // RT2: history retention must keep the seed the multi-peer follower folds new peers from; the
+    // single-peer and peerless paths fold no seed, so they do not limit the pruner.
+    localServices
+        .followSeedFloor()
+        .set(!peers.isEmpty() ? followSeedFloor(followerRef) : () -> Long.MAX_VALUE);
+    // H1: the shutdown seals the multi-peer follower's settled nonce checkpointer.
+    if (!peers.isEmpty()) {
+      localServices
+          .nonceCheckpointSeal()
+          .set(
+              ceiling -> {
+                MultiPeerFollower follower = followerRef.get();
+                return follower == null
+                    ? java.util.Optional.empty()
+                    : follower.sealNonceCheckpoint(ceiling);
+              });
+    }
     if (!peers.isEmpty()) {
       // FS-W4b: the seed of the settled nonce checkpointer is taken HERE, before the stage can
       // write its handoff checkpoint at the chain tip, which is k blocks above the settled tip. A
@@ -215,7 +232,7 @@ final class FollowStage {
                   foldSinks.foldedUtxoSink(),
                   settledReplayCoreSink,
                   chainDb,
-                  basePoint != null ? basePoint : GENESIS_POINT,
+                  basePoint != null ? basePoint : LedgerPoint.GENESIS,
                   followSinks.localAdoptionSink())
               : null;
       // A keyless relay on a snapshot-less net arrives with a null ledger seed (LedgerStage only
@@ -309,7 +326,12 @@ final class FollowStage {
           localServices.ledgerGateRef(),
           bootConfig.vrfKeyBinding(),
           bootConfig.syncTimers(),
-          bootConfig.leiosParamsForEpoch());
+          bootConfig.leiosParamsForEpoch(),
+          // Seal ceiling: η is never folded past the block the shutdown can persist the UTxO at.
+          () -> {
+            MultiForkUtxoSink sink = localServices.multiForkSinkRef().get();
+            return sink == null ? Long.MAX_VALUE : sink.nonceFoldCeilingSlot();
+          });
       MultiPeerFollower started = followerRef.get();
       if (started != null) {
         peerCandidates.set(started.registry());
@@ -325,12 +347,16 @@ final class FollowStage {
               + " on "
               + network
               + " — serving the local chain, dialling nothing");
-      try {
-        while (running.get()) {
+      // A stray interrupt must not end the park while the node runs (main would return, leaving a
+      // node that serves but is no longer supervised by its follow): absorb it, as the follows do.
+      while (running.get()) {
+        try {
           Thread.sleep(1_000);
+        } catch (InterruptedException interrupted) {
+          if (!StrayInterrupt.absorb("peerless park", running.get())) {
+            break;
+          }
         }
-      } catch (InterruptedException interrupted) {
-        Thread.currentThread().interrupt();
       }
     } else {
       // Single-peer (--target): the stage does not run here (one WARNING when the switch is on).
@@ -543,5 +569,17 @@ final class FollowStage {
       rederive.setReapplyScope(() -> gate.reapply()::close);
     }
     return rederive;
+  }
+
+  /**
+   * RT2: the pruner floor of a multi-peer follow: the slot of the follower's validator seed, or
+   * {@code 0} (prune nothing) until the follower exists. Package-visible for tests.
+   */
+  static java.util.function.LongSupplier followSeedFloor(
+      java.util.concurrent.atomic.AtomicReference<MultiPeerFollower> followerRef) {
+    return () -> {
+      MultiPeerFollower follower = followerRef.get();
+      return follower == null ? 0L : follower.validatorSeedFloorSlot();
+    };
   }
 }

@@ -19,11 +19,17 @@ package com.zw3rk.bean.node;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotUtxoStores;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotUtxoStores.RawBaseFactory;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.node.genesis.ByronGenesis;
 import com.zw3rk.bean.node.genesis.GenesisUtxo;
+import com.zw3rk.bean.node.genesis.ShelleyGenesisInjection;
 import com.zw3rk.bean.node.localclient.RawUtxoBootstrap;
 import com.zw3rk.bean.storage.RawUtxoStore;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
 
 /**
  * Off-heap live-UTxO storage wiring for {@link FullNodeMain}: builds (or reopens) the sorted mmap
@@ -55,7 +61,11 @@ final class StorageWiring {
       LedgerPoint basePoint,
       LedgerPoint genesisPoint)
       throws Exception {
-    // Newer-master F2 live-count gating is not on this line: the seed runs uncounted here.
+    // F2 gate: seed and maintain the exact live count only when the locli trace is installed.
+    // StorageStage installs before the live store is built, so the holder is final here; the
+    // sampler start independently requires it. With the trace off at boot there is no seed walk
+    // and no per-block counting, and liveView.size() is the pre-F2 approximate, as on master.
+    boolean countLive = LocliTraceHookup.installed() != null;
     return BootTimers.global()
         .phase(
             "boot.utxo-seed",
@@ -90,17 +100,61 @@ final class StorageWiring {
                         // content-old. Genesis inputs are static in practice, so this stays a
                         // documented gap, not a check.
                         return RawUtxoBootstrap.fromGenesis(
-                            GenesisUtxo.fromShelleyInitialFunds(
+                            readShelleyGenesisSeed(
                                 genesisInjection
                                     .get()
                                     .orElseThrow(
                                         () ->
                                             new IllegalStateException(
                                                 "from-genesis UTxO seed without a genesis"
-                                                    + " injection"))
-                                    .initialFunds()),
+                                                    + " injection")),
+                                genesis),
                             utxoDir);
                       }
-                    }));
+                    },
+                    countLive));
+  }
+
+  /**
+   * Derive the genesis UTxO seed from the already-parsed shelley {@code injection} (initial funds,
+   * hex address → coin) — every Shelley initial-funds entry ({@link
+   * GenesisUtxo#fromShelleyInitialFunds}, zero-coin stuffed outputs included, WB-27) prefixed with
+   * the funded balances a sibling Byron genesis carries over the Byron→Shelley boundary ({@link
+   * GenesisUtxo#fromByronGenesisCarryOver}) — together the reference's starting UTxO set. The
+   * snapshot-less (create-testnet-data) bootstrap is fed to {@link RawUtxoBootstrap#fromGenesis}.
+   *
+   * <p>The injection is parsed once per boot (wbmem) and shared; {@link ShelleyGenesisInjection}
+   * reads both genesis layouts and throws on anything it does not recognise.
+   *
+   * <p>A Byron sibling that is absent is a real configuration (a fund-less or Byron-free net) and
+   * seeds Shelley funds alone; a sibling that exists but does not parse throws — a corrupt Byron
+   * genesis seeding silently without its carry-over would break starting-state parity with no
+   * signal.
+   */
+  private static List<GenesisUtxo.ShelleyEntry> readShelleyGenesisSeed(
+      ShelleyGenesisInjection injection, Path shelleyGenesisFile) throws IOException {
+    List<GenesisUtxo.ShelleyEntry> seed =
+        new ArrayList<>(GenesisUtxo.fromShelleyInitialFunds(injection.initialFunds()));
+    ByronGenesis byron = readSiblingByronGenesis(shelleyGenesisFile);
+    if (byron != null) {
+      // Upstream carries the Byron UTxO under the Shelley funds (existing UTxO first, then the
+      // injection); a head-insert keeps that order with one array move.
+      seed.addAll(0, GenesisUtxo.fromByronGenesisCarryOver(byron));
+    }
+    return seed;
+  }
+
+  /**
+   * The Byron genesis beside a {@code shelley-genesis.json}, or {@code null} when neither naming
+   * convention is present. Links are followed (like {@code ConwayGenesis.readSibling}); a sibling
+   * that exists but does not parse throws — a corrupt Byron genesis seeding silently without its
+   * carry-over would break starting-state parity with no signal.
+   */
+  private static ByronGenesis readSiblingByronGenesis(Path shelleyGenesisFile) throws IOException {
+    Optional<Path> sibling = SnapshotUtxoStores.byronGenesisSibling(shelleyGenesisFile);
+    if (sibling.isEmpty()) {
+      return null;
+    }
+    return ByronGenesis.parse(Files.readString(sibling.get()));
   }
 }

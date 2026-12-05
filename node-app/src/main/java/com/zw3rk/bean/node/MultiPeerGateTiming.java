@@ -17,6 +17,8 @@
 package com.zw3rk.bean.node;
 
 import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
 
 /**
  * Default-off samples for the multi-peer branch ledger gate's adoption cost.
@@ -61,7 +63,9 @@ public final class MultiPeerGateTiming {
     return Boolean.getBoolean(PROPERTY);
   }
 
-  synchronized void recordBlock(long slot, int redeemers, long phase1Nanos, long phase2Nanos) {
+  /** One judged block (round 11 item 3 makes this public so the sink path is testable). */
+  public synchronized void recordBlock(
+      long slot, int redeemers, long phase1Nanos, long phase2Nanos) {
     blocks.addLast(new BlockSample(slot, redeemers, phase1Nanos, phase2Nanos));
     judgedBlocks++;
     phase1Total += phase1Nanos;
@@ -71,14 +75,20 @@ public final class MultiPeerGateTiming {
     }
   }
 
-  /** Ancestor-state work in {@link AnchoredBranchLedger} that is not phase-1 or phase-2. */
-  synchronized void addReconstruct(long nanos) {
+  /**
+   * Ancestor-state work in {@link AnchoredBranchLedger} that is not phase-1 or phase-2 (round 11
+   * item 3 makes this public so the sink path is testable).
+   */
+  public synchronized void addReconstruct(long nanos) {
     reconstructNanos += nanos;
     reconstructCalls++;
   }
 
-  /** Wall time of one {@code validate} call, including decode, both phases, and reconstruction. */
-  synchronized void addGateTotal(long nanos) {
+  /**
+   * Wall time of one {@code validate} call, including decode, both phases, and reconstruction
+   * (round 11 item 3 makes this public so the sink path is testable).
+   */
+  public synchronized void addGateTotal(long nanos) {
     gateTotalNanos += nanos;
   }
 
@@ -115,6 +125,49 @@ public final class MultiPeerGateTiming {
 
   public synchronized long phase1Nanos() {
     return phase1Total;
+  }
+
+  // ---- round 11 item 3: one summary line per sync-timers interval ----
+  private long lastSummaryJudged;
+  private long lastSummaryGateTotal;
+  private long lastSummaryPhase1;
+  private long lastSummaryPhase2;
+  private long lastSummaryReconstruct;
+
+  /**
+   * Round 11 item 3: a one-line judge-cost summary — gate total, phase-1, phase-2,
+   * ancestor-state reconstruction and the decode remainder (gate total less both phases and
+   * reconstruction) — once per {@code sampleEvery} judged blocks, as marginal wall ms per block
+   * over the interval (the sync-timers convention). Empty until a full interval of newly judged
+   * blocks has accumulated. The caller prints the line to the sync-timers sink.
+   */
+  public synchronized Optional<String> summaryIfDue(int sampleEvery) {
+    long newlyJudged = judgedBlocks - lastSummaryJudged;
+    if (newlyJudged < Math.max(1, sampleEvery)) {
+      return Optional.empty();
+    }
+    double d = (double) newlyJudged;
+    double gate = (gateTotalNanos - lastSummaryGateTotal) / 1e6 / d;
+    double phase1 = (phase1Total - lastSummaryPhase1) / 1e6 / d;
+    double phase2 = (phase2Total - lastSummaryPhase2) / 1e6 / d;
+    double reconstruct = (reconstructNanos - lastSummaryReconstruct) / 1e6 / d;
+    lastSummaryJudged = judgedBlocks;
+    lastSummaryGateTotal = gateTotalNanos;
+    lastSummaryPhase1 = phase1Total;
+    lastSummaryPhase2 = phase2Total;
+    lastSummaryReconstruct = reconstructNanos;
+    return Optional.of(
+        String.format(
+            Locale.ROOT,
+            "[gate-timers] judged %d..%d per block wall ms:"
+                + " gate=%.3f phase1=%.3f phase2=%.3f reconstruct=%.3f decode-rest=%.3f",
+            lastSummaryJudged - newlyJudged + 1,
+            lastSummaryJudged,
+            gate,
+            phase1,
+            phase2,
+            reconstruct,
+            Math.max(0.0, gate - phase1 - phase2 - reconstruct)));
   }
 
   public synchronized long phase2Nanos() {

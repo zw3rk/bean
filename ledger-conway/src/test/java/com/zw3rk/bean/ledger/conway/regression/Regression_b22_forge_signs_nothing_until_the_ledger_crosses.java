@@ -168,7 +168,10 @@ final class Regression_b22_forge_signs_nothing_until_the_ledger_crosses {
     return new Transaction(
         id(seed),
         List.of(in),
-        List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.noCredential(), Transaction.Value.ada(1_000 + drawn))),
+        List.of(
+            new Transaction.Output(
+                com.zw3rk.bean.testkit.TestAddresses.noCredential(),
+                Transaction.Value.ada(1_000 + drawn))),
         0,
         drawn,
         0,
@@ -278,6 +281,7 @@ final class Regression_b22_forge_signs_nothing_until_the_ledger_crosses {
             s.drepDelegations(),
             s.protocolMajor(),
             s.poolVrfKeyHashSource(),
+            s.poolBlsKeyHashSource(),
             s.registrationRefusals(),
             s.hardForkBase(),
             s.forgeEpoch(),

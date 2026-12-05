@@ -212,7 +212,7 @@ final class RelayUpstreamClientLeiosServeTest {
                 store.putVotes(
                     List.of(
                         new DemoLeiosNotify.Vote(
-                            seed(seedBase + i), (seedBase + i) & 0xFFFF, new byte[48])));
+                            seed(seedBase + i), (seedBase + i) & 0xFFFF, flaggedSig())));
                 i++;
                 try {
                   Thread.sleep(30);
@@ -362,7 +362,7 @@ final class RelayUpstreamClientLeiosServeTest {
       store.putTxs(point, List.of(new byte[100]));
       store.putOwnAnnouncement(ownAnnouncement(), seed(0x77));
       store.publishOwnVotes(
-          List.of(new DemoLeiosNotify.Vote(seed(5), 5, new byte[48])), null);
+          List.of(new DemoLeiosNotify.Vote(seed(5), 5, flaggedSig())), null);
       store.drainRemainder();
 
       try (Mux second = acceptAndAuthenticate()) {
@@ -396,7 +396,7 @@ final class RelayUpstreamClientLeiosServeTest {
       }
       store.putOwnAnnouncement(ownAnnouncement(), seed(0x77));
       store.publishOwnVotes(
-          List.of(new DemoLeiosNotify.Vote(seed(5), 5, new byte[48])), null);
+          List.of(new DemoLeiosNotify.Vote(seed(5), 5, flaggedSig())), null);
       store.drainRemainder();
       try (Mux second = acceptAndAuthenticate()) {
         List<DemoLeiosNotify> got = pull(second, WireGeneration.W42, 1);
@@ -490,5 +490,12 @@ final class RelayUpstreamClientLeiosServeTest {
     } finally {
       System.clearProperty(RelayUpstreamClient.SERVE_LEIOS_VOTES_PROPERTY);
     }
+  }
+
+  /** A 48-byte vote signature carrying the compressed-G1 flag, which the vote decoder requires. */
+  private static byte[] flaggedSig() {
+    byte[] sig = new byte[48];
+    sig[0] = (byte) 0x80;
+    return sig;
   }
 }
