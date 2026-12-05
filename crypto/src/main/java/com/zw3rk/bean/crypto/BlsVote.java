@@ -767,18 +767,6 @@ public final class BlsVote {
   public static final String POP_DST_PROPERTY = "cardano.bean.leios.pop.dst";
 
   /**
-   * The PoP tag the no-argument {@link #possessionProof(BigInteger)} / {@link
-   * #verifyPossessionProof(byte[], byte[])} use. Read once at class initialisation from {@link
-   * #POP_DST_PROPERTY}; defaults to {@link PopDst#SIGNING_SUITE}.
-   *
-   * <p><b>Not generation-aware</b> (L-POPDST): this module cannot see the Leios prototype. No
-   * production path may verify or create a registration proof through these overloads; they route
-   * through {@code LeiosPopDst.forPrototype(LeiosPrototype.active())} with an explicit tag. The
-   * overloads remain for tests and tools that pin the pre-#695 behaviour.
-   */
-  private static final PopDst ACTIVE_POP_DST = resolvePopDst(System.getProperty(POP_DST_PROPERTY));
-
-  /**
    * Parse the {@link #POP_DST_PROPERTY} value; {@code null}/empty selects the current default.
    *
    * <p>Public because the generation-driven resolution lives one module up ({@code
@@ -804,42 +792,28 @@ public final class BlsVote {
     };
   }
 
-  /** The PoP domain-separation tag this JVM creates and verifies proofs of possession under. */
-  public static PopDst activePopDst() {
-    return ACTIVE_POP_DST;
-  }
-
   /**
-   * The <b>registered-key</b> proof of possession for {@code secretKey} under the {@linkplain
-   * #activePopDst() active} PoP tag: {@code sk · H_DST(pk96)} in G1, 48 bytes compressed. This is
-   * cardano-base's {@code createPossessionProofDSIGN}, i.e. the exact value a pool registers.
+   * The <b>registered-key</b> proof of possession for {@code secretKey} under an explicit PoP tag:
+   * {@code sk · H_DST(pk96)} in G1, 48 bytes compressed. This is cardano-base's {@code
+   * createPossessionProofDSIGN}, i.e. the exact value a pool registers.
    *
    * <p>NOT {@link #makeLeiosPop}, which is the 96-byte CIP-0164 {@code mu1 ‖ mu2} form.
-   */
-  public static byte[] possessionProof(BigInteger secretKey) {
-    return possessionProof(secretKey, ACTIVE_POP_DST);
-  }
-
-  /**
-   * The registered-key proof of possession for {@code secretKey} under an explicit PoP tag — the
-   * seam that lets both arms of the #695 flip be tested against fixed vectors without touching
-   * global state.
+   *
+   * <p><b>Not generation-aware</b> (L-POPDST): this module cannot see the Leios prototype. No
+   * production path may pass a hard-coded tag; route through {@code
+   * LeiosPopDst.forPrototype(LeiosPrototype.active())} with an explicit tag. The explicit tag also
+   * lets both arms of the #695 flip be tested against fixed vectors without touching global state.
    */
   public static byte[] possessionProof(BigInteger secretKey, PopDst dst) {
     return use().possessionProof(secretKey, dst);
   }
 
   /**
-   * Verify a <b>registered-key</b> proof of possession under the {@linkplain #activePopDst()
-   * active} PoP tag — cardano-base's {@code verifyPossessionProofDSIGN}. Returns {@code false}
-   * (never throws) on malformed input, so one bad registration cannot take a committee down — the
-   * upstream {@code mkLeiosCommittee} contract, which drops such a seat to keyless.
+   * Verify a <b>registered-key</b> proof of possession under an explicit PoP tag — cardano-base's
+   * {@code verifyPossessionProofDSIGN}. Returns {@code false} (never throws) on malformed input,
+   * so one bad registration cannot take a committee down — the upstream {@code mkLeiosCommittee}
+   * contract, which drops such a seat to keyless.
    */
-  public static boolean verifyPossessionProof(byte[] publicKey, byte[] proof) {
-    return verifyPossessionProof(publicKey, proof, ACTIVE_POP_DST);
-  }
-
-  /** Verify a registered-key proof of possession under an explicit PoP tag. */
   public static boolean verifyPossessionProof(byte[] publicKey, byte[] proof, PopDst dst) {
     if (publicKey == null
         || proof == null

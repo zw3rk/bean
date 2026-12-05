@@ -40,6 +40,12 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.LongFunction;
 
 /**
@@ -131,6 +137,7 @@ public final class LedgerStateTracker
    * {@link #applyBlock}; this is a seed, not a fold. See {@link #seedAnchor}.
    */
   public synchronized void seedAnchor(LedgerPoint point) {
+    ledgerState.seedHistoryPoint(point);
     this.seedAnchor = point;
   }
 
@@ -264,6 +271,62 @@ public final class LedgerStateTracker
    * checkpointer's own tracker can be told the same at the same point. Null on every other tracker.
    */
   private RatifyDecisionLog decisionLog;
+
+  /**
+   * P2-A: the shared daemon pool that precomputes epoch reward updates off the fold thread. One
+   * pool for every tracker (a per-tracker thread would leak across thousands of unit-test
+   * trackers); daemon threads with a distinctive name so a stray never blocks JVM exit.
+   */
+  private static final AtomicInteger PULSER_THREAD_SEQ = new AtomicInteger();
+
+  private static final ExecutorService REWARD_PULSER_EXECUTOR =
+      Executors.newFixedThreadPool(
+          Math.max(1, Math.min(2, Runtime.getRuntime().availableProcessors() / 2)),
+          runnable -> {
+            Thread thread =
+                new Thread(
+                    runnable, "bean-reward-pulser-" + PULSER_THREAD_SEQ.incrementAndGet());
+            thread.setDaemon(true);
+            return thread;
+          });
+
+  /**
+   * P2-A: the in-flight (or completed) background reward precomputation, with the exact inputs it
+   * was computed from. Held under this tracker's monitor; the fold thread never reads the {@code
+   * future}'s value off-monitor.
+   */
+  private record PrecomputedRewards(
+      LedgerState.RewardComputeInputs inputs, CompletableFuture<RewardsCalculator.Result> future) {}
+
+  /** P2-A: the live precomputation slot, or null when none is armed. Under this monitor. */
+  private PrecomputedRewards precomputedRewards;
+
+  /** P2-A: cache outcomes, so tests (and operators) can see the precompute working. */
+  private long precomputedRewardHits;
+
+  private long precomputedRewardMisses;
+
+  /** P2-A: how many boundary reward updates came from the background precomputation. */
+  synchronized long precomputedRewardHits() {
+    return precomputedRewardHits;
+  }
+
+  /** P2-A: how many boundary reward updates fell back to the synchronous computation. */
+  synchronized long precomputedRewardMisses() {
+    return precomputedRewardMisses;
+  }
+
+  /**
+   * P2-A test seam: whether a precomputation for {@code epoch} is currently armed (in flight or
+   * completed and unconsumed). Lets tests deterministically assert reuse across {@link #tickedView}
+   * and {@link #applyBlock}, and invalidation on rollback or mutation, without timing flakiness:
+   * arming is synchronous under this monitor, only the computation itself runs in the background.
+   */
+  synchronized boolean hasPrecomputedRewardsForEpoch(long epoch) {
+    return precomputedRewards != null
+        && !precomputedRewards.future().isCancelled()
+        && precomputedRewards.inputs().epoch() == epoch;
+  }
 
   /** The block {@link #applyDecodedBlock} is folding, or null between blocks. */
   private LedgerPoint foldingPoint;
@@ -850,6 +913,9 @@ public final class LedgerStateTracker
       }
       ledgerState.commitBlock();
       currentPoint = point;
+      // P2-A: the live block-adoption path re-arms the background reward precomputation once this
+      // epoch's pulser has started (a no-op before the randomness window or on identical inputs).
+      maybeStartRewardPrecompute(point.slot());
     } catch (RuntimeException | Error e) {
       // A1/STATE-01: a decode/mutation throw after beginBlock (e.g. a malformed body reaching
       // ConwayShapedBody.of AFTER recordBlock mutated) must leave NO partial state. Undo this
@@ -1395,6 +1461,96 @@ public final class LedgerStateTracker
     }
   }
 
+  /**
+   * P2-A: arm (or keep) the background precomputation of this epoch's reward update, once the
+   * reward pulser has definitively started for it. Called at the end of {@link #applyDecodedBlock}
+   * with the just-committed slot: when that slot already lies past {@code firstSlotOf(epoch) +
+   * randomnessWindow}, every later last-block slot of this epoch does too, so the boundary that
+   * ends this epoch will compute an update — and the inputs it will use ({@link
+   * LedgerState#captureRewardComputeInputs}) are already stable (the {@code go} snapshot, its
+   * frozen parameters, {@code nesBprev}, the frozen fee pot and the in-force reward params no
+   * longer change mid-epoch; only the live fee accrual and {@code nesBcur} move, and neither
+   * enters the update). Before the window, arming would waste CPU on an update HC18 never applies.
+   * Re-arming with identical inputs is a no-op (the first future is kept); changed inputs cancel
+   * the stale future and launch a new one. Only the fold thread calls this, under this monitor.
+   */
+  private void maybeStartRewardPrecompute(long committedSlot) {
+    if (epochs == null || maxSupply <= 0 || ledgerState.currentEpoch() < 0) {
+      return;
+    }
+    long epoch = ledgerState.currentEpoch();
+    boolean pulsed =
+        randomnessWindow <= 0
+            || RewardsCalculator.rewardPulserStarted(
+                committedSlot, epochs.firstSlotOf(epoch), randomnessWindow);
+    if (!pulsed) {
+      return;
+    }
+    Optional<LedgerState.RewardComputeInputs> opt = ledgerState.captureRewardComputeInputs();
+    if (opt.isEmpty()) {
+      return;
+    }
+    LedgerState.RewardComputeInputs inputs = opt.get();
+    if (precomputedRewards != null && precomputedRewards.inputs().matches(inputs)) {
+      return;
+    }
+    if (precomputedRewards != null) {
+      precomputedRewards.future().cancel(false);
+    }
+    CompletableFuture<RewardsCalculator.Result> future =
+        CompletableFuture.supplyAsync(
+            () ->
+                RewardsCalculator.compute(
+                    inputs.go(),
+                    inputs.poolParams(),
+                    inputs.blocksPrevEpoch(),
+                    inputs.pots(),
+                    inputs.feePot(),
+                    inputs.rewardParams(),
+                    slotCoeffInverse,
+                    epochLength,
+                    maxSupply),
+            REWARD_PULSER_EXECUTOR);
+    precomputedRewards = new PrecomputedRewards(inputs, future);
+  }
+
+  /**
+   * P2-A: the epoch's reward update for a boundary {@link #crossBoundaries} is about to tick —
+   * from the background precomputation when it is armed for exactly the inputs the synchronous
+   * {@link LedgerState#computeRewardUpdate} would use now, else synchronously. The precomputation
+   * runs the same pure {@link RewardsCalculator#compute} over the same inputs, so a consumed hit
+   * is bit-for-bit the synchronous update. A {@code dryRunning} ({@link #tickedView}) consume
+   * keeps the slot armed, so the immediately following {@link #applyDecodedBlock} hits the same
+   * completed future with no recomputation; a live consume evicts it (the 80-180 MB map must not
+   * outlive its boundary). Any failure or mismatch falls back to the synchronous computation.
+   * Only the fold / dry-run paths call this, under this monitor.
+   */
+  private RewardsCalculator.Result resolveRewardUpdate(boolean pulsed) {
+    if (maxSupply <= 0 || !pulsed) {
+      return null;
+    }
+    Optional<LedgerState.RewardComputeInputs> current = ledgerState.captureRewardComputeInputs();
+    if (precomputedRewards != null
+        && current.isPresent()
+        && precomputedRewards.inputs().matches(current.get())) {
+      try {
+        RewardsCalculator.Result result = precomputedRewards.future().join();
+        precomputedRewardHits++;
+        if (!dryRunning) {
+          precomputedRewards = null;
+        }
+        return result;
+      } catch (CompletionException | CancellationException e) {
+        // The background computation failed or was cancelled: fall through to synchronous.
+      }
+    }
+    precomputedRewardMisses++;
+    if (!dryRunning) {
+      precomputedRewards = null;
+    }
+    return ledgerState.computeRewardUpdate(slotCoeffInverse, epochLength, maxSupply).orElse(null);
+  }
+
   /** The body of {@link #advanceEpochTo}; returns the last reward update it applied, or null. */
   private RewardsCalculator.Result crossBoundaries(long slot, boolean dijkstraBlock) {
     long target = epochs.epochOf(slot);
@@ -1442,12 +1598,7 @@ public final class LedgerStateTracker
               || !lastBlockKnown
               || RewardsCalculator.rewardPulserStarted(
                   lastBlockSlot, epochs.firstSlotOf(ledgerState.currentEpoch()), randomnessWindow);
-      RewardsCalculator.Result update =
-          maxSupply > 0 && pulsed
-              ? ledgerState
-                  .computeRewardUpdate(slotCoeffInverse, epochLength, maxSupply)
-                  .orElse(null)
-              : null;
+      RewardsCalculator.Result update = resolveRewardUpdate(pulsed);
       lastBlockSlot = Long.MIN_VALUE;
       lastUpdate = update;
       // #31: return the deposits of gov actions ENACTED entering this epoch — the ratification
@@ -1590,6 +1741,13 @@ public final class LedgerStateTracker
     ledgerState.rollbackTo(point);
     if (currentPoint == null || point.slot() < currentPoint.slot()) {
       currentPoint = point;
+    }
+    // P2-A: rollback invalidates any armed precomputation unconditionally — the inputs it was
+    // captured from may no longer hold, and re-checking pulsing against the rewound point is
+    // exactly what the next applyDecodedBlock re-arm does if it is still past the window.
+    if (precomputedRewards != null) {
+      precomputedRewards.future().cancel(false);
+      precomputedRewards = null;
     }
   }
 
@@ -1734,12 +1892,18 @@ public final class LedgerStateTracker
                 for (TickedLedgerView.VrfQuery q : request.vrfQueries()) {
                   owners.put(q, ledgerState.poolVrfKeyHashOwner(q.vrfKeyHashHex(), q.poolIdHex()));
                 }
+                Map<TickedLedgerView.BlsQuery, Optional<String>> blsOwners =
+                    new java.util.LinkedHashMap<>();
+                for (TickedLedgerView.BlsQuery q : request.blsQueries()) {
+                  blsOwners.put(q, poolBlsKeyHashOwner(q.blsKeyHashHex(), q.poolIdHex()));
+                }
                 return new TickedLedgerView(
                     from,
                     ledgerState.currentEpoch(),
                     ledgerState.lookup(request.rewardCredentials()),
                     validationCertState(request.certCredentials(), request.poolIds()),
                     owners,
+                    blsOwners,
                     ledgerState
                         .pots()
                         .map(pots -> java.util.OptionalLong.of(pots.treasury()))

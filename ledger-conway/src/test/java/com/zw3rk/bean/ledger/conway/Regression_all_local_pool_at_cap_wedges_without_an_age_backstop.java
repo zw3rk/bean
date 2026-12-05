@@ -61,6 +61,10 @@ final class Regression_all_local_pool_at_cap_wedges_without_an_age_backstop {
   @DisplayName("(-) all-local at the cap: a RELAYED tx is refused and time alone never frees space")
   void allLocalAtTheCapRefusesRelayedTrafficAndNeverAgesOut() {
     Mempool mempool = Mempool.witnessesValid(1 << 26);
+    // Owner Decision 5B arms the bounded I6+I8 shed by default; these wedge pins need the
+    // pre-5B posture (both disarmed).
+    mempool.setAtCapShedOldest(false);
+    mempool.setAtCapShedLeafFallback(false);
     mempool.setMaxTxCount(CAP);
     mempool.setCurrentSlot(0);
     fillWithLocal(mempool);
@@ -90,6 +94,9 @@ final class Regression_all_local_pool_at_cap_wedges_without_an_age_backstop {
   @DisplayName("(+) the age backstop drains a wedged all-local pool and admission recovers")
   void theAgeBackstopUnwedgesAnAllLocalPool() {
     Mempool mempool = Mempool.witnessesValid(1 << 26);
+    // Pre-5B posture; the default I6 shed would admit at the cap. See above.
+    mempool.setAtCapShedOldest(false);
+    mempool.setAtCapShedLeafFallback(false);
     mempool.setMaxTxCount(CAP);
     mempool.setMaxAgeSlots(100);
     mempool.setCurrentSlot(0);
@@ -115,6 +122,9 @@ final class Regression_all_local_pool_at_cap_wedges_without_an_age_backstop {
   @DisplayName("(+) the backstop keeps fresh entries — it must not empty a healthy pool")
   void theBackstopKeepsEntriesInsideTheWindow() {
     Mempool mempool = Mempool.witnessesValid(1 << 26);
+    // Pre-5B posture; the default I6 shed would admit at the cap. See above.
+    mempool.setAtCapShedOldest(false);
+    mempool.setAtCapShedLeafFallback(false);
     mempool.setMaxTxCount(CAP);
     mempool.setMaxAgeSlots(100);
     mempool.setCurrentSlot(0);

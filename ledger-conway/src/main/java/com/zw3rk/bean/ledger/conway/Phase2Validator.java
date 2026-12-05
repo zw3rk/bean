@@ -401,7 +401,7 @@ public final class Phase2Validator {
             tierAnchor = decoded;
           } else if (cached instanceof PlutusProgramCache.ScopeFailed scopeFailed) {
             // The program is usable for context building; its scope verdict is reproduced after
-            // the NoCostModel check and ScriptContextBuilder.apply, exactly where the fresh
+            // the NoCostModel check and ScriptContextBuilder.arguments, exactly where the fresh
             // check would throw (ContextError keeps precedence over the scope failure).
             program = scopeFailed.program();
             cachedScopeFailure = scopeFailed;
@@ -424,11 +424,15 @@ public final class Phase2Validator {
           }
         }
 
-        // Build the ScriptContext and apply it under the language's calling convention
-        // (V1/V2 spend = 3 args, mint/cert/reward = 2; V3 = 1). See ScriptContextBuilder.
-        UplcAst.Term applied =
-            ScriptContextBuilder.apply(
-                program,
+        // Single ScriptContext build per redeemer: the argument terms are built ONCE here,
+        // before the missing-cost-model and scope checks, so a ContextError keeps precedence
+        // over both (including on cached scope failures). `applied` is folded lazily from these
+        // exact same terms below, and the tiers resume from them directly — buildContext is
+        // never called twice, even on cold scope checks, L1 fallback, shadow mode, or failure
+        // tracing. Calling convention: V1/V2 spend = 3 args, mint/cert/reward = 2; V3 = 1.
+        // See ScriptContextBuilder.
+        UplcAst.Term[] scriptArgs =
+            ScriptContextBuilder.arguments(
                 script.language(),
                 redeemer,
                 tx,
@@ -464,6 +468,10 @@ public final class Phase2Validator {
         }
         CostModel cost =
             costModelFor(script.language(), pparams, declared, plutusMajor, textMeasure);
+        // Folded lazily from the exact terms built once above — never a second context build:
+        // the scope check, the tiers, the shadow baseline and failure tracing all share this
+        // one AST.
+        UplcAst.Term applied = applyToArguments(program, scriptArgs);
         // Upstream scope check (UPLC.checkScope via mkTermToEvaluate) before CEK evaluation: a
         // dormant free variable must fail phase 2 even when the evaluator would never force it.
         // Inside the try so DeBruijnError lands in catch (Throwable) as an ordinary phase-2
@@ -502,18 +510,10 @@ public final class Phase2Validator {
             () -> costModelFor(script.language(), pparams, declared, plutusMajor, textMeasure);
         // Tiered evaluation (L2b compiled, L2a prefix, else the plain baseline): throws exactly
         // as the baseline would, so the catch chain below is unchanged.
-        UplcAst.Term[] tierArgs =
-            tierAnchor == null
-                ? null
-                : tierArguments(
-                    script.language(),
-                    redeemer,
-                    tx,
-                    witnessSet,
-                    utxo,
-                    slotTime,
-                    protocolMajor,
-                    txContexts);
+        // The tiers resume from the same single-built terms `applied` folds above; rebuilding
+        // them here would call buildContext a second time (and could refuse where the served
+        // evaluation succeeds). No anchor means the plain baseline runs `applied`.
+        UplcAst.Term[] tierArgs = tierAnchor == null ? null : scriptArgs;
         TierOutcome outcome =
             evaluateTier(
                 tierAnchor,
@@ -562,14 +562,11 @@ public final class Phase2Validator {
         failed.set(i);
         return Result.planInvalid(errors, failed);
       } catch (Throwable e) {
-        // Fail CLOSED on ANY throwable, not just Exception (C1 / PLUTUS-3). The decode + eval run
-        // on
-        // the DeepStack, which rethrows Error, so a residual OutOfMemoryError / StackOverflowError
-        // from an adversarial script would otherwise ESCAPE a `catch (Exception)` and abort the
-        // whole
-        // block/mempool validation instead of failing just this redeemer. Marking the redeemer
-        // failed
-        // (allValid=false) treats the pathological script exactly as an invalid one.
+        // Host failures are not deterministic script verdicts. DeepStack preserves Errors;
+        // let them abort validation instead of accepting an is_valid=false transaction.
+        if (e instanceof Error error) {
+          throw error;
+        }
         errors.add(
             "redeemer "
                 + i
@@ -967,6 +964,9 @@ public final class Phase2Validator {
                 .value();
         requireValidResult(script.language(), tierValue);
       } catch (Throwable e) {
+        if (e instanceof Error error) {
+          throw error;
+        }
         return false; // any evaluation error or budget ceiling breach fails closed
       }
     }
@@ -1140,7 +1140,10 @@ public final class Phase2Validator {
       requireValidResult(script.language(), result.value());
       return new ScriptRun(true, result.budget(), "");
     } catch (Throwable e) {
-      // Fail closed on any throwable, as evaluateScripts does (C1 / PLUTUS-3).
+      // Match evaluateScripts: host failures must never become ledger verdicts.
+      if (e instanceof Error error) {
+        throw error;
+      }
       return new ScriptRun(
           false, ExBudget.ZERO, e.getMessage() == null ? e.toString() : e.getMessage());
     }
@@ -1799,6 +1802,19 @@ public final class Phase2Validator {
     } catch (RuntimeException e) {
       return null;
     }
+  }
+
+  /**
+   * Fold {@code program} over its already-built argument terms, left-to-right ({@code (((p a) b)
+   * c)}), exactly as {@link ScriptContextBuilder#apply} applies them — but over the terms the
+   * caller already built, so no context is ever built twice.
+   */
+  private static UplcAst.Term applyToArguments(UplcAst.Program program, UplcAst.Term[] args) {
+    UplcAst.Term applied = program.term();
+    for (UplcAst.Term arg : args) {
+      applied = new UplcAst.Term.Apply(applied, arg);
+    }
+    return applied;
   }
 
   /** The script's argument terms for a tier resume; {@code null} when they refuse to rebuild. */

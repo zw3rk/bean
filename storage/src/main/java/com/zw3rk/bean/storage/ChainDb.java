@@ -299,6 +299,7 @@ public final class ChainDb implements AutoCloseable {
   // re-append. Written only under `this`; volatile so appendCount() reads it lock-free.
   private volatile long appends;
   private volatile boolean closed;
+  private volatile RuntimeException storeFailure;
 
   // The adoption seam (see AdoptionObserver). Set once by node wiring right after construction;
   // volatile so lock-free readers see it.
@@ -320,6 +321,10 @@ public final class ChainDb implements AutoCloseable {
   // this → tipLock (the signalers hold `this`); awaitTipChange takes ONLY tipLock, so no cycle.
   private final ReentrantLock tipLock = new ReentrantLock();
   private final Condition tipChanged = tipLock.newCondition();
+  // Monotonic counter bumped under tipLock on every signalTipChanged() — both canonical tip
+  // changes and tentative-header pokes — so awaitTipOrPoke wakes reliably with no missed wakeups
+  // while leaving canonical tipVersion untouched for drought watchdogs.
+  private volatile long tipWakeVersion;
 
   // #197 (same-class sweep; RCA lode/reports/2026-07-18-197-wedge-birth-rca.md): the settle-
   // progress signal for the two vthread-reachable waits that used to Object.wait on `this` — the
@@ -866,6 +871,7 @@ public final class ChainDb implements AutoCloseable {
    * #MAX_SETTLE_BACKLOG}.
    */
   private boolean addBlockLocked(Block block) {
+    requireMutable();
     StoredBlock currentTip = fragment.liveTip();
     ChainExtension.Parent parent =
         currentTip != null ? parentOf(currentTip) : immutable.tipParent().orElse(bootstrapParent);
@@ -966,7 +972,7 @@ public final class ChainDb implements AutoCloseable {
    * before parking; every settle removal / rollback / close bumps the version under the same lock.
    */
   private void awaitBacklogRoom(long[] monitorWaitOut) {
-    while (!closed) {
+    while (!closed && storeFailure == null) {
       long progressSeen = settleProgressVersion; // capture BEFORE the predicate check
       long tEnter = monitorWaitOut == null ? 0L : System.nanoTime();
       synchronized (this) {
@@ -979,7 +985,7 @@ public final class ChainDb implements AutoCloseable {
       }
       settleLock.lock();
       try {
-        if (settleProgressVersion == progressSeen && !closed) {
+        if (settleProgressVersion == progressSeen && !closed && storeFailure == null) {
           try {
             settleProgressed.await(); // untimed, like the original monitor wait
           } catch (InterruptedException interrupted) {
@@ -1064,14 +1070,59 @@ public final class ChainDb implements AutoCloseable {
     }
   }
 
-  /** Wake every ChainSync responder parked in {@link #awaitTipChange} (PERF-15). */
+  /** Wake every ChainSync responder parked in {@link #awaitTipChange} or {@link #awaitTipOrPoke} (PERF-15). */
   private void signalTipChanged() {
     tipLock.lock();
     try {
+      tipWakeVersion++;
       tipChanged.signalAll();
     } finally {
       tipLock.unlock();
     }
+  }
+
+  /**
+   * Monotonic counter bumped on every canonical tip change <em>and</em> every {@link
+   * #pokeTipWaiters()} call. Paired with {@link #awaitTipOrPoke} for missed-wakeup-free waiting
+   * across both committed and tentative headers without perturbing canonical {@link #tipVersion()}.
+   */
+  public long tipWakeVersion() {
+    return tipWakeVersion;
+  }
+
+  /**
+   * Block until {@link #tipWakeVersion()} differs from {@code lastSeenWakeVersion} (a canonical
+   * tip change or a {@link #pokeTipWaiters()} call), the db is closed, or {@code timeout} elapses.
+   */
+  public void awaitTipOrPoke(long lastSeenWakeVersion, java.time.Duration timeout) {
+    long deadlineNanos = System.nanoTime() + timeout.toNanos();
+    tipLock.lock();
+    try {
+      while (tipWakeVersion == lastSeenWakeVersion && !closed) {
+        long remainingNanos = deadlineNanos - System.nanoTime();
+        if (remainingNanos <= 0) {
+          return;
+        }
+        try {
+          tipChanged.awaitNanos(remainingNanos);
+        } catch (InterruptedException interrupted) {
+          Thread.currentThread().interrupt();
+          return;
+        }
+      }
+    } finally {
+      tipLock.unlock();
+    }
+  }
+
+  /**
+   * P0 tentative-header diffusion pipelining: wake every responder parked in {@link
+   * #awaitTipOrPoke} <em>without</em> changing canonical {@link #tipVersion()} — a tentative
+   * header was published (or retracted) on top of the current tip, so a parked peer must re-check
+   * its reader at once instead of waiting out its liveness slice.
+   */
+  public void pokeTipWaiters() {
+    signalTipChanged();
   }
 
   // ---- async settler ----------------------------------------------------------------------------
@@ -1089,13 +1140,16 @@ public final class ChainDb implements AutoCloseable {
         // Park while there is nothing beyond k to settle OR a trusted deep re-anchor holds the
         // settler paused (reanchorPauses > 0) — the latter keeps the settler from draining the
         // re-anchor's target block out of the fragment while the re-anchor runs (LOWLVL-3 / E5).
-        while ((fragment.count() <= k || reanchorPauses > 0) && !closed) {
+        while ((fragment.count() <= k || reanchorPauses > 0) && !closed && storeFailure == null) {
           try {
             wait();
           } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             return;
           }
+        }
+        if (storeFailure != null) {
+          return; // poisoned durability cannot be retried or drained at close
         }
         if (closed) {
           break; // fall through to the close drain below, off the monitor
@@ -1109,6 +1163,10 @@ public final class ChainDb implements AutoCloseable {
         settleOldestBeyondK();
         backoffMs = 0; // made progress (or nothing to do) — clear the backoff
       } catch (RuntimeException settleFailed) {
+        if (immutable.durabilityFailed()) {
+          latchStoreFailure(settleFailed);
+          throw settleFailed;
+        }
         LOG.log(
             System.Logger.Level.WARNING,
             "chaindb-settler: settle failed (retrying, node stays alive): " + settleFailed);
@@ -1225,6 +1283,7 @@ public final class ChainDb implements AutoCloseable {
   private boolean settleOldestBeyondK() {
     StoredBlock oldest;
     synchronized (this) {
+      requireHealthy();
       // Nothing beyond k to settle, or a trusted deep re-anchor has the settler paused (do not
       // settle its target block out from under it — closes the race where the settler slips one
       // more
@@ -1353,6 +1412,7 @@ public final class ChainDb implements AutoCloseable {
     while (!closed) {
       boolean quiescent;
       synchronized (this) {
+        requireHealthy();
         // The count alone is not the barrier: an in-flight settle has appended but not yet
         // removed its block, so size == k can still hide one unsettled block. Wait for the
         // fence too (SECURITY CON-1: the flag is cleared under this monitor after the removal).
@@ -1378,28 +1438,68 @@ public final class ChainDb implements AutoCloseable {
    * flush. A no-op when nothing is owed.
    */
   public void sync() {
-    synchronized (durabilitySyncMonitor) {
-      if (!pendingSync) {
-        return;
+    try {
+      synchronized (durabilitySyncMonitor) {
+        requireHealthy();
+        if (!pendingSync) {
+          return;
+        }
+        durabilitySync.sync();
+        pendingSync = false;
       }
-      durabilitySync.sync();
-      pendingSync = false;
+    } catch (RuntimeException failure) {
+      if (immutable.durabilityFailed()) {
+        // Acquire the adoption monitor only AFTER releasing the durability monitor.
+        latchStoreFailure(failure);
+      }
+      throw failure;
+    }
+  }
+
+  private void requireHealthy() {
+    RuntimeException failure = storeFailure;
+    if (failure != null) {
+      throw new StorageException("ChainDb durability failed; mutations are disabled", failure);
+    }
+    if (immutable.durabilityFailed()) {
+      throw new StorageException("ChainDb has an unrecoverable fsync failure");
+    }
+  }
+
+  /** Caller holds the same monitor as close and adoption, including timed and fork appends. */
+  private void requireMutable() {
+    if (closed) {
+      throw new StorageException("ChainDb is closed; mutations are disabled");
+    }
+    requireHealthy();
+  }
+
+  private void latchStoreFailure(RuntimeException failure) {
+    synchronized (this) {
+      if (storeFailure == null) {
+        storeFailure = failure;
+      }
+      notifyAll();
+      bumpSettleProgress();
     }
   }
 
   /**
    * The coalescing durability daemon (ADR-0034): every {@link #SYNC_INTERVAL_MS} it issues one
    * {@code immutable.sync()} when a settlement is owed — so a burst of settle-appends shares a
-   * single force, off the settler/forge threads. Best-effort: a failed force re-flags {@code
-   * pendingSync} to retry next cycle, and {@link #close()}'s {@code immutable.close()} force is the
-   * durability backstop.
+   * single force, off the settler/forge threads. A poisoned segment stops the daemon and reaches
+   * the node's background failure handler; only failures without lost durability may be retried.
    */
   private void syncLoop() {
     while (awaitSyncInterval()) {
       try {
         sync();
       } catch (RuntimeException forceFailed) {
-        // sync() leaves the signal set on failure; retry next cycle, with close() as the backstop.
+        if (storeFailure != null || immutable.durabilityFailed()) {
+          latchStoreFailure(forceFailed);
+          throw forceFailed;
+        }
+        // A non-durability failure leaves the signal set for the next cycle.
       }
     }
   }
@@ -1558,6 +1658,7 @@ public final class ChainDb implements AutoCloseable {
    * the fence instead. A {@code null} return means "no mutation happened".
    */
   private Boolean rollbackToLocked(byte[] hash, boolean allowDeepRollback, boolean fenceHeld) {
+    requireMutable();
     StoredBlock inFragment = fragment.byHash(hash);
     if (inFragment != null) {
       if (!allowDeepRollback && rollbackDepthExceedsK(inFragment.blockNo())) {
@@ -2006,6 +2107,7 @@ public final class ChainDb implements AutoCloseable {
       List<Block> newBlocks,
       boolean allowDeepRollback,
       boolean fenceHeld) {
+    requireMutable();
     // One publication for the whole switch (rollback + N appends, and the restore on the failure
     // path): a lock-free tip reader must see the pre-switch chain or the post-switch chain, never
     // the chain part-way through a reorg. Balanced in the finally below.
@@ -2123,6 +2225,7 @@ public final class ChainDb implements AutoCloseable {
                 ? fragment.toList()
                 : suffixAfter(commonAncestorHash, ancestorIsSettledTip);
 
+    long originalMaxTipBlockNo = maxTipBlockNo;
     try {
       Boolean rolled =
           empty ? Boolean.TRUE : rollbackToLocked(commonAncestorHash, allowDeepRollback, fenceHeld);
@@ -2152,7 +2255,12 @@ public final class ChainDb implements AutoCloseable {
       }
       return displaced.isEmpty() ? ForkSwitch.APPLIED : ForkSwitch.APPLIED_DISPLACING_BLOCKS;
     } catch (RuntimeException failure) {
-      restoreVolatileSuffix(commonAncestorHash, displaced, allowDeepRollback, fenceHeld);
+      restoreVolatileSuffix(commonAncestorHash, displaced);
+      maxTipBlockNo = originalMaxTipBlockNo;
+      // Recovery must finish even if the async syncer poisoned mutation admission mid-switch.
+      if (storeFailure != null || immutable.durabilityFailed()) {
+        throw failure;
+      }
       return ForkSwitch.REFUSED;
     }
   }
@@ -2163,26 +2271,20 @@ public final class ChainDb implements AutoCloseable {
     return ancestorIsSettledTip ? fragment.toList() : fragment.suffixAfter(ancestorHash);
   }
 
-  /**
-   * Restore a previously-displaced suffix after a failed switch: rewind to the ancestor, re-append.
-   * {@code allowDeepRollback} mirrors the switch that failed so a deep (trusted) re-anchor's
-   * restore can rewind to the same {@code >k} ancestor rather than spuriously clearing the fragment
-   * (#183).
-   */
-  private void restoreVolatileSuffix(
-      byte[] ancestorHash, List<StoredBlock> suffix, boolean allowDeepRollback, boolean fenceHeld) {
-    // Runs inside switchToFork's scope (caller holds `this`, settler paused when fenced),
-    // so roll back through the locked body — never re-enter the pause via rollbackTo.
-    if (Boolean.FALSE.equals(rollbackToLocked(ancestorHash, allowDeepRollback, fenceHeld))) {
-      // The ancestor is not a stored block (a bootstrap switch into an empty store) — clear the
-      // volatile fragment back to empty so a failed bootstrap leaves no partial chain.
-      // (A `null` deferred clear means no mutation happened, so there is nothing to restore.)
-      List<StoredBlock> evicted = fragment.toList();
-      boolean changed = fragment.clear();
-      if (changed) {
-        // STO14-1: the partial bootstrap chain is evicted back to the origin.
-        recordEvictedRollbackAnchors(evicted, Optional.empty());
-      }
+  /** Restore captured state under the switch lock, independently of mutation admission. */
+  private void restoreVolatileSuffix(byte[] ancestorHash, List<StoredBlock> suffix) {
+    // The ancestor was validated before the switch. Do not call rollbackToLocked here: an
+    // asynchronous fsync failure must disable new mutations, not prevent undoing this one.
+    StoredBlock ancestor = fragment.byHash(ancestorHash);
+    List<StoredBlock> evicted =
+        ancestor != null ? fragment.suffixAfter(ancestorHash) : fragment.toList();
+    Optional<ChainExtension.Parent> anchor =
+        ancestor != null ? Optional.of(parentOf(ancestor)) : immutable.tipParent();
+    boolean changed =
+        ancestor != null ? fragment.truncateAfter(ancestorHash) : fragment.clear();
+    if (changed) {
+      recordEvictedRollbackAnchors(evicted, anchor);
+      signalTipRolledBack();
     }
     for (StoredBlock sb : suffix) {
       fragment.append(sb);
@@ -2191,7 +2293,7 @@ public final class ChainDb implements AutoCloseable {
     }
     if (!suffix.isEmpty()) {
       // HIGH-09: the direct re-append above (not addBlockLocked) does not signal. Without this, a
-      // ChainSync responder woken by this method's rollbackToLocked would emit a RollBackward to
+      // ChainSync responder woken by this method's rollback would emit a RollBackward to
       // the ancestor and never learn the tip was restored until the next real block. Signal the
       // restored tip so responders re-advertise it (mirrors rollbackToLocked / addBlockLocked).
       tipVersion++;

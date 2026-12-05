@@ -1746,17 +1746,14 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
               startResponder(
                   liveMux,
                   "blockfetch-server",
-                  restarting(
-                      liveMux.responderChannel(MiniProtocolId.BLOCK_FETCH),
-                      servedPeer,
-                      "block-fetch",
-                      () ->
-                          new BlockFetchServer(
+                  () ->
+                      new BlockFetchServer(
                               liveMux.responderChannel(MiniProtocolId.BLOCK_FETCH),
                               peerReader,
                               servedPeer,
                               vlog,
-                              BlockFetchSendObservers.forPeer(servedPeer))));
+                              BlockFetchSendObservers.forPeer(servedPeer))
+                          .runRestartingOnCleanExit());
           // Always answer KeepAlive so peers' liveness probes are echoed and they do not drop us.
           Thread keepAlive =
               startResponder(

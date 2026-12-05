@@ -61,6 +61,10 @@ final class Regression_at_cap_reject_policy_bounds_admission_cost {
     Map<Transaction.Input, UtxoEntry> base = countingBase(baseLookups, 8);
     Mempool mempool = new Mempool(base, null, -1, 1 << 20);
     mempool.setMaxTxCount(3);
+    // Owner Decision 5B arms the bounded I6+I8 shed by default, which supersedes the reject;
+    // disarm both so the armed atCapReject is the policy under test.
+    mempool.setAtCapShedOldest(false);
+    mempool.setAtCapShedLeafFallback(false);
     mempool.setAtCapReject(true);
     // Pool of RELAYED txs: sheddable victims exist, so WITHOUT the policy this admission would
     // take admitWithEviction's O(pool) scratch replay and succeed by shedding the oldest.
@@ -90,6 +94,9 @@ final class Regression_at_cap_reject_policy_bounds_admission_cost {
   void armedPolicyRejectsAtTheCapInRelaxedMode() {
     Mempool mempool = Mempool.witnessesValid(1 << 26);
     mempool.setMaxTxCount(2);
+    // Pre-5B posture for the armed reject; the default I6 shed would supersede it. See above.
+    mempool.setAtCapShedOldest(false);
+    mempool.setAtCapShedLeafFallback(false);
     mempool.setAtCapReject(true);
     assertInstanceOf(Mempool.Accepted.class, mempool.admit(standaloneTx(input(0)), false));
     assertInstanceOf(Mempool.Accepted.class, mempool.admit(standaloneTx(input(1)), false));
@@ -108,6 +115,10 @@ final class Regression_at_cap_reject_policy_bounds_admission_cost {
   void defaultOffStillShedsTheOldestRelayedVictim() {
     Map<Transaction.Input, UtxoEntry> base = countingBase(new AtomicLong(), 8);
     Mempool mempool = new Mempool(base, null, -1, 1 << 20);
+    // Pre-5B legacy posture: the default I6+I8 shed must not stand in for the legacy O(pool)
+    // shed this test pins.
+    mempool.setAtCapShedOldest(false);
+    mempool.setAtCapShedLeafFallback(false);
     mempool.setMaxTxCount(3);
     for (int i = 0; i < 3; i++) {
       assertInstanceOf(Mempool.Accepted.class, mempool.admit(standaloneTx(input(i)), false));

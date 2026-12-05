@@ -50,8 +50,9 @@ final class LeiosClosureRepairTest {
     final List<Long> slots = new ArrayList<>();
 
     @Override
-    public void refoldNeeded(long announceSlot, byte[] ebHash, LedgerPoint certifyingPoint) {
+    public boolean refoldNeeded(long announceSlot, byte[] ebHash, LedgerPoint certifyingPoint) {
       slots.add(announceSlot);
+      return true;
     }
   }
 
@@ -150,7 +151,9 @@ final class LeiosClosureRepairTest {
     repair.conceded(100L, hash(1), at(111L, 2));
 
     assertDoesNotThrow(repair::runOnce);
-    assertEquals(1, repair.recovered());
+    assertEquals(0, repair.recovered());
+    assertEquals(1, repair.pending());
+    org.junit.jupiter.api.Assertions.assertFalse(repair.refoldRequested());
   }
 
   @Test

@@ -58,12 +58,12 @@ final class LeiosSeatCommitteeTest {
   private static LeiosBlsStake keyed(int id, long sigmaNum, long sigmaDen) {
     BigInteger secret = sk(id);
     byte[] vkey = BlsVote.publicKey(secret);
-    return new LeiosBlsStake(pid(id), sigmaNum, sigmaNum, sigmaDen, vkey, BlsVote.possessionProof(secret));
+    return new LeiosBlsStake(pid(id), sigmaNum, sigmaNum, sigmaDen, vkey, BlsVote.possessionProof(secret, BlsVote.PopDst.SIGNING_SUITE));
   }
 
   /** A pool that registered a key but with a proof of possession belonging to a different key. */
   private static LeiosBlsStake badProof(int id, long sigmaNum, long sigmaDen) {
-    return new LeiosBlsStake(pid(id), sigmaNum, sigmaNum, sigmaDen, BlsVote.publicKey(sk(id)), BlsVote.possessionProof(sk(id + 1000)));
+    return new LeiosBlsStake(pid(id), sigmaNum, sigmaNum, sigmaDen, BlsVote.publicKey(sk(id)), BlsVote.possessionProof(sk(id + 1000), BlsVote.PopDst.SIGNING_SUITE));
   }
 
   private static LeiosBlsStake keyless(int id, long sigmaNum, long sigmaDen) {
@@ -290,7 +290,7 @@ final class LeiosSeatCommitteeTest {
   @Test
   void rejectsAHalfRegisteredLeiosKey() {
     byte[] vkey = BlsVote.publicKey(sk(1));
-    byte[] pop = BlsVote.possessionProof(sk(1));
+    byte[] pop = BlsVote.possessionProof(sk(1), BlsVote.PopDst.SIGNING_SUITE);
     assertThrows(IllegalArgumentException.class, () -> new LeiosBlsStake(pid(1), 1, 1, 2, vkey, null));
     assertThrows(IllegalArgumentException.class, () -> new LeiosBlsStake(pid(1), 1, 1, 2, null, pop));
     assertThrows(
@@ -346,7 +346,7 @@ final class LeiosSeatCommitteeTest {
   void aDuplicateKeyResolvesToItsLowestSeat() {
     BigInteger shared = sk(42);
     byte[] vkey = BlsVote.publicKey(shared);
-    byte[] pop = BlsVote.possessionProof(shared);
+    byte[] pop = BlsVote.possessionProof(shared, BlsVote.PopDst.SIGNING_SUITE);
     LeiosSeatCommittee committee =
         LeiosSeatCommittee.select(
             List.of(
@@ -431,7 +431,7 @@ final class LeiosSeatCommitteeTest {
   void aRegisteredLeiosKeyBecomesAKeyedSeat() {
     BigInteger secret = sk(11);
     byte[] vkey = BlsVote.publicKey(secret);
-    byte[] pop = BlsVote.possessionProof(secret);
+    byte[] pop = BlsVote.possessionProof(secret, BlsVote.PopDst.SIGNING_SUITE);
     LeiosBlsStake entry =
         LeiosBlsStake.fromRegistration(pid(11), 1, 1, 2, java.util.Optional.of(rawLeiosKey(vkey, pop)));
     assertTrue(entry.hasRegisteredKey());
@@ -457,7 +457,7 @@ final class LeiosSeatCommitteeTest {
   void anIndefiniteLengthLeiosKeyIsAcceptedLikeTheDefiniteForm() {
     BigInteger secret = sk(21);
     byte[] vkey = BlsVote.publicKey(secret);
-    byte[] pop = BlsVote.possessionProof(secret);
+    byte[] pop = BlsVote.possessionProof(secret, BlsVote.PopDst.SIGNING_SUITE);
     byte[] definite = rawLeiosKey(vkey, pop);
     byte[] indefinite = new byte[definite.length + 1];
     indefinite[0] = (byte) 0x9F; // array(*)
@@ -488,7 +488,7 @@ final class LeiosSeatCommitteeTest {
   @Test
   void rejectsAMalformedLeiosKeySlot() {
     byte[] vkey = BlsVote.publicKey(sk(13));
-    byte[] pop = BlsVote.possessionProof(sk(13));
+    byte[] pop = BlsVote.possessionProof(sk(13), BlsVote.PopDst.SIGNING_SUITE);
     byte[] threeItems = rawLeiosKey(vkey, pop);
     threeItems[0] = (byte) 0x83; // array(3)
     assertThrows(

@@ -140,7 +140,11 @@ final class LeiosSeatCommitteeW49Test {
     BigInteger sk = secret(2);
     assertThrows(
         IllegalArgumentException.class,
-        () -> entry(2, BlsVote.publicKey(sk), BlsVote.possessionProof(sk)));
+        () ->
+            entry(
+                2,
+                BlsVote.publicKey(sk),
+                BlsVote.possessionProof(sk, LeiosPopDst.forPrototype(LeiosPrototype.W49))));
   }
 
   /**

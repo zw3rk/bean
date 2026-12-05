@@ -127,18 +127,25 @@ final class Regression_sec_plt3_guarded_levels_keep_plan_enforcement {
   }
 
   /**
-   * The plan itself is soak-gated opt-in ({@code -Dcardano.bean.script-plan.enforce}); the defect
-   * was that opting in still left guarded levels unjudged. These tests opt in, so the pre-fix
+   * The plan itself is opt-in ({@code -Dcardano.bean.script-plan.enforceUnraised}); the defect was
+   * that opting in still left guarded levels unjudged. These tests opt in, so the pre-fix
    * validator accepts (the plan was forced off) and the fixed one judges.
    */
+  private String previousPlanProperty;
+
   @BeforeEach
   void enablePlanEnforcement() {
-    System.setProperty(ScriptPurposePlan.ENFORCE_PROPERTY, "true");
+    previousPlanProperty =
+        System.setProperty(ScriptPurposePlan.ENFORCE_UNRAISED_PROPERTY, "true");
   }
 
   @AfterEach
   void resetPlanEnforcement() {
-    System.clearProperty(ScriptPurposePlan.ENFORCE_PROPERTY);
+    if (previousPlanProperty == null) {
+      System.clearProperty(ScriptPurposePlan.ENFORCE_UNRAISED_PROPERTY);
+    } else {
+      System.setProperty(ScriptPurposePlan.ENFORCE_UNRAISED_PROPERTY, previousPlanProperty);
+    }
   }
 
   @Test

@@ -22,6 +22,7 @@ import com.zw3rk.bean.ledger.conway.CertStateSource;
 import com.zw3rk.bean.ledger.conway.ConwayApplyTxErr;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.MonitoredRule;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
@@ -43,6 +44,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
@@ -440,15 +442,38 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
   /**
    * The announcer's ledger bundle for a vote: the announcing RB's UTxO handle together with the
    * protocol parameters, certificate state, governance state and reward accounts the closure must
-   * be judged under. Every view is optional: a view the capturer did not set falls back to the live
-   * supplier when the vote is checked (synthetic test handles carry no views at all).
+   * be judged under. Certificate, reward, parameter and proposal views may fall back to live
+   * suppliers. The epoch-qualified hard-fork and enacted views retain captured nulls: a withheld
+   * boundary view must never be replaced with a later epoch's live view.
    */
   public record AnnouncerLedger(
       LedgerHandle utxo,
       ProtocolParams pparams,
       CertState certState,
       GovState govState,
-      RewardAccountView rewardAccounts) {}
+      RewardAccountView rewardAccounts,
+      LedgerValidator.HardForkBase hardForkBase,
+      LedgerValidator.EnactedGovView enactedGovView) {
+    public AnnouncerLedger(
+        LedgerHandle utxo,
+        ProtocolParams pparams,
+        CertState certState,
+        GovState govState,
+        RewardAccountView rewardAccounts) {
+      this(utxo, pparams, certState, govState, rewardAccounts, null, null);
+    }
+  }
+
+  private java.util.function.LongFunction<LedgerValidator.HardForkBase> hardForkBase = slot -> null;
+  private java.util.function.LongFunction<LedgerValidator.EnactedGovView> enactedGovView = slot -> null;
+
+  /** Share the RB validator's epoch-qualified governance context, captured at announce time. */
+  public void setGovernanceContextSources(
+      java.util.function.LongFunction<LedgerValidator.HardForkBase> hardForkBase,
+      java.util.function.LongFunction<LedgerValidator.EnactedGovView> enactedGovView) {
+    this.hardForkBase = Objects.requireNonNull(hardForkBase);
+    this.enactedGovView = Objects.requireNonNull(enactedGovView);
+  }
 
   /**
    * The supplier's current handle: the ledger a vote is checked against when the caller has not
@@ -461,7 +486,7 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
   public LedgerHandle liveBaseForVote() {
     LedgerHandle handle = liveBase == null ? null : liveBase.get();
     if (handle != null) {
-      pinAnnouncerViews(handle);
+      pinAnnouncerViews(handle, handle.slot());
     }
     return handle;
   }
@@ -560,7 +585,7 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
     }
     LedgerHandle handle = source.apply(new LedgerPoint(announceSlot, rbHash)).orElse(null);
     if (handle != null) {
-      pinAnnouncerViews(handle);
+      pinAnnouncerViews(handle, announceSlot);
     }
     return handle;
   }
@@ -573,7 +598,7 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
    * threads point-pinned reads through. The capture map is bounded: each announce pins at most one
    * entry and the eldest entries are evicted.
    */
-  private void pinAnnouncerViews(LedgerHandle handle) {
+  private void pinAnnouncerViews(LedgerHandle handle, long announceSlot) {
     ProtocolParams pinnedPparams = null;
     GovState pinnedGov = null;
     try {
@@ -587,7 +612,16 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
       // As above.
     }
     synchronized (announcerViews) {
-      announcerViews.put(handle, new AnnouncerLedger(handle, pinnedPparams, null, pinnedGov, null));
+      announcerViews.put(
+          handle,
+          new AnnouncerLedger(
+              handle,
+              pinnedPparams,
+              null,
+              pinnedGov,
+              null,
+              hardForkBase.apply(announceSlot),
+              enactedGovView.apply(announceSlot)));
     }
   }
 
@@ -733,7 +767,14 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
     LedgerHandleTxApplier applier =
         ledgerBearing
             ? new LedgerHandleTxApplier(
-                announceSlot, livePparams, networkId, liveCertState, liveGovState, true)
+                announceSlot,
+                livePparams,
+                networkId,
+                liveCertState,
+                liveGovState,
+                true,
+                pinned != null ? pinned.hardForkBase() : hardForkBase.apply(announceSlot),
+                pinned != null ? pinned.enactedGovView() : enactedGovView.apply(announceSlot))
             : new LedgerHandleTxApplier(announceSlot);
     // #204: the closure is a sequence, so reward accounts are threaded through it exactly as the
     // UTxO handle is — ONE atomic resolution of every account the closure withdraws from, plus an

@@ -106,7 +106,7 @@ final class Segment implements AutoCloseable {
    * clamped to. Durability for this segment cannot be re-established in this process, so it is
    * refused from here on and an operator has to intervene.
    */
-  private boolean fsyncFailed;
+  private volatile boolean fsyncFailed;
 
   /** Open (creating if absent) the segment file. The caller must {@link #scan} before appending. */
   Segment(int id, Path file) {
@@ -283,6 +283,18 @@ final class Segment implements AutoCloseable {
     }
   }
 
+  /** Force append cleanup metadata, retaining the permanent poison even if a later retry succeeds. */
+  private void forceCleanupForDurability() throws IOException {
+    try {
+      // Cleanup must still be attempted after the original append force poisoned the segment.
+      RollbackUtxoStoreSupport.fault(RollbackUtxoStoreSupport.FaultPoint.IMMUTABLE_SEGMENT_FSYNC);
+      channel().force(true);
+    } catch (IOException | RuntimeException failure) {
+      poisonDurability(failure);
+      throw failure;
+    }
+  }
+
   /** Refuse any durability claim on a segment whose force has already failed once. */
   private void requireDurable() {
     if (fsyncFailed) {
@@ -292,6 +304,10 @@ final class Segment implements AutoCloseable {
               + " has an unrecoverable fsync failure; its durability cannot be re-established"
               + " (S-IMM-FSYNCERR) — the settled store must not advance its durable frontier");
     }
+  }
+
+  boolean durabilityFailed() {
+    return fsyncFailed;
   }
 
   /** Mark durability permanently lost for this segment, loudly and exactly once. */
@@ -540,20 +556,28 @@ final class Segment implements AutoCloseable {
    * are corruption rather than a tail to discard.
    */
   List<Located> scanStrict(long maximumRecords) {
-    return scan(maximumRecords, true, true);
+    return scan(maximumRecords, true, true, 0);
   }
 
   /** Writable recovery scan for a sealed segment: every byte must form a complete record. */
   List<Located> scanComplete(long maximumRecords) {
-    return scan(maximumRecords, true, true);
+    return scan(maximumRecords, true, true, 0);
   }
 
   private List<Located> scan(long maximumRecords, boolean strict) {
-    return scan(maximumRecords, strict, strict);
+    return scan(maximumRecords, strict, strict, 0);
+  }
+
+  /** Tail repair may discard bytes only beyond the persisted sidecar's committed extent. */
+  List<Located> scanRecovering(long maximumRecords, long committedExtent) {
+    return scan(maximumRecords, false, false, committedExtent);
   }
 
   private List<Located> scan(
-      long maximumRecords, boolean strictIdentity, boolean requireCompleteTail) {
+      long maximumRecords,
+      boolean strictIdentity,
+      boolean requireCompleteTail,
+      long committedExtent) {
     if (maximumRecords < 0) {
       throw new IllegalArgumentException("maximumRecords must be non-negative");
     }
@@ -592,21 +616,28 @@ final class Segment implements AutoCloseable {
                   + hashLen);
         }
         long hashAt = pos + RECORD_PREFIX;
-        if (hashLen < 0 || hashLen > MAX_HASH_LEN || hashAt > fileSize - hashLen - Integer.BYTES) {
-          break; // truncated or corrupt tail
+        if (hashLen < 0 || hashLen > MAX_HASH_LEN) {
+          throw new StorageException("invalid settled hash length in " + file + " at " + pos);
+        }
+        if (hashAt > fileSize - hashLen - Integer.BYTES) {
+          break; // incomplete trailing append
         }
         ByteBuffer hashBuf = ByteBuffer.allocate(hashLen);
         readFullyAt(ch, hashBuf, hashAt);
         int headerLen = readInt(ch, hashAt + hashLen, intBuf);
         long headerAt = hashAt + hashLen + Integer.BYTES;
-        if (headerLen < 0
-            || headerLen > MAX_BLOCK_LEN
-            || headerAt > fileSize - headerLen - Integer.BYTES) {
+        if (headerLen < 0 || headerLen > MAX_BLOCK_LEN) {
+          throw new StorageException("invalid settled header length in " + file + " at " + pos);
+        }
+        if (headerAt > fileSize - headerLen - Integer.BYTES) {
           break;
         }
         int bodyLen = readInt(ch, headerAt + headerLen, intBuf);
         long bodyAt = headerAt + headerLen + Integer.BYTES;
-        if (bodyLen < 0 || bodyLen > MAX_BLOCK_LEN || bodyAt > fileSize - bodyLen) {
+        if (bodyLen < 0 || bodyLen > MAX_BLOCK_LEN) {
+          throw new StorageException("invalid settled body length in " + file + " at " + pos);
+        }
+        if (bodyAt > fileSize - bodyLen) {
           break;
         }
         out.add(
@@ -614,7 +645,7 @@ final class Segment implements AutoCloseable {
         observe(blockNo, slotNo);
         pos = bodyAt + bodyLen;
       }
-      if (requireCompleteTail && pos != fileSize) {
+      if (pos < committedExtent || (requireCompleteTail && pos != fileSize)) {
         throw new StorageException(
             "truncated or corrupt settled record tail in " + file + " at " + pos + "/" + fileSize);
       }
@@ -677,10 +708,8 @@ final class Segment implements AutoCloseable {
               + "]: "
               + (body == null ? "null" : body.length));
     }
+    requireDurable(); // deferred writes must not extend a poisoned segment either
     healTornTail(); // never write a record in front of a recorded torn tail (S-IMM-ENOSPC)
-    if (fsync) {
-      requireDurable();
-    }
     try {
       ByteBuffer prefix = ByteBuffer.allocate(RECORD_PREFIX);
       prefix.putLong(blockNo).putLong(slotNo).putInt(hash.length).flip();
@@ -712,8 +741,9 @@ final class Segment implements AutoCloseable {
         } catch (RuntimeException e) {
           try {
             channel().truncate(appendOffset);
-            channel().force(true);
+            forceCleanupForDurability();
           } catch (IOException | RuntimeException healFailed) {
+            poisonDurability(healFailed);
             e.addSuppressed(healFailed);
           }
           throw e;
@@ -740,8 +770,10 @@ final class Segment implements AutoCloseable {
           new StorageException("appending block " + blockNo + " to " + file + " failed", e);
       try {
         channel().truncate(appendOffset);
-        channel().force(true);
+        forceCleanupForDurability();
       } catch (IOException | RuntimeException healFailed) {
+        // A failed truncate leaves the partial record on disk; no later append may reuse it.
+        poisonDurability(healFailed);
         failure.addSuppressed(healFailed);
       }
       throw failure;
@@ -896,7 +928,7 @@ final class Segment implements AutoCloseable {
     if (c == null) {
       return;
     }
-    try {
+    try (c) { // release the descriptor even when force fails; preserve suppressed close failures
       if (!readOnly) {
         try {
           c.force(true);
@@ -918,7 +950,6 @@ final class Segment implements AutoCloseable {
           throw failure;
         }
       }
-      c.close();
     } catch (IOException e) {
       throw new StorageException("closing segment " + file + " failed", e);
     }

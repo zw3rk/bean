@@ -17,7 +17,7 @@
 package com.zw3rk.bean.consensus.runtime;
 
 import com.zw3rk.bean.cbor.TxPartGrammar;
-import com.zw3rk.bean.consensus.leios.LeiosSpecPin;
+import com.zw3rk.bean.network.protocols.leios.LeiosSpecPin;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.StrictWireValidation;
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;

@@ -846,10 +846,8 @@ public final class CborReader {
             throw new CborException("indefinite-length string exceeds the supported range");
           }
           if (need > buf[0].length) {
-            long cap = buf[0].length;
-            while (cap < need) {
-              cap = Math.min(need, cap * 2);
-            }
+            // Double in long arithmetic, then cap before narrowing to an array length.
+            long cap = Math.min(Integer.MAX_VALUE, Math.max(need, (long) buf[0].length * 2));
             buf[0] = Arrays.copyOf(buf[0], (int) cap);
           }
           MemorySegment.copy(chunk, ValueLayout.JAVA_BYTE, 0, buf[0], len[0], (int) n);

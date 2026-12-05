@@ -18,7 +18,6 @@ package com.zw3rk.bean.node;
 
 import static com.zw3rk.bean.node.BootServices.buildFromGenesisEpochNonce;
 import static com.zw3rk.bean.node.BootServices.startMithrilSigner;
-import static com.zw3rk.bean.node.BootServices.startStakeConsistencyCheck;
 import static com.zw3rk.bean.node.FullNodeMain.buildLedgerStateTracker;
 import static com.zw3rk.bean.node.FullNodeMain.seedFromGenesisDRepMajor;
 import static com.zw3rk.bean.node.GovernanceBoot.bindLiveLedgerIntoQueries;
@@ -57,7 +56,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * Boot stage 5 of {@link FullNodeMain#run}: assemble the governance wiring, build the live ledger
  * state tracker, arm the stateful validation sources, arm the settled checkpointer, rebuild the
  * from-genesis certificate state, build the from-genesis epoch nonce, start the Mithril signer,
- * bind the live ledger into the local state queries, and start the stake consistency check.
+ * and bind the live ledger into the local state queries.
  *
  * <p>ARCH-GOD: moved verbatim out of {@code FullNodeMain.run}. The logger keeps {@code
  * FullNodeMain}'s name so the log lines are unchanged.
@@ -1057,11 +1056,22 @@ final class LedgerStage {
                 + " state)");
       }
       armHeaderEnvelope(follower, chainQueryState, bootStorage.headerMonitor(), blockValidator);
+      // Conway bindings follow the schedule-aware BirthEra verdict (b1.birth), never the raw
+      // genesis-major bornInConway probe: an earlier-born schedule with Conway siblings is not
+      // Conway-born and must not bind Conway parameters or an era floor of 9.
+      boolean conwayBorn =
+          b1.birth().filter(e -> e == com.zw3rk.bean.network.protocols.era.Era.CONWAY).isPresent();
+      if (conwayBorn) {
+        bindConwayParameters(
+            follower,
+            chainQueryState,
+            FullNodeMain.followEpochSchedule(true, shelleyGenesis, network));
+      }
       // WB-11: serve B1's array over N2C (GetCurrentPParams) on a Conway-born boot — the
       // genesis-derived parameters (ledger version, cost models, limits) the chain enacts, read
       // live per query so a later boundary's enactment is served, not the boot array. The
       // governed (W42) Dijkstra path keeps its previous source untouched.
-      if (follower != null && chainQueryState != null && bootConfig.leiosParamsSchedule() == null) {
+      if (follower != null && chainQueryState != null && conwayBorn) {
         chainQueryState.bindGenesisPParams(
             () -> follower.state().servedArrayFor(follower.currentEpoch()));
       }
@@ -1167,7 +1177,6 @@ final class LedgerStage {
         // N2C staking projections read through it from the first query after that.
         liveLedger::get);
 
-    startStakeConsistencyCheck(ledgerStateTracker, snapshotUtxo, running);
     return new LedgerContext(
         blockValidatorForEnact,
         fromGenesisEpochNonce,
@@ -1377,6 +1386,14 @@ final class LedgerStage {
     };
   }
 
+  /** Use the same enacted Conway parameters for local queries, validation and block packing. */
+  static void bindConwayParameters(
+      FromGenesisParamFollower follower, ChainNodeQueryState chainQueryState, EpochSchedule epochs) {
+    if (follower != null && chainQueryState != null) {
+      chainQueryState.bindProtocolParameters(follower.state()::enactedArrayFor, epochs::epochOf);
+    }
+  }
+
   /**
    * B1's state for a from-genesis boot, or why there is none. The {@link
    * com.zw3rk.bean.node.genesis.BirthEra} verdict inside {@link FromGenesisParamFollower#build}
@@ -1385,11 +1402,15 @@ final class LedgerStage {
    * and anything unbootable — or unreadable — stays unbuilt. The boot's located node config travels
    * in (not a re-located sibling) so B1 judges the schedule the forge judges. Never throws.
    */
-  private static FromGenesisParamFollower.Built genesisParamState(
+  static FromGenesisParamFollower.Built genesisParamState(
       BootConfigStage.BootConfig bootConfig) {
     if (bootConfig.shelleyGenesisFile() == null || bootConfig.shelleyGenesis().isEmpty()) {
       return FromGenesisParamFollower.Built.notBuilt("no shelley genesis file");
     }
+    // The schedule-aware BirthEra verdict inside FromGenesisParamFollower.build decides (see the
+    // javadoc above): no raw bornInConway / leiosParamsSchedule bypasses — an earlier-born
+    // schedule must degrade exactly as before this matrix, and a Conway birth builds the
+    // Conway state through the same schedule the forge judges.
     return FromGenesisParamFollower.build(
         bootConfig.shelleyGenesisFile(),
         bootConfig.shelleyGenesis().get(),

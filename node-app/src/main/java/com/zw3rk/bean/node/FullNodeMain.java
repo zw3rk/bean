@@ -806,7 +806,11 @@ public final class FullNodeMain {
     final ChainDbChainReader n2nReader =
         bootStorage.snapshotStateBytes() == null && cfg.historyRetention() == null
             ? new ChainDbChainReader(
-                bootStorage.chainDb(), false, bootStorage.announceBuffer(), true)
+                bootStorage.chainDb(),
+                false,
+                bootStorage.announceBuffer(),
+                bootStorage.tentativePipelining(),
+                true)
             : reader;
     hooks.onStage("local-services");
     LocalServicesStage.LocalServices localServices =
@@ -1302,6 +1306,15 @@ public final class FullNodeMain {
                     : e.toString()));
     NativeCrypto
         .requireLibsodiumEd25519(); // match cardano-node's Ed25519 accept set (CRY-1/POOLCRY-1)
+    // Install the libsodium Blake2b before anything hashes: Blake2b latches its backend on first
+    // use, so a later install would be ignored. Byte-identical to BouncyCastle, only faster, so
+    // falling back is safe (installLibsodiumBlake2b logs the cause).
+    boolean sodiumBlake2b = NativeCrypto.installLibsodiumBlake2b();
+    LOG.log(
+        sodiumBlake2b ? System.Logger.Level.INFO : System.Logger.Level.WARNING,
+        sodiumBlake2b
+            ? "Blake2b: libsodium backend installed"
+            : "Blake2b: libsodium unavailable, using BouncyCastle fallback");
     // Arm the VRF and Leios BLS seams from the composition root (ADR-0008), the way Ed25519 and
     // Blake2b are armed. Best-effort on purpose: the facades would otherwise discover the same
     // backends on first use, so this only makes the choice explicit and moves any load failure to
@@ -1993,8 +2006,8 @@ public final class FullNodeMain {
    * LedgerState#restore(LedgerState.Snapshot)} + re-derive the incremental UTxO stake from the
    * resumed overlay ({@code snapshotUtxo::forEachLiveOutput}, the codec omits it) — then wrap it in
    * a tracker with the SAME epoch schedule + reward constants the snapshot path uses, so the boot
-   * replay folds only {@code (settledPoint, tip]} on top. Any restore failure falls through to the
-   * snapshot seed (fail-safe), never a null tracker on a producer.
+   * replay folds only {@code (settledPoint, tip]} on top. A restore failure fails closed (aborts
+   * boot), never falling through to the snapshot seed or a null tracker on a producer.
    */
   static LedgerStateTracker buildLedgerStateTracker(
       byte[] snapshotStateBytes,

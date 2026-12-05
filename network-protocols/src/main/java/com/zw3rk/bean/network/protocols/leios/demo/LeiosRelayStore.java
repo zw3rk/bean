@@ -17,6 +17,7 @@
 package com.zw3rk.bean.network.protocols.leios.demo;
 
 import com.zw3rk.bean.network.protocols.leios.EbTxSlotObserver;
+import com.zw3rk.bean.network.protocols.leios.LeiosEquivocationGuard;
 import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration;
 import com.zw3rk.bean.network.protocols.leios.PhaseMarks;
 import java.util.ArrayDeque;
@@ -166,6 +167,26 @@ public final class LeiosRelayStore implements LeiosServable {
    */
   public long offersHeldByLead() {
     return offersHeldByLead.get();
+  }
+
+  /**
+   * Reserved for authenticated, issuer-scoped evidence. Neither remote bodies nor unverified
+   * announcements may populate this guard; content hashes alone do not prove equivocation.
+   */
+  private final LeiosEquivocationGuard equivocationGuard = new LeiosEquivocationGuard();
+
+  /** EBs and announcements refused from diffusion as equivocating, since this store was created. */
+  private final java.util.concurrent.atomic.AtomicLong equivocationRefusals =
+      new java.util.concurrent.atomic.AtomicLong();
+
+  /** EBs and announcements refused from diffusion as equivocating, since this store was created. */
+  public long equivocationRefusals() {
+    return equivocationRefusals.get();
+  }
+
+  /** Test seam: how many slots the equivocation screen currently tracks (never above its cap). */
+  int equivocationTrackedSlotsForTest() {
+    return equivocationGuard.retainedSlotCount();
   }
 
   /**
@@ -641,10 +662,16 @@ public final class LeiosRelayStore implements LeiosServable {
     putEb(point, eb, PhaseMarks.NONE);
   }
 
-  /** As {@link #putEb(DemoPoint, DemoLeiosFetch.Block)}, reporting its steps to {@code marks}. */
+  /**
+   * As {@link #putEb(DemoPoint, DemoLeiosFetch.Block)}, reporting its steps to {@code marks}. A
+   * distinct body for the same slot is stored independently: body admission cannot establish
+   * issuer equivocation. Authentication belongs to the header/announcement path.
+   */
   public void putEb(DemoPoint point, DemoLeiosFetch.Block eb, PhaseMarks marks) {
     synchronized (this) {
       marks.mark("demoEbMonitor");
+      // Bodies are content-addressed data, not authenticated issuer evidence. A peer may
+      // supply any hash for a slot; it must not suppress a genuine EB for that same slot.
       if (ebs.put(point, eb) != null) {
         return; // already held — re-offering it tells no subscriber anything new
       }
@@ -915,6 +942,9 @@ public final class LeiosRelayStore implements LeiosServable {
       return false;
     }
     synchronized (this) {
+      // An announcement has not passed header/issuer authentication here. It is an offer
+      // hint, not equivocation evidence: arbitrary hashes must not poison a slot before
+      // its EB arrives. Keep point deduplication separate from the body guard.
       if (!announcedPoints.add(point.get())) {
         return false;
       }

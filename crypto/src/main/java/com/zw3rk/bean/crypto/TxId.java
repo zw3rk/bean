@@ -28,8 +28,8 @@ import java.util.Objects;
  * before serving
  * it as canonical (the 2026-07-15 CLOUD-01/D2 finding).
  *
- * <p>A {@code TxId} is a distinct type from a bare {@link Hash32}: it never compares equal to a
- * {@link Hash32} or a {@link BlockId} carrying the same 32 bytes, so it cannot be confused for
+ * <p>A {@code TxId} is a distinct type from a {@link BlockId}: it never compares equal to a
+ * {@link BlockId} carrying the same 32 bytes, so it cannot be confused for
  * another kind of hash when used as a map key.
  *
  * <p><b>Byte provenance:</b> {@code ofBody} hashes exactly the bytes it is given; the caller must

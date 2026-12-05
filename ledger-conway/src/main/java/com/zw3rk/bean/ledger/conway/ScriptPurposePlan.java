@@ -51,11 +51,22 @@ import java.util.TreeSet;
  * by {@link #COUNT_PROPERTY} (also default-on). {@link #enforcementConfigured()} below keeps its
  * original pure opt-in shape for every OTHER caller ({@link LedgerValidator}'s own {@code
  * scriptPlanEnforce} field, {@code Phase2Validator}'s public overload, diagnostics/dry-run tools) —
- * those must stay off until their own soak evidence is in.
+ * those must stay off until their own soak evidence is in. The opt-in keeps its shape but reads
+ * its own property, {@link #ENFORCE_UNRAISED_PROPERTY}, so it and the kill-switch {@link
+ * #ENFORCE_PROPERTY} never share one name with opposite polarities again (P1).
  */
 public final class ScriptPurposePlan {
 
   public static final String ENFORCE_PROPERTY = "cardano.bean.script-plan.enforce";
+
+  /**
+   * Opt-in for the UN-RAISED path: a {@link LedgerValidator} nobody raises (nor any other direct
+   * {@link #enforcementConfigured()} caller) enforces the plan only when this is {@code =true}.
+   * Default OFF ({@link Boolean#getBoolean}), so the kill-switch {@link #ENFORCE_PROPERTY} — which
+   * is default-ON for the raised paths (mempool admission/forge, the enforcing block validator) —
+   * and this opt-in never share one property with opposite polarities again (P1).
+   */
+  public static final String ENFORCE_UNRAISED_PROPERTY = "cardano.bean.script-plan.enforceUnraised";
 
   /**
    * Count-only gate for the block path. Never changes acceptance: a failure is logged and counted,
@@ -117,9 +128,25 @@ public final class ScriptPurposePlan {
     }
   }
 
-  /** The property is false when absent: no acceptance change without an explicit owner flip. */
+  /**
+   * The un-raised opt-in: {@link #ENFORCE_UNRAISED_PROPERTY} is false when absent, so a {@link
+   * LedgerValidator} nobody raises (and every other direct caller here) stays COUNT-ONLY without
+   * an explicit owner flip. The raised paths (mempool admission/forge, the enforcing block
+   * validator) do NOT read this — they share the default-ON kill-switch {@link
+   * #killSwitchEnabled()}.
+   */
   public static boolean enforcementConfigured() {
-    return Boolean.getBoolean(ENFORCE_PROPERTY);
+    return Boolean.getBoolean(ENFORCE_UNRAISED_PROPERTY);
+  }
+
+  /**
+   * The shared kill-switch default for the RAISED paths: {@link #ENFORCE_PROPERTY} is true unless
+   * explicitly set to {@code false}. Read by {@link Mempool} (admission/forge) and the node's
+   * enforcing block validator, so the two raised postures can never drift apart again (P1).
+   */
+  public static boolean killSwitchEnabled() {
+    String value = System.getProperty(ENFORCE_PROPERTY);
+    return value == null || Boolean.parseBoolean(value);
   }
 
   /**

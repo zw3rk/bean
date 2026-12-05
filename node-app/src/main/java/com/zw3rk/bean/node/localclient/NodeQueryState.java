@@ -35,6 +35,11 @@ public interface NodeQueryState {
   /** A genesis/empty state — every answer is the unsynced default. */
   NodeQueryState GENESIS = new NodeQueryState() {};
 
+  /** Protocol parameters in force at the acquired slot when this state keeps history. */
+  default byte[] protocolParametersAtSlot(long slot) {
+    return protocolParametersCbor();
+  }
+
   /**
    * HC21: this query state answering at an acquired past point from {@code sources} instead of
    * the live state — the same encoders, pinned inputs. {@code null} when this state cannot answer

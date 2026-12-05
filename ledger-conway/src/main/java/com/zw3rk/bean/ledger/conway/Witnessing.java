@@ -25,6 +25,9 @@ import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.ForkJoinWorkerThread;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 
 /**
@@ -269,6 +272,40 @@ public final class Witnessing {
   }
 
   /**
+   * Total vkey-witness count at or above which {@link #allVkeyWitnessesValid} verifies in parallel
+   * on {@link #VKEY_POOL}. Below it the batch runs serially: dispatching a handful of verifies (or
+   * none — an empty block) to a pool costs more than the verifies themselves, and the
+   * empty/small-block adoption path must stay at its ~1 ms budget.
+   */
+  public static final int PARALLEL_WITNESS_THRESHOLD = 8;
+
+  /**
+   * The dedicated, bounded pool the parallel witness batch runs on: one daemon worker per available
+   * processor. Deliberately <b>not</b> the common pool — block validation is latency-critical (it
+   * gates every full-block adoption), and an unrelated common-pool user (a stuck or saturated
+   * parallel stream elsewhere on the node) must never starve or delay it. Workers start lazily on
+   * first use and are daemon, so an idle node carries no threads and a used pool never blocks JVM
+   * exit.
+   */
+  private static final ForkJoinPool VKEY_POOL;
+
+  static {
+    AtomicInteger workerNumber = new AtomicInteger();
+    VKEY_POOL =
+        new ForkJoinPool(
+            Math.max(1, Runtime.getRuntime().availableProcessors()),
+            pool -> {
+              ForkJoinWorkerThread thread =
+                  ForkJoinPool.defaultForkJoinWorkerThreadFactory.newThread(pool);
+              thread.setDaemon(true);
+              thread.setName("bean-vkey-verify-" + workerNumber.incrementAndGet());
+              return thread;
+            },
+            null,
+            false);
+  }
+
+  /**
    * Verify every vkey witness across <em>all</em> of {@code batch} at once, in parallel. Returns
    * the same result as ANDing {@link #vkeyWitnessesValid} over each pair — vacuously {@code true}
    * for an empty batch — but the independent Ed25519 verifications (which number in the hundreds to
@@ -277,16 +314,47 @@ public final class Witnessing {
    * <p>Witness verification is <b>pure</b> (a signature over the txid, no ledger state), so this is
    * safe to run as a single pass <em>ahead of</em> the sequential UTxO application — the
    * block-level complement to the per-tx {@link #vkeyWitnessesValid}. Parallelism is
-   * <b>fork/join</b> data-parallelism (the common pool), <b>not</b> virtual threads: each verify is
-   * CPU-bound, so virtual threads — which exist to cheaply park on blocking I/O — would multiplex
-   * onto the same carrier set and give no speed-up. Measured ~4× at a busy block (1024 witnesses);
-   * see {@code WitnessVerifyBench} and {@code
-   * lode/research/performance/chain-sync-and-block-adoption.md} §6 T2.4. The stream short-circuits
-   * on the first invalid witness.
+   * <b>fork/join</b> data-parallelism (the dedicated {@link #VKEY_POOL}, <b>not</b> the common pool
+   * and <b>not</b> virtual threads: each verify is CPU-bound, so virtual threads — which exist to
+   * cheaply park on blocking I/O — would multiplex onto the same carrier set and give no
+   * speed-up. Measured ~4× at a busy block (1024 witnesses); see {@code WitnessVerifyBench} and
+   * {@code lode/research/performance/chain-sync-and-block-adoption.md} §6 T2.4. The stream
+   * short-circuits on the first invalid witness.
+   *
+   * <p>Batches below {@link #PARALLEL_WITNESS_THRESHOLD} total witnesses run serially with no pool
+   * dispatch and no flattened task list — the identical verdict (the same {@link Ed25519#verify}
+   * over the same {@code (vkey, txId, signature)} triples, ANDed in the same order) at dispatch
+   * cost of zero. An invalid batch still returns {@code false} here; the per-tx loop downstream
+   * re-verifies serially and reports the exact first error deterministically, so behaviour is
+   * unchanged.
    */
   public static boolean allVkeyWitnessesValid(List<TxWitnesses> batch) {
-    return flattenVkeyVerifications(batch).parallelStream()
-        .allMatch(v -> Ed25519.verify(v.vkey(), v.message(), v.signature()));
+    int total = 0;
+    for (TxWitnesses tw : batch) {
+      total += tw.witnessSet().vkeyWitnesses().size();
+    }
+    if (total == 0) {
+      return true;
+    }
+    if (total < PARALLEL_WITNESS_THRESHOLD) {
+      for (TxWitnesses tw : batch) {
+        byte[] txId = tw.tx().txId();
+        for (WitnessSet.VkeyWitness witness : tw.witnessSet().vkeyWitnesses()) {
+          if (!Ed25519.verify(witness.vkey(), txId, witness.signature())) {
+            return false;
+          }
+        }
+      }
+      return true;
+    }
+    List<VkeyVerification> tasks = flattenVkeyVerifications(batch);
+    // The terminal op runs on a VKEY_POOL worker, so the stream forks its splits back to that
+    // same pool instead of the common pool.
+    return VKEY_POOL.submit(
+            () ->
+                tasks.parallelStream()
+                    .allMatch(v -> Ed25519.verify(v.vkey(), v.message(), v.signature())))
+        .join();
   }
 
   /** The hex-encoded Blake2b-224 hashes of the vkeys present as witnesses (the signers). */

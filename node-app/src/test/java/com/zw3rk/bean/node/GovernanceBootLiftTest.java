@@ -18,6 +18,8 @@ package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.ledger.conway.Enact;
@@ -145,5 +147,103 @@ final class GovernanceBootLiftTest {
         Enact.protocolVersionOf(GovernanceBoot.readOrLiftStored(scheduled, Optional.of(Era.CONWAY)))
             .major());
     assertEquals(8, Enact.protocolVersionOf(scheduled.get()).major(), "the holder is untouched");
+  }
+
+  /**
+   * B1 boot wiring: Conway bindings follow the schedule-aware {@code BirthEra} verdict, never the
+   * raw genesis-major probe. A supported earlier-born schedule with Alonzo/Conway siblings staged
+   * builds no birth parameter state (no Conway array, no era floor); a valid Conway-scheduled
+   * birth builds the Conway state through the same schedule the forge judges.
+   */
+  @Test
+  void earlierBornScheduleWithConwaySiblingsBuildsNoConwayState(
+      @org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+    java.nio.file.Path shelleyFile = stageWb11(dir);
+    ShelleyGenesis shelley =
+        ShelleyGenesis.parse(java.nio.file.Files.readString(shelleyFile));
+    NodeConfigFile nodeConfig =
+        NodeConfigFile.parse(
+            "{\"TestShelleyHardForkAtEpoch\": 0, \"TestAllegraHardForkAtEpoch\": 0,"
+                + " \"TestMaryHardForkAtEpoch\": 0, \"TestAlonzoHardForkAtEpoch\": 0,"
+                + " \"TestBabbageHardForkAtEpoch\": 0}",
+            "test");
+    FromGenesisParamFollower.Built b1 =
+        FromGenesisParamFollower.build(shelleyFile, shelley, nodeConfig);
+    assertTrue(b1.birth().isEmpty(), "an earlier-born schedule builds no birth era");
+    assertNull(b1.state(), "Conway siblings must not conjure a Conway parameter state");
+    assertFalse(
+        b1.birth().filter(e -> e == Era.CONWAY).isPresent(),
+        "no Conway birth means no Conway parameter bind and no era floor of 9");
+
+    // Exercise the actual LedgerStage boot helper with config.json beside shelley-genesis.json.
+    java.nio.file.Files.writeString(
+        dir.resolve("config.json"),
+        "{\"TestShelleyHardForkAtEpoch\": 0, \"TestAllegraHardForkAtEpoch\": 0,"
+            + " \"TestMaryHardForkAtEpoch\": 0, \"TestAlonzoHardForkAtEpoch\": 0,"
+            + " \"TestBabbageHardForkAtEpoch\": 0}");
+    BootConfigStage.BootConfig boot =
+        BootConfigStage.resolve(
+            new String[] {
+              "--db-dir", dir.resolve("db-early").toString(),
+              "--socket", dir.resolve("node-early.socket").toString(),
+              "--shelley-genesis", shelleyFile.toString(),
+              "--peers", "127.0.0.1:3001"
+            });
+    FromGenesisParamFollower.Built stageBuilt = LedgerStage.genesisParamState(boot);
+    assertTrue(stageBuilt.birth().isEmpty(), "LedgerStage must preserve empty BirthEra verdict");
+    assertNull(stageBuilt.state(), "LedgerStage must not build Conway state on earlier-born net");
+  }
+
+  @Test
+  void conwayScheduledBirthBuildsConwayState(
+      @org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+    java.nio.file.Path shelleyFile = stageWb11(dir);
+    ShelleyGenesis shelley =
+        ShelleyGenesis.parse(java.nio.file.Files.readString(shelleyFile));
+    NodeConfigFile nodeConfig =
+        NodeConfigFile.parse(
+            "{\"TestShelleyHardForkAtEpoch\": 0, \"TestAllegraHardForkAtEpoch\": 0,"
+                + " \"TestMaryHardForkAtEpoch\": 0, \"TestAlonzoHardForkAtEpoch\": 0,"
+                + " \"TestBabbageHardForkAtEpoch\": 0, \"TestConwayHardForkAtEpoch\": 0}",
+            "test");
+    FromGenesisParamFollower.Built b1 =
+        FromGenesisParamFollower.build(shelleyFile, shelley, nodeConfig);
+    assertEquals(Optional.of(Era.CONWAY), b1.birth());
+    assertNotNull(b1.state(), "a Conway-scheduled birth binds Conway parameters");
+    assertEquals(
+        8,
+        Enact.protocolVersionOf(b1.state().servedArrayFor(0)).major(),
+        "the Conway state serves the unlifted genesis translation");
+
+    java.nio.file.Files.writeString(
+        dir.resolve("config.json"),
+        "{\"TestShelleyHardForkAtEpoch\": 0, \"TestAllegraHardForkAtEpoch\": 0,"
+            + " \"TestMaryHardForkAtEpoch\": 0, \"TestAlonzoHardForkAtEpoch\": 0,"
+            + " \"TestBabbageHardForkAtEpoch\": 0, \"TestConwayHardForkAtEpoch\": 0}");
+    BootConfigStage.BootConfig boot =
+        BootConfigStage.resolve(
+            new String[] {
+              "--db-dir", dir.resolve("db-conway").toString(),
+              "--socket", dir.resolve("node-conway.socket").toString(),
+              "--shelley-genesis", shelleyFile.toString(),
+              "--peers", "127.0.0.1:3001"
+            });
+    FromGenesisParamFollower.Built stageBuilt = LedgerStage.genesisParamState(boot);
+    assertEquals(Optional.of(Era.CONWAY), stageBuilt.birth());
+    assertNotNull(stageBuilt.state(), "LedgerStage must build Conway state on Conway-born net");
+  }
+
+  private static java.nio.file.Path stageWb11(java.nio.file.Path dir) throws Exception {
+    String prefix = "/genesis/wb11-major8/";
+    java.nio.file.Files.copy(
+        GovernanceBootLiftTest.class.getResourceAsStream(prefix + "genesis.shelley.json"),
+        dir.resolve("shelley-genesis.json"));
+    java.nio.file.Files.copy(
+        GovernanceBootLiftTest.class.getResourceAsStream(prefix + "genesis.alonzo.json"),
+        dir.resolve("alonzo-genesis.json"));
+    java.nio.file.Files.copy(
+        GovernanceBootLiftTest.class.getResourceAsStream(prefix + "genesis.conway.json"),
+        dir.resolve("conway-genesis.json"));
+    return dir.resolve("shelley-genesis.json");
   }
 }

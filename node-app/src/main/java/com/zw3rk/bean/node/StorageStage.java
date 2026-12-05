@@ -46,6 +46,7 @@ import com.zw3rk.bean.node.SnapshotBoot.OverlayResume;
 import com.zw3rk.bean.node.SnapshotBoot.Validators;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
+import com.zw3rk.bean.node.relay.TentativeHeaderPipelining;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.EbTxStore;
 import com.zw3rk.bean.storage.RawUtxoStore;
@@ -269,6 +270,7 @@ final class StorageStage {
       java.util.concurrent.atomic.AtomicReference<CandidateRegistry> peerCandidates,
       RawUtxoStore rawUtxo,
       ChainDbChainReader reader,
+      TentativeHeaderPipelining tentativePipelining,
       com.zw3rk.bean.network.protocols.keepalive.RttTracker sharedRtt,
       boolean sigmaResume,
       Point snapshotPoint,
@@ -376,7 +378,15 @@ final class StorageStage {
     // the ChainDB append's notifyAll herd. A pure diffusion accelerator; the served bytes are
     // byte-identical to the ChainDB serve. See lode/plan/opportunistic-announce-169.md.
     PendingHeaderBuffer announceBuffer = new PendingHeaderBuffer();
-    ChainDbChainReader reader = new ChainDbChainReader(chainDb, false, announceBuffer);
+    // P0 tentative-header diffusion pipelining: ONE shared instance per ChainDb, served by every
+    // production serve-path reader below AND published into by the multi-peer follower (wired in
+    // MultiPeerFollowBoot). Null when the kill-switch is off ⇒ pure post-commit serve.
+    TentativeHeaderPipelining tentativePipelining =
+        TentativeHeaderPipelining.isEnabled()
+            ? new TentativeHeaderPipelining(chainDb::pokeTipWaiters)
+            : null;
+    ChainDbChainReader reader =
+        new ChainDbChainReader(chainDb, false, announceBuffer, tentativePipelining);
     // #172 (SW-2) trusted block PUSH: the forge-time bridge from every pool's ForgeLoop (which
     // offers each confirmed-on-chain block here, alongside the #169 announce publish) to the
     // authenticated relay-push clients. Cheap + always constructed; the bean.relay.blockPush flag
@@ -427,6 +437,7 @@ final class StorageStage {
         mempool,
         diffusion,
         announceBuffer,
+        tentativePipelining,
         blockPushFeed,
         leiosVoteLayerRef::get);
     int networkId = target.magic() == 764824073L ? 1 : 0; // mainnet = 1, testnets = 0
@@ -521,7 +532,7 @@ final class StorageStage {
         // B5: a MONITOR block validator beside the mempool (see buildFromGenesisValidator).
         blockValidator =
             SnapshotBoot.buildFromGenesisValidator(
-                snapshotUtxo, fromGenesisMempoolBase, networkId, shelleyGenesis.get());
+                snapshotUtxo, fromGenesisMempoolBase, networkId, shelleyGenesis.get(), enforceValidation);
         LOG.log(
             System.Logger.Level.INFO,
             "🌿 from-genesis block validator ARMED in MONITOR mode (phase-1 on the genesis"
@@ -670,6 +681,7 @@ final class StorageStage {
         peerCandidates,
         rawUtxo,
         reader,
+        tentativePipelining,
         sharedRtt,
         sigmaResume,
         snapshotPoint,

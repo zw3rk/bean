@@ -159,7 +159,7 @@ public final class UplcFlatDecoder {
    * decode-phase hooks below record into the thread-confined {@link UplcProfile} window collector.
    * Absent, the JIT eliminates every hook.
    */
-  private static final boolean PROFILE = Boolean.getBoolean("cardano.bean.uplc.profile");
+  private static final boolean PROFILE = UplcProfile.ENABLED;
 
   /**
    * P-FLAT: the protocol version from which the ledger decoder bounds constr fields and constant

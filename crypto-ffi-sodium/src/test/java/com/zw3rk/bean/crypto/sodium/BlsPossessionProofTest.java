@@ -66,10 +66,10 @@ final class BlsPossessionProofTest {
   void ownProofVerifies() {
     BigInteger secret = sk(1);
     byte[] vkey = BlsVote.publicKey(secret);
-    byte[] pop = BlsVote.possessionProof(secret);
+    byte[] pop = BlsVote.possessionProof(secret, BlsVote.PopDst.SIGNING_SUITE);
     assertEquals(BlsVote.POSSESSION_PROOF_SIZE, pop.length, "PoP is one compressed G1 point");
     assertEquals(48, pop.length, "cardano-base PossessionProofSizeDSIGN = CompressedPointSize G1");
-    assertTrue(BlsVote.verifyPossessionProof(vkey, pop));
+    assertTrue(BlsVote.verifyPossessionProof(vkey, pop, BlsVote.PopDst.SIGNING_SUITE));
   }
 
   /**
@@ -85,7 +85,7 @@ final class BlsPossessionProofTest {
     assertEquals(96, vkey.length, "rawEncodeFixedSized vk is the compressed G2 point");
     assertArrayEquals(
         BlsVote.signDemoVote(secret, vkey),
-        BlsVote.possessionProof(secret),
+        BlsVote.possessionProof(secret, BlsVote.PopDst.SIGNING_SUITE),
         "PoP must be signDSIGN minSigPoPDST over the key's own 96 compressed bytes");
   }
 
@@ -107,7 +107,7 @@ final class BlsPossessionProofTest {
     // A well-formed-but-wrong signature must verify FALSE, not throw: reaching a clean `false`
     // proves the point decompressed and passed the subgroup check.
     assertFalse(
-        BlsVote.verifyPossessionProof(BlsVote.publicKey(sk(3)), upstreamSig),
+        BlsVote.verifyPossessionProof(BlsVote.publicKey(sk(3)), upstreamSig, BlsVote.PopDst.SIGNING_SUITE),
         "an unrelated real G1 signature must cleanly fail, not error");
   }
 
@@ -115,8 +115,8 @@ final class BlsPossessionProofTest {
   @Test
   void anotherKeysProofDoesNotVerify() {
     byte[] vkey = BlsVote.publicKey(sk(4));
-    byte[] foreignPop = BlsVote.possessionProof(sk(5));
-    assertFalse(BlsVote.verifyPossessionProof(vkey, foreignPop));
+    byte[] foreignPop = BlsVote.possessionProof(sk(5), BlsVote.PopDst.SIGNING_SUITE);
+    assertFalse(BlsVote.verifyPossessionProof(vkey, foreignPop, BlsVote.PopDst.SIGNING_SUITE));
   }
 
   /**
@@ -133,12 +133,12 @@ final class BlsPossessionProofTest {
     assertEquals(96, cipPop.length, "the CIP form is mu1 ‖ mu2");
     assertTrue(BlsVote.verifyLeiosPop(vkey, cipPop), "it is a valid PoP in its own scheme");
     assertFalse(
-        BlsVote.verifyPossessionProof(vkey, cipPop),
+        BlsVote.verifyPossessionProof(vkey, cipPop, BlsVote.PopDst.SIGNING_SUITE),
         "but must not be accepted as a cardano-base registered-key PoP");
     // Nor is its leading 48 bytes (mu1) the registered-key proof: mu1 signs the 192-byte
     // UNCOMPRESSED key under the "Leios" DST with a "PoP" augmentation.
     byte[] mu1 = java.util.Arrays.copyOfRange(cipPop, 0, 48);
-    assertFalse(BlsVote.verifyPossessionProof(vkey, mu1), "mu1 alone is a different signature");
+    assertFalse(BlsVote.verifyPossessionProof(vkey, mu1, BlsVote.PopDst.SIGNING_SUITE), "mu1 alone is a different signature");
   }
 
   /** (-) Malformed input is rejected as {@code false}, never by throwing. */
@@ -146,15 +146,15 @@ final class BlsPossessionProofTest {
   void malformedInputIsRejectedWithoutThrowing() {
     BigInteger secret = sk(7);
     byte[] vkey = BlsVote.publicKey(secret);
-    byte[] pop = BlsVote.possessionProof(secret);
-    assertFalse(BlsVote.verifyPossessionProof(null, pop), "null key");
-    assertFalse(BlsVote.verifyPossessionProof(vkey, null), "null proof");
-    assertFalse(BlsVote.verifyPossessionProof(vkey, new byte[47]), "short proof");
-    assertFalse(BlsVote.verifyPossessionProof(vkey, new byte[49]), "long proof");
-    assertFalse(BlsVote.verifyPossessionProof(new byte[95], pop), "short key");
-    assertFalse(BlsVote.verifyPossessionProof(new byte[96], pop), "all-zero key is not on G2");
+    byte[] pop = BlsVote.possessionProof(secret, BlsVote.PopDst.SIGNING_SUITE);
+    assertFalse(BlsVote.verifyPossessionProof(null, pop, BlsVote.PopDst.SIGNING_SUITE), "null key");
+    assertFalse(BlsVote.verifyPossessionProof(vkey, null, BlsVote.PopDst.SIGNING_SUITE), "null proof");
+    assertFalse(BlsVote.verifyPossessionProof(vkey, new byte[47], BlsVote.PopDst.SIGNING_SUITE), "short proof");
+    assertFalse(BlsVote.verifyPossessionProof(vkey, new byte[49], BlsVote.PopDst.SIGNING_SUITE), "long proof");
+    assertFalse(BlsVote.verifyPossessionProof(new byte[95], pop, BlsVote.PopDst.SIGNING_SUITE), "short key");
+    assertFalse(BlsVote.verifyPossessionProof(new byte[96], pop, BlsVote.PopDst.SIGNING_SUITE), "all-zero key is not on G2");
     byte[] tampered = pop.clone();
     tampered[47] ^= 0x01;
-    assertFalse(BlsVote.verifyPossessionProof(vkey, tampered), "flipped proof bit");
+    assertFalse(BlsVote.verifyPossessionProof(vkey, tampered, BlsVote.PopDst.SIGNING_SUITE), "flipped proof bit");
   }
 }

@@ -150,9 +150,10 @@ public final class GovernanceTracker implements BlockSink {
   private final java.util.Deque<Checkpoint> history = new java.util.ArrayDeque<>();
 
   /**
-   * The point of the newest checkpoint dropped off the front of {@link #history}, or null while
-   * none has been dropped since the state was last the seed. The oldest retained undo delta holds
-   * the values its block replaced, so undoing every retained delta gives the state at this point: a
+   * The exact seeded anchor, advanced to the newest checkpoint dropped off the front of {@link
+   * #history}, or null when no seed point is known and no checkpoint has been dropped. The oldest
+   * retained undo delta holds the values its block replaced, so undoing every retained delta gives
+   * the state at this point: a
    * rollback is exact down to it (N11: on mainnet the block exactly {@code k} below the tip, which
    * the chain store still allows) and no further.
    */
@@ -471,14 +472,16 @@ public final class GovernanceTracker implements BlockSink {
    * verified snapshot's AnnTip — while nothing has been folded ({@link #currentPoint} {@code
    * null}). {@link #govStateAt} and {@link #committeeHotAuthorizationsAt} answer it from the live
    * state, as upstream answers a lookup at the LedgerDB anchor from the snapshot state
-   * (ouroboros-consensus 0ce94ef21: Storage/LedgerDB/V2.hs:90-99, V2/LedgerSeq.hs:508-510). Never
-   * consulted once a block has been folded.
+   * (ouroboros-consensus 0ce94ef21: Storage/LedgerDB/V2.hs:90-99, V2/LedgerSeq.hs:508-510). The same
+   * point initializes {@link #historyFloor}, so it remains reconstructible after a child
+   * is folded until the bounded journal advances past it.
    */
   private volatile LedgerPoint seedAnchor;
 
   /** Record the point the seeded state is at (the snapshot AnnTip); call before the first fold. */
   public synchronized void seedAnchor(LedgerPoint point) {
     this.seedAnchor = point;
+    this.historyFloor = point;
   }
 
   /** The point the live state is exactly at: the last fold, else the seed anchor, else null. */
@@ -690,7 +693,8 @@ public final class GovernanceTracker implements BlockSink {
     }
     java.util.Map<Credential, java.util.Optional<java.util.Optional<Credential>>> overrides =
         new java.util.LinkedHashMap<>();
-    boolean found = false;
+    // All retained inverse deltas reach the floor even though it has no checkpoint of its own.
+    boolean found = point.equals(historyFloor);
     for (java.util.Iterator<Checkpoint> it = history.descendingIterator(); it.hasNext(); ) {
       Checkpoint checkpoint = it.next();
       if (checkpoint.point().equals(point)) {
@@ -2354,6 +2358,9 @@ public final class GovernanceTracker implements BlockSink {
    * or consuming rollback history. Candidate-branch validation uses this read-only projection.
    */
   public synchronized java.util.Optional<GovState> govStateAt(LedgerPoint point) {
+    if (point == null) {
+      return java.util.Optional.empty();
+    }
     LedgerPoint live = liveStatePoint();
     if (live != null && live.equals(point)) {
       return java.util.Optional.of(govState);
@@ -2364,7 +2371,8 @@ public final class GovernanceTracker implements BlockSink {
         new java.util.LinkedHashMap<>();
     java.util.Map<Governance.GovActionId, java.util.Map<Governance.Voter, Governance.Vote>>
         votesOverrides = new java.util.LinkedHashMap<>();
-    boolean found = false;
+    // The seed / eviction floor is inclusive: undoing every retained checkpoint reaches it.
+    boolean found = point.equals(historyFloor);
     GovState orderBase = null; // L-GOVPRUNE: as in rollbackTo
     DRepActivity activityAtPoint = // as in rollbackTo
         pendingDRepActivity != null ? pendingDRepActivity : govState.drepActivity();

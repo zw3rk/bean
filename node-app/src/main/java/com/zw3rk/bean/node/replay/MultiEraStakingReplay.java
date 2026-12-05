@@ -18,7 +18,7 @@ package com.zw3rk.bean.node.replay;
 
 import com.zw3rk.bean.consensus.SegwitBlock;
 import com.zw3rk.bean.consensus.TPraosHeader;
-import com.zw3rk.bean.consensus.leios.LeiosSpecPin;
+import com.zw3rk.bean.network.protocols.leios.LeiosSpecPin;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;

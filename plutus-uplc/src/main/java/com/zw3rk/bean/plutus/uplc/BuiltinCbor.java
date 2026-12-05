@@ -85,7 +85,7 @@ final class BuiltinCbor {
    * Absent, the JIT eliminates every hook. Production caches are never cleared or bypassed for
    * measurement.
    */
-  private static final boolean PROFILE = Boolean.getBoolean("cardano.bean.uplc.profile");
+  private static final boolean PROFILE = UplcProfile.ENABLED;
 
   private record SizeEntry(byte[] key, long size) {}
 
@@ -95,23 +95,19 @@ final class BuiltinCbor {
     }
   }
 
-  private static final SizeEntry[] SIZE_CACHE = new SizeEntry[CACHE_MASK + 1];
-  private static final DecodeEntry[] DECODE_CACHE = new DecodeEntry[CACHE_MASK + 1];
-  private static final DecodeEntry[] LEAF_CACHE = new DecodeEntry[CACHE_MASK + 1];
-
   /**
-   * HC26: the caches above are static and keyed by the {@code Data}'s own array, so an entry keeps
+   * HC26: the caches below are static and keyed by the {@code Data}'s own array, so an entry keeps
    * that array and its decoded value reachable after the evaluation ends (upstream's {@code Data}
    * dies with it). The decoding builtins are constant-cost and a script can produce large encodings
    * to decode, so unbounded admission let one script pin 4,096 megabyte arrays per cache. Every
    * admitted entry is therefore charged its approximate retained weight (twice the key's encoding,
    * for the key and the decoded copy, plus {@link #CACHED_ELEMENT_BYTES} per decoded container
-   * element); once the weight admitted since the last clear exceeds {@link #CACHED_WEIGHT_BUDGET}
-   * all three caches are cleared, so together they never keep more than about that much reachable.
-   * A single entry above {@link #MAX_CACHED_ENTRY_WEIGHT} is not cached. The caches are transparent
-   * (a miss decodes or measures the identical value), so clearing changes no result. A per-entry
-   * size cap alone was measured to cost 4-5x on real scripts that re-destructure a large {@code
-   * ScriptContext}; the budget keeps their hits.
+   * element); once the weight admitted into the active epoch exceeds {@link #CACHED_WEIGHT_BUDGET}
+   * the epoch is replaced by a fresh one, so the caches together never keep more than about that
+   * much reachable. A single entry above {@link #MAX_CACHED_ENTRY_WEIGHT} is not cached. The caches
+   * are transparent (a miss decodes or measures the identical value), so replacing the epoch
+   * changes no result. A per-entry size cap alone was measured to cost 4-5x on real scripts that
+   * re-destructure a large {@code ScriptContext}; the budget keeps their hits.
    */
   static final long CACHED_WEIGHT_BUDGET = 64L << 20;
 
@@ -122,38 +118,61 @@ final class BuiltinCbor {
   private static final int CACHED_ELEMENT_BYTES = 48;
 
   /**
-   * Weight admitted since the caches were last cleared (approximate under races; reset on clear).
+   * One generation of the three static caches. The triple of arrays and their admitted weight
+   * always move together: lookups snapshot the reference once, so a lookup never observes a mixture
+   * of two generations, and every admitted entry is stored into the exact epoch its weight was
+   * charged against.
    */
-  private static final java.util.concurrent.atomic.AtomicLong CACHED_WEIGHT =
-      new java.util.concurrent.atomic.AtomicLong();
+  private static final class CacheEpoch {
+    final SizeEntry[] size = new SizeEntry[CACHE_MASK + 1];
+    final DecodeEntry[] decode = new DecodeEntry[CACHE_MASK + 1];
+    final DecodeEntry[] leaf = new DecodeEntry[CACHE_MASK + 1];
+    final java.util.concurrent.atomic.AtomicLong weight;
+
+    CacheEpoch(long initialWeight) {
+      this.weight = new java.util.concurrent.atomic.AtomicLong(initialWeight);
+    }
+  }
 
   /**
-   * Charge an entry keyed by {@code cbor} with {@code elements} decoded children against the cache
-   * budget, clearing the caches first when the budget is spent; false when the entry is too large
-   * to cache at all.
+   * The active cache generation. Hot-path lookups read this reference once into a local; when the
+   * admitted weight spends the budget, the charging thread installs a fresh epoch, so the old
+   * arrays (and their retained weight) become unreachable atomically — no torn clears across the
+   * three arrays and no post-clear uncharged resurrection.
    */
-  private static boolean admits(byte[] cbor, int elements) {
+  private static final java.util.concurrent.atomic.AtomicReference<CacheEpoch> CACHE =
+      new java.util.concurrent.atomic.AtomicReference<>(new CacheEpoch(0L));
+
+  /**
+   * Charge an entry keyed by {@code cbor} with {@code elements} decoded children against the active
+   * epoch's budget, replacing the epoch when the budget is spent. Returns the epoch that accepted
+   * and was charged the entry's weight — the caller must store into that epoch, not re-read {@link
+   * #CACHE} — or {@code null} when the entry is too large to cache at all.
+   */
+  private static CacheEpoch admits(byte[] cbor, int elements) {
     long weight = 2L * cbor.length + (long) elements * CACHED_ELEMENT_BYTES;
     if (weight > MAX_CACHED_ENTRY_WEIGHT) {
-      return false;
+      return null;
     }
-    if (CACHED_WEIGHT.addAndGet(weight) > CACHED_WEIGHT_BUDGET) {
-      clearCaches(weight);
+    for (; ; ) {
+      CacheEpoch epoch = CACHE.get();
+      if (epoch.weight.addAndGet(weight) <= CACHED_WEIGHT_BUDGET) {
+        return epoch;
+      }
+      // The budget is spent: install a fresh epoch already pre-charged with the triggering
+      // entry's weight before publication. The discarded epoch keeps whatever this thread just
+      // added, which is harmless — it is unreachable now. A thread that loses the CAS retries
+      // and charges against the winning epoch instead.
+      CacheEpoch fresh = new CacheEpoch(weight);
+      if (CACHE.compareAndSet(epoch, fresh)) {
+        return fresh;
+      }
     }
-    return true;
   }
 
-  /** Drop every entry of the three caches; {@code pending} is the entry about to be stored. */
-  private static void clearCaches(long pending) {
-    java.util.Arrays.fill(DECODE_CACHE, null);
-    java.util.Arrays.fill(LEAF_CACHE, null);
-    java.util.Arrays.fill(SIZE_CACHE, null);
-    CACHED_WEIGHT.set(pending);
-  }
-
-  /** Test hook: the weight admitted since the last clear. */
+  /** Test hook: the weight admitted into the active epoch. */
   static long cachedWeight() {
-    return CACHED_WEIGHT.get();
+    return CACHE.get().weight.get();
   }
 
   /** The decoded children a container cache entry keeps: a list's, or a constr's field list. */
@@ -173,14 +192,15 @@ final class BuiltinCbor {
   }
 
   private static UplcAst.Const lookupContainerCache(byte[] cbor, int slot, int op) {
-    DecodeEntry e0 = DECODE_CACHE[slot];
+    DecodeEntry[] decode = CACHE.get().decode;
+    DecodeEntry e0 = decode[slot];
     if (e0 != null && e0.key == cbor) {
       if (PROFILE) {
         UplcProfile.containerPrimaryHit(op);
       }
       return e0.decoded;
     }
-    DecodeEntry e1 = DECODE_CACHE[(slot + 1) & CACHE_MASK];
+    DecodeEntry e1 = decode[(slot + 1) & CACHE_MASK];
     if (e1 != null && e1.key == cbor) {
       if (PROFILE) {
         UplcProfile.containerSecondaryHit(op);
@@ -199,24 +219,29 @@ final class BuiltinCbor {
 
   private static void storeContainerCache(
       byte[] cbor, int slot, UplcAst.Const decoded, boolean exact) {
-    if (!admits(cbor, decodedElements(decoded))) {
+    CacheEpoch epoch = admits(cbor, decodedElements(decoded));
+    if (epoch == null) {
       return;
     }
-    DecodeEntry e0 = DECODE_CACHE[slot];
+    DecodeEntry e0 = epoch.decode[slot];
     if (PROFILE) {
       UplcProfile.containerStored(e0 != null && e0.key != cbor);
     }
     if (e0 != null && e0.key != cbor) {
-      DECODE_CACHE[(slot + 1) & CACHE_MASK] = e0;
+      epoch.decode[(slot + 1) & CACHE_MASK] = e0;
     }
-    DECODE_CACHE[slot] = new DecodeEntry(cbor, decoded, exact);
+    epoch.decode[slot] = new DecodeEntry(cbor, decoded, exact);
   }
 
   static void seedLeafCache(byte[] cbor, UplcAst.Const leaf, long sizeWords) {
-    if (walkNodes == null && cbor.length > 0 && admits(cbor, 0)) {
+    if (walkNodes == null && cbor.length > 0) {
+      CacheEpoch epoch = admits(cbor, 0);
+      if (epoch == null) {
+        return;
+      }
       int slot = cacheSlot(cbor);
-      LEAF_CACHE[slot] = new DecodeEntry(cbor, leaf, (cbor[0] & 0xFF) != 0xFF);
-      SIZE_CACHE[slot] = new SizeEntry(cbor, sizeWords);
+      epoch.leaf[slot] = new DecodeEntry(cbor, leaf, (cbor[0] & 0xFF) != 0xFF);
+      epoch.size[slot] = new SizeEntry(cbor, sizeWords);
       if (PROFILE) {
         UplcProfile.leafSeeded();
         UplcProfile.sizeSeeded();
@@ -857,15 +882,16 @@ final class BuiltinCbor {
     }
     if (walkNodes == null) {
       int slot = cacheSlot(cbor);
-      DecodeEntry le = LEAF_CACHE[slot];
+      CacheEpoch epoch = CACHE.get();
+      DecodeEntry le = epoch.leaf[slot];
       if (le != null && le.key == cbor && le.exact) {
         return true;
       }
-      DecodeEntry ce0 = DECODE_CACHE[slot];
+      DecodeEntry ce0 = epoch.decode[slot];
       if (ce0 != null && ce0.key == cbor && ce0.exact) {
         return true;
       }
-      DecodeEntry ce1 = DECODE_CACHE[(slot + 1) & CACHE_MASK];
+      DecodeEntry ce1 = epoch.decode[(slot + 1) & CACHE_MASK];
       if (ce1 != null && ce1.key == cbor && ce1.exact) {
         return true;
       }
@@ -1242,9 +1268,9 @@ final class BuiltinCbor {
   }
 
   /**
-   * Decode a CBOR integer directly into an {@link UplcAst.Const.IntegerValue}, consulting {@code
-   * DECODE_CACHE} when the cost walk is off. A hit requires the exact result type, so the same
-   * array decoded as any other constructor still misses and fails with its own error.
+   * Decode a CBOR integer directly into an {@link UplcAst.Const.IntegerValue}, consulting the
+   * active epoch's leaf array when the cost walk is off. A hit requires the exact result type, so
+   * the same array decoded as any other constructor still misses and fails with its own error.
    */
   static UplcAst.Const.IntegerValue decodeCborIntegerConst(byte[] cbor) {
     if (walkNodes == null && cbor.length > 0) {
@@ -1252,7 +1278,7 @@ final class BuiltinCbor {
         UplcProfile.leafReq(0);
       }
       int slot = cacheSlot(cbor);
-      DecodeEntry e = LEAF_CACHE[slot];
+      DecodeEntry e = CACHE.get().leaf[slot];
       if (e != null && e.key == cbor && e.decoded instanceof UplcAst.Const.IntegerValue cached) {
         if (PROFILE) {
           UplcProfile.leafHit(0);
@@ -1263,8 +1289,9 @@ final class BuiltinCbor {
         UplcProfile.leafMiss(0);
       }
       UplcAst.Const.IntegerValue v = UplcAst.Const.IntegerValue.of(decodeCborInteger(cbor));
-      if (admits(cbor, 0)) {
-        LEAF_CACHE[slot] = new DecodeEntry(cbor, v);
+      CacheEpoch epoch = admits(cbor, 0);
+      if (epoch != null) {
+        epoch.leaf[slot] = new DecodeEntry(cbor, v);
       }
       if (PROFILE) {
         UplcProfile.leafStore(0);
@@ -1276,8 +1303,8 @@ final class BuiltinCbor {
 
   /**
    * Decode a CBOR byte string directly into an {@link UplcAst.Const.ByteStringValue}, consulting
-   * {@code DECODE_CACHE} when the cost walk is off. A hit requires the exact result type, so the
-   * same array decoded as any other constructor still misses and fails with its own error.
+   * the active epoch's leaf array when the cost walk is off. A hit requires the exact result type,
+   * so the same array decoded as any other constructor still misses and fails with its own error.
    */
   static UplcAst.Const.ByteStringValue decodeCborByteStringConst(byte[] cbor) {
     if (walkNodes == null && cbor.length > 0) {
@@ -1285,7 +1312,7 @@ final class BuiltinCbor {
         UplcProfile.leafReq(1);
       }
       int slot = cacheSlot(cbor);
-      DecodeEntry e = LEAF_CACHE[slot];
+      DecodeEntry e = CACHE.get().leaf[slot];
       if (e != null && e.key == cbor && e.decoded instanceof UplcAst.Const.ByteStringValue cached) {
         if (PROFILE) {
           UplcProfile.leafHit(1);
@@ -1297,8 +1324,9 @@ final class BuiltinCbor {
       }
       UplcAst.Const.ByteStringValue v =
           UplcAst.Const.ByteStringValue.fromOwnedBytes(decodeCborByteString(cbor));
-      if (admits(cbor, 0)) {
-        LEAF_CACHE[slot] = new DecodeEntry(cbor, v);
+      CacheEpoch epoch = admits(cbor, 0);
+      if (epoch != null) {
+        epoch.leaf[slot] = new DecodeEntry(cbor, v);
       }
       if (PROFILE) {
         UplcProfile.leafStore(1);
@@ -2682,7 +2710,7 @@ final class BuiltinCbor {
         UplcProfile.sizeReq();
       }
       int slot = cacheSlot(cbor);
-      SizeEntry e = SIZE_CACHE[slot];
+      SizeEntry e = CACHE.get().size[slot];
       if (e != null && e.key == cbor) {
         if (PROFILE) {
           UplcProfile.sizeHit();
@@ -2693,8 +2721,9 @@ final class BuiltinCbor {
         UplcProfile.sizeMiss();
       }
       long size = sizeAt(cbor, new int[2], 0);
-      if (admits(cbor, 0)) {
-        SIZE_CACHE[slot] = new SizeEntry(cbor, size);
+      CacheEpoch epoch = admits(cbor, 0);
+      if (epoch != null) {
+        epoch.size[slot] = new SizeEntry(cbor, size);
       }
       if (PROFILE) {
         UplcProfile.sizeStore();
@@ -2740,7 +2769,7 @@ final class BuiltinCbor {
   /** Structural {@code Data} equality (derived {@code Eq Data}) in one lockstep pass. */
   static boolean dataEqualsOnePass(byte[] a, byte[] b) {
     if (walkNodes == null && a == b) {
-      SizeEntry e = SIZE_CACHE[cacheSlot(a)];
+      SizeEntry e = CACHE.get().size[cacheSlot(a)];
       if (e != null && e.key == a) {
         return true;
       }

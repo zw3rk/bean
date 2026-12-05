@@ -119,10 +119,11 @@ not enough. Source paths are in `cardano-bean`.
 - [release] **Mithril fully working, client and server.**
   - The in-node download, i.e. the client, has to bootstrap from a Mithril snapshot and verify it.
   - The full signer, i.e. the server, has to sign and serve.
+  - Support explicit `--mithril-mode=sigma-only|full|additive` so pruned/snapshot-booted producers can sign `CardanoStakeDistribution` (σ-only) immediately and optionally sign `CardanoTransactions` (`MKMap` frontier) and `CardanoDatabase` v2 (per-chunk Merkle frontier + on-seal ImmutableDB chunk hashing) without a 250+ GB archival NVMe.
   - Check both on preview, preprod and mainnet.
   - Refs: `lode/decisions/0014-in-node-mithril-download.md`, `lode/plan/bean-native-mithril.md`,
     `lode/plan/mithril-in-node-verification.md`, `lode/plan/2026-10-04-mithril-full-signer-implementation.md`,
-    `lode/plan/2026-09-22-mithril-retrieval-offset-fix.md`.
+    `lode/plan/2026-09-22-mithril-retrieval-offset-fix.md`, `lode/plan/2026-12-05-mithril-additive-signing.md`.
 - [release] **Ultra-fast turbo sync: mainnet from genesis.**
   - A full from-genesis mainnet sync, with full historical validation.
   - Measure wall time and the final ledger state, and compare that state with chain truth across epoch boundaries

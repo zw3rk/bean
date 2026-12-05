@@ -191,11 +191,15 @@ public final class LeiosClosurePrefetchPool
   }
 
   private void runPrefetch(long announceSlot, byte[] ebHash, BytesKey key) {
-    started.incrementAndGet();
     long startNanos = System.nanoTime();
     boolean peerAcquired = tryAcquirePeerSlot();
     boolean ok;
     try {
+      if (peerSlots != null && !peerAcquired) {
+        skippedAtBound.incrementAndGet();
+        return; // finally releases the global permit and makes this EB retryable
+      }
+      started.incrementAndGet();
       ok = dial.fetch(announceSlot, ebHash);
     } catch (RuntimeException dialBug) {
       LOG.log(
@@ -272,7 +276,7 @@ public final class LeiosClosurePrefetchPool
     return alreadyHeld.get();
   }
 
-  /** Skipped because the global parallelism bound was spent. */
+  /** Skipped because the global or per-peer bound was spent. */
   public long skippedAtBound() {
     return skippedAtBound.get();
   }

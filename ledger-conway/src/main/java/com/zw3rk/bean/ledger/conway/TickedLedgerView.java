@@ -54,6 +54,7 @@ import java.util.Set;
  * @param certState stake registration, deposits and pool membership of the requested credentials
  *     and pools
  * @param vrfOwners for each requested query, the other pool holding that VRF key hash
+ * @param blsOwners for each requested query, the other pool holding that BLS key hash
  * @param treasury the treasury after the transition, or empty when the pots are not tracked
  * @param governanceInputs whether the live fold takes a governance outcome at the boundary
  * @param governancePendingAccounts the deposit-return credential of every proposal that was pending
@@ -67,6 +68,7 @@ public record TickedLedgerView(
     RewardAccountView.Accounts accounts,
     CertState certState,
     Map<VrfQuery, Optional<String>> vrfOwners,
+    Map<BlsQuery, Optional<String>> blsOwners,
     OptionalLong treasury,
     boolean governanceInputs,
     Set<Credential> governancePendingAccounts,
@@ -74,7 +76,35 @@ public record TickedLedgerView(
 
   public TickedLedgerView {
     vrfOwners = Map.copyOf(vrfOwners);
+    blsOwners = Map.copyOf(blsOwners);
     governancePendingAccounts = Set.copyOf(governancePendingAccounts);
+  }
+
+  /**
+   * A view built before the BLS seam: no BLS ownership answers (every BLS question reads as
+   * unclaimed, the fail-open the rule takes without a source).
+   */
+  public TickedLedgerView(
+      long fromEpoch,
+      long epoch,
+      RewardAccountView.Accounts accounts,
+      CertState certState,
+      Map<VrfQuery, Optional<String>> vrfOwners,
+      OptionalLong treasury,
+      boolean governanceInputs,
+      Set<Credential> governancePendingAccounts,
+      boolean governanceOutcome) {
+    this(
+        fromEpoch,
+        epoch,
+        accounts,
+        certState,
+        vrfOwners,
+        Map.of(),
+        treasury,
+        governanceInputs,
+        governancePendingAccounts,
+        governanceOutcome);
   }
 
   /** A view of a transition run without the boundary's governance outcome. */
@@ -106,6 +136,41 @@ public record TickedLedgerView(
   public record VrfQuery(String vrfKeyHashHex, String poolIdHex) {}
 
   /**
+   * One question of {@link LedgerValidator.PoolBlsKeyHashSource}: which pool other than {@code
+   * poolIdHex} holds the BLS key hashing to {@code blsKeyHashHex} (blake2b-256 over the canonical
+   * 192-byte key).
+   */
+  public record BlsQuery(String blsKeyHashHex, String poolIdHex) {}
+
+  /**
+   * The BLS ownership question a pool registration asks, or empty when the registration carries
+   * no BLS slot or its key does not decode: the rule fails open there too, so the ticked view
+   * asks nothing there either.
+   */
+  public static Optional<BlsQuery> blsQueryFor(Cert.PoolRegister reg) {
+    try {
+      Optional<byte[]> slot = reg.leiosKeySlot();
+      if (slot.isEmpty()) {
+        return Optional.empty();
+      }
+      com.zw3rk.bean.cbor.CborReader r =
+          new com.zw3rk.bean.cbor.CborReader(
+              java.lang.foreign.MemorySegment.ofArray(slot.get()));
+      r.readArrayHeader();
+      byte[] publicKey =
+          com.zw3rk.bean.cbor.CborSegments.bytes(r.readByteString()).clone();
+      byte[] canonical = com.zw3rk.bean.crypto.BlsVote.canonicalPublicKeyW49(publicKey);
+      return Optional.of(
+          new BlsQuery(
+              java.util.HexFormat.of()
+                  .formatHex(com.zw3rk.bean.crypto.Blake2b.hash256(canonical)),
+              java.util.HexFormat.of().formatHex(reg.poolId())));
+    } catch (RuntimeException undecodable) {
+      return Optional.empty();
+    }
+  }
+
+  /**
    * What to resolve on the ticked state. The lists name everything the judged blocks touch, because
    * the ticked state exists only while the view is taken.
    *
@@ -115,6 +180,7 @@ public record TickedLedgerView(
    * @param certCredentials the stake and DRep credentials their certificates and proposals name
    * @param poolIds the pools their certificates register
    * @param vrfQueries the VRF ownership questions their pool registrations ask
+   * @param blsQueries the BLS ownership questions their pool registrations ask
    * @param closure the transaction entries of the Endorser Block closure the first judged block
    *     certifies, in closure order, or empty. The fold applies a certified closure onto the
    *     unticked parent state and only then ticks the epoch (ouroboros-consensus {@code 27fa649
@@ -127,6 +193,7 @@ public record TickedLedgerView(
       Collection<Credential> certCredentials,
       Collection<String> poolIds,
       Collection<VrfQuery> vrfQueries,
+      Collection<BlsQuery> blsQueries,
       List<byte[]> closure) {
 
     public Request {
@@ -134,7 +201,28 @@ public record TickedLedgerView(
       certCredentials = List.copyOf(certCredentials);
       poolIds = List.copyOf(poolIds);
       vrfQueries = List.copyOf(vrfQueries);
+      blsQueries = List.copyOf(blsQueries);
       closure = List.copyOf(closure);
+    }
+
+    /** A request built before the BLS seam: no BLS ownership questions. */
+    public Request(
+        long slot,
+        boolean dijkstraBlock,
+        Collection<Credential> rewardCredentials,
+        Collection<Credential> certCredentials,
+        Collection<String> poolIds,
+        Collection<VrfQuery> vrfQueries,
+        List<byte[]> closure) {
+      this(
+          slot,
+          dijkstraBlock,
+          rewardCredentials,
+          certCredentials,
+          poolIds,
+          vrfQueries,
+          List.of(),
+          closure);
     }
 
     /** A request for a block that certifies no closure (every pre-Q8 caller). */

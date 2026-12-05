@@ -554,26 +554,6 @@ final class Regression_e42_forward_rollback_skips_revalidate {
   }
 
   @Test
-  @DisplayName("(+) R1 or R7 armed: the rollback-time revalidate is kept")
-  void r1OrR7ArmedKeepsTheRollbackRevalidate() {
-    for (int arm = 0; arm < 2; arm++) {
-      Mempool mempool = heldMempool(base());
-      if (arm == 0) {
-        mempool.setRevalNoopDetector(true);
-      } else {
-        mempool.setReconcileConfirmedSet(true);
-      }
-      MempoolPruneBlockSink sink = new MempoolPruneBlockSink(mempool);
-      try (BlockSink.AdoptionScope scope = sink.adoptionScope()) {
-        assertEquals(
-            1,
-            passesAtRollback(sink, mempool, pointOf(P)),
-            (arm == 0 ? "R1" : "R7") + " could short-circuit the flush: keep the pass");
-      }
-    }
-  }
-
-  @Test
   @DisplayName("(+) the per-block failure rollback inside the batch still revalidates")
   void anInBatchRollbackStillRevalidates() {
     Mempool mempool = heldMempool(base());

@@ -117,7 +117,7 @@ final class Regression_ws89_certverifier_cache_survives_a_fast_fold {
             1_000L, 340L, Ratio.of(1, 50), Credential.keyHash(filled(28, 0x95)), List.of())
         .withLeiosKey(
             Optional.of(
-                PoolParameters.encodeLeiosKey(BlsVote.publicKey(SK), BlsVote.possessionProof(SK))));
+                PoolParameters.encodeLeiosKey(BlsVote.publicKey(SK), BlsVote.possessionProof(SK, BlsVote.PopDst.SIGNING_SUITE))));
   }
 
   private static byte[] baseAddress(int stakeByte) {

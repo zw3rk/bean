@@ -250,30 +250,33 @@ public final class LocliTraceHookup {
       return null;
     }
     if (trimmed.equalsIgnoreCase("stdout") || trimmed.equalsIgnoreCase("-")) {
-      return new LocliTraceEmitter(
+      return LocliTraceEmitter.async(
           new BufferedWriter(
               new OutputStreamWriter(
                   new java.io.FileOutputStream(java.io.FileDescriptor.out),
-                  StandardCharsets.UTF_8)));
+                  StandardCharsets.UTF_8),
+              65_536));
     }
     if (trimmed.equalsIgnoreCase("stderr")) {
-      return new LocliTraceEmitter(
+      return LocliTraceEmitter.async(
           new BufferedWriter(
               new OutputStreamWriter(
                   new java.io.FileOutputStream(java.io.FileDescriptor.err),
-                  StandardCharsets.UTF_8)));
+                  StandardCharsets.UTF_8),
+              65_536));
     }
     Path path = Path.of(trimmed);
     Path parent = path.toAbsolutePath().getParent();
     if (parent != null) {
       Files.createDirectories(parent);
     }
-    return new LocliTraceEmitter(
-        Files.newBufferedWriter(
-            path,
-            StandardCharsets.UTF_8,
-            StandardOpenOption.CREATE,
-            StandardOpenOption.APPEND));
+    return LocliTraceEmitter.async(
+        new BufferedWriter(
+            new OutputStreamWriter(
+                Files.newOutputStream(
+                    path, StandardOpenOption.CREATE, StandardOpenOption.APPEND),
+                StandardCharsets.UTF_8),
+            65_536));
   }
 
   /** Opens the sink named by {@link #LOCLI_TRACE_ENV} (a no-op returning {@code null} when off). */

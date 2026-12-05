@@ -117,7 +117,7 @@ final class Regression_follow1_reorg_fetch_single_flight {
             0L);
 
     ParkingFetchPeer session = new ParkingFetchPeer();
-    ChainDbReorgExecutor.BranchBuilder builder = f.branchBuilderFor(session);
+    ChainDbReorgExecutor.BranchBuilder builder = f.branchBuilderFor("P", session);
     List<BlockHeader> headers =
         List.of(BlockHeader.decode(hdr(4, 400, db.tip().orElseThrow().hash(), 0x40)));
 

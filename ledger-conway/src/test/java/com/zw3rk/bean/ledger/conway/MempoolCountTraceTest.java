@@ -179,24 +179,6 @@ final class MempoolCountTraceTest {
   }
 
   @Test
-  void boundedPruneReportsTheRemovalAndSkipsASecondPass() {
-    Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
-    Mempool mempool = full(a);
-    mempool.setReconcileConfirmedSet(true);
-    Mempool.Tx t = tx(List.of(a));
-    assertTrue(mempool.add(t));
-    Recording rec = listen(mempool);
-
-    mempool.pruneConfirmed(List.of(t.transaction().txId()), List.of(a), 10);
-
-    assertEquals(1L, mempool.revalBoundedVerdicts(), "the confirmed-set fast path finished");
-    assertEquals(0, mempool.size());
-    assertEquals(1, rec.removedCalls);
-    assertEquals(0L, rec.numTxs.get(0));
-    assertEquals(mempool.byteSize(), rec.bytes.get(0));
-  }
-
-  @Test
   void reAdmitEmitsAddedNotRemovedAtThePostBatchSize() {
     Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
     Transaction.Input b = new Transaction.Input(filled(32, 0x0B), 0);

@@ -247,8 +247,7 @@ final class OutboundPeerSessions {
             new com.zw3rk.bean.node.relay.N2nDuplex.TxSide(
                 new com.zw3rk.bean.node.relay.MempoolTxProvider(mempool, shedding),
                 new com.zw3rk.bean.node.relay.MempoolTxConsumer(mempool)),
-            diffuseEraIndex,
-            shedding);
+            diffuseEraIndex);
       }
       chainSync = ChainSyncClient.forPeer(mux.channel(MiniProtocolId.CHAIN_SYNC), trustable);
       blockFetch = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));

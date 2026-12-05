@@ -68,16 +68,13 @@ final class BlsPossessionProofDstFlipTest {
    */
   @Test
   void theDefaultTagIsThePreFixSigningSuite() {
-    assertSame(PopDst.SIGNING_SUITE, BlsVote.activePopDst(), "default must not flip on its own");
+    assertSame(
+        PopDst.SIGNING_SUITE, BlsVote.resolvePopDst(null), "default must not flip on its own");
     BigInteger secret = sk(11);
     assertArrayEquals(
-        BlsVote.possessionProof(secret, PopDst.SIGNING_SUITE),
-        BlsVote.possessionProof(secret),
-        "the no-argument proof is the pre-#695 one");
-    assertArrayEquals(
         BlsVote.signDemoVote(secret, BlsVote.publicKey(secret)),
-        BlsVote.possessionProof(secret),
-        "and it is still literally signDSIGN minSigPoPDST over the key's own 96 bytes");
+        BlsVote.possessionProof(secret, PopDst.SIGNING_SUITE),
+        "the pre-#695 proof is literally signDSIGN minSigPoPDST over the key's own 96 bytes");
   }
 
   /** (+) The two tag strings are exactly the pre- and post-#695 ciphersuite identifiers. */

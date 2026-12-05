@@ -532,13 +532,17 @@ final class Regression_p10_branch_judge_folds_certified_closures {
     Built certifier = leios(4, EPOCH1_SLOT, c2.hash(), null, true);
 
     // (+) a sound closure: the branch is clean, the certifying block alone is boundary-unjudged,
-    // and the verdict is the partial one, not a validation.
+    // so ENFORCE holds the branch until the certifying block can also be judged.
     MultiPeerBranchLedgerGate good = cutGate(MultiPeerBranchLedgerGate.Mode.ENFORCE);
     var ok = good.validate(a1.point(), false, List.of(c2.forkBlock(), certifier.forkBlock()));
-    assertEquals(VALID, ok.decision(), ok.toString());
+    assertEquals(
+        ChainDbReorgExecutor.BranchLedgerValidator.Decision.STATE_UNAVAILABLE,
+        ok.decision(),
+        ok.toString());
+    assertTrue(ok.refuse());
     assertEquals(1, good.boundaryUnjudged(), "only the certifying block lies past the boundary");
     assertEquals(0, good.validatedBranches());
-    assertEquals(1, good.validatedPartialBranches());
+    assertEquals(0, good.validatedPartialBranches());
 
     // (-) a closure whose input does not exist is found although its certifier is cut.
     held.set(List.of(standalone(spend(filled(32, 0x7A), 0, -1, 1_000))));

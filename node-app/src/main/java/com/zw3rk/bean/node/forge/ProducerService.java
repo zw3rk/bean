@@ -1313,10 +1313,8 @@ public final class ProducerService {
                     // metrics-emit point after emitLeadership + the led-slot write +
                     // adoptionLedger.
                     Instant producedAt = loopClock.now();
-                    // #199: per-outcome bookkeeping is ISOLATED — one pool's failure (e.g. the
-                    // onForged drain throwing on a decode) must cost that pool's bookkeeping only,
-                    // never the remaining pools' rows or the pass's boundary sleep. The forge
-                    // itself is already safe: the block was appended + announced inside produce().
+                    // Adopt appended blocks before isolated telemetry. Adoption failure must
+                    // stop production: ChainDb and the derived ledger may otherwise diverge.
                     emitOutcomesIsolated(
                         currentSlot,
                         outcomes,
@@ -1377,7 +1375,13 @@ public final class ProducerService {
                       return;
                     }
                   } catch (RuntimeException e) {
-                    // Never let one slot's failure kill the producer loop. If the failure happened
+                    if (e instanceof LocalAdoptionFailure) {
+                      return; // already reported fatal; do not continue after a returning halter
+                    }
+                    if (NodeFatal.failIfNodeWide("block-producer", e)) {
+                      throw e;
+                    }
+                    // A transient slot failure need not kill the producer loop. If it happened
                     // before produceAttempted (e.g. warmPools / scheduleProvider), back off up to
                     // 50 ms so the slot can still be retried; once produceAttempted is true, sleep
                     // to the next slot boundary so the slot is never double-forged (IF-FORGE-1).
@@ -1760,20 +1764,29 @@ public final class ProducerService {
   }
 
   /**
-   * #199: run {@code perOutcome} (the per-pool slot bookkeeping — leadership telemetry, led-slot
-   * CSV, adoption ledger, forged metrics + the {@code onForged} hook) for every outcome of a slot
-   * pass, <b>quarantining each pool's failure to that pool</b>. Before this, the only guard was the
-   * loop-level "slot skipped on error" catch, so a single outcome's bookkeeping throw (the Conway
-   * {@code onForged} drain decode, live on every forged preview/preprod slot since 2026-07-16)
-   * aborted the remaining pools' bookkeeping and the pass's boundary sleep. A bookkeeping failure
-   * is telemetry-tier: log it loudly, keep the pass.
+   * Adopt each appended block before emitting its isolated per-pool bookkeeping. Telemetry failures
+   * may skip a row; local adoption failures cannot leave production running on stale derived state.
    */
   public static void emitOutcomesIsolated(
       long slot, List<PoolForge> outcomes, Consumer<PoolForge> perOutcome) {
     for (PoolForge pf : outcomes) {
+      if (pf.forged().isPresent() && pf.pool().onForged() != null) {
+        try {
+          pf.pool().onForged().accept(pf.forged().orElseThrow());
+        } catch (RuntimeException e) {
+          if (!NodeFatal.failIfNodeWide("block-producer-local-adoption", e)) {
+            NodeFatal.fail("block-producer-local-adoption", e);
+          }
+          // Also stop an unarmed harness or a returning test halter at the outer slot catch.
+          throw new LocalAdoptionFailure(e);
+        }
+      }
       try {
         perOutcome.accept(pf);
       } catch (RuntimeException e) {
+        if (NodeFatal.failIfNodeWide("block-producer-bookkeeping", e)) {
+          throw e;
+        }
         String poolId = pf.pool() != null ? String.valueOf(pf.pool().poolId()) : "?";
         LOG.log(
             System.Logger.Level.WARNING,
@@ -1781,6 +1794,12 @@ public final class ProducerService {
                 "block producer: pool %s bookkeeping skipped at slot %d (pass continues): %s",
                 poolId, slot, e));
       }
+    }
+  }
+
+  private static final class LocalAdoptionFailure extends RuntimeException {
+    private LocalAdoptionFailure(RuntimeException cause) {
+      super("failed to adopt an appended local block", cause);
     }
   }
 
@@ -1807,6 +1826,9 @@ public final class ProducerService {
           reason,
           eligibleLed(reason, scheduledLeader));
     } catch (RuntimeException e) {
+      if (NodeFatal.failIfNodeWide("block-producer-production", e)) {
+        throw e;
+      }
       return new PoolForge(
           pp,
           Optional.empty(),
@@ -1868,8 +1890,8 @@ public final class ProducerService {
   /**
    * Emit one forged block's telemetry: the JFR {@code Forged} event, the {@link
    * com.zw3rk.bean.node.LatencyStats} samples, the forge-metrics CSV row, the {@code ⚒️ forged
-   * block …} line, and the post-forge {@code onForged} hook (e.g. the mempool drain). {@code now}
-   * is the slot's sampled wall-clock instant (for the {@code wake} split); {@code produceNanos} is
+   * block …} line. {@code now} is the slot's sampled wall-clock instant (for the {@code wake}
+   * split); {@code produceNanos} is
    * how long this pool's {@code produce()} took (the {@code work} split). {@code producedAt} is the
    * announce instant (produce() completion) that anchors {@code total_ms} (#165).
    */
@@ -1973,13 +1995,6 @@ public final class ProducerService {
                   totalMs,
                   HexFormat.of().formatHex(b.hash())));
         });
-    // Drain the mempool of exactly the txs this block carried (or any other post-forge hook). The
-    // snapshot the pendingTxs supplier captured for THIS forge tick is what onForged removes, so it
-    // stays precise: the loop is single-threaded, ChainDb.addBlock already rejected a same-slot
-    // rival, and by the next slot the drained txs are gone — no double-include across bean's pools.
-    if (pp.onForged() != null) {
-      pp.onForged().accept(b);
-    }
   }
 
   /**

@@ -340,6 +340,11 @@ public final class StatefulValidationWiring {
         // FS-J2: the first block of an epoch is judged against the state after the transition into
         // that epoch, which this tracker applies only while it folds that block.
         blockValidator.setTickedLedger(ledgerStateTracker);
+        // Peer-adoption fast path (backstop for boots that build the validator without the
+        // mempool in scope, e.g. from-genesis): the block validator reuses Phase-2 verdicts the
+        // mempool already verified at admission. Idempotent; an unwired validator evaluates
+        // everything from scratch.
+        blockValidator.setPhase2ReuseCache(mempool.phase2ReuseCache());
       }
     } else {
       LOG.log(

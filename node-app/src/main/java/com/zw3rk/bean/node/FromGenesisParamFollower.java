@@ -173,6 +173,35 @@ public final class FromGenesisParamFollower {
     }
   }
 
+  /**
+   * Chains that complete the era translations to Conway at genesis: the workbench's epoch-zero
+   * hard-fork profiles, which start below Conway (the v8-preview bench-plutus overlay starts at
+   * shelley major 8) and are Conway from the first block. The gate is the Dijkstra era below, not
+   * a floor: the translations always walk from shelley, and a file without the conway-genesis
+   * sibling is refused when it is read ({@link GenesisParamInputs#readConwaySiblings}), never
+   * here — so a genuine Babbage-only chain still builds no state.
+   */
+  static boolean bornInConway(ShelleyGenesis shelley) {
+    return shelley.protocolMajor() < ASSUMED_MAJOR;
+  }
+
+  /** Build the Conway seed from the same files the workbench supplies. Never throws. */
+  static Built buildConway(Path shelleyGenesisFile, ShelleyGenesis shelley) {
+    if (!bornInConway(shelley)) {
+      return Built.notBuilt("not a Conway genesis boot");
+    }
+    try {
+      return new Built(
+          new GenesisParamState(
+              com.zw3rk.bean.ledger.conway.GenesisPParams.buildConway(
+                  GenesisParamInputs.readConwaySiblings(shelleyGenesisFile, shelley))),
+          null,
+          Optional.of(Era.CONWAY));
+    } catch (IOException | RuntimeException e) {
+      return Built.notBuilt(e.getMessage() == null ? e.toString() : e.getMessage());
+    }
+  }
+
   /** Whether the override asks for the frozen genesis scalars. */
   static boolean overriddenToGenesisScalars() {
     return GENESIS_SCALARS.equalsIgnoreCase(System.getProperty(PROPERTY, NETWORK).trim());

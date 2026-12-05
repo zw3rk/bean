@@ -136,6 +136,9 @@ public final class CompiledCek {
           // through this table instead of re-resolving (and memoizing) it per step.
           CompiledProgram.GroupCosts[] groupTable =
               program.costsFor(cost.machineCosts(), cost.builtinModel(), cost.textByBytes());
+          // One tail-call pair per evaluation, reused by every L3 region entry: regions either
+          // return a value or tail-call through this pair, so serving never allocates per call.
+          Object[] regionNext = new Object[2];
 
           while (true) {
             if (computing) {
@@ -151,17 +154,16 @@ public final class CompiledCek {
                 }
                 case CompiledProgram.OP_LAMBDA -> {
                   if (curNode.jit instanceof CompiledRegion.Region region) {
-                    // L3 region: trampolined entry — a Value completes, an Enter tail-calls
-                    // the next node in place, so the JVM stack never grows.
-                    CompiledRegion.Step step =
-                        region.enter(new CompiledRegion.RegionCtx(cost, program, curNode, curEnv));
-                    if (step instanceof CompiledRegion.Step.Value done) {
-                      curVal = done.value();
+                    // L3 region: a value completes, a null tail-calls through regionNext,
+                    // so the JVM stack never grows and serving allocates nothing.
+                    CekMachine.CekValue done =
+                        region.enter(cost, program, groupTable, curNode, curEnv, regionNext);
+                    if (done != null) {
+                      curVal = done;
                       computing = false;
                     } else {
-                      CompiledRegion.Step.Enter next = (CompiledRegion.Step.Enter) step;
-                      curNode = next.node();
-                      curEnv = next.env();
+                      curNode = (CompiledProgram.Node) regionNext[0];
+                      curEnv = (CekMachine.CekEnvironment) regionNext[1];
                     }
                   } else {
                     CompiledRegion.noteHot(curNode);
@@ -203,16 +205,15 @@ public final class CompiledCek {
                 }
                 case CompiledProgram.OP_DELAY -> {
                   if (curNode.jit instanceof CompiledRegion.Region region) {
-                    // L3 region: trampolined entry — see OP_LAMBDA above.
-                    CompiledRegion.Step step =
-                        region.enter(new CompiledRegion.RegionCtx(cost, program, curNode, curEnv));
-                    if (step instanceof CompiledRegion.Step.Value done) {
-                      curVal = done.value();
+                    // L3 region: see OP_LAMBDA above.
+                    CekMachine.CekValue done =
+                        region.enter(cost, program, groupTable, curNode, curEnv, regionNext);
+                    if (done != null) {
+                      curVal = done;
                       computing = false;
                     } else {
-                      CompiledRegion.Step.Enter next = (CompiledRegion.Step.Enter) step;
-                      curNode = next.node();
-                      curEnv = next.env();
+                      curNode = (CompiledProgram.Node) regionNext[0];
+                      curEnv = (CekMachine.CekEnvironment) regionNext[1];
                     }
                   } else {
                     CompiledRegion.noteHot(curNode);
@@ -301,30 +302,59 @@ public final class CompiledCek {
                   curNode = curNode.kids[0];
                 }
                 case CompiledProgram.OP_IF -> {
-                  cost.chargeGroup(program, groupTable, curNode.group & 0xFFFF);
-                  if (sp == fk.length) {
-                    int nextCap = fk.length << 1;
-                    fk = java.util.Arrays.copyOf(fk, nextCap);
-                    fa = java.util.Arrays.copyOf(fa, nextCap);
-                    fb = java.util.Arrays.copyOf(fb, nextCap);
+                  if (curNode.jit instanceof CompiledRegion.Region region) {
+                    // L3 region: a leaf condition selects the branch; the region tail-calls it.
+                    CekMachine.CekValue done =
+                        region.enter(cost, program, groupTable, curNode, curEnv, regionNext);
+                    if (done != null) {
+                      curVal = done;
+                      computing = false;
+                    } else {
+                      curNode = (CompiledProgram.Node) regionNext[0];
+                      curEnv = (CekMachine.CekEnvironment) regionNext[1];
+                    }
+                  } else {
+                    CompiledRegion.noteHot(curNode);
+                    cost.chargeGroup(program, groupTable, curNode.group & 0xFFFF);
+                    if (sp == fk.length) {
+                      int nextCap = fk.length << 1;
+                      fk = java.util.Arrays.copyOf(fk, nextCap);
+                      fa = java.util.Arrays.copyOf(fa, nextCap);
+                      fb = java.util.Arrays.copyOf(fb, nextCap);
+                    }
+                    fk[sp] = CK_IF;
+                    fa[sp] = new IfFrame(curNode.b, curNode.kids[0], curNode.ix, curEnv);
+                    sp++;
+                    curNode = curNode.a;
                   }
-                  fk[sp] = CK_IF;
-                  fa[sp] = new IfFrame(curNode.b, curNode.kids[0], curNode.ix, curEnv);
-                  sp++;
-                  curNode = curNode.a;
                 }
                 case CompiledProgram.OP_LET -> {
-                  cost.chargeGroup(program, groupTable, curNode.group & 0xFFFF);
-                  if (sp == fk.length) {
-                    int nextCap = fk.length << 1;
-                    fk = java.util.Arrays.copyOf(fk, nextCap);
-                    fa = java.util.Arrays.copyOf(fa, nextCap);
-                    fb = java.util.Arrays.copyOf(fb, nextCap);
+                  if (curNode.jit instanceof CompiledRegion.Region region) {
+                    // L3 region: the chain extends the env inline, then either returns the leaf
+                    // tail value or tail-calls the remaining body through regionNext.
+                    CekMachine.CekValue done =
+                        region.enter(cost, program, groupTable, curNode, curEnv, regionNext);
+                    if (done != null) {
+                      curVal = done;
+                      computing = false;
+                    } else {
+                      curNode = (CompiledProgram.Node) regionNext[0];
+                      curEnv = (CekMachine.CekEnvironment) regionNext[1];
+                    }
+                  } else {
+                    CompiledRegion.noteHot(curNode);
+                    cost.chargeGroup(program, groupTable, curNode.group & 0xFFFF);
+                    if (sp == fk.length) {
+                      int nextCap = fk.length << 1;
+                      fk = java.util.Arrays.copyOf(fk, nextCap);
+                      fa = java.util.Arrays.copyOf(fa, nextCap);
+                      fb = java.util.Arrays.copyOf(fb, nextCap);
+                    }
+                    fk[sp] = CK_LET;
+                    fa[sp] = new LetFrame(curNode.a, curEnv);
+                    sp++;
+                    curNode = curNode.kids[0];
                   }
-                  fk[sp] = CK_LET;
-                  fa[sp] = new LetFrame(curNode.a, curEnv);
-                  sp++;
-                  curNode = curNode.kids[0];
                 }
                 default -> throw new IllegalStateException("Unknown compiled op: " + curNode.op);
               }
@@ -619,7 +649,7 @@ public final class CompiledCek {
    * De Bruijn lookup with levels 1-3 read straight off the environment head; deeper levels use the
    * skip-8 chain. Returns {@code null} for an unbound index, as the baseline does.
    */
-  private static CekMachine.CekValue lookup(CekMachine.CekEnvironment env, int ix) {
+  static CekMachine.CekValue lookup(CekMachine.CekEnvironment env, int ix) {
     if (env == null || ix <= 0) {
       return null;
     }

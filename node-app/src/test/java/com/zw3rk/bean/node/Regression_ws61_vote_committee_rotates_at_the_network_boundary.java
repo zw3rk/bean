@@ -133,7 +133,7 @@ final class Regression_ws61_vote_committee_rotates_at_the_network_boundary {
         .withLeiosKey(
             Optional.of(
                 PoolParameters.encodeLeiosKey(
-                    BlsVote.publicKey(leiosKey), BlsVote.possessionProof(leiosKey))));
+                    BlsVote.publicKey(leiosKey), BlsVote.possessionProof(leiosKey, BlsVote.PopDst.SIGNING_SUITE))));
   }
 
   private static TxStakeCerts registerPool(byte[] pool, int vrfByte, PoolParameters p) {

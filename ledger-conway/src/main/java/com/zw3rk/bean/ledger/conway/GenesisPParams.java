@@ -153,25 +153,8 @@ public final class GenesisPParams {
 
   /** The 54 entries, each the exact CBOR item as it sits in the served array. */
   public static List<byte[]> build(Inputs in) {
-    Shelley s = in.shelley();
-    // Shelley / Allegra / Mary: the 18-slot shape (HardForkPParams class note).
-    byte[] shelley = shelleyArray(s);
-    byte[] mary = HardForkPParams.allegraToMary(HardForkPParams.shelleyToAllegra(shelley));
-    byte[] babbage =
-        HardForkPParams.alonzoToBabbage(HardForkPParams.maryToAlonzo(mary, in.alonzo()));
-    // Conway: HardForkPParams gives slots 0-29; the pin adds slot 30 and the V3 model here.
-    List<byte[]> conway =
-        new ArrayList<>(slots(HardForkPParams.babbageToConway(babbage, in.conway())));
-    conway.set(
-        COST_MODELS_INDEX,
-        CostModels.updateEncoded(
-            conway.get(COST_MODELS_INDEX),
-            new CostModels(Map.of(CostModels.PLUTUS_V3, in.conwayExtras().plutusV3CostModel()))
-                .encodeCbor()));
-    conway.add(ratio(in.conwayExtras().minFeeRefScriptCostPerByte())); // 30
-    // Dijkstra.
+    List<byte[]> out = conwayEntries(in.shelley(), in.alonzo(), in.conway(), in.conwayExtras());
     Dijkstra d = in.dijkstra();
-    List<byte[]> out = new ArrayList<>(conway);
     out.set(
         COST_MODELS_INDEX,
         CostModels.updateEncoded(
@@ -202,19 +185,26 @@ public final class GenesisPParams {
             .toByteArray()); // 44 key 47
     out.add(uint(l.maxRefScriptSizePerEndorserBlock())); // 45 key 48
     out.addAll(DijkstraW41Parameters.arrayEntries(d.w41())); // 46-53 keys 49-56
-    // Cost models last (R7): the alonzo extraConfig replaces per language.
-    if (!in.extraCostModels().isEmpty()) {
-      out.set(
-          COST_MODELS_INDEX,
-          CostModels.updateEncoded(
-              out.get(COST_MODELS_INDEX), new CostModels(in.extraCostModels()).encodeCbor()));
-    }
-    // B1's own array only: the shared CostModels encoder is left alone.
-    out.set(COST_MODELS_INDEX, upstreamCostModels(out.get(COST_MODELS_INDEX)));
+    finishCostModels(out, in.extraCostModels());
     if (out.size() != WIDTH) {
       throw new IllegalStateException("expected " + WIDTH + " entries, built " + out.size());
     }
     return List.copyOf(out);
+  }
+
+  /**
+   * The Conway positional parameters of a chain that completes the prior era translations at
+   * genesis.
+   */
+  public static List<byte[]> buildConway(
+      Shelley shelley,
+      HardForkPParams.AlonzoGenesisParams alonzo,
+      Map<Integer, long[]> extraCostModels,
+      HardForkPParams.ConwayGenesisParams conway,
+      ConwayExtras extras) {
+    List<byte[]> entries = conwayEntries(shelley, alonzo, conway, extras);
+    finishCostModels(entries, extraCostModels);
+    return List.copyOf(entries);
   }
 
   /**
@@ -229,35 +219,51 @@ public final class GenesisPParams {
     if (in.dijkstra() != null) {
       throw new IllegalArgumentException("buildConway takes no Dijkstra inputs");
     }
-    Shelley s = in.shelley();
-    byte[] shelley = shelleyArray(s);
-    byte[] mary = HardForkPParams.allegraToMary(HardForkPParams.shelleyToAllegra(shelley));
-    byte[] babbage =
-        HardForkPParams.alonzoToBabbage(HardForkPParams.maryToAlonzo(mary, in.alonzo()));
     List<byte[]> out =
-        new ArrayList<>(slots(HardForkPParams.babbageToConway(babbage, in.conway())));
-    out.set(
-        COST_MODELS_INDEX,
-        CostModels.updateEncoded(
-            out.get(COST_MODELS_INDEX),
-            new CostModels(Map.of(CostModels.PLUTUS_V3, in.conwayExtras().plutusV3CostModel()))
-                .encodeCbor()));
-    out.add(ratio(in.conwayExtras().minFeeRefScriptCostPerByte())); // 30
-    // Cost models last (R7): the alonzo extraConfig replaces per language.
-    if (!in.extraCostModels().isEmpty()) {
-      out.set(
-          COST_MODELS_INDEX,
-          CostModels.updateEncoded(
-              out.get(COST_MODELS_INDEX), new CostModels(in.extraCostModels()).encodeCbor()));
-    }
-    // Served arrays match the Haskell node's encoding (see upstreamCostModels); the shared
-    // CostModels encoder is left alone.
-    out.set(COST_MODELS_INDEX, upstreamCostModels(out.get(COST_MODELS_INDEX)));
+        conwayEntries(in.shelley(), in.alonzo(), in.conway(), in.conwayExtras());
+    finishCostModels(out, in.extraCostModels());
     if (out.size() != CONWAY_WIDTH) {
       throw new IllegalStateException(
           "expected " + CONWAY_WIDTH + " entries, built " + out.size());
     }
     return List.copyOf(out);
+  }
+
+  private static List<byte[]> conwayEntries(
+      Shelley shelleyParams,
+      HardForkPParams.AlonzoGenesisParams alonzoParams,
+      HardForkPParams.ConwayGenesisParams conwayParams,
+      ConwayExtras extras) {
+    // Shelley / Allegra / Mary: the 18-slot shape (HardForkPParams class note).
+    byte[] shelley = shelleyArray(shelleyParams);
+    byte[] mary = HardForkPParams.allegraToMary(HardForkPParams.shelleyToAllegra(shelley));
+    byte[] babbage =
+        HardForkPParams.alonzoToBabbage(HardForkPParams.maryToAlonzo(mary, alonzoParams));
+    // Conway: HardForkPParams gives slots 0-29; the pin adds slot 30 and the V3 model here.
+    List<byte[]> conway =
+        new ArrayList<>(slots(HardForkPParams.babbageToConway(babbage, conwayParams)));
+    conway.set(
+        COST_MODELS_INDEX,
+        CostModels.updateEncoded(
+            conway.get(COST_MODELS_INDEX),
+            new CostModels(Map.of(CostModels.PLUTUS_V3, extras.plutusV3CostModel()))
+                .encodeCbor()));
+    conway.add(ratio(extras.minFeeRefScriptCostPerByte())); // 30
+    return conway;
+  }
+
+  private static void finishCostModels(List<byte[]> entries, Map<Integer, long[]> extraCostModels) {
+    // Cost models last (R7): the alonzo extraConfig applies after the era translations and
+    // replaces per language.
+    if (!extraCostModels.isEmpty()) {
+      entries.set(
+          COST_MODELS_INDEX,
+          CostModels.updateEncoded(
+              entries.get(COST_MODELS_INDEX), new CostModels(extraCostModels).encodeCbor()));
+    }
+    // Served arrays match the Haskell node's encoding (see upstreamCostModels); the shared
+    // CostModels encoder is left alone.
+    entries.set(COST_MODELS_INDEX, upstreamCostModels(entries.get(COST_MODELS_INDEX)));
   }
 
   /** Upstream's {@code lengthThreshold}: containers above it are indefinite-length. */

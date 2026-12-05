@@ -75,9 +75,6 @@ final class Regression_mbatch2_undecodable_block_poisons_the_batch_union {
     sink.applyBlock(new LedgerPoint(1001, hash32(1001)), UNACCOUNTABLE_BLOCK);
     sink.endReorgBatch();
 
-    assertTrue(
-        mempool.r1DeclineSummary().contains("SPENT_NULL"),
-        "the flush must hand pruneConfirmed the null poison: " + mempool.r1DeclineSummary());
     assertFalse(
         mempool.hasTx(txId(5)), "the held tx whose input the chunk spent must be revalidated away");
   }
@@ -95,16 +92,11 @@ final class Regression_mbatch2_undecodable_block_poisons_the_batch_union {
     sink.applyBlock(new LedgerPoint(1001, hash32(1001)), UNACCOUNTABLE_BLOCK);
     sink.endReorgBatch();
 
-    assertTrue(
-        mempool.r1DeclineSummary().contains("SPENT_NULL"),
-        "a chunk whose only block failed to decode is not a pure rollback: it must still flush,"
-            + " poisoned: "
-            + mempool.r1DeclineSummary());
     assertFalse(mempool.hasTx(txId(5)), "the full pass drops the held tx whose input is gone");
   }
 
   @Test
-  @DisplayName("(+) a fully decodable chunk hands over a complete union")
+  @DisplayName("(+) a fully decodable chunk preserves untouched held transactions")
   void aDecodableChunkHandsOverACompleteUnion() {
     Map<Transaction.Input, UtxoEntry> live = new HashMap<>();
     live.put(baseIn(0), UtxoEntry.ofCoin(1000));
@@ -116,15 +108,11 @@ final class Regression_mbatch2_undecodable_block_poisons_the_batch_union {
     sink.applyBlock(new LedgerPoint(1000, hash32(1000)), conwayBlock(List.of(body(0))));
     sink.endReorgBatch();
 
-    assertFalse(
-        mempool.r1DeclineSummary().contains("SPENT_NULL"),
-        "a complete union is not poisoned: " + mempool.r1DeclineSummary());
     assertTrue(mempool.hasTx(txId(5)), "the untouched held tx survives");
   }
 
   private static Mempool heldSpending(Map<Transaction.Input, UtxoEntry> live, int i) {
     Mempool mempool = new Mempool(live, null, -1, MAX_BYTES);
-    mempool.setRevalNoopDetector(true);
     mempool.setCurrentSlot(0);
     // HC29: the held tx is the decode of body(i), so its id is txId(i).
     assertTrue(mempool.add(MempoolTxs.decode(body(i), NO_WITS)));

@@ -21,7 +21,7 @@ import java.util.HexFormat;
 import java.util.Objects;
 
 /**
- * The shared base of the <b>ContentIdentity</b> value types ({@link Hash28}, {@link Hash32}, {@link
+ * The shared base of the <b>ContentIdentity</b> value types ({@link Hash28}, {@link
  * BytesKey}, {@link TxId}, {@link BlockId}). It wraps an immutable {@code byte[]} as a safe,
  * content-addressed value: the array is <em>defensively copied on the way in</em> and <em>never
  * exposed by reference</em> (only {@link #toBytes()} / {@link #copyInto} / {@link #byteAt} — all
@@ -36,12 +36,12 @@ import java.util.Objects;
  * these types clone it (so a caller can never mutate a live key or read the backing store).
  *
  * <p><b>Type-exact equality:</b> {@link #equals} requires {@code getClass()} to match, so two
- * distinct identity types that happen to carry the same 32 bytes (a {@link Hash32}, a {@link TxId}
+ * distinct identity types that happen to carry the same 32 bytes (a {@link TxId}
  * and a {@link BlockId}) are <em>never</em> equal — a {@link BlockId} cannot be silently used where
  * a {@link TxId} is expected as a map key. The class is a {@code sealed} package-private
  * implementation detail; consumers use the concrete public subtypes.
  */
-abstract sealed class ContentBytes permits Hash28, Hash32, BytesKey, TxId, BlockId {
+abstract sealed class ContentBytes permits Hash28, BytesKey, TxId, BlockId {
 
   private static final HexFormat HEX = HexFormat.of();
 

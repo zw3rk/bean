@@ -154,7 +154,7 @@ final class Regression_ws89_body_only_repair_covers_slot_741609 {
                 store.put(slot, ebHash, realTxs);
                 store.markCertified(slot, ebHash);
               }
-              LeiosRefoldMarker.request(
+              return LeiosRefoldMarker.request(
                   dbDir,
                   "EB "
                       + HexFormat.of().formatHex(ebHash).substring(0, 12)

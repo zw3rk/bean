@@ -573,12 +573,6 @@ LIVE, (ii). at\-cap admission policy: park submitters until space instead of evi
 \fBcardano.bean.mempool.backpressureWaitMillis\fR
 LIVE (boot\-time), (ii). park budget for capacity back\-pressure; default 0 = no time limit (as upstream), negative rejected at boot; only meaningful with capacityBackpressure on
 .TP
-\fBcardano.bean.mempool.reval.noop\fR
-INSTANCE, (iii). a "noop detector" — dev diagnostic
-.TP
-\fBcardano.bean.mempool.reval.shadow\fR
-INSTANCE, (iii). shadow\-revalidation sampling, diagnostic
-.TP
 \fBcardano.bean.phase2.enforce\fR
 INSTANCE (mutable), (ii). see also the 3 independent FullNodeMain reads of the same key below — 4 total readers of one key
 .TP
@@ -1131,9 +1125,6 @@ FROZEN, (iii). Integer bytes, default 512: cap on the raw tx body dumped on a de
 FROZEN, (iii). Boolean, default false: log the raw transaction body bytes when body decoding fails. Diagnostic only; it logs tx bytes, so keep off outside testnets.
 .TP
 \fBcardano.bean.mempool.evictExpiredPromptly\fR
-See the audit document.
-.TP
-\fBcardano.bean.mempool.reval.confirmedSet\fR
 See the audit document.
 .TP
 \fBcardano.bean.mempool.shedRootProbeBudget\fR

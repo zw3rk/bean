@@ -93,7 +93,7 @@ final class Regression_zd224_tx_diffuse_runtime_exception_is_reported {
         (fromIndex, max) -> {
           throw new IllegalStateException("injected in the tx-diffuse provider");
         };
-    N2nDuplex.startProvider(ourMux, new N2nDuplex.TxSide(throwing, null), () -> 6, () -> false);
+    N2nDuplex.startProvider(ourMux, new N2nDuplex.TxSide(throwing, null), () -> 6);
     var txsub = peerMux.responderChannel(MiniProtocolId.TX_SUBMISSION2);
     assertInstanceOf(TxSubmission2Message.Init.class, txsub.receive(TxSubmission2::decode));
     txsub.send(TxSubmission2.encode(new TxSubmission2Message.RequestTxIds(true, 0, 3)));
@@ -110,7 +110,7 @@ final class Regression_zd224_tx_diffuse_runtime_exception_is_reported {
     wire();
     long before = PeerThreadFailures.shared().failures("tx-diffuse");
     TxProvider empty = (fromIndex, max) -> List.of();
-    N2nDuplex.startProvider(ourMux, new N2nDuplex.TxSide(empty, null), () -> 6, () -> false);
+    N2nDuplex.startProvider(ourMux, new N2nDuplex.TxSide(empty, null), () -> 6);
     var txsub = peerMux.responderChannel(MiniProtocolId.TX_SUBMISSION2);
     assertInstanceOf(TxSubmission2Message.Init.class, txsub.receive(TxSubmission2::decode));
     peerMux.close();

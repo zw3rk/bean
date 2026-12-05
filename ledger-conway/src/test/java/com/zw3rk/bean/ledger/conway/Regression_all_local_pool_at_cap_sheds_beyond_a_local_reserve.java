@@ -57,6 +57,10 @@ final class Regression_all_local_pool_at_cap_sheds_beyond_a_local_reserve {
   @DisplayName("(-) default off: the all-local wedge is byte-identical to today")
   void defaultOffKeepsTheWedgeByteIdentical() {
     Mempool mempool = Mempool.witnessesValid(1 << 26);
+    // Owner Decision 5B arms the bounded I6+I8 shed by default; this legacy pin needs the
+    // pre-5B posture (both disarmed).
+    mempool.setAtCapShedOldest(false);
+    mempool.setAtCapShedLeafFallback(false);
     mempool.setMaxTxCount(2);
     assertInstanceOf(Mempool.Accepted.class, mempool.admit(standaloneTx(input(0)), true));
     assertInstanceOf(Mempool.Accepted.class, mempool.admit(standaloneTx(input(1)), true));
@@ -76,6 +80,9 @@ final class Regression_all_local_pool_at_cap_sheds_beyond_a_local_reserve {
   @DisplayName("(+) an all-local pool at the cap sheds its oldest beyond the reserve and accepts")
   void theTotalShedOrderUnwedgesAnAllLocalPool() {
     Mempool mempool = Mempool.witnessesValid(1 << 26);
+    // Pre-5B tier order (I1); the default I6 shed is tier-blind. See above.
+    mempool.setAtCapShedOldest(false);
+    mempool.setAtCapShedLeafFallback(false);
     mempool.setMaxTxCount(8);
     mempool.setLocalShedReserve(4);
     for (int i = 0; i < 8; i++) {
@@ -112,6 +119,9 @@ final class Regression_all_local_pool_at_cap_sheds_beyond_a_local_reserve {
   @DisplayName("(+) tier 1: relayed victims shed first even when locals are older")
   void nonLocalVictimsShedFirstEvenWhenLocalsAreOlder() {
     Mempool mempool = Mempool.witnessesValid(1 << 26);
+    // Pre-5B tier order (I1); the default I6 shed is tier-blind. See above.
+    mempool.setAtCapShedOldest(false);
+    mempool.setAtCapShedLeafFallback(false);
     mempool.setMaxTxCount(3);
     mempool.setLocalShedReserve(1);
     assertInstanceOf(Mempool.Accepted.class, mempool.admit(standaloneTx(input(0)), true)); // local
@@ -129,6 +139,9 @@ final class Regression_all_local_pool_at_cap_sheds_beyond_a_local_reserve {
   @DisplayName("(+) tier 2: an already-diffused local sheds before an older undiffused one")
   void diffusedLocalsShedBeforeUndiffusedOnes() {
     Mempool mempool = Mempool.witnessesValid(1 << 26);
+    // Pre-5B tier order (I1); the default I6 shed is tier-blind. See above.
+    mempool.setAtCapShedOldest(false);
+    mempool.setAtCapShedLeafFallback(false);
     mempool.setMaxTxCount(3);
     mempool.setLocalShedReserve(1);
     byte[] txA = standaloneTx(input(0));

@@ -107,6 +107,12 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
   private final LongFunction<com.zw3rk.bean.consensus.leios.LeiosParams> paramsForEpoch;
   private final Map<Long, EpochCommittee> cache = new LinkedHashMap<>();
 
+  /** Guarded by this monitor; invalidates builds running outside it. */
+  private long rollbackGeneration;
+
+  /** Guarded by this monitor; overlapping rollback scopes keep the fence closed. */
+  private int activeRollbacks;
+
   /** WS93: the network evidence VALID certificates are recorded into, or {@code null}. */
   private volatile LeiosSeatEvidenceBook seatEvidence;
 
@@ -263,7 +269,7 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
     Optional<EpochCommittee> committee;
     if (warmOnly) {
       synchronized (this) {
-        committee = Optional.ofNullable(cache.get(epoch));
+        committee = activeRollbacks == 0 ? Optional.ofNullable(cache.get(epoch)) : Optional.empty();
       }
       if (committee.isEmpty()) {
         return null;
@@ -435,12 +441,48 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
     this.signersListener = listener;
   }
 
-  /** WS93: forget the evidence from certificates in blocks after {@code slot}. */
+  /** Forget orphaned evidence and committees, including the rollback epoch's parameters. */
   @Override
   public void rollbackTo(long slot) {
+    synchronized (this) {
+      invalidateCommittees(slot);
+    }
     LeiosSeatEvidenceBook book = seatEvidence;
     if (book != null) {
       book.rollbackTo(slot);
+    }
+  }
+
+  /**
+   * Keep the warmer and validators from reading or publishing committees from a ledger that is
+   * being rewound. Never hold this monitor while rolling back the ledger: its tracker also calls
+   * the warmer while holding its own monitor.
+   */
+  @Override
+  public void withRollbackFence(long slot, Runnable rollback) {
+    synchronized (this) {
+      invalidateCommittees(slot);
+      activeRollbacks++;
+    }
+    try {
+      rollback.run();
+    } finally {
+      synchronized (this) {
+        // Also discard a build that started before the fence and finishes after it opens.
+        rollbackGeneration++;
+        activeRollbacks--;
+      }
+    }
+  }
+
+  /** Called with this monitor held. Evidence is independent and survives re-derive rollbacks. */
+  private void invalidateCommittees(long slot) {
+    rollbackGeneration++;
+    if (slot < 0) {
+      cache.clear();
+    } else {
+      long epoch = slotToEpoch.applyAsLong(slot);
+      cache.keySet().removeIf(cachedEpoch -> cachedEpoch >= epoch);
     }
   }
 
@@ -513,17 +555,26 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
    * leaves only {@code tracker → verifier}, which cannot cycle.
    */
   private Optional<EpochCommittee> committeeFor(long epoch) {
+    final long generation;
     synchronized (this) {
+      if (activeRollbacks != 0) {
+        return Optional.empty();
+      }
       EpochCommittee cached = cache.get(epoch);
       if (cached != null) {
         return Optional.of(cached);
       }
+      generation = rollbackGeneration;
     }
     Optional<EpochCommittee> built = committeeForEpoch.apply(epoch);
     if (built.isEmpty()) {
       return built;
     }
     synchronized (this) {
+      // Never publish or use a committee built across a rollback. A later call can retry.
+      if (activeRollbacks != 0 || generation != rollbackGeneration) {
+        return Optional.empty();
+      }
       EpochCommittee raced = cache.get(epoch);
       if (raced != null) {
         return Optional.of(raced);

@@ -55,10 +55,10 @@ public final class LeiosClosureRepair
   /** Default gap between background repair sweeps. */
   public static final long DEFAULT_RETRY_INTERVAL_MILLIS = 60_000;
 
-  /** Asked for once, when a conceded closure finally comes back. */
+  /** Return true only when the refold request has been durably recorded. */
   @FunctionalInterface
   public interface RefoldRequest {
-    void refoldNeeded(long announceSlot, byte[] ebHash, LedgerPoint certifyingPoint);
+    boolean refoldNeeded(long announceSlot, byte[] ebHash, LedgerPoint certifyingPoint);
   }
 
   /** One conceded closure, keyed by its full identity (announce slot AND announced EB hash). */
@@ -151,7 +151,9 @@ public final class LeiosClosureRepair
       if (!got) {
         continue;
       }
-      pending.remove(fault.key());
+      if (!requestRefoldOnce(fault) || !pending.remove(fault.key(), fault)) {
+        continue;
+      }
       recovered.incrementAndGet();
       LOG.log(
           System.Logger.Level.WARNING,
@@ -162,31 +164,33 @@ public final class LeiosClosureRepair
               shortHex(fault.ebHash()),
               fault.announceSlot(),
               fault.certPoint() == null ? "?" : shortHex(fault.certPoint().hash())));
-      requestRefoldOnce(fault);
     }
   }
 
-  private void requestRefoldOnce(Fault fault) {
-    // ONE from-genesis refold repairs every outstanding taint — see the class doc.
-    if (!refoldRequested.compareAndSet(false, true)) {
-      return;
+  private synchronized boolean requestRefoldOnce(Fault fault) {
+    // Serialize requests, but latch success only after the durable write completes.
+    if (refoldRequested.get()) {
+      return true;
     }
     try {
-      refold.refoldNeeded(fault.announceSlot(), fault.ebHash(), fault.certPoint());
+      if (refold.refoldNeeded(fault.announceSlot(), fault.ebHash(), fault.certPoint())) {
+        refoldRequested.set(true);
+        return true;
+      }
     } catch (RuntimeException refoldBug) {
       LOG.log(
           System.Logger.Level.ERROR,
-          "⚠️ Leios refold request threw — the ledger stays diverged until an operator rebuild: "
-              + refoldBug);
+          "⚠️ Leios refold request threw (entry stays queued): " + refoldBug);
     }
+    return false;
   }
 
-  /** Faults still awaiting their closure. */
+  /** Faults still awaiting their closure or a durable refold request. */
   public int pending() {
     return pending.size();
   }
 
-  /** Closures that came back after being conceded. */
+  /** Closures recovered with a durable refold request in place. */
   public int recovered() {
     return (int) recovered.get();
   }

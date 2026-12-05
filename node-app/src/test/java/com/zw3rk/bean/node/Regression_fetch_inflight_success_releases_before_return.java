@@ -125,7 +125,7 @@ final class Regression_fetch_inflight_success_releases_before_return {
         });
 
     GatedFetchPeer session = new GatedFetchPeer();
-    ChainDbReorgExecutor.BranchBuilder builder = follower.branchBuilderFor(session);
+    ChainDbReorgExecutor.BranchBuilder builder = follower.branchBuilderFor("P", session);
     List<BlockHeader> headers =
         List.of(BlockHeader.decode(hdr(4, 400, db.tip().orElseThrow().hash(), 0x40)));
 

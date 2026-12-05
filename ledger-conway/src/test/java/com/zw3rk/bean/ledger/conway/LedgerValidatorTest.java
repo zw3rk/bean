@@ -950,7 +950,7 @@ final class LedgerValidatorTest {
             -1,
             -1,
             List.of(),
-            List.of(new Transaction.Withdrawal(rewardAccount, 0)));
+            List.of(new Transaction.Withdrawal(rewardAccount, 500_000)));
     WitnessSet ws =
         new WitnessSet(
             List.of(new WitnessSet.VkeyWitness(vkey, Ed25519.sign(SEED, txId))),
@@ -958,9 +958,10 @@ final class LedgerValidatorTest {
     LedgerValidator validator = new LedgerValidator(utxoWith(spent, 1_000_000));
     // #204: a fixture that validates a withdrawal must supply the account state it is judged
     // against — the withdrawal rule fails closed rather than silently skipping. This account is
-    // registered with a 0 balance, which the 0-lovelace withdrawal above drains exactly.
+    // registered with a 500_000 balance, which the 500_000-lovelace withdrawal above drains
+    // exactly (E1: conservation sums the per-account entries, not the aggregate field).
     validator.setRewardAccounts(
-        registeredAccounts(Map.of(Addresses.rewardAccountCredential(rewardAccount), 0L)));
+        registeredAccounts(Map.of(Addresses.rewardAccountCredential(rewardAccount), 500_000L)));
     validator.applyBlockTransaction(
         new ConwayBlockBody.BlockTransaction(tx, filled(50, 0), ws, filled(20, 0), null, true));
     assertFalse(validator.contains(spent), "satisfied reward-account script: tx applied");

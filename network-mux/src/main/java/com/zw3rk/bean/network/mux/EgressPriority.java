@@ -16,8 +16,6 @@
  */
 package com.zw3rk.bean.network.mux;
 
-import java.util.Set;
-
 /**
  * Egress priority class of a mini-protocol on a shared mux bearer. Consensus-critical protocols
  * ({@link #HIGH}) must never be starved of bearer bandwidth by best-effort diffusion ({@link
@@ -60,37 +58,13 @@ public enum EgressPriority {
   LOW;
 
   /**
-   * Best-effort (LOW-class) mini-protocol numbers: TxSubmission2 (4) and the provisional Leios N2N
-   * range (LeiosAnnounce 16 .. LeiosVotes 19; see {@link MiniProtocolId}). Every other id defaults
-   * to {@link #HIGH}. Kept as an explicit set (rather than folded into the switch) so the
-   * best-effort policy is auditable in one line.
-   */
-  static final Set<Integer> BEST_EFFORT = Set.of(4, 16, 17, 18, 19);
-
-  /**
-   * Consensus-critical (HIGH-class) mini-protocol numbers we call out by name for the audit trail:
-   * KeepAlive(8), ChainSync(2), BlockFetch(3). Not consulted by {@link #of(int)} (HIGH is the
-   * default), but documented + asserted by the tests so a future edit to {@link #BEST_EFFORT} that
-   * accidentally deprioritized one of these is caught.
-   */
-  static final Set<Integer> CONSENSUS = Set.of(2, 3, 8);
-
-  /**
-   * The egress class of the given mini-protocol number. Best-effort ids ({@link #BEST_EFFORT}) are
-   * {@link #LOW}; everything else — consensus, control, N2C, unknown — is {@link #HIGH}. Total and
-   * side-effect-free. The branch chain classifies exactly the {@link #BEST_EFFORT} ids without
-   * boxing the argument for a set probe on the hot path.
+   * The egress class of the given mini-protocol number: TxSubmission2 (4) and the provisional
+   * Leios N2N range (LeiosAnnounce 16 .. LeiosVotes 19; see {@link MiniProtocolId}) are {@link
+   * #LOW}; everything else — consensus, control, N2C, unknown — is {@link #HIGH}. Total and
+   * side-effect-free. A branch chain classifies the best-effort ids without boxing the argument
+   * for a set probe on the hot path.
    */
   public static EgressPriority of(int protocolId) {
-    return forProtocol(protocolId);
-  }
-
-  /**
-   * The egress class of the given mini-protocol number: TxSubmission2 and the provisional Leios
-   * range are {@link #LOW}, everything else {@link #HIGH}. Same classification as {@link #of(int)}
-   * (which delegates here); kept as a branch chain so the hot path boxes nothing.
-   */
-  public static EgressPriority forProtocol(int protocolId) {
     return (protocolId == MiniProtocolId.TX_SUBMISSION2.number()
             || (protocolId >= MiniProtocolId.LEIOS_ANNOUNCE.number()
                 && protocolId <= MiniProtocolId.LEIOS_VOTES.number()))

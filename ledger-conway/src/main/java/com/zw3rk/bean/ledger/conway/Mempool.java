@@ -1237,6 +1237,66 @@ public final class Mempool {
           eraFloorMajor);
     }
 
+    /**
+     * P2-B: this parent state ticked across an epoch boundary via a {@link TickedLedgerView}.
+     * Upstream ticks the ledger to the forging slot before packing (ouroboros-consensus {@code
+     * NodeKernel.hs:672-701}: {@code applyChainTick}, then {@code getSnapshotFor}); the view is
+     * that transition, run on the live state and undone, so the forge judges against it instead
+     * of failing closed to an NDC-B22 empty body. The certificate state is the view's, the
+     * treasury answers the view's epoch, VRF and BLS ownership are the view's, the ledger epoch
+     * is the view's (so {@link ForgeRetention#ledgerBoundaryAhead} is false), and the enacted
+     * governance view is dropped (a boundary may have enacted a new root or constitution, as in
+     * {@link #under}). Every other field is preserved.
+     */
+    public ForgeValidationState atTickedBoundary(TickedLedgerView view) {
+      java.util.Objects.requireNonNull(view, "view");
+      CertStateSource tickedCerts = CertStateSource.fixed(view.certState());
+      LedgerValidator.TreasuryView tickedTreasury =
+          view.treasury().isPresent()
+              ? asked -> asked == view.epoch() ? view.treasury() : java.util.OptionalLong.empty()
+              : treasury;
+      java.util.Map<TickedLedgerView.VrfQuery, java.util.Optional<String>> owners =
+          view.vrfOwners();
+      LedgerValidator.PoolVrfKeyHashSource tickedVrf =
+          poolVrfKeyHashSource == null
+              ? null
+              : (vrfHex, poolIdHex) ->
+                  owners.getOrDefault(
+                      new TickedLedgerView.VrfQuery(vrfHex, poolIdHex),
+                      java.util.Optional.empty());
+      java.util.Map<TickedLedgerView.BlsQuery, java.util.Optional<String>> blsOwners =
+          view.blsOwners();
+      LedgerValidator.PoolBlsKeyHashSource tickedBls =
+          poolBlsKeyHashSource == null
+              ? null
+              : (blsHex, poolIdHex) ->
+                  blsOwners.getOrDefault(
+                      new TickedLedgerView.BlsQuery(blsHex, poolIdHex),
+                      java.util.Optional.empty());
+      return new ForgeValidationState(
+          base,
+          pparams,
+          tickedCerts,
+          certStateRequired,
+          govState,
+          govStateRequired,
+          networkId,
+          tickedTreasury,
+          drepDelegations,
+          protocolMajor,
+          tickedVrf,
+          tickedBls,
+          registrationRefusals,
+          hardForkBase,
+          forgeEpoch,
+          null,
+          view.epoch(),
+          ratifyEnteredEpoch,
+          boundaryClock,
+          governanceSource,
+          eraFloorMajor);
+    }
+
     /** X45: this parent state for a forge in {@code epoch}, everything else unchanged. */
     /** This state counting its refusals into {@code refusals} instead (a pre-build's scratch). */
     public ForgeValidationState withRefusals(RegistrationRefusals refusals) {
@@ -1848,6 +1908,16 @@ public final class Mempool {
     return lastConfirmedHeld;
   }
 
+  /** How many held txs carry state the fast path cannot see — the clearAccepted regression. */
+  synchronized int accountRelevantHeldForTest() {
+    return accountRelevantHeld;
+  }
+
+  /** Whether no held invalid_before bound survives — the clearAccepted regression. */
+  synchronized boolean startBucketsEmptyForTest() {
+    return startBuckets.isEmpty();
+  }
+
   /**
    * Defect B (leios empty-forge, 2026-07-16): a bounded buffer of transactions <b>drained at the
    * volatile tip</b> — removed as "confirmed" by a block that is not yet settled (bean's own forge,
@@ -2082,14 +2152,18 @@ public final class Mempool {
   // found zero divergences. E2 (owner ruling 2026-10-14): the same property is the kill-switch of
   // the node's enforcing block validator too (BlockValidator.scriptPlanEnforce, default-on), which
   // raises the plan on the LedgerValidator of each leg it judges. A LedgerValidator nobody raises
-  // keeps its own field, ScriptPurposePlan.enforcementConfigured() (opt-in), and only counts — see
-  // ScriptPurposePlan's class javadoc.
+  // keeps its own field, ScriptPurposePlan.enforcementConfigured() (the dedicated un-raised opt-in
+  // ScriptPurposePlan.ENFORCE_UNRAISED_PROPERTY, P1), and only counts — see ScriptPurposePlan's
+  // class javadoc.
   private boolean scriptPlanEnforce = defaultScriptPlanEnforceAtAdmission();
 
-  /** {@link #scriptPlanEnforce}'s default: true unless explicitly set to {@code false}. */
+  /**
+   * {@link #scriptPlanEnforce}'s default: the shared kill-switch {@link
+   * ScriptPurposePlan#killSwitchEnabled()} — true unless explicitly set to {@code false} — so
+   * admission/forge and the enforcing block validator can never drift apart again (P1).
+   */
   private static boolean defaultScriptPlanEnforceAtAdmission() {
-    String value = System.getProperty(ScriptPurposePlan.ENFORCE_PROPERTY);
-    return value == null || Boolean.parseBoolean(value);
+    return ScriptPurposePlan.killSwitchEnabled();
   }
 
   // ADR-04 owner-gated posture, mirrored on every validator this mempool constructs.
@@ -2267,16 +2341,18 @@ public final class Mempool {
     // M-GOD2-RESIDUE: evaluate the held Plutus transactions against the new posture off the
     // monitor; the upgrade below reuses each verdict whose capture still describes its state.
     List<Phase2Job> jobs;
-    int ticket;
-    synchronized (this) {
-      ticket = beginFullRebuildPass();
-      jobs = capturePass(tipUtxo, pparams, slotTime, List.of(), List.copyOf(accepted.values()));
-    }
-    awaitOffMonitorPause();
-    Map<String, Phase2Verdict> verdicts = evaluateOffMonitor(jobs);
-    synchronized (this) {
-      boolean published = false;
-      try {
+    int ticket = 0;
+    boolean started = false;
+    boolean published = false;
+    try {
+      synchronized (this) {
+        ticket = beginFullRebuildPass();
+        started = true;
+        jobs = capturePass(tipUtxo, pparams, slotTime, List.of(), List.copyOf(accepted.values()));
+      }
+      awaitOffMonitorPause();
+      Map<String, Phase2Verdict> verdicts = evaluateOffMonitor(jobs);
+      synchronized (this) {
         precomputedPhase2.putAll(verdicts);
         try {
           upgradeToFullValidation(tipUtxo, pparams, networkId, slotTime);
@@ -2284,8 +2360,12 @@ public final class Mempool {
         } finally {
           precomputedPhase2.clear();
         }
-      } finally {
-        endFullRebuildPass(ticket, published);
+      }
+    } finally {
+      if (started) {
+        synchronized (this) {
+          endFullRebuildPass(ticket, published);
+        }
       }
     }
   }
@@ -2411,6 +2491,12 @@ public final class Mempool {
       this.pparamsChangedSinceRebuild = true;
       armForgeRebuildPending();
       awaitBeforeForgeSourcesPublish();
+      // New parameters cost scripts differently: drop cached Phase-2 verdicts, but only when the
+      // value actually changed (a re-enactment of identical parameters keeps the warm cache; the
+      // key's value comparison would miss a drift anyway).
+      if (!Objects.equals(this.pparams, updated)) {
+        phase2Reuse.clear();
+      }
       this.pparams = updated;
       updateForgeSafe(); // T22: pparams -> null would drop forge-safety; keep the gate in step
       // The validator is admission state, not the lock-free forge view. Sources stay on the
@@ -2427,14 +2513,27 @@ public final class Mempool {
    * enact sinks did) each arm/rebuild/publish independently: the first call's rebuild re-opens the
    * forge with the NEW pparams paired with the OLD major before the second call even runs — a
    * window {@link #forgeValidationState()} can hand a concurrent forge read — and the boundary pays
-   * two full O(pool) rebuilds instead of one. A no-op before full validation is wired (relaxed mode
-   * / tests), matching {@link #setProtocolParams}.
+   * two full O(pool) rebuilds instead of one. Before full validation is wired (relaxed mode /
+   * tests), retain the enacted parameters and major without rebuilding.
    */
   public void setProtocolParamsAndMajor(ProtocolParams updated, int enactedMajor) {
     this.latestEnactedParams = updated;
     recomputeCapacity(); // w45a: the capacity follows the parameters, relaxed or not
     synchronized (this) {
       if (!fullValidation) {
+        this.protocolMajor = enactedMajor;
+        return;
+      }
+      // Item 4: semantic no-op guard. A re-enactment that changes neither the parameters
+      // (record equality covers every field, cost model and presence flag — never reference
+      // identity) nor the effective major must not arm a rebuild or revalidate, and must not
+      // clear an already-owed one.
+      int before = effectiveProtocolMajor();
+      int after = dijkstraTip.getAsBoolean() ? DIJKSTRA_PROTOCOL_MAJOR : enactedMajor;
+      boolean paramsPresenceEqual = (this.pparams == null) == (updated == null);
+      if (paramsPresenceEqual && Objects.equals(this.pparams, updated) && after == before) {
+        // Dijkstra pins the effective major, but must not discard the enacted value.
+        this.protocolMajor = enactedMajor;
         return;
       }
       // Arm before any lock-free-visible parameter write — same reasoning as setProtocolParams
@@ -2442,6 +2541,10 @@ public final class Mempool {
       this.pparamsChangedSinceRebuild = true;
       armForgeRebuildPending();
       awaitBeforeForgeSourcesPublish();
+      // Past the semantic no-op guard above, the parameters and/or the major change: cached
+      // Phase-2 verdicts belong to the old posture (the key's value comparison would miss them
+      // anyway).
+      phase2Reuse.clear();
       this.pparams = updated;
       // Set the major BEFORE building the validator: newValidator reads effectiveProtocolMajor(),
       // so the rebuilt validator — and the rebuild this triggers below — sees pparams and major
@@ -6319,22 +6422,24 @@ public final class Mempool {
     // M-GOD2-RESIDUE: evaluate the held Plutus transactions' scripts off the monitor first; the
     // rebuild below reuses each verdict whose capture still describes the state it validates in.
     List<Phase2Job> jobs;
-    int ticket;
-    synchronized (this) {
-      ticket = beginFullRebuildPass();
-      jobs =
-          capturePass(
-              fullValidation ? newTipUtxo : null,
-              pparams,
-              slotTime,
-              List.of(),
-              List.copyOf(accepted.values()));
-    }
-    awaitOffMonitorPause();
-    Map<String, Phase2Verdict> verdicts = evaluateOffMonitor(jobs);
-    synchronized (this) {
-      boolean published = false;
-      try {
+    int ticket = 0;
+    boolean started = false;
+    boolean published = false;
+    try {
+      synchronized (this) {
+        ticket = beginFullRebuildPass();
+        started = true;
+        jobs =
+            capturePass(
+                fullValidation ? newTipUtxo : null,
+                pparams,
+                slotTime,
+                List.of(),
+                List.copyOf(accepted.values()));
+      }
+      awaitOffMonitorPause();
+      Map<String, Phase2Verdict> verdicts = evaluateOffMonitor(jobs);
+      synchronized (this) {
         precomputedPhase2.putAll(verdicts);
         try {
           // Apply even if a newer arm is already owed: this pass re-evaluates under the
@@ -6344,8 +6449,12 @@ public final class Mempool {
         } finally {
           precomputedPhase2.clear();
         }
-      } finally {
-        endFullRebuildPass(ticket, published);
+      }
+    } finally {
+      if (started) {
+        synchronized (this) {
+          endFullRebuildPass(ticket, published);
+        }
       }
     }
   }
@@ -6583,38 +6692,40 @@ public final class Mempool {
    */
   public void revalidate() {
     List<Phase2Job> jobs;
-    int ticket;
-    synchronized (this) {
-      // WS43: catch a major that moved on its own since the held set was last judged — the one
-      // change setProtocolMajor/setDijkstraTip cannot see coming, because nothing calls them.
-      // Arm exactly as they do, before anything else, so a concurrent lock-free forge read cannot
-      // observe an open gate paired with a stale judgement while this pass is still deciding.
-      if (fullValidation && !pparamsChangedSinceRebuild && majorDriftedSinceLastJudged()) {
-        pparamsChangedSinceRebuild = true;
-        armForgeRebuildPending();
+    int ticket = 0;
+    boolean started = false;
+    boolean published = false;
+    try {
+      synchronized (this) {
+        // WS43: catch a major that moved on its own since the held set was last judged — the one
+        // change setProtocolMajor/setDijkstraTip cannot see coming, because nothing calls them.
+        // Arm exactly as they do, before anything else, so a concurrent lock-free forge read cannot
+        // observe an open gate paired with a stale judgement while this pass is still deciding.
+        if (fullValidation && !pparamsChangedSinceRebuild && majorDriftedSinceLastJudged()) {
+          pparamsChangedSinceRebuild = true;
+          armForgeRebuildPending();
+        }
+        if (incrementalRevalidationSafe()) {
+          revalidateIncremental();
+          refreshForgeSnapshot(); // T22: the incremental branch drops in place, so publish here
+          return;
+        }
+        // Relaxed mode (witness re-check), no base yet, pparams changed, or (WS43) the major
+        // drifted: full rebuild. M-GOD2-RESIDUE: capture its held Plutus transactions here and
+        // evaluate them off the monitor.
+        ticket = beginFullRebuildPass();
+        started = true;
+        jobs =
+            capturePass(
+                fullValidation ? validationBase : null,
+                pparams,
+                slotTime,
+                List.of(),
+                List.copyOf(accepted.values()));
       }
-      if (incrementalRevalidationSafe()) {
-        revalidateIncremental();
-        refreshForgeSnapshot(); // T22: the incremental branch drops in place, so publish here
-        return;
-      }
-      // Relaxed mode (witness re-check), no base yet, pparams changed, or (WS43) the major
-      // drifted: full rebuild. M-GOD2-RESIDUE: capture its held Plutus transactions here and
-      // evaluate them off the monitor.
-      ticket = beginFullRebuildPass();
-      jobs =
-          capturePass(
-              fullValidation ? validationBase : null,
-              pparams,
-              slotTime,
-              List.of(),
-              List.copyOf(accepted.values()));
-    }
-    awaitOffMonitorPause();
-    Map<String, Phase2Verdict> verdicts = evaluateOffMonitor(jobs);
-    synchronized (this) {
-      boolean published = false;
-      try {
+      awaitOffMonitorPause();
+      Map<String, Phase2Verdict> verdicts = evaluateOffMonitor(jobs);
+      synchronized (this) {
         precomputedPhase2.putAll(verdicts);
         try {
           // Re-decided: the state may have moved while the monitor was free. A pass whose
@@ -6633,8 +6744,12 @@ public final class Mempool {
         // refresh of its own); the rebuild branch already refreshed, so the guard makes this a
         // no-op.
         refreshForgeSnapshot();
-      } finally {
-        endFullRebuildPass(ticket, published);
+      }
+    } finally {
+      if (started) {
+        synchronized (this) {
+          endFullRebuildPass(ticket, published);
+        }
       }
     }
   }
@@ -8777,6 +8892,23 @@ public final class Mempool {
   private boolean phase2Enforce =
       !"false".equalsIgnoreCase(System.getProperty("cardano.bean.phase2.enforce", "true"));
 
+  /**
+   * Verified mempool Phase-2 verdicts, shared with peer block adoption: when a peer's block
+   * contains a transaction this mempool already validated, the block path reuses the cached
+   * verdict instead of re-running UPLC evaluation. The reuse is fail-closed (see {@link
+   * Phase2ReuseCache}); any contract miss falls back to full evaluation. Never null; cleared
+   * whenever the protocol parameters or major version change.
+   */
+  private final Phase2ReuseCache phase2Reuse = new Phase2ReuseCache();
+
+  /**
+   * The shared verified-verdict cache the block validator consults on peer block adoption (wired
+   * once at boot; see {@code SnapshotBoot}).
+   */
+  public Phase2ReuseCache phase2ReuseCache() {
+    return phase2Reuse;
+  }
+
   /** Toggle M5 phase-2 mempool enforcement (the reversible flip; for ops / tests). */
   public synchronized void setPhase2Enforce(boolean enforce) {
     this.phase2Enforce = enforce;
@@ -8868,6 +9000,9 @@ public final class Mempool {
         // major with the pre-rebuild held set.
         this.pparamsChangedSinceRebuild = true;
         armForgeRebuildPending();
+        // A new major costs scripts differently: drop cached Phase-2 verdicts (value comparison
+        // in the key would miss them anyway; this frees the entries immediately).
+        phase2Reuse.clear();
       }
       this.protocolMajor = enactedMajor;
       if (validator != null) {
@@ -8982,11 +9117,27 @@ public final class Mempool {
     } else if (phase2DeferArmed) {
       deferredPhase2 =
           Phase2Job.capture(
-              tx, pparams, effectiveSt, major, decodeMajor(), scriptPlanEnforce, seam, working);
+              tx,
+              pparams,
+              effectiveSt,
+              major,
+              decodeMajor(),
+              scriptPlanEnforce,
+              seam,
+              working,
+              phase2Reuse);
       return Optional.of(PHASE2_DEFERRED);
     }
     return evaluatePhase2(
-        tx, pparams, working, effectiveSt, major, decodeMajor(), scriptPlanEnforce, seam);
+        tx,
+        pparams,
+        working,
+        effectiveSt,
+        major,
+        decodeMajor(),
+        scriptPlanEnforce,
+        seam,
+        phase2Reuse);
   }
 
   private SlotTime effectivePhase2SlotTime(SlotTime st) {
@@ -9058,7 +9209,15 @@ public final class Mempool {
       if (hasPlutus(tx, view)) {
         jobs.add(
             Phase2Job.capture(
-                tx, pp, effectiveSt, major, decodeMajor(), scriptPlanEnforce, seam, view));
+                tx,
+                pp,
+                effectiveSt,
+                major,
+                decodeMajor(),
+                scriptPlanEnforce,
+                seam,
+                view,
+                phase2Reuse));
       }
       applyDeltaTo(view, tx);
     }
@@ -9120,7 +9279,8 @@ public final class Mempool {
   }
 
   /** A deferred phase-2 evaluation: the candidate plus its {@link Phase2Capture}. */
-  private record Phase2Job(Tx tx, Phase2Capture capture, TxAdmissionSeam seam) {
+  private record Phase2Job(
+      Tx tx, Phase2Capture capture, TxAdmissionSeam seam, Phase2ReuseCache reuse) {
 
     /** Capture under the monitor. O(inputs) lookups; no evaluation. */
     static Phase2Job capture(
@@ -9131,7 +9291,8 @@ public final class Mempool {
         int eraMajor,
         boolean scriptPlanEnforce,
         TxAdmissionSeam seam,
-        Map<Transaction.Input, UtxoEntry> working) {
+        Map<Transaction.Input, UtxoEntry> working,
+        Phase2ReuseCache reuse) {
       Map<Transaction.Input, UtxoEntry> resolved = new HashMap<>();
       for (TxLevelProjection.TxLevel level : tx.levels()) {
         for (Transaction.Input in : level.inputs()) {
@@ -9155,7 +9316,8 @@ public final class Mempool {
           tx,
           new Phase2Capture(
               pparams, slotTime, protocolMajor, eraMajor, scriptPlanEnforce, resolved),
-          seam);
+          seam,
+          reuse);
     }
 
     /**
@@ -9173,7 +9335,8 @@ public final class Mempool {
               capture.protocolMajor(),
               capture.eraMajor(),
               capture.scriptPlanEnforce(),
-              seam);
+              seam,
+              reuse);
       return view.stray ? null : new Phase2Verdict(tx.transaction().txId(), capture, reject);
     }
   }
@@ -9218,6 +9381,52 @@ public final class Mempool {
   }
 
   /**
+   * Publish a mempool-verified Phase-2 verdict into the shared reuse cache for peer block
+   * adoption. Only passing Conway evaluations are published — never seam-claimed or hierarchical
+   * transactions, never {@code is_valid == false} — and every fail-closed gate of {@link
+   * Phase2ReuseCache#snapshotFor} applies. Never throws: a snapshot failure only costs a future
+   * re-evaluation, and admission must never break on a cache hook.
+   */
+  private static void publishPhase2Reuse(
+      Phase2ReuseCache reuse,
+      Tx tx,
+      ProtocolParams pparams,
+      Map<Transaction.Input, UtxoEntry> working,
+      SlotTime slotTime,
+      int protocolMajor,
+      boolean scriptPlanEnforce,
+      Phase2Validator.Result result) {
+    if (reuse == null || result == null || !result.valid() || !result.planValid()) {
+      return;
+    }
+    try {
+      byte[] rawBody = tx.rawBody();
+      boolean hierarchy = rawBody == null || TxLevelProjection.active().isHierarchy(rawBody);
+      Phase2ReuseCache.Snapshot snapshot =
+          Phase2ReuseCache.snapshotFor(
+              tx.transaction(),
+              tx.witnessSet(),
+              tx.rawWitnessSet(),
+              tx.valid(),
+              working,
+              pparams,
+              protocolMajor,
+              slotTime,
+              scriptPlanEnforce,
+              com.zw3rk.bean.plutus.uplc.CostModel.TextMeasureMode.ENFORCE,
+              Set.of(),
+              LeiosPrototype.active(),
+              false,
+              hierarchy);
+      if (snapshot != null) {
+        reuse.publish(snapshot, result);
+      }
+    } catch (RuntimeException e) {
+      // Fail-closed: skip the publish; the verdict stands, the block path re-evaluates.
+    }
+  }
+
+  /**
    * The pure phase-2 costing sub-step of {@link #validatePhase2} (GOD-2): evaluate the
    * transaction's Plutus scripts against the supplied state; empty = passed, present = the reject
    * reason. Static — it reads exactly its parameters, never Mempool fields — so {@link Phase2Job}
@@ -9233,7 +9442,8 @@ public final class Mempool {
       int protocolMajor,
       int eraMajor,
       boolean scriptPlanEnforce,
-      TxAdmissionSeam seam) {
+      TxAdmissionSeam seam,
+      Phase2ReuseCache reuse) {
     if (seam != null && protocolMajor >= DIJKSTRA_PROTOCOL_MAJOR && seam.claims(tx)) {
       try {
         TxAdmissionSeam.Phase2Outcome out =
@@ -9292,6 +9502,7 @@ public final class Mempool {
               // (characters under A-C); only the block path counts before it enforces.
               com.zw3rk.bean.plutus.uplc.CostModel.TextMeasureMode.ENFORCE);
       if (r.valid()) {
+        publishPhase2Reuse(reuse, tx, pparams, working, slotTime, protocolMajor, scriptPlanEnforce, r);
         return Optional.empty();
       }
       // T20 / #102: a failing script is NOT its own ledger failure — the UTXOS rule rejects the
@@ -9994,16 +10205,15 @@ public final class Mempool {
     Tx replaced = accepted.put(idHex, tx); // id-keyed store; insertion order == arrival order
     heldIds.add(idHex); // M-HASTX: published AFTER the store — see the heldIds field doc
     contentVersion++;
-    noteHeldChange();
     if (replaced != null) {
       // Callers dedup-check before storing, so this should not happen; if it ever does the buffer
       // is no longer a prefix of the held set and the next publish must rebuild rather than lie.
-      unindexHeld(idHex, replaced); // R1: keep the indices exact even on this defensive path
+      unindexHeld(idHex, replaced); // keep the indices exact even on this defensive path
       indexHeld(idHex, tx);
       publishAppendOnly = false;
       return;
     }
-    indexHeld(idHex, tx); // R1: the funnels are the ONLY writers of the no-op detector's indices
+    indexHeld(idHex, tx); // the funnels are the ONLY writers of the held-set indices
     if (publishAppendOnly) {
       appendToPublishBuf(tx);
     }
@@ -10201,9 +10411,8 @@ public final class Mempool {
     heldIds.remove(idHex); // M-HASTX: withdrawn BEFORE the store — see the heldIds field doc
     Tx removed = accepted.remove(idHex); // O(1) keyed removal, was an O(n) list scan+shift
     if (removed != null) {
-      unindexHeld(idHex, removed); // R1: keep the detector/closure indices in step with the set
+      unindexHeld(idHex, removed); // keep the closure/expiry indices in step with the set
       contentVersion++;
-      noteHeldChange();
       publishAppendOnly = false; // the buffer is no longer a prefix — rebuild on the next publish
       if (capacityBackpressure) {
         signalSpace(); // F4: a parked admit may fit now — it re-judges on wake
@@ -10222,8 +10431,8 @@ public final class Mempool {
     if (!accepted.isEmpty()) {
       heldIds.clear(); // M-HASTX: withdrawn BEFORE the store — see the heldIds field doc
       accepted.clear();
-      // R1: an emptied held set has empty indices — by definition, not by n unindex calls. The
-      // admitted-slot buckets are NOT cleared here: they track admittedAtSlot, which survives this
+      // An emptied held set has empty indices — by definition, not by n unindex calls. The
+      // admitted stamps are NOT cleared here: they track admittedAtSlot, which survives this
       // (commitEvictionAdmit clears+re-puts the held map while survivors keep their TTL stamps).
       watchedInputRefs.clear();
       expiryBuckets.clear();
@@ -10231,7 +10440,6 @@ public final class Mempool {
       subLevelOwnerById.clear(); // PERF-DS-1: an emptied held set has an empty sub-level index
       accountRelevantHeld = 0;
       contentVersion++;
-      noteHeldChange();
       publishAppendOnly = false;
       if (capacityBackpressure) {
         signalSpace(); // F4: wholesale clear (rebuild/setTip) — waiters re-judge once published

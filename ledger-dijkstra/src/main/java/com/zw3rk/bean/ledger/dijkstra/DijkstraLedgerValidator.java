@@ -719,6 +719,7 @@ public final class DijkstraLedgerValidator {
     validator.setPoolBlsKeyHashSource(poolBlsKeyHashSource);
     validator.setEpochOfSlot(epochOfSlot);
     validator.setTreasury(treasury);
+    validator.setTreasuryBlockPath(blockPath);
     validator.setDRepDelegations(drepDelegations);
     validator.setDRepDelegatorIndex(drepDelegatorIndex);
     validator.pinDRepRegistrations(state.dreps());
@@ -742,7 +743,7 @@ public final class DijkstraLedgerValidator {
     // WS76 (F4): the Dijkstra era is exactly protocol 12 (Era.hs: ProtVerLow = ProtVerHigh = 12).
     // Unset, the delegate judged under the compiled-in 11 — a Conway major for a Dijkstra closure.
     validator.setProtocolMajor(DIJKSTRA_PROTOCOL_MAJOR);
-    if (wellFormedCountOnly) {
+    if (wellFormedCountOnly || blockPath) {
       monitoredDelegates.add(validator);
     }
     return validator;
@@ -2835,10 +2836,15 @@ public final class DijkstraLedgerValidator {
     } else if (prototype != null && prototype.atLeast(LeiosPrototype.W42)) {
       // W42-6: every level checks the declared treasury on both arms (9df9f98c). Pool retirement
       // and the Leios-key registration stay on the valid arm (DJINVALID-1).
-      judgeInvalidArm(
-          () ->
-              com.zw3rk.bean.ledger.conway.TxAdmissionSeam.requireTreasuryValue(
-                  levelValidator, level));
+      if (blockPath) {
+        // Treasury has its own block policy; LEIOS_INVALID_ARM must not mask enforcement.
+        com.zw3rk.bean.ledger.conway.TxAdmissionSeam.requireTreasuryValue(levelValidator, level);
+      } else {
+        judgeInvalidArm(
+            () ->
+                com.zw3rk.bean.ledger.conway.TxAdmissionSeam.requireTreasuryValue(
+                    levelValidator, level));
+      }
     }
     if (topLevel) {
       // Q20: the top transaction's collateral return (a sub_transaction_body has no key 16).

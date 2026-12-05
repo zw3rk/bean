@@ -155,8 +155,8 @@ final class N2cWiring {
         snapshotStateBytes != null
             ? new SnapshotNodeQueryState(snapshotStateBytes, snapshotUtxo, reader)
             : null;
-    // From-genesis (snapshot-less, magic-164) path: there is no snapshot state to re-serve real
-    // protocol parameters from, but the off-heap UTxO overlay IS populated by the follow loop — so
+    // The snapshot-less path binds the Conway parameter follower after the genesis seed is built.
+    // Its off-heap UTxO overlay is populated by the follow loop, so
     // serve `query utxo` from that same live `snapshotUtxo` instance (not a second one), instead of
     // the empty default a bare ChainNodeQueryState used to return. tip/era stay chain-derived. Its
     // staking queries (tags 10/16/17) stay empty until `main()` binds the LedgerStateTracker

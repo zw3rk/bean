@@ -228,7 +228,9 @@ public final class GenesisParamState {
       try {
         validateCostModels(update);
         for (long key : keysOf(update)) {
-          if (GenesisPParams.indexOfUpdateKey(key) >= 0 && !FOLLOWED_KEYS.contains((int) key)) {
+          if (base.size() == GenesisPParams.WIDTH
+              && GenesisPParams.indexOfUpdateKey(key) >= 0
+              && !FOLLOWED_KEYS.contains((int) key)) {
             reportStale(epoch, (int) key);
           }
         }

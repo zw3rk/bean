@@ -139,7 +139,7 @@ final class Regression_refresh_noop_ignores_key_and_denominator_changes {
     java.math.BigInteger rotated = LeiosTestStake.secretFor(pool(99));
     LeiosBlsStake p1Rotated =
         new LeiosBlsStake(
-            P1, 300, 300, 400, BlsVote.publicKey(rotated), BlsVote.possessionProof(rotated));
+            P1, 300, 300, 400, BlsVote.publicKey(rotated), BlsVote.possessionProof(rotated, BlsVote.PopDst.SIGNING_SUITE));
     // Assert the rotation is REAL: the registered key must actually differ from the original.
     // (The previous form compared a one-element list against the empty list, which cannot fail and
     // would have passed even if the "rotated" key were identical — leaving the test's premise

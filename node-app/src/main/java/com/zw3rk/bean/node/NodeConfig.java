@@ -324,7 +324,7 @@ public record NodeConfig(
   static final List<String> LEIOS_ONLY_PROPERTIES =
       List.of(
           com.zw3rk.bean.ledger.conway.LeiosPrototype.PROPERTY,
-          "cardano.bean.leios.eb.enforce",
+          FoldSinkStage.EB_ENFORCE_PROPERTY,
           "cardano.bean.leios.cert.enforce",
           "cardano.bean.leios.cert.structural.enforce",
           FullNodeMain.VOTE_VALIDATE_PROP);

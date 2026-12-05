@@ -139,8 +139,21 @@ public final class LedgerValidator implements AdmissionRules {
   // state
   // (see the class Javadoc's thread-safety note), so a plain long suffices.
   private long phase2Divergences = 0;
+  private long phase2Reuses;
+  private long phase2Evaluations;
+
+  long phase2ReuseCount() {
+    return phase2Reuses;
+  }
+
+  long phase2EvaluationCount() {
+    return phase2Evaluations;
+  }
+
   // ADR-05/06/07 owner gate. Sampled at construction like StrictWireValidation; the setter is the
-  // explicit runtime/test seam. Default OFF until the settled-history differential is clear.
+  // explicit runtime/test seam. Default OFF (the un-raised opt-in
+  // ScriptPurposePlan.ENFORCE_UNRAISED_PROPERTY, P1) until the settled-history differential is
+  // clear.
   private boolean scriptPlanEnforce = ScriptPurposePlan.enforcementConfigured();
 
   /** NDC-2: see {@link #setScriptWellFormedDeferred}. */
@@ -496,6 +509,8 @@ public final class LedgerValidator implements AdmissionRules {
    * refuses a declaration (G3).
    */
   private TreasuryView treasury;
+
+  private boolean treasuryBlockPath;
 
   /**
    * Wire the treasury {@link #requireTreasuryValue} compares against; null is "unknown" (inert on
@@ -2090,8 +2105,10 @@ public final class LedgerValidator implements AdmissionRules {
       // re-read the view so a later transaction of the pass sees the new committee (NDC-4 K).
       certState = certAccumulator.state();
     } else if (certState != null && !tx.certificates().isEmpty()) {
-      // No deposits to record (no pparams), but the committee fold needs none: keep it advancing.
-      certState = certStateAfterCertificates(tx);
+      // Explicit deposits and registration membership still advance without parameters. Legacy
+      // registrations have an unknown deposit; retaining their membership prevents double refunds.
+      certState = certState.applyCertificates(
+          tx.certificates(), CertState.DEPOSIT_UNKNOWN, CertState.DEPOSIT_UNKNOWN, 0L);
     }
     recordDRepDelegationEffects(tx);
   }
@@ -2229,25 +2246,44 @@ public final class LedgerValidator implements AdmissionRules {
 
   /** Validate and apply a block transaction without a slot (skip the validity-interval check). */
   public void applyBlockTransaction(ConwayBlockBody.BlockTransaction blockTx) {
-    applyBlockTransaction(blockTx, OptionalLong.empty());
+    applyBlockTransaction(blockTx, OptionalLong.empty(), null);
   }
 
   /** As above, with the containing block's {@code slot} so the validity interval is checked. */
   public void applyBlockTransaction(ConwayBlockBody.BlockTransaction blockTx, long slot) {
-    applyBlockTransaction(blockTx, OptionalLong.of(slot));
+    applyBlockTransaction(blockTx, OptionalLong.of(slot), null);
+  }
+
+  /** Block-local completed Phase-2 work; null requests ordinary sequential validation. */
+  public void applyBlockTransaction(
+      ConwayBlockBody.BlockTransaction blockTx, long slot, PrevalidatedPhase2 prevalidated) {
+    // Defensive boundary if this final class is ever opened; Dijkstra owns a separate path.
+    if (getClass() != LedgerValidator.class) {
+      applyBlockTransaction(blockTx, slot);
+      return;
+    }
+    applyBlockTransaction(blockTx, OptionalLong.of(slot), prevalidated);
   }
 
   private void applyBlockTransaction(ConwayBlockBody.BlockTransaction blockTx, OptionalLong slot) {
+    applyBlockTransaction(blockTx, slot, null);
+  }
+
+  private void applyBlockTransaction(
+      ConwayBlockBody.BlockTransaction blockTx,
+      OptionalLong slot,
+      PrevalidatedPhase2 prevalidated) {
     boolean priorPhase2Valid = phase2Valid;
     phase2Valid = blockTx.valid();
     try {
-      applyBlockTransaction0(blockTx, slot);
+      applyBlockTransaction0(blockTx, slot, prevalidated);
     } finally {
       phase2Valid = priorPhase2Valid;
     }
   }
 
-  private void applyBlockTransaction0(ConwayBlockBody.BlockTransaction blockTx, OptionalLong slot) {
+  private void applyBlockTransaction0(
+      ConwayBlockBody.BlockTransaction blockTx, OptionalLong slot, PrevalidatedPhase2 prevalidated) {
     recordValidationSlot(slot);
     Transaction tx = blockTx.tx();
     // Redeemer-container rules are applied by the era decoder that parsed the witness bytes.
@@ -2294,6 +2330,12 @@ public final class LedgerValidator implements AdmissionRules {
       // :309-321). Count-only (MonitoredRule), like every NDC-4 rule on the block path.
       blockMonitored(MonitoredRule.POOL_RETIRE_REGISTERED, () -> monitorPoolRetirements(tx));
       requireCertificateDeposits(tx);
+      // Refunds counted by conservation must belong to an account that still exists at this
+      // certificate's position. Admission's opt-in flag must not bypass this on a wired block.
+      if (certState != null) {
+        requireStakeRegistrations(tx, true);
+        requireDRepRegistrations(tx, true);
+      }
       // NDC-4 DELEG: Deleg.hs:283-299 (delegator, delegatee pool, delegatee DRep), count-only.
       blockMonitored(
           MonitoredRule.DELEG_DELEGATOR_REGISTERED, () -> requireDelegatorsRegistered(tx));
@@ -2451,12 +2493,24 @@ public final class LedgerValidator implements AdmissionRules {
     }
     // The chain-INVALID branch still re-runs requireCollateralRules in applyInvalid
     // (unconditionally, see its javadoc), after witnesses.
-    ScriptPurposePlan.Plan scriptPlan = followScriptPlan(tx, blockTx.witnessSet());
+    boolean reuse = prevalidated != null && matches(prevalidated, tx, blockTx.witnessSet(), slot);
+    // Count-only planning has observable counters/logs and deliberately returns no plan.
+    ScriptPurposePlan.Plan scriptPlan =
+        reuse && scriptPlanEnforce
+            ? prevalidated.plan()
+            : followScriptPlan(tx, blockTx.witnessSet());
     // L-SDH: UTXOW's script_data_hash binding. Like D-AUX above, it sits above the is_valid split.
     requireScriptIntegrity(blockTx, scriptPlan);
     // M5: evaluate Plutus phase-2 scripts. Deferred-authorized for now — all scripts
     // pass until full ScriptContext construction and per-redeemer evaluation is wired.
-    Phase2Validator.Result phase2 = evaluatePhase2(tx, blockTx.witnessSet(), scriptPlan, slot);
+    Phase2Validator.Result phase2;
+    if (reuse) {
+      phase2Reuses++;
+      monitorPhase2Horizon(tx, blockTx.witnessSet(), slot);
+      phase2 = prevalidated.result();
+    } else {
+      phase2 = evaluatePhase2(tx, blockTx.witnessSet(), scriptPlan, slot);
+    }
     noteTextMeasure(tx, blockTx, phase2);
     // The is_valid claim against bean's phase-2 verdict. With the script-purpose plan built
     // (scriptPlan != null: the node's block path and mempool enforce the plan unless
@@ -2842,6 +2896,15 @@ public final class LedgerValidator implements AdmissionRules {
   public static final String PAST_HORIZON_BLOCK_ENFORCE_PROP =
       "cardano.bean.pastHorizon.blockEnforce";
 
+  /**
+   * The single reader of {@link #PAST_HORIZON_BLOCK_ENFORCE_PROP} (P7): the past-horizon
+   * validity-interval rule enforces only under an explicit {@code =true}; callers must not
+   * duplicate the {@link Boolean#getBoolean} read.
+   */
+  public static boolean pastHorizonBlockEnforceEnabled() {
+    return Boolean.getBoolean(PAST_HORIZON_BLOCK_ENFORCE_PROP);
+  }
+
   private static final java.util.concurrent.atomic.AtomicLong PAST_HORIZON_MONITORED_COUNT =
       new java.util.concurrent.atomic.AtomicLong();
 
@@ -2939,39 +3002,286 @@ public final class LedgerValidator implements AdmissionRules {
    */
   private Phase2Validator.Result evaluatePhase2(
       Transaction tx, WitnessSet witnessSet, ScriptPurposePlan.Plan plan, OptionalLong slot) {
-    boolean explicitHorizon =
-        forecastHorizon != null || (slotTime != null && slotTime.horizon() != null);
-    boolean enforceAutoHorizon = Boolean.getBoolean(PAST_HORIZON_BLOCK_ENFORCE_PROP);
-    SlotTime phase2SlotTime = effectiveSlotTime(slot, explicitHorizon || enforceAutoHorizon);
-    if (!explicitHorizon
-        && !enforceAutoHorizon
-        && slotTime != null
-        && slot != null
-        && slot.isPresent()
-        && !witnessSet.redeemers().isEmpty()) {
-      SlotTime monitorSlotTime = slotTime.forValidationAtSlot(slot.getAsLong(), true);
-      try {
-        ScriptContextBuilder.guardValidityIntervalHorizon(tx.validityInterval(), monitorSlotTime);
-      } catch (ScriptContextBuilder.ContextError e) {
-        recordPastHorizonMonitored(id(tx), e.getMessage());
-      }
-    }
+    monitorPhase2Horizon(tx, witnessSet, slot);
+    return evaluatePhase2Work(tx, witnessSet, plan, slot);
+  }
+
+  private Phase2Validator.Result evaluatePhase2Work(
+      Transaction tx, WitnessSet witnesses, ScriptPurposePlan.Plan plan, OptionalLong slot) {
+    phase2Evaluations++;
     return Phase2Validator.evaluateScripts(
         tx,
-        witnessSet,
+        witnesses,
         pparams,
         utxo,
-        phase2SlotTime,
+        phase2SlotTime(slot),
         protocolMajor,
         // WB-11 (Astra R2): the enforcing block path missed the floor — the 9-argument overload
-        // below passes protocolMajor as BOTH majors, so V1/V2 contexts built as Babbage on a
+        // passes protocolMajor as BOTH majors, so V1/V2 contexts built as Babbage on a
         // Conway-born major-8 chain (refused V1 ref-inputs, inclusive upper bound), disagreeing
         // with the mempool and the monitor. Pass the judging era explicitly, as they do.
         effectiveMajor(),
         plan,
-        blockEnforced.contains(MonitoredRule.PLUTUS_TEXT_MEMORY)
-            ? CostModel.TextMeasureMode.ENFORCE
-            : CostModel.TextMeasureMode.COUNT);
+        textMeasureMode());
+  }
+
+  private SlotTime phase2SlotTime(OptionalLong slot) {
+    return effectiveSlotTime(
+        slot,
+        forecastHorizon != null
+            || (slotTime != null && slotTime.horizon() != null)
+            || pastHorizonBlockEnforceEnabled());
+  }
+
+  private CostModel.TextMeasureMode textMeasureMode() {
+    return blockEnforced.contains(MonitoredRule.PLUTUS_TEXT_MEMORY)
+        ? CostModel.TextMeasureMode.ENFORCE
+        : CostModel.TextMeasureMode.COUNT;
+  }
+
+  private void monitorPhase2Horizon(Transaction tx, WitnessSet witnessSet, OptionalLong slot) {
+    boolean explicitHorizon =
+        forecastHorizon != null || (slotTime != null && slotTime.horizon() != null);
+    if (!explicitHorizon
+        && !pastHorizonBlockEnforceEnabled()
+        && slotTime != null
+        && slot.isPresent()
+        && !witnessSet.redeemers().isEmpty()) {
+      try {
+        ScriptContextBuilder.guardValidityIntervalHorizon(
+            tx.validityInterval(), slotTime.forValidationAtSlot(slot.getAsLong(), true));
+      } catch (ScriptContextBuilder.ContextError e) {
+        recordPastHorizonMonitored(id(tx), e.getMessage());
+      }
+    }
+  }
+
+  /**
+   * Opaque completed-work token. Only prevalidatePhase2 can create one, after evaluation returns.
+   * Identity binds immutable transaction/witness/parameter objects; input contents bind
+   * independently materialized UTxO entries. No global cache and no success token for absent inputs
+   * or exceptions.
+   */
+  public static final class PrevalidatedPhase2 {
+    private final Transaction tx;
+    private final WitnessSet witnesses;
+    private final ProtocolParams params;
+    private final int major;
+    private final OptionalLong slot;
+    private final SlotTime clock;
+    private final ForecastHorizon horizon;
+    private final SlotTime effectiveClock;
+    private final boolean enforcePlan;
+    private final boolean autoHorizon;
+    private final CostModel.TextMeasureMode textMode;
+    private final Set<Credential> guards;
+    private final Map<Transaction.Input, List<Object>> inputs;
+    private final ScriptPurposePlan.Plan plan;
+    private final Phase2Validator.Result result;
+
+    private PrevalidatedPhase2(
+        LedgerValidator v,
+        Transaction tx,
+        WitnessSet witnesses,
+        OptionalLong slot,
+        Map<Transaction.Input, List<Object>> inputs,
+        ScriptPurposePlan.Plan plan,
+        Phase2Validator.Result result) {
+      this.tx = tx;
+      this.witnesses = witnesses;
+      this.params = v.pparams;
+      this.major = v.protocolMajor;
+      this.slot = slot;
+      this.clock = v.slotTime;
+      this.horizon = v.forecastHorizon;
+      this.effectiveClock = v.phase2SlotTime(slot);
+      this.enforcePlan = v.scriptPlanEnforce;
+      this.autoHorizon = pastHorizonBlockEnforceEnabled();
+      this.textMode = v.textMeasureMode();
+      this.guards = Set.copyOf(v.guards);
+      this.inputs = Map.copyOf(inputs);
+      this.plan = plan;
+      this.result = copyResult(result);
+    }
+
+    public ScriptPurposePlan.Plan plan() {
+      return plan;
+    }
+
+    public Phase2Validator.Result result() {
+      return copyResult(result);
+    }
+
+    private static Phase2Validator.Result copyResult(Phase2Validator.Result r) {
+      return new Phase2Validator.Result(
+          r.valid(),
+          r.planValid(),
+          List.copyOf(r.errors()),
+          r.budgetUsed(),
+          (java.util.BitSet) r.failedRedeemers().clone(),
+          r.textMeasureDisagreements());
+    }
+  }
+
+  /** Evaluate only Conway Phase-2 against a pinned per-transaction input map. */
+  public PrevalidatedPhase2 prevalidatePhase2(
+      Transaction tx, WitnessSet witnesses, OptionalLong slot) {
+    if (getClass() != LedgerValidator.class
+        || !orderedGuards.isEmpty()
+        || !plutusV4WitnessScripts.isEmpty()) return null;
+    Map<Transaction.Input, List<Object>> inputs = new HashMap<>();
+    for (Transaction.Input input : tx.readInputs()) {
+      UtxoEntry entry = utxo.get(input);
+      if (entry == null) return null;
+      inputs.put(input, phase2InputContents(entry));
+    }
+    // Count-only planning belongs to the sequential validator's telemetry, not worker threads.
+    ScriptPurposePlan.Plan plan = scriptPlanEnforce ? followScriptPlan(tx, witnesses) : null;
+    Phase2Validator.Result result = evaluatePhase2Work(tx, witnesses, plan, slot);
+    return new PrevalidatedPhase2(this, tx, witnesses, slot, inputs, plan, result);
+  }
+
+  boolean matches(PrevalidatedPhase2 p, Transaction tx, WitnessSet witnesses, OptionalLong slot) {
+    if (getClass() != LedgerValidator.class
+        || p.tx != tx
+        || p.witnesses != witnesses
+        || p.params != pparams
+        || p.major != protocolMajor
+        || !p.slot.equals(slot)
+        || !java.util.Objects.equals(p.horizon, forecastHorizon)
+        || !java.util.Objects.equals(p.clock, slotTime)
+        || !java.util.Objects.equals(p.effectiveClock, phase2SlotTime(slot))
+        || p.enforcePlan != scriptPlanEnforce
+        || p.autoHorizon != pastHorizonBlockEnforceEnabled()
+        || p.textMode != textMeasureMode()
+        || !p.guards.equals(guards)
+        || !orderedGuards.isEmpty()
+        || !plutusV4WitnessScripts.isEmpty()) {
+      return false;
+    }
+    if (!p.inputs.keySet().equals(new HashSet<>(tx.readInputs()))) return false;
+    for (var input : p.inputs.entrySet()) {
+      UtxoEntry actual = utxo.get(input.getKey());
+      if (actual == null || !input.getValue().equals(phase2InputContents(actual))) return false;
+    }
+    return true;
+  }
+
+  /**
+   * Adopt a mempool-verified Phase-2 verdict for a peer block's transaction, or null when any
+   * fail-closed check differs (the caller then runs full {@link Phase2Validator} evaluation).
+   *
+   * <p>This is the block-side half of {@link Phase2ReuseCache}: the mempool publishes the verdict
+   * it computed at admission, and this method re-verifies the full fail-closed contract (exact
+   * body/witness bytes, exact resolved input contents, exact parameters/major, compatible
+   * slot-to-POSIX horizon, same plan enforcement/text mode/guards/generation, never for {@code
+   * is_valid == false} or Dijkstra hierarchies) before wrapping the cached {@link
+   * Phase2Validator.Result} in a token that is indistinguishable from a freshly evaluated one —
+   * the downstream {@link #matches} path and {@link #applyBlockTransaction} treat it identically.
+   *
+   * <p>The script-purpose plan is built exactly as {@link #prevalidatePhase2} builds it (and
+   * throws identically when the transaction's collection refuses), so an adopted token and a
+   * fresh token agree on plan and verdict in every case.
+   */
+  public PrevalidatedPhase2 adoptMempoolPhase2(
+      Phase2ReuseCache cache, ConwayBlockBody.BlockTransaction blockTx, OptionalLong slot) {
+    if (cache == null
+        || getClass() != LedgerValidator.class
+        || !orderedGuards.isEmpty()
+        || !plutusV4WitnessScripts.isEmpty()
+        || blockTx == null
+        || !blockTx.decoded()
+        || !blockTx.valid()
+        || blockTx.bodyBytes() == null
+        || blockTx.witnessBytes() == null) {
+      return null;
+    }
+    Transaction tx = blockTx.tx();
+    WitnessSet witnesses = blockTx.witnessSet();
+    if (tx == null || witnesses == null || witnesses.redeemers().isEmpty()) {
+      return null;
+    }
+    if (TxLevelProjection.active().isHierarchy(blockTx.bodyBytes())) {
+      return null;
+    }
+    Map<Transaction.Input, List<Object>> inputs = new HashMap<>();
+    for (Transaction.Input input : tx.readInputs()) {
+      UtxoEntry entry = utxo.get(input);
+      if (entry == null) {
+        return null;
+      }
+      inputs.put(input, phase2InputContents(entry));
+    }
+    Phase2ReuseCache.Snapshot snapshot =
+        Phase2ReuseCache.snapshotFor(
+            tx,
+            witnesses,
+            blockTx.witnessBytes(),
+            blockTx.valid(),
+            utxo,
+            pparams,
+            protocolMajor,
+            phase2SlotTime(slot),
+            scriptPlanEnforce,
+            textMeasureMode(),
+            guards,
+            LeiosPrototype.active(),
+            false,
+            false);
+    if (snapshot == null) {
+      return null;
+    }
+    Phase2Validator.Result cached = cache.lookup(snapshot);
+    if (cached == null) {
+      return null;
+    }
+    // Same plan construction as prevalidatePhase2 (a refusing collection throws here exactly as
+    // the fresh path throws there — an adopted token never papers over a plan failure).
+    ScriptPurposePlan.Plan plan = scriptPlanEnforce ? followScriptPlan(tx, witnesses) : null;
+    return new PrevalidatedPhase2(this, tx, witnesses, slot, inputs, plan, cached);
+  }
+
+  // Use content values, never record equality on byte[] or UTxO object identity. Hex is an exact
+  // lossless snapshot (not a hash); null and empty remain distinct. The list is private/immutable.
+  //
+  // Package-visible (not private) so the mempool Phase-2 reuse cache snapshots the same field
+  // selection: any field added here is automatically covered there, via value-safe normalization.
+  static List<Object> phase2InputContents(UtxoEntry e) {
+    WitnessSet.PlutusScript script = e.referenceScript();
+    WitnessSet.NativeScriptWitness nativeScript = e.referenceNativeScript();
+    Transaction.Output.OutputDatum datum = e.datum();
+    return java.util.Collections.unmodifiableList(
+        Arrays.asList(
+            e.coin(),
+            e.paymentCredential(),
+            e.stakingCredential(),
+            e.assets(),
+            script == null ? null : script.language(),
+            script == null ? null : snapshotBytes(script.cbor()),
+            nativeScript == null ? null : nativeScript.script(),
+            nativeScript == null ? null : snapshotBytes(nativeScript.scriptHash()),
+            nativeScript == null ? null : snapshotBytes(nativeScript.rawScript()),
+            snapshotBytes(e.referenceScriptHash()),
+            datum != null,
+            datum == null ? null : snapshotBytes(datum.hash()),
+            datum == null ? null : snapshotBytes(datum.inline()),
+            e.refScriptSize(),
+            phase2PaymentAddress(e.paymentAddress())));
+  }
+
+  private static Object phase2PaymentAddress(Addresses.PaymentAddress address) {
+    if (address instanceof Addresses.PaymentAddress.Bootstrap b) {
+      return List.of(
+          snapshotBytes(b.root()),
+          snapshotBytes(b.attributesCbor()),
+          b.addressType(),
+          b.networkId());
+    }
+    return address;
+  }
+
+  private static String snapshotBytes(byte[] bytes) {
+    return bytes == null ? null : HEX.formatHex(bytes);
   }
 
   /**
@@ -3552,9 +3862,19 @@ public final class LedgerValidator implements AdmissionRules {
    */
   private static final int VRF_DUPLICATE_DISALLOWED_MAJOR = 11;
 
+  /** Use the treasury rule's block policy when an era delegate reuses admission rules. */
+  public void setTreasuryBlockPath(boolean blockPath) {
+    treasuryBlockPath = blockPath;
+  }
+
   /** Current-treasury re-check for incremental revalidation and the pre-sign forge subset. */
   void recheckTreasuryValue(Transaction tx) {
-    requireTreasuryValue(tx, OptionalLong.empty());
+    if (treasuryBlockPath) {
+      blockMonitored(
+          MonitoredRule.TREASURY_VALUE, () -> requireTreasuryValue(tx, OptionalLong.empty()));
+    } else {
+      requireTreasuryValue(tx, OptionalLong.empty());
+    }
   }
 
   /** DRep-delegation re-check for incremental revalidation and the pre-sign forge subset. */
@@ -5776,9 +6096,9 @@ public final class LedgerValidator implements AdmissionRules {
     requireValueSize(tx);
     requireCollateralInputs(tx);
     requireExUnits(tx, witnessSet);
-    // ISVALID-GAPS item 1: enforced at admission (the block path only monitors it). Admission has
-    // no slot, so it compares with the current treasury.
-    requireTreasuryValue(tx, OptionalLong.empty());
+    // ISVALID-GAPS item 1: strict at admission; an era delegate can select the block policy.
+    // This path has no slot, so it compares with the current treasury.
+    recheckTreasuryValue(tx);
     // BEAN-AR2-02: feesOK Part 2 binds at admission too — the node's mempool refuses a
     // redeemers-bearing tx whose collateral is absent, script-locked, non-ada, short of the
     // percentage, or mismatched against the declared total, so bean must not admit (and then
@@ -7444,7 +7764,11 @@ public final class LedgerValidator implements AdmissionRules {
    * wires both together) and is inert otherwise.
    */
   private void requireStakeRegistrations(Transaction tx) {
-    if (!registrationRules || !readsStakeRegistrations(tx)) {
+    requireStakeRegistrations(tx, false);
+  }
+
+  private void requireStakeRegistrations(Transaction tx, boolean block) {
+    if ((!block && !registrationRules) || !readsStakeRegistrations(tx)) {
       return;
     }
     RewardAccountView.AccountFacts accounts = pinnedAccounts;
@@ -7452,6 +7776,27 @@ public final class LedgerValidator implements AdmissionRules {
       Set<Credential> named = new LinkedHashSet<>();
       collectStakeCredentials(tx, named);
       accounts = rewardAccounts.lookup(named);
+    }
+    if (block) {
+      // The certificate view advances after every accepted transaction, even without a pinned
+      // account pass. A fresh lookup may still describe the pre-block tip: use it for reward
+      // balances, but never let its stale membership authorize a second refund.
+      Set<Credential> named = new LinkedHashSet<>();
+      collectStakeCredentials(tx, named);
+      Map<Credential, Long> registered = new HashMap<>();
+      Set<Credential> unknownBalances = new HashSet<>();
+      for (Credential credential : named) {
+        if (accounts != null && !accounts.covers(credential)) {
+          throw new ValidationException("reward-account state does not cover " + credential);
+        }
+        if (certState.stakeDeposits().containsKey(credential)) {
+          registered.put(credential, accounts == null ? 0L : accounts.balanceOf(credential));
+          if (accounts == null || !accounts.balanceKnown(credential)) {
+            unknownBalances.add(credential);
+          }
+        }
+      }
+      accounts = new RewardAccountView.Accounts(named, registered, 0L, unknownBalances);
     }
     if (accounts == null) {
       if (certStateRequired) {
@@ -7462,7 +7807,9 @@ public final class LedgerValidator implements AdmissionRules {
       }
       return;
     }
-    requireStakeRegistrations(tx, accounts);
+    // S2-1 on the block path judges only the refund-claiming UnRegStaking arm unconditionally
+    // (see the block form above); every other arm stays a count-first monitored rule.
+    requireStakeRegistrations(tx, accounts, block);
   }
 
   /**
@@ -7526,12 +7873,46 @@ public final class LedgerValidator implements AdmissionRules {
    */
   public static void requireStakeRegistrations(
       Transaction tx, RewardAccountView.AccountFacts accounts) {
+    requireStakeRegistrations(tx, accounts, false);
+  }
+
+  /**
+   * Block-path form of the DELEG registration rule (Audit Wave B2, S2-1): only the
+   * refund-claiming {@code UnRegStaking} arm is enforced unconditionally here. A deregistration
+   * that claims no refund cannot pay out a deposit nobody holds, so a followed block carrying
+   * one is judged the NDC-4 way (count-only through the monitored rules) rather than refused —
+   * bean's DRep/stake record has gaps a canonical block must never be refused over. The
+   * registration arms ({@code RegStaking}, {@code RegDeleg}) still record their intra-transaction
+   * transition so a later certificate of the same transaction is judged against it, but a
+   * duplicate never throws here (E10: the followed block is not judged by the duplicate rule);
+   * the delegator arm ({@code DelegStaking}) is skipped outright — the count-first {@code
+   * DELEG_DELEGATOR_REGISTERED} monitored rule judges it, and judging it here too would both
+   * refuse the block and double-count the judgement.
+   */
+  public static void requireStakeRegistrations(
+      Transaction tx, RewardAccountView.AccountFacts accounts, boolean block) {
     Map<Credential, Boolean> registeredInTx = new HashMap<>();
     for (Cert c : tx.certificates().certs()) {
       switch (c) {
-        case Cert.RegStaking r -> registerAccount(tx, accounts, registeredInTx, r.stake());
-        case Cert.RegDeleg r -> registerAccount(tx, accounts, registeredInTx, r.stake());
+        case Cert.RegStaking r -> {
+          if (block) {
+            registeredInTx.put(r.stake(), true);
+          } else {
+            registerAccount(tx, accounts, registeredInTx, r.stake());
+          }
+        }
+        case Cert.RegDeleg r -> {
+          if (block) {
+            registeredInTx.put(r.stake(), true);
+          } else {
+            registerAccount(tx, accounts, registeredInTx, r.stake());
+          }
+        }
         case Cert.DelegStaking d -> {
+          if (block) {
+            // Judged count-first by the DELEG_DELEGATOR_REGISTERED monitored rule below.
+            break;
+          }
           // NDC-4 DELEG: StakeKeyNotRegisteredDELEG on the delegating form too (Deleg.hs:284-287,
           // ConwayDelegCert: lookupAccountStateIntern ... Nothing -> StakeKeyNotRegisteredDELEG).
           // A delegation changes no registration, so nothing is recorded.
@@ -7547,6 +7928,15 @@ public final class LedgerValidator implements AdmissionRules {
           }
         }
         case Cert.UnRegStaking u -> {
+          if (block && u.refund().isPresent() && u.refund().getAsLong() == 0L) {
+            // An explicit zero refund claims nothing: nothing to pay out, so the followed
+            // block is not refused over it (P4). Still recorded, so a later certificate sees
+            // the deregistration. A legacy tag-1 deregistration (empty refund) still refunds
+            // today's keyDeposit on the chain-valid arm (shelleyDeregistrationRefunds), so it
+            // runs the membership and zero-balance enforcement below like any refund.
+            registeredInTx.put(u.stake(), false);
+            break;
+          }
           Boolean inTx = registeredInTx.put(u.stake(), false);
           if (!(inTx != null ? inTx : registeredAccount(tx, accounts, u.stake()))) {
             throw new ValidationException(
@@ -7663,11 +8053,19 @@ public final class LedgerValidator implements AdmissionRules {
    * #recordDRepRegistrationEffects} or by the pass driver.
    */
   private void requireDRepRegistrations(Transaction tx) {
-    if (!registrationRules) {
+    requireDRepRegistrations(tx, false);
+  }
+
+  private void requireDRepRegistrations(Transaction tx, boolean block) {
+    if (!block && !registrationRules) {
       return;
     }
+    // Blocks read the certificate state advanced after each accepted transaction; admission
+    // keeps its separately pinned overlay. Committee monitoring remains a separate block rule.
+    CertState.DRepRegistrations drepRegistrations =
+        block ? new CertState.DRepRegistrations(certState) : this.drepRegistrations;
     boolean readsDReps = readsDRepRegistrations(tx);
-    boolean committeeCerts = hasCommitteeCertificate(tx);
+    boolean committeeCerts = !block && hasCommitteeCertificate(tx);
     if (!readsDReps && !committeeCerts) {
       return;
     }
@@ -7682,13 +8080,20 @@ public final class LedgerValidator implements AdmissionRules {
     if (!dreps && committee == null) {
       return;
     }
+    // S2-1 on the block path enforces only the refund-claiming UnRegDRep arm unconditionally.
+    // A deregistration that claims no refund cannot pay out a deposit nobody holds, so a
+    // followed block carrying one is not refused over it (P4). The registration arm still
+    // records its intra-transaction transition but never throws here (E10); the update and
+    // delegatee arms are skipped outright — the count-first DELEG_DELEGATEE_DREP monitored
+    // rule judges delegatees (calling requireDelegateeDRep here too would both refuse the
+    // block and double-count the judgement).
     Map<Credential, Boolean> registeredInTx = new HashMap<>();
     Map<Credential, Boolean> resignedInTx = new HashMap<>();
     for (Cert c : tx.certificates().certs()) {
       switch (c) {
         case Cert.RegDRep r when dreps -> {
           Boolean inTx = registeredInTx.put(r.drep(), true);
-          if (inTx != null ? inTx : drepRegistrations.isRegistered(r.drep())) {
+          if (!block && (inTx != null ? inTx : drepRegistrations.isRegistered(r.drep()))) {
             throw new ValidationException(
                 "reg_drep of "
                     + r.drep()
@@ -7698,6 +8103,10 @@ public final class LedgerValidator implements AdmissionRules {
           }
         }
         case Cert.UnRegDRep u when dreps -> {
+          if (block && u.refund() <= 0L) {
+            registeredInTx.put(u.drep(), false);
+            break;
+          }
           Boolean inTx = registeredInTx.put(u.drep(), false);
           if (!(inTx != null ? inTx : drepRegistrations.isRegistered(u.drep()))) {
             throw new ValidationException(
@@ -7709,6 +8118,9 @@ public final class LedgerValidator implements AdmissionRules {
           }
         }
         case Cert.UpdateDRep u when dreps -> {
+          if (block) {
+            break;
+          }
           Boolean inTx = registeredInTx.get(u.drep());
           boolean currentlyRegistered =
               inTx != null ? inTx : drepRegistrations.isRegistered(u.drep());
@@ -7720,12 +8132,20 @@ public final class LedgerValidator implements AdmissionRules {
         }
         // The DELEG arms read drepRegistrations like the two arms above: with no DRep
         // registrations wired (a committee-only pass, NDC integration review) they are skipped.
-        case Cert.DelegStaking d when dreps ->
+        // On the block path they are skipped unconditionally — the count-first
+        // DELEG_DELEGATEE_DREP monitored rule judges them.
+        case Cert.DelegStaking d when dreps -> {
+          if (!block) {
             requireDelegateeDRep(
                 tx, d.delegatee(), registeredInTx, drepRegistrations::isRegistered);
-        case Cert.RegDeleg r when dreps ->
+          }
+        }
+        case Cert.RegDeleg r when dreps -> {
+          if (!block) {
             requireDelegateeDRep(
                 tx, r.delegatee(), registeredInTx, drepRegistrations::isRegistered);
+          }
+        }
         case Cert.AuthHotCommittee a when committee != null ->
             judgeCommitteeCertificate(tx, a.cold(), false, committee, resignedInTx);
         case Cert.ResignColdCommittee r when committee != null ->
@@ -8786,7 +9206,7 @@ public final class LedgerValidator implements AdmissionRules {
     long keyDeposit = pparams.keyDeposit();
     long poolDeposit = pparams.poolDeposit();
     long drepDeposit = pparams.drepDeposit();
-    consumed.add(tx.withdrawals());
+    consumed.addWithdrawals(tx);
     produced.add(tx.fee());
     produced.add(tx.donation());
     Set<Credential> registeredHere = new HashSet<>();
@@ -9003,7 +9423,7 @@ public final class LedgerValidator implements AdmissionRules {
     // and promotes to the exact unsigned-64 BigInteger past that, so the consumed==produced
     // decision matches the node across the whole range; for valid data every coin < total supply
     // (~2^55) so this is identical to the long sum. Regression_value_conservation_coin_overflow.
-    consumed.add(tx.withdrawals());
+    consumed.addWithdrawals(tx);
     consumed.add(certs.explicitRefunds());
     for (Transaction.Input input : tx.inputs()) {
       UtxoEntry entry = utxo.get(input);
@@ -9108,6 +9528,20 @@ public final class LedgerValidator implements AdmissionRules {
         return;
       }
       big = BigInteger.valueOf(sum).add(u64(coin));
+    }
+
+    /** Sum individual unsigned withdrawals before any narrowing can discard a carry. */
+    void addWithdrawals(Transaction tx) {
+      if (tx.withdrawalEntries().isEmpty()) {
+        // Legacy constructors can supply only an aggregate, with no per-account entries.
+        add(tx.withdrawals());
+        return;
+      }
+      BigInteger withdrawals = BigInteger.ZERO;
+      for (Transaction.Withdrawal withdrawal : tx.withdrawalEntries()) {
+        withdrawals = withdrawals.add(u64(withdrawal.coin()));
+      }
+      big = toBigInteger().add(withdrawals);
     }
 
     /** Add {@code unit * factor} (a deposit times a count), promoting exactly on overflow. */
@@ -9252,7 +9686,14 @@ public final class LedgerValidator implements AdmissionRules {
 
   /** Add an entry to the UTxO, recording it in the current block diff (if recording). */
   private void produce(Transaction.Input input, UtxoEntry entry) {
-    utxo.put(input, entry);
+    // Every caller produces a newly created output (txId, index) and ignores put's prior value, so
+    // a block-validation overlay skips the base miss-scan put would make (the recorder is fed the
+    // entry, never a prior).
+    if (utxo instanceof OverlayUtxoMap om && om.isBlockValidationMode()) {
+      om.putFresh(input, entry);
+    } else {
+      utxo.put(input, entry);
+    }
     if (recorder != null) {
       recorder.produce(input, entry);
     }

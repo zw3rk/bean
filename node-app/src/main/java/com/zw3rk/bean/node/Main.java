@@ -61,6 +61,7 @@ public final class Main {
     }
     NativeCrypto
         .requireLibsodiumEd25519(); // match cardano-node's Ed25519 accept set (CRY-1/POOLCRY-1)
+    NativeCrypto.installLibsodiumBlake2b(); // before any hashing latches BouncyCastle
     String network = "preview";
     boolean once = false;
     String historyRetention = null; // null ⇒ archival (keep the full chain); ADR-0020

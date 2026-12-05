@@ -41,6 +41,7 @@ import org.junit.jupiter.api.Test;
 final class LeiosBlsStakeW49KeysTest {
 
   private static final BigInteger SECRET = BigInteger.valueOf(0x5eed_1234L);
+  private static final BlsVote.PopDst W49_POP_DST = LeiosPopDst.forPrototype(LeiosPrototype.W49);
 
   @AfterEach
   void reset() {
@@ -61,13 +62,13 @@ final class LeiosBlsStakeW49KeysTest {
 
   @Test
   void serializeAndCompressProofRoundTrip() {
-    byte[] proof = BlsVote.possessionProof(SECRET, BlsVote.activePopDst());
+    byte[] proof = BlsVote.possessionProof(SECRET, W49_POP_DST);
     byte[] uncompressed = BlsVote.serializeG1Point(proof);
     assertEquals(BlsVote.UNCOMPRESSED_POSSESSION_PROOF_SIZE, uncompressed.length);
     assertArrayEquals(proof, BlsVote.compressG1Point(uncompressed));
     assertTrue(
         BlsVote.verifyUncompressedPossessionProof(
-            BlsVote.publicKey(SECRET), uncompressed, BlsVote.activePopDst()));
+            BlsVote.publicKey(SECRET), uncompressed, W49_POP_DST));
   }
 
   @Test
@@ -75,7 +76,7 @@ final class LeiosBlsStakeW49KeysTest {
     LeiosPrototype.arm(LeiosPrototype.W49);
     byte[] compressed = BlsVote.publicKey(SECRET);
     byte[] uncompressed = BlsVote.serializeG2PublicKey(compressed);
-    byte[] pop = BlsVote.possessionProof(SECRET, BlsVote.activePopDst());
+    byte[] pop = BlsVote.possessionProof(SECRET, W49_POP_DST);
     LeiosBlsStake stake =
         LeiosBlsStake.fromRegistration(
             new byte[28],
@@ -95,7 +96,7 @@ final class LeiosBlsStakeW49KeysTest {
   @Test
   void uncompressedSlotIsMalformedOffW49() {
     byte[] compressed = BlsVote.publicKey(SECRET);
-    byte[] pop = BlsVote.possessionProof(SECRET, BlsVote.activePopDst());
+    byte[] pop = BlsVote.possessionProof(SECRET, W49_POP_DST);
     byte[] raw = slot(BlsVote.serializeG2PublicKey(compressed), BlsVote.serializeG1Point(pop));
     assertThrows(
         IllegalArgumentException.class,
@@ -106,7 +107,7 @@ final class LeiosBlsStakeW49KeysTest {
   void compressedProofIsMalformedUnderW49() {
     LeiosPrototype.arm(LeiosPrototype.W49);
     byte[] compressed = BlsVote.publicKey(SECRET);
-    byte[] pop = BlsVote.possessionProof(SECRET, BlsVote.activePopDst());
+    byte[] pop = BlsVote.possessionProof(SECRET, W49_POP_DST);
     byte[] raw = slot(BlsVote.serializeG2PublicKey(compressed), pop);
     assertThrows(
         IllegalArgumentException.class,
@@ -116,7 +117,7 @@ final class LeiosBlsStakeW49KeysTest {
   @Test
   void uncompressedNonPointSeatsKeylessUnderW49() {
     LeiosPrototype.arm(LeiosPrototype.W49);
-    byte[] pop = BlsVote.serializeG1Point(BlsVote.possessionProof(SECRET, BlsVote.activePopDst()));
+    byte[] pop = BlsVote.serializeG1Point(BlsVote.possessionProof(SECRET, W49_POP_DST));
     LeiosBlsStake stake =
         LeiosBlsStake.fromRegistration(
             new byte[28], 100, 1, 1, Optional.of(slot(new byte[192], pop)));
@@ -139,7 +140,7 @@ final class LeiosBlsStakeW49KeysTest {
 
   @Test
   void uncompressedProofVerificationRejectsGarbage() {
-    BlsVote.PopDst dst = BlsVote.activePopDst();
+    BlsVote.PopDst dst = W49_POP_DST;
     byte[] key = BlsVote.publicKey(SECRET);
     // Wrong sizes.
     assertFalse(BlsVote.verifyUncompressedPossessionProof(key, new byte[48], dst));

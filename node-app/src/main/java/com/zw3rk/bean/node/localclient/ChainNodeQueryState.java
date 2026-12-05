@@ -28,13 +28,14 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.LongFunction;
+import java.util.function.LongUnaryOperator;
 import java.util.function.Supplier;
 
 /**
  * A {@link NodeQueryState} backed by the node's followed chain: {@code query tip} reports the real
- * {@link ChainReader#tip() ChainDb tip} (slot / hash / blockNo), not genesis. Protocol parameters
- * still fall back to the dispatcher's deployed-Conway default (a snapshot-less node has no snapshot
- * pparams blob to re-serve — build txs with {@code build-raw}).
+ * {@link ChainReader#tip() ChainDb tip} (slot / hash / blockNo), not genesis. When a Conway
+ * genesis parameter follower is bound, it also serves the parameters in force at the queried
+ * point. Otherwise protocol parameters fall back to the dispatcher's deployed-Conway default.
  *
  * <p>The UTxO, however, <em>is</em> served when an overlay is supplied: the from-genesis follow
  * path keeps a live off-heap {@link SnapshotUtxoView} overlay ({@link SnapshotUtxoLsm}) current as
@@ -68,6 +69,7 @@ public final class ChainNodeQueryState implements NodeQueryState {
 
   private final ChainReader reader;
   private final SnapshotUtxoView utxo; // null when no UTxO overlay was supplied (fresh node)
+  private final byte[] pinnedProtocolParameters; // non-null only on an acquired past-point copy
 
   // A SERIALIZED read handle onto the live staking ledger (the LedgerStateTracker's LedgerState),
   // the source for tags 10/16/17. Late-bound + volatile because the tracker is built after this
@@ -98,7 +100,10 @@ public final class ChainNodeQueryState implements NodeQueryState {
   public byte[] protocolParametersCbor() {
     Supplier<byte[]> bound = genesisPParamsSource;
     byte[] b = bound == null ? null : bound.get();
-    return b != null && b.length > 0 ? b : null;
+    if (b != null && b.length > 0) {
+      return b;
+    }
+    return protocolParametersAtSlot(tip().map(t -> t.point().slotNo()).orElse(0L));
   }
 
   /** Bind B1's served array; {@code null} unbinds (the compiled default serves again). */
@@ -138,8 +143,14 @@ public final class ChainNodeQueryState implements NodeQueryState {
    *     blocks into, so {@code query utxo} stays current), or {@code null} to serve none
    */
   public ChainNodeQueryState(ChainReader reader, SnapshotUtxoView utxo) {
+    this(reader, utxo, null);
+  }
+
+  private ChainNodeQueryState(
+      ChainReader reader, SnapshotUtxoView utxo, byte[] pinnedProtocolParameters) {
     this.reader = reader;
     this.utxo = utxo;
+    this.pinnedProtocolParameters = pinnedProtocolParameters;
   }
 
   /**
@@ -196,6 +207,23 @@ public final class ChainNodeQueryState implements NodeQueryState {
   public Optional<Tip> tip() {
     Tip tip = reader.tip();
     return tip.point().isOrigin() ? Optional.empty() : Optional.of(tip);
+  }
+
+  private record ParameterSource(LongFunction<byte[]> byEpoch, LongUnaryOperator slotToEpoch) {}
+
+  private volatile ParameterSource parameterSource;
+
+  /** Bind the network's enacted parameter history and the schedule it follows. */
+  public void bindProtocolParameters(LongFunction<byte[]> byEpoch, LongUnaryOperator slotToEpoch) {
+    parameterSource = new ParameterSource(byEpoch, slotToEpoch);
+  }
+
+  @Override
+  public byte[] protocolParametersAtSlot(long slot) {
+    ParameterSource source = parameterSource;
+    return source == null
+        ? pinnedProtocolParameters
+        : source.byEpoch().apply(source.slotToEpoch().applyAsLong(slot));
   }
 
   @Override

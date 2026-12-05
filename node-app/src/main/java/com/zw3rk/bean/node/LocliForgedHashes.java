@@ -16,8 +16,8 @@
  */
 package com.zw3rk.bean.node;
 
+import java.util.LinkedHashSet;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Hashes this process has forged. Locli's BlockProp ({@code BlockProp.hs} {@code bimapMbe'})
@@ -27,20 +27,27 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 final class LocliForgedHashes {
 
-  private static final Set<String> FORGED = ConcurrentHashMap.newKeySet();
+  // Diagnostic suppression only: retain recent forges without keeping process-lifetime history.
+  static final int RETENTION_LIMIT = 16_384;
+  private static final Set<String> FORGED = new LinkedHashSet<>();
 
   private LocliForgedHashes() {}
 
   /** Remember {@code hash}. Null and empty are ignored. */
-  static void note(byte[] hash) {
+  static synchronized void note(byte[] hash) {
     if (hash == null || hash.length == 0) {
       return;
     }
     FORGED.add(LocliTraceHookup.hex(hash));
+    if (FORGED.size() > RETENTION_LIMIT) {
+      var oldest = FORGED.iterator();
+      oldest.next();
+      oldest.remove();
+    }
   }
 
   /** Whether {@code hash} was {@link #note noted}. False for null, empty, and an unknown hash. */
-  static boolean contains(byte[] hash) {
+  static synchronized boolean contains(byte[] hash) {
     if (hash == null || hash.length == 0) {
       return false;
     }
@@ -48,7 +55,7 @@ final class LocliForgedHashes {
   }
 
   /** Drops every noted hash. Tests only. */
-  static void clearForTests() {
+  static synchronized void clearForTests() {
     FORGED.clear();
   }
 }

@@ -76,8 +76,8 @@ public sealed interface TxSubmission2Message
   /**
    * {@code [3, *tx]} — the provider supplies the requested transactions (indefinite list). {@code
    * eras} holds the HardFork era arm each transaction arrived in, index for index, when the message
-   * was decoded off the wire (the node decodes each transaction with that era's decoder, WS75); it
-   * is empty for a message bean builds to send.
+   * was decoded off the wire or explicitly bound by the sender. Missing or negative entries use the
+   * encoder's era argument.
    */
   record ReplyTxs(List<byte[]> txs, List<Integer> eras) implements TxSubmission2Message {
 

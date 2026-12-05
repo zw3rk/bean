@@ -182,6 +182,18 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
       }
       return out;
     }
+
+    /**
+     * As {@link #fetchRangeDetailed(Point, Point)}, with an explicit block-count cap for a caller
+     * that already knows how many blocks the range holds (a batch of {@code maxBlocks} headers).
+     * This sidesteps the slot-span heuristic inside {@code BlockFetchClient}, which under-counts
+     * across Byron epoch-boundary blocks (an EBB shares its successor's slot, so a Byron range
+     * holds more blocks than slots). The default keeps backwards compatibility for scripted
+     * sessions by delegating to the two-arg form.
+     */
+    default List<FetchedBlock> fetchRangeDetailed(Point from, Point to, long maxBlocks) {
+      return fetchRangeDetailed(from, to);
+    }
   }
 
   /** Opens a {@link PeerSession} to a peer address (host:port). */
@@ -402,6 +414,11 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
         @Override
         public List<FetchedBlock> fetchRangeDetailed(Point from, Point to) {
           return blockFetch.fetchRangeDetailed(from, to);
+        }
+
+        @Override
+        public List<FetchedBlock> fetchRangeDetailed(Point from, Point to, long maxBlocks) {
+          return blockFetch.fetchRangeDetailed(from, to, maxBlocks);
         }
 
         @Override
@@ -1012,6 +1029,11 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
   // canonical tip's Dijkstra Leios header format is fed here, so a producer in --leios-header-mode
   // auto auto-switches its forge when the network definitively moves 10→12-field. Nullable ⇒ off.
   private final com.zw3rk.bean.consensus.LeiosHeaderFormatDetector leiosHeaderDetector;
+  // P0 tentative-header diffusion pipelining: the shared instance the serve-path readers consult.
+  // Published in branchBuilderFor the instant a fetched run is body-hash-verified (before ledger
+  // validation), reconciled after every reorg attempt. Wired once at construction
+  // (MultiPeerConfig); final ⇒ safely published. Nullable ⇒ off (pre-P0 post-commit serve).
+  private final com.zw3rk.bean.node.relay.TentativeHeaderPipelining tentativePipelining;
   // Pipelined-ChainSync window depth per peer (adoption-latency.md). 1 ⇒ the legacy synchronous
   // consume loop (one request per RTT), byte-identical to before this change and the DEFAULT so a
   // deploy is an explicit operator opt-in (the #136-wedge de-risk pattern). >1 ⇒ keep up to this
@@ -1338,16 +1360,6 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
       return refusedAtAdopt.size();
     }
   }
-
-  /**
-   * Adopt-stuck watch (opt-in, default OFF): when the adopt-stuck alarm fires, ALSO take a one-shot
-   * {@link #forceReconnectAll()} — for the case it is a single genuinely-bad-serving peer rather
-   * than a deterministic validation/codec reject. Bounded to at most one reconnect per {@link
-   * #ADOPT_STUCK_WINDOW_MILLIS} by the watchdog's re-arm, so it can never crash-loop. Default OFF
-   * because the real cause here is a reject that fails identically after any reconnect — the alarm,
-   * not a reconnect, is the primary value (§adopt-stuck fire). Wired once at construction.
-   */
-  private final boolean adoptStuckReconnect;
 
   /**
    * #23 liveness watch: a read-only view of the current mempool depth (tx count) — the "is the node
@@ -1875,6 +1887,67 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
   private final ConcurrentHashMap<String, Integer> consecutiveCannotFetch =
       new ConcurrentHashMap<>();
 
+  /**
+   * The fetch-failure kind of the last body-fetch attempt the reorg executor ran (set by {@link
+   * #branchBuilderFor} on every failed attempt, read by {@link #selectAndMaybeSwitchUnguarded} right
+   * after the attempt, under {@code selectionMonitor} both ways — so no race). Distinguishes a
+   * server-side SHORT batch (the peer answered {@code MsgNoBlocks} for headers it advertised — a
+   * stale/tip-flap advertisement) from a TIMEOUT (slow peer, budget expiry), a SINGLE_FLIGHT skip
+   * (a prior read still live on the session), and a VERIFY_FAIL (a body that failed its check — the
+   * connection is already ended by {@link #checkOnFetchTask}). Only SHORT feeds the
+   * stale-advertisement re-handshake: a reconnect re-intersects onto the peer's CURRENT chain,
+   * which the peer holds by construction.
+   */
+  enum FetchFailureKind {
+    SINGLE_FLIGHT,
+    TIMEOUT,
+    SHORT,
+    VERIFY_FAIL
+  }
+
+  /**
+   * The last failed body-fetch attempt: which peer's session ran it, that session object, the
+   * candidate tip it tried to fetch, and how the fetch failed. Written by {@link
+   * #branchBuilderFor} before it returns empty; consumed once by the selection pass that ran it.
+   * The session identity lets the re-handshake close exactly the session that served the stale
+   * advertisement — never a fresh session a reconnect has since opened.
+   */
+  private record FetchFailureMark(
+      String peer, PeerSession session, String tipHashHex, FetchFailureKind kind) {}
+
+  /** The failure mark of the latest failed fetch attempt (see {@link FetchFailureMark}). */
+  private volatile FetchFailureMark lastFetchFailure;
+
+  /**
+   * Per-peer stale SHORT-fetch streak: consecutive {@link FetchFailureKind#SHORT} attempts against
+   * the IDENTICAL (session, fragment, candidate tip). Reset whenever the candidate tip changes, a
+   * different failure kind occurs, an adoption succeeds, or the session/fragment is replaced.
+   * Guarded by {@code selectionMonitor} on the write path (the selection pass); a {@link
+   * ConcurrentHashMap} so tests can read it without the monitor.
+   */
+  private record StaleShortStreak(
+      PeerSession session, CandidateFragment fragment, String tipHashHex, int consecutive) {}
+
+  private final ConcurrentHashMap<String, StaleShortStreak> staleShortFetch =
+      new ConcurrentHashMap<>();
+
+  /**
+   * How many consecutive SHORT-fetch failures on the IDENTICAL (peer session, candidate tip) force
+   * a targeted re-handshake of that peer (drop its stale fragment, close its session so {@code
+   * runPeer} reconnects with backoff and re-intersects). At the 200 ms selection cadence this is
+   * ~1 s of identical stale retries — long enough for a transient header-before-body race to
+   * resolve on its own, short enough that a 1-block reorg wedge (which every height-gated
+   * watchdog is blind to) recovers in seconds instead of wedging. Bounded: the reconnect pays the
+   * usual {@code reconnectBackoffMillis}, and nothing is ever banned on this path.
+   */
+  static final int STALE_SHORT_REHANDSHAKE_AFTER = 5;
+
+  /** Consecutive SHORT-fetch streak for {@code peer} (0 when none). Test seam. */
+  int staleShortStreak(String peer) {
+    StaleShortStreak streak = staleShortFetch.get(peer);
+    return streak == null ? 0 : streak.consecutive();
+  }
+
   // #59/#64: the current big-ledger backbone (top-90%-stake pools' relays) the FLAG/ENFORCE trim
   // must NEVER shed — they are the fast-propagating core a forged block must reach. Supplied by the
   // node wiring (FullNodeMain caches the per-cycle GovernorPeers.bigLedger()); folded into the
@@ -2006,6 +2079,7 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     this.liveEpochNonce = config.liveEpochNonce().orElse(null);
     this.tipEvents = config.tipEvents().orElse(null);
     this.leiosHeaderDetector = config.leiosHeaderDetector().orElse(null);
+    this.tentativePipelining = config.tentativePipelining().orElse(null);
     this.pipelineDepth = config.pipelineDepth();
     this.securityParamK = config.securityParamK();
     this.peerGovernorMode = config.peerGovernorMode();
@@ -2021,7 +2095,6 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     // Fix 1 (adopt-side stale-own-fork re-anchor): the wall-clock source + rollout mode.
     this.wallClockSlot = config.wallClockSlot();
     this.staleForkReanchorMode = config.staleForkReanchorMode();
-    this.adoptStuckReconnect = config.adoptStuckReconnect();
     // #23 liveness watch: the mempool-depth view (never busy by default ⇒ the watchdog is inert
     // unless wired) and the shared shed switch (null ⇒ alarm-and-gauge only, no shed action).
     this.mempoolDepth = config.mempoolDepth().orElse(() -> 0);
@@ -2257,12 +2330,13 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
    * {@link #selectionTickErrors} and emit one throttled stderr line — rather than swallowing it
    * silently. A persistently-failing {@code selectAndMaybeSwitch} (a decode error at the tip, a
    * closed {@link ChainDb}) previously left the cross-peer fork choice dead while the node still
-   * looked alive; now it is diagnosable. The tick's exception is never propagated, so the caller's
-   * loop always survives (a transient failure must not stop the ticker). Package-visible + action-
-   * injected so the swallow-vs-surface behaviour is unit-testable without a live selection.
+   * looked alive; now it is diagnosable. Node-wide failures first invoke the fatal policy; other
+   * failures leave the loop alive (a transient failure must not stop the ticker). Package-visible
+   * and action-injected so the behaviour is unit-testable without a live selection.
    *
    * @param tick the tick action (normally {@code this::selectAndMaybeSwitch})
-   * @return {@code true} iff the tick threw (for tests/diagnostics); the loop continues either way
+   * @return {@code true} iff the tick threw (for tests/diagnostics); the loop continues if the
+   *     fatal policy returns
    */
   boolean runSelectionTick(Runnable tick) {
     selectionTickCount.incrementAndGet();
@@ -2270,6 +2344,7 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
       tick.run();
       return false;
     } catch (RuntimeException ex) {
+      NodeFatal.failIfNodeWide("chain-select", ex);
       long n = selectionTickErrors.incrementAndGet();
       // Throttle to powers of two (1, 2, 4, 8, …) so a hot failure loop cannot flood stderr, while
       // the first failure — and a growing count — is always visible. A dead ticker is never silent.
@@ -3020,15 +3095,6 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
         peerLead != Long.MIN_VALUE && peerLead >= ADOPT_STUCK_LEAD_THRESHOLD;
     if (fired) {
       publishAndAlarmAdoptStuck(wd, ourTipBlockNo, bestPeerBlockNo, peerLead, last, now);
-      if (adoptStuckReconnect) {
-        // Opt-in one-shot (default OFF): in case it is a single bad-serving peer rather than a
-        // deterministic reject. Bounded to once per window by the watchdog's re-arm — never a loop.
-        LOG.log(
-            System.Logger.Level.WARNING,
-            "[multipeer] ADOPT-STUCK: taking the opt-in one-shot reconnect"
-                + " (adopt-stuck-reconnect enabled) — investigate regardless");
-        forceReconnectAll();
-      }
     } else if (!peerMeaningfullyAhead || !adoptFailing) {
       // Healthy / recovered / quiet / caught-up — clear any prior stuck flag so the gauge reflects
       // current health (mirrors the delivery-stamp re-base). While the condition is still building
@@ -4564,6 +4630,18 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
       if (hot.getAsBoolean()) {
         PeerState state = openFragment(peer, session);
         if (state == null) {
+          // Trusted-seed hold (an IntersectNotFound that was NOT banned, see openFragment):
+          // no fragment, but the seed is still wanted — keep this session (its diffusion
+          // duplex stays up) and re-intersect on it with backoff instead of quitting the
+          // peer thread. The next intersect re-anchors onto whatever the seed holds then,
+          // so a transient divergence (e.g. after sitting on a 1-block orphaned fork)
+          // recovers without ever banning the seed. Banned peers keep the old quit
+          // behaviour; a seed at the registry bound retries here (holding no fragment
+          // slot) instead of quit-restart cycling.
+          if (!registry.isBanned(peer) && seedPeers.contains(peer)) {
+            sleep(reconnectBackoffMillis);
+            continue;
+          }
           return false; // could not register (banned or at the bound)
         }
         boolean cursorPositioned = false;
@@ -4694,6 +4772,22 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     // returned point must be one we OFFERED: the GENESIS/PROVENANCE gate below used to map an
     // unoffered ORIGIN to the empty bootstrap anchor, adopting off an anchor the peer invented.
     if (!(intersect instanceof ChainSyncMessage.IntersectFound found)) {
+      // #183 doctrine: an operator-configured TRUSTED seed is NEVER banned — banning both seeds
+      // on a transient re-intersect failure (e.g. after sitting on a 1-block orphaned fork while
+      // the network moved on) removes the only path back to canonical and wedges the node
+      // completely, with no unban path (only header-reject bans are fail-open-unbannable). Hold
+      // instead: no fragment this round; serveWhileConnected re-intersects on the live session
+      // with backoff until the seed's chain converges with ours.
+      // Untrusted behaviour is unchanged (a >16k-deep divergence is a long-range-attack defense).
+      if (seedPeers.contains(peer)) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "[multipeer] trusted seed %s returned no intersection among the %d points we"
+                    + " offered — holding WITHOUT banning (NOT adopted); reconnect re-intersects",
+                peer, intersectPoints.size()));
+        return null;
+      }
       registry.ban(peer);
       LOG.log(
           System.Logger.Level.WARNING,
@@ -5455,7 +5549,7 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
           continue;
         }
         ChainDbReorgExecutor executor =
-            gated(new ChainDbReorgExecutor(chainDb, coordinator, branchBuilderFor(session)));
+            gated(new ChainDbReorgExecutor(chainDb, coordinator, branchBuilderFor(peer, session)));
         // FOLLOW-5 (2026-07-13 review §A): the candidate tip this switch adopts. The reorg
         // re-checks
         // it
@@ -5469,11 +5563,17 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
             snapHeaders.isEmpty()
                 ? ourTip
                 : SelectView.from(snapHeaders.get(snapHeaders.size() - 1));
+        // The pre-attempt fetch-failure mark: the builder below overwrites it on every failed
+        // fetch, so identity-unchanged afterwards means this attempt never fetched (e.g. the
+        // torn-anchor early return) and there is no SHORT to fold into the stale streak.
+        FetchFailureMark fetchFailureBefore = lastFetchFailure;
         ChainDbReorgExecutor.ExecReport report =
             executor.executeReport(
                 fragSnap.anchorHash(),
                 snapHeaders,
                 () -> stillPreferredAtCommit(peer, candidateTip));
+        // P0: the attempt above may have adopted (or rejected) the tentatively published block.
+        reconcileTentative();
         ChainSelection.Outcome outcome = report.outcome();
         // The shallow report stays in `report` (rollback depth and the detector's header list).
         // Round 11 item 2: the committed tip is traced at the store switch, so no report needs
@@ -5549,6 +5649,10 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
           if (outcome == ChainSelection.Outcome.CANNOT_FETCH) {
             consecutiveCannotFetch.merge(peer, 1, Integer::sum);
             peerMetrics.recordFailure(ShadowGovernor.addressFor(peer));
+            // Stale-SHORT re-handshake: an equal-height 1-block reorg whose bodies the peer
+            // keeps refusing (MsgNoBlocks) is invisible to every height-gated watchdog, so a
+            // bounded identical streak actively re-intersects instead of retrying forever.
+            trackStaleShortFetch(peer, session, fragment, snapHeaders, fetchFailureBefore);
           }
           // DEF-01 (R-M1b/c): fall through in the same tick to the next candidate whose tip beats
           // ours
@@ -5581,6 +5685,7 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
         }
         // outcome == ChainSelection.Outcome.SWITCHED:
         consecutiveCannotFetch.remove(peer);
+        staleShortFetch.remove(peer);
         adopted++;
         // Adopt-stuck watch: a successful adoption clears the failing state at once, so the
         // watchdog
@@ -5746,9 +5851,11 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     }
     CandidateFragment.Snapshot fragSnap = fragment.snapshot();
     ChainDbReorgExecutor executor =
-        gated(new ChainDbReorgExecutor(chainDb, coordinator, branchBuilderFor(session)));
+        gated(new ChainDbReorgExecutor(chainDb, coordinator, branchBuilderFor(peer, session)));
     ChainDbReorgExecutor.ExecReport report =
         executor.executeReport(fragSnap.anchorHash(), fragSnap.headers());
+    // P0: settle the tentative publication against this re-anchor's verdict (see site above).
+    reconcileTentative();
     if (report.rejected() != null) {
       traceCommitted(report);
       onBranchBlockRejected(peer, session, report.rejected());
@@ -5764,6 +5871,7 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     }
     adopted++;
     lastAdoptStuckOutcome = null;
+    staleShortFetch.remove(peer);
     // A-MED-14: this escape ABANDONS bean's own (higher) fork, so every adopt it observed on that
     // fork must be un-observed before the fresher branch's format is recorded.
     rollbackAdoptedHeaderFormat(report.rollbackDepth());
@@ -5938,13 +6046,15 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
             new ChainDbReorgExecutor(
                 chainDb,
                 coordinator,
-                branchBuilderFor(session),
+                branchBuilderFor(peer, session),
                 /* allowDeepRollback= */ true,
                 deepReanchorGuard));
     // FOLLOW-3: atomic (anchorHash, headers) — never a torn pair (see selectAndMaybeSwitch).
     CandidateFragment.Snapshot fragSnap = fragment.snapshot();
     ChainDbReorgExecutor.ExecReport report =
         deepExecutor.executeReport(fragSnap.anchorHash(), fragSnap.headers());
+    // P0: settle the tentative publication against the deep re-anchor's verdict (see site above).
+    reconcileTentative();
     if (report.rejected() != null) {
       traceCommitted(report);
       onBranchBlockRejected(peer, session, report.rejected());
@@ -6357,7 +6467,21 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
    * WS81: the bodies are checked on the per-connection fetch task ({@link #checkOnFetchTask}), and
    * a body that fails the check ends this peer's connection.
    */
-  ChainDbReorgExecutor.BranchBuilder branchBuilderFor(PeerSession session) {
+  /**
+   * P0 tentative-header diffusion pipelining: settle the outstanding single-block tentative
+   * publication against the reorg attempt that just ran (the publish happens inside the attempt's
+   * branch builder, so this runs after every {@code executeReport} that may have adopted it).
+   * Adopted (the hash is on our chain now) ⇒ drop silently — downstream peers already at it stay
+   * parked, so there is no duplicate {@code RollForward}; otherwise record a rollback hint to the
+   * canonical parent and poke the tip waiters so a served peer rolls back promptly (CIP-118).
+   */
+  private void reconcileTentative() {
+    if (tentativePipelining != null) {
+      tentativePipelining.reconcile(chainDb);
+    }
+  }
+
+  ChainDbReorgExecutor.BranchBuilder branchBuilderFor(String peer, PeerSession session) {
     return headers -> {
       if (headers.isEmpty()) {
         return Optional.of(List.of());
@@ -6379,6 +6503,7 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
       if (fetchInFlight.putIfAbsent(session, token) != null) {
         logFetchFailure(
             headers, "single-flight — a prior body fetch is still in flight on the session");
+        markFetchFailure(peer, session, headers, FetchFailureKind.SINGLE_FLIGHT);
         return Optional.empty();
       }
       // #125: bound the fetch so a hung/slow peer cannot hold selectionMonitor for the full 60 s
@@ -6391,7 +6516,7 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
         byte[] hash = headers.get(i).headerHash();
         alreadyStored[i] = chainDb.get(hash).isPresent() || LocliForgedHashes.contains(hash);
       }
-      String remote = peerLabelOf(session);
+      String remote = peer;
       session.armLocliFetch(headers, alreadyStored[headers.size() - 1], remote);
       Optional<CheckedFetch> fetched =
           budgetedSessionFetch(
@@ -6403,7 +6528,8 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
                   List<FetchedBlock> detailed =
                       session.fetchRangeDetailed(
                           Point.at(first.slot(), first.headerHash()),
-                          Point.at(last.slot(), last.headerHash()));
+                          Point.at(last.slot(), last.headerHash()),
+                          headers.size());
                   syncTimers.stop(SyncTimers.Phase.FOLLOW_BODY_FETCH, fetchSpan, headers.size());
                   List<byte[]> bodies = null;
                   Instant[] arrived = null;
@@ -6428,6 +6554,7 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
         // the wedge signature; say so (throttled) so a chunk that STILL can't be fetched is pinned.
         logFetchFailure(
             headers, String.format("TIMEOUT/abandoned (>%dms)", REORG_FETCH_BUDGET_MILLIS));
+        markFetchFailure(peer, session, headers, FetchFailureKind.TIMEOUT);
         return Optional.empty();
       }
       List<FetchedBlockVerifier.VerifiedBlock> checked;
@@ -6436,6 +6563,7 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
           logFetchFailure(
               headers,
               String.format("SHORT fetch — got %d/%d bodies", shortFetch.got(), headers.size()));
+          markFetchFailure(peer, session, headers, FetchFailureKind.SHORT);
           return Optional
               .empty(); // short/failed/timed-out fetch — leave the chain, retry next tick
         }
@@ -6447,6 +6575,7 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
               String.format(
                   "VERIFY-FAIL at block %d slot %d: %s — the peer's connection ended",
                   h.blockNo(), h.slot(), rejected.cause()));
+          markFetchFailure(peer, session, headers, FetchFailureKind.VERIFY_FAIL);
           return Optional.empty();
         }
         case CheckedFetch.Verified verified -> {
@@ -6457,6 +6586,15 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
       // Plan item 3: the body is hash-verified and not yet adopted. Fire-and-forget.
       if (!headers.isEmpty() && !checked.isEmpty()) {
         PendingParentOffers.offerFetched(chainDb, headers.get(0), checked.get(0).view());
+      }
+      // P0 tentative-header diffusion pipelining: every header here already passed Praos
+      // validation (the fragment's validator evolved on each extend) and its body just passed
+      // the header-binding hash check above — so a single-block forward extension of our
+      // canonical tip is announced to downstream ChainSync peers NOW, before ledger validation
+      // + persistence + mempool revalidation. maybePublish re-checks the fail-closed shape
+      // (kill-switch, parent-linked); anything else falls back to post-commit serving.
+      if (headers.size() == 1 && tentativePipelining != null) {
+        tentativePipelining.maybePublish(headers.get(0), checked.get(0).bareBlock(), chainDb);
       }
       com.zw3rk.bean.node.leios.LeiosIngestProbe.fetched(headers); // off by default
       List<ReorgCoordinator.ForkBlock> out = new ArrayList<>(headers.size());
@@ -6479,7 +6617,7 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
                 h.slot(),
                 h.headerHash(),
                 h.prevHash(),
-                ns8Wrap(h.rawHeader(), h.eraIndex()),
+                com.zw3rk.bean.node.relay.TentativeHeaderPipelining.ns8HeaderOf(h),
                 body);
         out.add(
             new ReorgCoordinator.ForkBlock(
@@ -6487,6 +6625,131 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
       }
       return Optional.of(out);
     };
+  }
+
+  /**
+   * Record how this fetch attempt failed, for the selection pass that ran it (see {@link
+   * FetchFailureKind}). Called on every empty return of {@link #branchBuilderFor}'s builder, under
+   * {@code selectionMonitor}; the selection pass consumes it immediately after its {@code
+   * executeReport} returns, so a stale mark from an earlier tick can never be mistaken for this
+   * attempt's (the consumer checks the pre-attempt mark identity first).
+   */
+  private void markFetchFailure(
+      String peer, PeerSession session, List<BlockHeader> headers, FetchFailureKind kind) {
+    if (headers == null || headers.isEmpty()) {
+      return;
+    }
+    String tipHex =
+        HexFormat.of().formatHex(headers.get(headers.size() - 1).headerHash());
+    lastFetchFailure = new FetchFailureMark(peer, session, tipHex, kind);
+  }
+
+  /**
+   * Fold this attempt's fetch-failure mark into the per-peer stale-SHORT streak, and re-handshake
+   * a peer whose IDENTICAL (session, fragment, candidate tip) SHORT-failed {@link
+   * #STALE_SHORT_REHANDSHAKE_AFTER} times running.
+   *
+   * <p><b>Why this exists.</b> A 1-block competing fork at equal height is invisible to every
+   * height-gated recovery: {@code peerAheadByHeight} is strict-{@code >} (so #69 treats it as a
+   * quiet stall and preserves diffusion, #177 never fires), and {@link AdoptStuckWatchdog} needs a
+   * lead of {@link #ADOPT_STUCK_LEAD_THRESHOLD} blocks (the lead here is 0). Without this, the
+   * selection retried the identical stale fetch every tick forever — {@code SHORT fetch — got 0/1
+   * bodies} → {@code CANNOT_FETCH} — while the orphaned tip froze and the network moved on.
+   *
+   * <p>A SHORT means the peer answered {@code MsgNoBlocks} for headers its own ChainSync
+   * advertised: a stale/tip-flap advertisement (or a header-before-body race that never resolved).
+   * Re-handshaking re-intersects onto the peer's CURRENT chain, which the peer holds by
+   * construction, so the next fetch is servable. Only one peer is touched (never a blunt {@code
+   * forceReconnectAll}), and nothing is ever banned on this path — a persistently unfetchable
+   * advertisement only costs bounded reconnects with backoff, never the peer.
+   *
+   * <p>Only an exact-kind match extends the streak: a TIMEOUT, a single-flight skip, a VERIFY-FAIL,
+   * a changed candidate tip, or a replaced session/fragment all reset it (a changed advertisement
+   * deserves its own streak; a VERIFY-FAIL already ended that connection via {@link
+   * #checkOnFetchTask}). The mark's chunk endpoint is deliberately NOT compared to the candidate
+   * tip: {@link ChainDbReorgExecutor} truncates the fetched batch for count, byte, or
+   * ledger-boundary limits, so a truncated leading chunk's endpoint differs from the candidate tip
+   * every tick — comparing them would reset the streak on every truncated SHORT chunk. The streak
+   * keys on the candidate tip (plus session/fragment identity) so a truncated chunk that keeps
+   * SHORT-failing on the same candidate still triggers the re-handshake. Called under {@code
+   * selectionMonitor}.
+   *
+   * @param before the {@link #lastFetchFailure} mark before this attempt's {@code executeReport} —
+   *     identity-unchanged means the builder never ran (e.g. the torn-anchor early return), so
+   *     there is no SHORT to count.
+   */
+  void trackStaleShortFetch(
+      String peer,
+      PeerSession session,
+      CandidateFragment fragment,
+      List<BlockHeader> snapHeaders,
+      FetchFailureMark before) {
+    FetchFailureMark mark = lastFetchFailure;
+    if (mark == before) {
+      staleShortFetch.remove(peer);
+      return;
+    }
+    String candidateTipHex =
+        snapHeaders.isEmpty()
+            ? ""
+            : HexFormat.of().formatHex(snapHeaders.get(snapHeaders.size() - 1).headerHash());
+    if (mark.kind() != FetchFailureKind.SHORT
+        || !mark.peer().equals(peer)
+        || mark.session() != session) {
+      staleShortFetch.remove(peer);
+      return;
+    }
+    StaleShortStreak prev = staleShortFetch.get(peer);
+    int consecutive =
+        (prev != null
+                && prev.session() == session
+                && prev.fragment() == fragment
+                && prev.tipHashHex().equals(candidateTipHex))
+            ? prev.consecutive() + 1
+            : 1;
+    if (consecutive >= STALE_SHORT_REHANDSHAKE_AFTER) {
+      staleShortFetch.remove(peer);
+      rehandshakeStalePeer(peer, session, fragment, candidateTipHex, consecutive);
+      return;
+    }
+    staleShortFetch.put(
+        peer, new StaleShortStreak(session, fragment, candidateTipHex, consecutive));
+  }
+
+  /**
+   * Targeted re-handshake of a peer stuck serving a stale SHORT-fetch advertisement (see {@link
+   * #trackStaleShortFetch}). Drops its fragment and closes exactly the session that served it, so
+   * {@code runPeer} reconnects with backoff and re-intersects onto the peer's current chain. Both
+   * removals are conditional on the exact stale instance: the fragment is dropped only if the
+   * registry still holds that fragment object, and the session mapping is removed only if it still
+   * maps to that session object — a concurrent reconnect that already registered a fresh
+   * fragment/session keeps both (the fresh session is never closed; it gets its own streak).
+   * Never bans: an unfetchable advertisement is not a validation verdict. Called under {@code
+   * selectionMonitor}; closing unblocks the peer thread exactly like the health-evict path.
+   * Package-visible so the race regression drives it directly.
+   */
+  void rehandshakeStalePeer(
+      String peer,
+      PeerSession session,
+      CandidateFragment expectedFragment,
+      String tipHex,
+      int consecutive) {
+    LOG.log(
+        System.Logger.Level.WARNING,
+        String.format(
+            "[multipeer] stale SHORT-fetch ×%d on identical candidate tip %s via %s"
+                + " (trusted=%b): advertised bodies the peer does not serve — re-handshaking"
+                + " (drop fragment + reconnect to re-intersect; NOT banned)",
+            consecutive, tipHex, peer, registry.isTrusted(peer)));
+    registry.removeIfFragment(peer, expectedFragment);
+    if (sessions.remove(peer, session)) {
+      try {
+        session.close();
+      } catch (RuntimeException ignore) {
+        // Racing the peer thread's own teardown — runPeer's finally still drops the fragment and
+        // the loop reconnects with backoff.
+      }
+    }
   }
 
   /** WS81: the per-connection role a fetched body that fails its check is counted under. */

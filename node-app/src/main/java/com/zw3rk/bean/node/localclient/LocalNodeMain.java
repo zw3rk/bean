@@ -50,6 +50,8 @@ public final class LocalNodeMain {
   public static void main(String[] args) throws Exception {
     com.zw3rk.bean.node.NativeCrypto
         .requireLibsodiumEd25519(); // match cardano-node Ed25519 (CRY-1/POOLCRY-1)
+    com.zw3rk.bean.node.NativeCrypto
+        .installLibsodiumBlake2b(); // before any hashing latches BouncyCastle
     Path socket = Path.of("db/node.socket");
     long magic = 2L; // Preview
     AdmissionMode admissionMode = AdmissionMode.parse(System.getenv("BEAN_ADMISSION_MODE"));

@@ -115,6 +115,8 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
   private CertState certState;
   private GovState govState;
   private final boolean requireLiveState;
+  private final LedgerValidator.HardForkBase hardForkBase;
+  private final LedgerValidator.EnactedGovView enactedGovView;
 
   /**
    * NDC-2: what the count-first {@link MonitoredRule}s counted over the transactions applied so far
@@ -167,6 +169,21 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
       CertState certState,
       GovState govState,
       boolean requireLiveState) {
+    this(slot, pparams, networkId, certState, govState, requireLiveState, null, null);
+  }
+
+  /** Full profile with governance views qualified for the EB's epoch by the caller. */
+  public LedgerHandleTxApplier(
+      long slot,
+      ProtocolParams pparams,
+      int networkId,
+      CertState certState,
+      GovState govState,
+      boolean requireLiveState,
+      LedgerValidator.HardForkBase hardForkBase,
+      LedgerValidator.EnactedGovView enactedGovView) {
+    this.hardForkBase = hardForkBase;
+    this.enactedGovView = enactedGovView;
     this.slot = slot;
     this.pparams = pparams;
     this.networkId = networkId;
@@ -337,6 +354,11 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
         new DijkstraLedgerValidator(validationView, pparams, networkId);
     validator.setCertState(certState);
     validator.setGovState(govState);
+    validator.setHardForkBase(hardForkBase);
+    validator.setEnactedGovView(enactedGovView);
+    if (enactedGovView != null) {
+      validator.enforceRegistrationRules();
+    }
     // The Dijkstra tag-19 rule needs a BLS proof-of-possession check, and ledger-dijkstra must not
     // depend on crypto-ffi-sodium (LedgerConwayDependencyBoundaryTest). node-app has both, so this
     // is where the cryptographic half of BlsKeyPossessionProofInvalidPOOL is supplied — the same

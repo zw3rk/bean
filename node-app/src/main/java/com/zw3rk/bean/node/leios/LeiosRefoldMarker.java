@@ -57,10 +57,13 @@ public final class LeiosRefoldMarker {
     return dbDir.resolve(FILE_NAME);
   }
 
-  /** Record that the next boot must rebuild the ledger from genesis. Idempotent; never throws. */
-  public static void request(Path dbDir, String reason) {
+  /**
+   * Record that the next boot must rebuild the ledger from genesis. Returns true only after the
+   * write and directory sync succeed; never throws.
+   */
+  public static boolean request(Path dbDir, String reason) {
     if (dbDir == null) {
-      return;
+      return false;
     }
     try {
       Files.createDirectories(dbDir);
@@ -90,27 +93,20 @@ public final class LeiosRefoldMarker {
               + " ("
               + reason
               + "). The next boot rebuilds the ledger from genesis over the local chain store.");
+      return true;
     } catch (Exception io) {
       // Contained on purpose: the caller is on the fold path. A lost marker costs a repair, an
       // escaping exception costs the node.
       LOG.log(
           System.Logger.Level.ERROR,
           "⚠️ could not write the Leios refold marker — an operator rebuild is required: " + io);
+      return false;
     }
   }
 
-  /**
-   * fsync a directory entry so a newly created file in it is durable, where the filesystem allows
-   * opening a directory for reading.
-   */
+  /** Fsync the directory entry as well as the file. Failure must leave the repair retryable. */
   private static void fsyncDirectory(Path dir) throws IOException {
-    final FileChannel opened;
-    try {
-      opened = FileChannel.open(dir, StandardOpenOption.READ);
-    } catch (IOException | RuntimeException unsupported) {
-      return;
-    }
-    try (opened) {
+    try (FileChannel opened = FileChannel.open(dir, StandardOpenOption.READ)) {
       opened.force(true);
     }
   }

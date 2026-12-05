@@ -66,7 +66,7 @@ final class LeiosKeyRegistrationCertBuildTest {
     assertArrayEquals(key.verificationKey(), cert.blsPubKey());
     assertArrayEquals(key.possessionProof(), cert.blsPop());
     assertTrue(
-        BlsVote.verifyPossessionProof(cert.blsPubKey(), cert.blsPop()),
+        BlsVote.verifyPossessionProof(cert.blsPubKey(), cert.blsPop(), BlsVote.PopDst.SIGNING_SUITE),
         "the emitted proof must verify — the ledger checks exactly this");
     assertArrayEquals(poolId(0xAA), cert.requiredWitness(), "the pool cold key is the witness");
   }
@@ -94,7 +94,7 @@ final class LeiosKeyRegistrationCertBuildTest {
   @Test
   void aForeignProofIsRefused() {
     byte[] vkey = operatorKey().verificationKey();
-    byte[] foreign = BlsVote.possessionProof(BigInteger.valueOf(0x5eed_4321L));
+    byte[] foreign = BlsVote.possessionProof(BigInteger.valueOf(0x5eed_4321L), BlsVote.PopDst.SIGNING_SUITE);
     assertThrows(
         IllegalArgumentException.class,
         () -> LeiosOperatorBlsKey.verifiedRegistrationCert(poolId(0xAA), vkey, foreign));
@@ -109,7 +109,7 @@ final class LeiosKeyRegistrationCertBuildTest {
   void theProofUsesTheActiveDomainSeparationTag() {
     LeiosOperatorBlsKey key = operatorKey();
     assertArrayEquals(
-        BlsVote.possessionProof(key.secretKey(), BlsVote.activePopDst()),
+        BlsVote.possessionProof(key.secretKey(), BlsVote.PopDst.SIGNING_SUITE),
         key.registrationCert(poolId(0xAA)).blsPop());
   }
 }

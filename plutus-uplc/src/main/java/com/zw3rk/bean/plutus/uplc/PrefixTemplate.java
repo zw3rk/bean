@@ -18,7 +18,11 @@ package com.zw3rk.bean.plutus.uplc;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Level 2a of the Plutus script compilation cache: the pre-evaluated closed validator prefix.
@@ -109,8 +113,12 @@ public final class PrefixTemplate {
 
   /**
    * Fetch-or-build the template for {@code (decoded, variant)}, recording the {@code uses}-th use.
-   * Builds at most once per variant (on the second use); returns {@code null} when the tier is
+   * Builds at most once per variant (from the second use); returns {@code null} when the tier is
    * disabled, the program is not yet hot, or it proved NOT_PREFIXABLE.
+   *
+   * <p>Recording never runs on the caller: the second use enqueues the recording run on the bounded
+   * daemon recorder pool and returns {@code null} immediately, so the adoption thread falls back to
+   * the plain tier without blocking. Later uses serve the installed template.
    *
    * @param decoded the cached decoded program (its {@code term()} is the closed validator)
    * @param uses the post-increment use count (builds when {@code uses >= 2})
@@ -131,12 +139,100 @@ public final class PrefixTemplate {
       return null;
     }
     ConcurrentHashMap<CostModelFromFlat.CostModelTemplate, PrefixTemplate> map = decoded.prefixes();
-    PrefixTemplate template =
-        map.computeIfAbsent(
-            variant,
-            v -> build(decoded.program().term(), v, params, callerModel, recordCeiling, logCap));
-    return template.notPrefixable ? null : template;
+    PrefixTemplate installed = map.get(variant);
+    if (installed != null) {
+      return installed.notPrefixable ? null : installed;
+    }
+    // Snapshot the immutable build inputs before submitting: the validator AST is immutable once
+    // decoded, the params record / ceiling record / variant / cap are values, and the recording
+    // model is a fresh copy of the caller's halves — the worker never touches the caller's live
+    // charging state.
+    UplcAst.Term term = decoded.program().term();
+    CostModel recording = callerModel.copyForRecording(recordCeiling);
+    PrefixKey key = new PrefixKey(decoded, variant);
+    if (!IN_FLIGHT.add(key)) {
+      return null;
+    }
+    try {
+      COMPILER.execute(
+          new PrefixTask(key, map, term, variant, params, recording, recordCeiling, logCap));
+    } catch (RuntimeException e) {
+      IN_FLIGHT.remove(key);
+    }
+    return null;
   }
+
+  /**
+   * Test hook: wait until the background recorder is idle (nothing in flight, queue drained, no
+   * active build), or {@code timeoutMs} elapses. Returns without failing on timeout; the caller
+   * then observes whatever the fast path serves.
+   */
+  static void awaitPendingForTest(long timeoutMs) throws InterruptedException {
+    long deadline = System.currentTimeMillis() + timeoutMs;
+    while (System.currentTimeMillis() < deadline) {
+      if (IN_FLIGHT.isEmpty()
+          && COMPILER.getQueue().isEmpty()
+          && COMPILER.getActiveCount() == 0) {
+        return;
+      }
+      Thread.sleep(1);
+    }
+  }
+
+  /** (Entry, variant) pairs with a recording queued or running (dedup: at most one build each). */
+  private static final Set<PrefixKey> IN_FLIGHT = ConcurrentHashMap.newKeySet();
+
+  /**
+   * Bounded daemon recorder pool: 2 threads, 64-deep queue, drop-on-full. A discarded offer also
+   * drops its in-flight claim (see the handler), so a later use retries once the queue drains.
+   * Never a {@code CallerRunsPolicy}: evaluator threads must not block on recording.
+   */
+  private static final ThreadPoolExecutor COMPILER =
+      new ThreadPoolExecutor(
+          2,
+          2,
+          60L,
+          TimeUnit.SECONDS,
+          new ArrayBlockingQueue<>(64),
+          r -> {
+            Thread thread = new Thread(r, "bean-uplc-prefix-compile");
+            thread.setDaemon(true);
+            return thread;
+          },
+          new ThreadPoolExecutor.DiscardPolicy() {
+            @Override
+            public void rejectedExecution(Runnable r, ThreadPoolExecutor e) {
+              super.rejectedExecution(r, e);
+              if (r instanceof PrefixTask task) {
+                IN_FLIGHT.remove(task.key);
+              }
+            }
+          });
+
+  /** One background recording: build the template from the snapshot, then install the winner. */
+  private record PrefixTask(
+      PrefixKey key,
+      ConcurrentHashMap<CostModelFromFlat.CostModelTemplate, PrefixTemplate> map,
+      UplcAst.Term term,
+      CostModelFromFlat.CostModelTemplate variant,
+      CekMachine.MachineParameters params,
+      CostModel recording,
+      ExBudget recordCeiling,
+      int logCap)
+      implements Runnable {
+    @Override
+    public void run() {
+      try {
+        map.putIfAbsent(variant, build(term, variant, params, recording, recordCeiling, logCap));
+      } finally {
+        IN_FLIGHT.remove(key);
+      }
+    }
+  }
+
+  /** Identity of one in-flight recording: the entry plus the variant it records under. */
+  private record PrefixKey(
+      PlutusProgramCache.Decoded decoded, CostModelFromFlat.CostModelTemplate variant) {}
 
   /**
    * The per-model costing of this template's log: totals and running peaks per argument count

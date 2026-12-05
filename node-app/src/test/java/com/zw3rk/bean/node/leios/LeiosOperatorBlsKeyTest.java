@@ -90,7 +90,7 @@ final class LeiosOperatorBlsKeyTest {
     LeiosOperatorBlsKey loaded = LeiosOperatorBlsKey.loadFile(file);
     assertEquals(secret, loaded.secretKey());
     assertArrayEquals(BlsVote.publicKey(secret), loaded.verificationKey());
-    assertArrayEquals(BlsVote.possessionProof(secret), loaded.possessionProof());
+    assertArrayEquals(BlsVote.possessionProof(secret, BlsVote.PopDst.SIGNING_SUITE), loaded.possessionProof());
   }
 
   /**
@@ -103,7 +103,7 @@ final class LeiosOperatorBlsKeyTest {
     LeiosOperatorBlsKey key = new LeiosOperatorBlsKey(BigInteger.valueOf(0x5eed_1234L));
     assertEquals(96, key.verificationKey().length, "leios_pubkey is 96 bytes");
     assertEquals(48, key.possessionProof().length, "leios_possessionproof is 48 bytes");
-    assertTrue(BlsVote.verifyPossessionProof(key.verificationKey(), key.possessionProof()));
+    assertTrue(BlsVote.verifyPossessionProof(key.verificationKey(), key.possessionProof(), BlsVote.PopDst.SIGNING_SUITE));
   }
 
   /**
@@ -123,7 +123,7 @@ final class LeiosOperatorBlsKeyTest {
 
     assertArrayEquals(key.verificationKey(), vkey);
     assertEquals(48, pop.length, "the registered proof is one compressed G1 point");
-    assertTrue(BlsVote.verifyPossessionProof(vkey, pop));
+    assertTrue(BlsVote.verifyPossessionProof(vkey, pop, BlsVote.PopDst.SIGNING_SUITE));
   }
 
   /**
@@ -238,7 +238,7 @@ final class LeiosOperatorBlsKeyTest {
 
     assertEquals(48, mu1.length, "the right length — that is precisely the trap");
     assertFalse(
-        BlsVote.verifyPossessionProof(vkey, mu1),
+        BlsVote.verifyPossessionProof(vkey, mu1, BlsVote.PopDst.SIGNING_SUITE),
         "and the wrong scheme: upstream's mkLeiosCommittee would never key this seat");
 
     assertThrows(
@@ -264,7 +264,7 @@ final class LeiosOperatorBlsKeyTest {
     BigInteger mine = BigInteger.valueOf(0x5eed_1234L);
     BigInteger theirs = BigInteger.valueOf(0x5eed_9999L);
     byte[] myKey = BlsVote.publicKey(mine);
-    byte[] theirProof = BlsVote.possessionProof(theirs);
+    byte[] theirProof = BlsVote.possessionProof(theirs, BlsVote.PopDst.SIGNING_SUITE);
 
     assertEquals(
         48, theirProof.length, "a real createPossessionProofDSIGN proof — for another key");

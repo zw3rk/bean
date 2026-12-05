@@ -77,13 +77,12 @@ final class Regression_mbatch_batch_flush_carries_the_spent_union {
   // ---- (−) a chunk that spends a held tx's input must drop it at the flush ---------------------
 
   @Test
-  @DisplayName("(-) R1 on: a batched foreign block spending a held input drops the held tx")
+  @DisplayName("(-) a batched foreign block spending a held input drops the held tx")
   void aBatchedForeignSpendDropsTheHeldTx() {
     Map<Transaction.Input, UtxoEntry> live = new HashMap<>();
     live.put(baseIn(0), UtxoEntry.ofCoin(1000));
     live.put(baseIn(1), UtxoEntry.ofCoin(1000));
     Mempool mempool = new Mempool(live, null, -1, MAX_BYTES);
-    mempool.setRevalNoopDetector(true); // R1 armed: the skip is now reachable
     mempool.setCurrentSlot(0);
 
     // Held: a transaction spending baseIn(1).
@@ -120,27 +119,18 @@ final class Regression_mbatch_batch_flush_carries_the_spent_union {
     live.put(baseIn(0), UtxoEntry.ofCoin(1000));
     live.put(baseIn(5), UtxoEntry.ofCoin(1000));
     Mempool mempool = new Mempool(live, null, -1, MAX_BYTES);
-    mempool.setRevalNoopDetector(true);
     mempool.setCurrentSlot(0);
 
-    // A held tx the chunk does NOT touch, so the pool genuinely looks untouched — which is exactly
-    // the shape that earns a no-op verdict when the spend set is (wrongly) reported as empty.
+    // A held tx the chunk does NOT touch.
     // HC29: the held tx is the decode of body(5), so its id is txId(5).
     assertTrue(mempool.add(MempoolTxs.decode(body(5), NO_WITS)));
 
     MempoolPruneBlockSink sink = new MempoolPruneBlockSink(mempool);
     sink.beginReorgBatch();
     sink.applyBlock(new LedgerPoint(1000, hash32(1000)), conwayBlock(List.of(body(0))));
-    // One unaccountable block poisons the chunk: its spends cannot be enumerated, so the union is
-    // incomplete and the whole chunk must take the full pass.
     sink.applyBlock(new LedgerPoint(1001, hash32(1001)), UNACCOUNTABLE_BLOCK);
     sink.endReorgBatch();
 
-    assertEquals(
-        0,
-        mempool.revalNoopVerdicts(),
-        "a poisoned chunk must decline the no-op fast path — replacing the null with a fresh empty"
-            + " list turns the fail-closed signal into a licence to skip");
     assertTrue(mempool.hasTx(txId(5)), "the untouched held tx survives either way");
   }
 

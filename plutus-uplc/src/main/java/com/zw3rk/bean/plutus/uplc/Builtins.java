@@ -41,7 +41,7 @@ public final class Builtins {
    * list-structure hooks below record into the thread-confined {@link UplcProfile} window
    * collector. Absent, the JIT eliminates every hook.
    */
-  private static final boolean PROFILE = Boolean.getBoolean("cardano.bean.uplc.profile");
+  private static final boolean PROFILE = UplcProfile.ENABLED;
 
   /** Shared strict UTF-8 decoder (REPORT on malformed/unmappable), also used by flat decoding. */
   static final ThreadLocal<java.nio.charset.CharsetDecoder> STRICT_UTF8_DECODER =

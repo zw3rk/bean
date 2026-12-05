@@ -24,7 +24,6 @@ import com.zw3rk.bean.network.protocols.txsubmission2.TxConsumer;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxProvider;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Client;
-import java.util.function.BooleanSupplier;
 import java.util.function.IntSupplier;
 
 /**
@@ -74,22 +73,7 @@ public final class N2nDuplex {
    * ledger as an era mismatch).
    */
   public static void start(Mux mux, ChainReader reader, TxSide transactions, IntSupplier eraIndex) {
-    start(mux, reader, transactions, eraIndex, () -> false);
-  }
-
-  /**
-   * As above, plus the #23 liveness {@code shedding} gate: while it returns true the follow loop
-   * has detected a self-inflicted consensus stall and is shedding best-effort load, so the mempool
-   * provider announces nothing to this peer until it clears (reversible — diffusion resumes when
-   * the shed releases). {@code () -> false} keeps the provider byte-identical to the un-gated path.
-   */
-  public static void start(
-      Mux mux,
-      ChainReader reader,
-      TxSide transactions,
-      IntSupplier eraIndex,
-      BooleanSupplier shedding) {
-    startProvider(mux, transactions, eraIndex, shedding);
+    startProvider(mux, transactions, eraIndex);
     // Responder bundle: serve our chain (forged blocks diffuse) + consume the peer's txs.
     N2nResponders.start(mux, reader, transactions == null ? null : transactions.consumer());
   }
@@ -100,8 +84,7 @@ public final class N2nDuplex {
    * provider is null. Split out for N-PROMO: the relay backhaul starts the responder half at once
    * but this initiator only after the relay has promoted the bearer.
    */
-  public static void startProvider(
-      Mux mux, TxSide transactions, IntSupplier eraIndex, BooleanSupplier shedding) {
+  public static void startProvider(Mux mux, TxSide transactions, IntSupplier eraIndex) {
     // Provider (initiator): push our mempool to the peer so an N2C-submitted tx reaches the
     // network.
     if (transactions != null && transactions.provider() != null) {

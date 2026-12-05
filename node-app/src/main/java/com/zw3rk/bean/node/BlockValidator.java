@@ -39,6 +39,7 @@ import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.MonitoredRule;
 import com.zw3rk.bean.ledger.conway.OverlayUtxoMap;
+import com.zw3rk.bean.ledger.conway.Phase2ReuseCache;
 import com.zw3rk.bean.ledger.conway.Phase2Validator;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
@@ -251,10 +252,13 @@ public final class BlockValidator {
   // value, and the general posture stays the outer gate (see openLeg).
   private boolean scriptPlanEnforce = scriptPlanEnforceDefault();
 
-  /** {@link #scriptPlanEnforce}'s default: true unless the property is set to {@code false}. */
+  /**
+   * {@link #scriptPlanEnforce}'s default: the shared kill-switch {@link
+   * ScriptPurposePlan#killSwitchEnabled()} — true unless the property is set to {@code false} — so
+   * the block validator and mempool admission/forge can never drift apart again (P1).
+   */
   private static boolean scriptPlanEnforceDefault() {
-    String value = System.getProperty(ScriptPurposePlan.ENFORCE_PROPERTY);
-    return value == null || Boolean.parseBoolean(value);
+    return ScriptPurposePlan.killSwitchEnabled();
   }
 
   // HE-B1 flip: when the recurring enactment is APPLYING (the served govActionDeposit tracks the
@@ -296,6 +300,12 @@ public final class BlockValidator {
   // construction (FullNodeMain knows the network). Null until wired → phase-2 emits raw slots in
   // txInfoValidRange (the legacy behaviour; correct shape, wrong unit).
   private SlotTime slotTime;
+
+  // Peer-adoption fast path: the shared mempool Phase-2 reuse cache (see setPhase2ReuseCache).
+  // Null until wired → every transaction evaluates from scratch. Volatile: wired once at boot,
+  // read on worker threads. Propagated to forks (forkFor) — never cleared here (the mempool owns
+  // invalidation on epoch/parameter change).
+  private volatile Phase2ReuseCache phase2Reuse;
 
   /** live reward-account state for the withdrawal drain rule; null => fails closed (#204). */
   private RewardAccountView rewardAccounts;
@@ -2059,6 +2069,22 @@ public final class BlockValidator {
   }
 
   /**
+   * Wire the shared mempool Phase-2 reuse cache ({@link Mempool#phase2ReuseCache}) so peer block
+   * adoption reuses verdicts the mempool already verified at admission instead of re-running UPLC
+   * evaluation. The reuse is fail-closed (see {@link Phase2ReuseCache}): any contract miss falls
+   * back to full evaluation, and an unwired (null) cache evaluates everything from scratch.
+   * Propagated to forks by {@link #forkFor}. Set once during node wiring.
+   */
+  public void setPhase2ReuseCache(Phase2ReuseCache cache) {
+    this.phase2Reuse = cache;
+  }
+
+  /** The shared mempool Phase-2 reuse cache, or null when unwired (full evaluation). */
+  public Phase2ReuseCache phase2ReuseCache() {
+    return phase2Reuse;
+  }
+
+  /**
    * Wire the live reward-account state (the {@code LedgerStateTracker}) so the withdrawal drain
    * rule (#204) can be checked on followed blocks. Unlike the sources above this does <b>not</b>
    * fail-open: {@code LedgerValidator} refuses a withdrawal-bearing transaction it cannot check, so
@@ -2170,6 +2196,7 @@ public final class BlockValidator {
       ProtocolParams effectiveProtocolParams) {
     BlockValidator fork = new BlockValidator(utxo, effectiveProtocolParams, networkId, enforce);
     fork.phase2Enforce = phase2Enforce;
+    fork.phase2Reuse = phase2Reuse;
     fork.scriptPlanEnforce = scriptPlanEnforce;
     fork.bootstrapWitnessEnforce = bootstrapWitnessEnforce;
     fork.ratifyEnact = ratifyEnact;
@@ -2365,22 +2392,29 @@ public final class BlockValidator {
 
   List<String> divergences(
       long slot, ConwayBlockBody body, PreDecodedHierarchy[] preDecodedHierarchies) {
-    return divergences(slot, body, preDecodedHierarchies, false);
+    return divergences(slot, body, preDecodedHierarchies, false, null);
   }
 
   /**
    * As above, judging a closure-only leg with closure context when {@code closureOnly} (see {@link
-   * #check(long, ConwayBlockBody, boolean)}).
+   * #check(long, ConwayBlockBody, boolean)}), reusing the caller's shared hierarchy decodes and
+   * phase-2 verdicts when supplied.
    */
   List<String> divergences(
       long slot,
       ConwayBlockBody body,
       PreDecodedHierarchy[] preDecodedHierarchies,
-      boolean closureOnly) {
+      boolean closureOnly,
+      LedgerValidator.PrevalidatedPhase2[] prevalidated) {
     // A throwaway overlay per block: this entry point judges ONE block against the live view and
     // discards whatever it applied. Branch validation needs the opposite — see divergencesOver.
     return divergencesOver(
-        new OverlayUtxoMap(liveView), slot, body, closureOnly, preDecodedHierarchies);
+        OverlayUtxoMap.forBlockValidation(liveView),
+        slot,
+        body,
+        closureOnly,
+        preDecodedHierarchies,
+        prevalidated);
   }
 
   /**
@@ -2435,6 +2469,16 @@ public final class BlockValidator {
       ConwayBlockBody body,
       boolean closure,
       PreDecodedHierarchy[] preDecodedHierarchies) {
+    return divergencesOver(view, slot, body, closure, preDecodedHierarchies, null);
+  }
+
+  List<String> divergencesOver(
+      Map<Transaction.Input, UtxoEntry> view,
+      long slot,
+      ConwayBlockBody body,
+      boolean closure,
+      PreDecodedHierarchy[] preDecodedHierarchies,
+      LedgerValidator.PrevalidatedPhase2[] prevalidated) {
     // A leg of one block: exactly the state the live follower judges a single block against.
     Leg leg = openLeg(view, slot, List.of(body));
     if (leg.unjudgeable() != null) {
@@ -2444,7 +2488,13 @@ public final class BlockValidator {
     }
     try {
       return divergencesInAccountsPass(
-          leg.validator(), leg.hierarchies(), body, slot, closure, preDecodedHierarchies);
+          leg.validator(),
+          leg.hierarchies(),
+          body,
+          slot,
+          closure,
+          preDecodedHierarchies,
+          prevalidated);
     } finally {
       closeLeg(leg.validator());
     }
@@ -2554,6 +2604,12 @@ public final class BlockValidator {
     LedgerValidator validator =
         new LedgerValidator(view, rules.params(), networkId, govResolver, slotTime);
     validator.setBootstrapWitnessEnforce(bootstrapWitnessEnforce);
+    // Resolve once so ordinary transactions and Dijkstra hierarchies share the same policy.
+    String scriptIntegrityOverride =
+        System.getProperty(LedgerValidator.SCRIPT_INTEGRITY_BLOCK_ENFORCE);
+    boolean scriptIntegrityEnforce =
+        scriptIntegrityOverride == null || Boolean.parseBoolean(scriptIntegrityOverride);
+    validator.setScriptIntegrityEnforce(scriptIntegrityEnforce);
     // E2: with the switch on (the default), the script-purpose plan is a phase-1 rule of an
     // enforcing leg, so a missing redeemer, datum or script, an unsatisfied native script and a
     // validity tag the scripts contradict are divergences that reject. Only ever raised: with the
@@ -2576,9 +2632,10 @@ public final class BlockValidator {
     validator.setTreasury(boundary != null ? boundary.treasury : treasury);
     // WS47 (monitor-only on this path)
     validator.setPoolVrfKeyHashSource(boundary != null ? boundary.vrf : poolVrfKeyHashSource);
-    // W49 (monitor-only on this path): the tip source the duplicate-BLS-key rule reads; boundary
-    // snapshots predate the BLS maps, so the live wiring always applies here.
-    validator.setPoolBlsKeyHashSource(poolBlsKeyHashSource);
+    // W49 (monitor-only on this path): the ticked boundary carries the ticked BLS ownership
+    // alongside VRF; without a boundary the live source answers, and without a view boundary.bls
+    // is null (abstains rather than mis-judging against the pre-boundary state).
+    validator.setPoolBlsKeyHashSource(boundary != null ? boundary.bls : poolBlsKeyHashSource);
     // ISVALID-GAPS item 2 (monitor-only)
     validator.setDRepDelegations(boundary != null ? boundary.drep : drepDelegations);
     validator.setDRepDelegatorIndex(drepDelegatorIndex); // WS11: unreg_drep clears drepDelegs
@@ -2605,14 +2662,15 @@ public final class BlockValidator {
     // epoch transition may lie between them (the first leg of an epoch is judged before the fold
     // crosses into it, see boundaryViews): the base says so, and the validator then keeps only the
     // tests that hold whatever that transition enacted.
-    validator.setHardForkBase(
-        hardForkBase == null || legInStateEpoch(firstSlot)
-            ? hardForkBase
-            : hardForkBase.beforeBoundary());
+    boolean inStateEpoch = legInStateEpoch(firstSlot);
+    LedgerValidator.HardForkBase legHardForkBase =
+        hardForkBase == null || inStateEpoch ? hardForkBase : hardForkBase.beforeBoundary();
+    validator.setHardForkBase(legHardForkBase);
     // A leg judged before the fold crosses into the epoch the state is of may have a boundary
     // between: the boundary can enact a root or a constitution this view does not show, so the
     // view is withheld (the base above is marked for the same reason).
-    validator.setEnactedGovView(legInStateEpoch(firstSlot) ? enactedGovView : null);
+    LedgerValidator.EnactedGovView legEnactedGovView = inStateEpoch ? enactedGovView : null;
+    validator.setEnactedGovView(legEnactedGovView);
     // NDC-B18: a leg that starts in an epoch the state has not entered is judged against no
     // committee (see withLegCommittee); the transactions that read it are counted as abstained.
     boolean committeePastBoundary = boundary != null && committeeSource != null;
@@ -2663,9 +2721,10 @@ public final class BlockValidator {
             legAccounts,
             accountsPass,
             boundary != null ? boundary.vrf : poolVrfKeyHashSource,
-            // The ticked boundary snapshots predate the BLS maps (no BLS ownership in the tick);
-            // the rule stays inert on that path (null source), as VRF does when b.vrf is null.
-            boundary != null ? null : poolBlsKeyHashSource,
+            // The ticked boundary carries the ticked BLS ownership beside the ticked VRF one, so
+            // the rule judges against the transition the leg folds into; without a boundary the
+            // live source answers, and without a view the rule abstains (b.bls is null).
+            boundary != null ? boundary.bls : poolBlsKeyHashSource,
             validationCertStateRequired,
             govStateRequired,
             legCertState,
@@ -2673,7 +2732,11 @@ public final class BlockValidator {
             judgedGeneration(),
             // CON4-4: the same map the leg's own validator gets (see openLeg above), so
             // PoolRetirement epoch bounds bind on the hierarchy path too.
-            epochOfSlot != null ? epochOfSlot : retirementEpochOfSlot);
+            epochOfSlot != null ? epochOfSlot : retirementEpochOfSlot,
+            scriptIntegrityEnforce,
+            boundary != null ? boundary.treasury : treasury,
+            legHardForkBase,
+            legEnactedGovView);
     return new Leg(validator, boundary == null ? 0 : boundary.abstained, null, judge);
   }
 
@@ -2702,6 +2765,7 @@ public final class BlockValidator {
 
     LedgerValidator.TreasuryView treasury;
     LedgerValidator.PoolVrfKeyHashSource vrf;
+    LedgerValidator.PoolBlsKeyHashSource bls;
     LedgerValidator.DRepDelegationView drep;
     int abstained;
     String unjudgeable;
@@ -2725,6 +2789,17 @@ public final class BlockValidator {
     java.util.function.LongUnaryOperator epochs = epochOfSlot;
     OptionalLong held = stateEpoch();
     return epochs != null && held.isPresent() && epochs.applyAsLong(firstSlot) == held.getAsLong();
+  }
+
+  /** The RB hard-fork context, with the same epoch qualification for an EB closure. */
+  public LedgerValidator.HardForkBase hardForkBaseForSlot(long slot) {
+    LedgerValidator.HardForkBase base = hardForkBaseNow();
+    return base == null || legInStateEpoch(slot) ? base : base.beforeBoundary();
+  }
+
+  /** Withhold roots and guardrails across an unprocessed epoch boundary, as for RBs. */
+  public LedgerValidator.EnactedGovView enactedGovViewForSlot(long slot) {
+    return legInStateEpoch(slot) ? enactedGovViewNow() : null;
   }
 
   /** The protocol major of {@code epoch}, from the pinned rules on a pinned validator. */
@@ -2819,6 +2894,7 @@ public final class BlockValidator {
     Set<Credential> intervalBound = new LinkedHashSet<>(); // L2: accounts keys 26/27 bind
     Map<Credential, Long> declaredTotals = new LinkedHashMap<>();
     List<TickedLedgerView.VrfQuery> vrfQueries = new ArrayList<>();
+    List<TickedLedgerView.BlsQuery> blsQueries = new ArrayList<>();
     int votes = 0;
     int treasuryDeclared = 0;
     int keyWithdrawals = 0;
@@ -2856,6 +2932,7 @@ public final class BlockValidator {
                   new TickedLedgerView.VrfQuery(
                       HEX.formatHex(registration.vrfKeyHash()),
                       HEX.formatHex(registration.poolId())));
+              TickedLedgerView.blsQueryFor(registration).ifPresent(blsQueries::add);
             }
           }
           if (bt.valid()) {
@@ -2887,6 +2964,7 @@ public final class BlockValidator {
                         certCredentials,
                         poolIds,
                         vrfQueries,
+                        blsQueries,
                         certifiedClosure))
                 .filter(t -> t.epoch() == legEpoch)
                 .orElse(null);
@@ -3002,6 +3080,13 @@ public final class BlockValidator {
               : (vrfHex, poolIdHex) ->
                   owners.getOrDefault(
                       new TickedLedgerView.VrfQuery(vrfHex, poolIdHex), Optional.empty());
+      Map<TickedLedgerView.BlsQuery, Optional<String>> blsOwners = ticked.blsOwners();
+      b.bls =
+          poolBlsKeyHashSource == null
+              ? null
+              : (blsHex, poolIdHex) ->
+                  blsOwners.getOrDefault(
+                      new TickedLedgerView.BlsQuery(blsHex, poolIdHex), Optional.empty());
     } else {
       Set<String> changed =
           pinnedEpoch.isPresent()
@@ -3058,6 +3143,11 @@ public final class BlockValidator {
       if (poolVrfKeyHashSource != null && !vrfQueries.isEmpty()) {
         b.abstained += vrfQueries.size();
         notJudged.add(vrfQueries.size() + " pool VRF key ownership check(s)");
+      }
+      b.bls = null;
+      if (poolBlsKeyHashSource != null && !blsQueries.isEmpty()) {
+        b.abstained += blsQueries.size();
+        notJudged.add(blsQueries.size() + " pool BLS key ownership check(s)");
       }
     }
     if (base == null) {
@@ -3318,7 +3408,7 @@ public final class BlockValidator {
     // resolves inputs block i created and cannot re-spend what block i consumed. A per-block
     // overlay would false-reject every cross-block dependency in the candidate. The same goes for
     // the other state block i leaves behind: see openLeg.
-    OverlayUtxoMap threaded = new OverlayUtxoMap(ancestorView);
+    OverlayUtxoMap threaded = OverlayUtxoMap.forBlockValidation(ancestorView);
     int legLength = epochLegLength(branch);
     if (legLength < branch.size()) {
       // Never drop a check silently: a block past an epoch boundary cannot be judged against the
@@ -3549,7 +3639,7 @@ public final class BlockValidator {
       List<BranchClosures.Certified> closures,
       BooleanSupplier staleBeforeBlock,
       MultiPeerGateTiming timing) {
-    OverlayUtxoMap threaded = new OverlayUtxoMap(ancestorView);
+    OverlayUtxoMap threaded = OverlayUtxoMap.forBlockValidation(ancestorView);
     List<String> phase1 = new ArrayList<>();
     List<String> phase2 = new ArrayList<>();
     int legLength = epochLegLength(branch);
@@ -3572,14 +3662,18 @@ public final class BlockValidator {
           long phase2Start = timing != null ? System.nanoTime() : 0L;
           PreDecodedHierarchy[] preDecoded =
               new PreDecodedHierarchy[s.body().transactions().size()];
-          for (String d : phase2DivergencesOver(threaded, s.slot(), s.body(), preDecoded)) {
+          LedgerValidator.PrevalidatedPhase2[] prevalidated =
+              new LedgerValidator.PrevalidatedPhase2[s.body().transactions().size()];
+          for (String d :
+              phase2DivergencesOver(threaded, s.slot(), s.body(), preDecoded, prevalidated)) {
             phase2.add(where(s) + ": " + d);
           }
           long phase2Nanos = timing != null ? System.nanoTime() - phase2Start : 0L;
           long phase1Start = timing != null ? System.nanoTime() : 0L;
           if (step.alone()) {
             // X20: a leg of its own, in the epoch of its announce slot (see above).
-            for (String d : divergencesOver(threaded, s.slot(), s.body(), closure, preDecoded)) {
+            for (String d :
+                divergencesOver(threaded, s.slot(), s.body(), closure, preDecoded, prevalidated)) {
               phase1.add(where(s) + ": " + d);
             }
           } else {
@@ -3605,7 +3699,13 @@ public final class BlockValidator {
             }
             for (String d :
                 divergencesInAccountsPass(
-                    validator, hierarchies, s.body(), s.slot(), closure, preDecoded)) {
+                    validator,
+                    hierarchies,
+                    s.body(),
+                    s.slot(),
+                    closure,
+                    preDecoded,
+                    prevalidated)) {
               phase1.add(where(s) + ": " + d);
             }
           }
@@ -3821,6 +3921,18 @@ public final class BlockValidator {
       long slot,
       boolean closure,
       PreDecodedHierarchy[] preDecodedHierarchies) {
+    return divergencesInAccountsPass(
+        validator, hierarchies, body, slot, closure, preDecodedHierarchies, null);
+  }
+
+  private List<String> divergencesInAccountsPass(
+      LedgerValidator validator,
+      BlockHierarchyJudge hierarchies,
+      ConwayBlockBody body,
+      long slot,
+      boolean closure,
+      PreDecodedHierarchy[] preDecodedHierarchies,
+      LedgerValidator.PrevalidatedPhase2[] prevalidated) {
     validator.beginBlock();
     validator.noteBlockSlot(slot); // NDC-B18: committee divergences are attributed to their slot
     // T2: verify every transaction's vkey witnesses in ONE parallel batch up front. Witness
@@ -3905,7 +4017,8 @@ public final class BlockValidator {
       }
       validator.setGuards(guards);
       try {
-        validator.applyBlockTransaction(bt, slot);
+        validator.applyBlockTransaction(
+            bt, slot, prevalidated == null ? null : prevalidated[txIndex]);
         if (hierarchies != null) {
           hierarchies.conwayAccepted(bt);
         }
@@ -3985,8 +4098,17 @@ public final class BlockValidator {
       long slot,
       ConwayBlockBody body,
       PreDecodedHierarchy[] preDecodedHierarchies) {
+    return phase2DivergencesOver(view, slot, body, preDecodedHierarchies, null);
+  }
+
+  List<String> phase2DivergencesOver(
+      Map<Transaction.Input, UtxoEntry> view,
+      long slot,
+      ConwayBlockBody body,
+      PreDecodedHierarchy[] preDecodedHierarchies,
+      LedgerValidator.PrevalidatedPhase2[] prevalidated) {
     return phase2DivergencesOver(
-        view, rulesForSlot(slot), OptionalLong.of(slot), body, preDecodedHierarchies);
+        view, rulesForSlot(slot), OptionalLong.of(slot), body, preDecodedHierarchies, prevalidated);
   }
 
   private List<String> phase2DivergencesOver(
@@ -4003,17 +4125,49 @@ public final class BlockValidator {
       OptionalLong blockSlot,
       ConwayBlockBody body,
       PreDecodedHierarchy[] preDecodedHierarchies) {
+    return phase2DivergencesOver(view, rules, blockSlot, body, preDecodedHierarchies, null);
+  }
+
+  private List<String> phase2DivergencesOver(
+      Map<Transaction.Input, UtxoEntry> view,
+      Rules rules,
+      OptionalLong blockSlot,
+      ConwayBlockBody body,
+      PreDecodedHierarchy[] preDecodedHierarchies,
+      LedgerValidator.PrevalidatedPhase2[] prevalidated) {
     List<String> out = new ArrayList<>();
+    // P1-PAR pass 1 (the loop below) stays sequential: it resolves each transaction's inputs
+    // against the evolving working overlay and records that transaction's Phase-2 job; pass 2
+    // evaluates the recorded jobs in parallel, and pass 3 folds each outcome back in exact
+    // transaction order. Messages buffer per transaction so a block mixing Dijkstra and Conway
+    // transactions reports byte-identically to the sequential loop.
+    List<ConwayBlockBody.BlockTransaction> transactions = body.transactions();
+    List<List<String>> perTx = new ArrayList<>(transactions.size());
+    for (int i = 0; i < transactions.size(); i++) {
+      perTx.add(new ArrayList<>());
+    }
+    List<ConwayPhase2Job> phase2Jobs = new ArrayList<>();
+    ConwayPhase2Job[] phase2JobForTx = new ConwayPhase2Job[transactions.size()];
     // Evolve a working view across the block so an intra-block Plutus spend — a tx spending an
     // output created by an EARLIER tx in the same block — resolves its script. Against the static
     // pre-block liveView such a spent input is absent, so findScript yields "no Plutus script found
     // (tag=SPEND)". OverlayUtxoMap overlays liveView without mutating it.
-    Map<Transaction.Input, UtxoEntry> working = new OverlayUtxoMap(view);
+    OverlayUtxoMap working = OverlayUtxoMap.forBlockValidation(view);
     LeiosPrototype generation = judgedGeneration();
     long[] blockExUnits = new long[2];
     boolean[] blockExUnitsOverflow = new boolean[1];
     boolean blockExUnitsExceeded = false;
-    List<ConwayBlockBody.BlockTransaction> transactions = body.transactions();
+    // The working view is read only by a transaction that resolves inputs against it: an undecoded
+    // (Dijkstra) one, or a Conway one that is phase2Relevant. Updates made after the last such
+    // transaction are never read, so skip them (-1: no transaction reads the view at all).
+    int lastNeedingWorking = -1;
+    for (int i = transactions.size() - 1; i >= 0; i--) {
+      ConwayBlockBody.BlockTransaction t = transactions.get(i);
+      if (!t.decoded() || isPhase2Relevant(t, generation)) {
+        lastNeedingWorking = i;
+        break;
+      }
+    }
     for (int txIndex = 0; txIndex < transactions.size(); txIndex++) {
       ConwayBlockBody.BlockTransaction bt = transactions.get(txIndex);
       // R5-S2-02: decode each undecoded Dijkstra transaction once here; dijkstraPhase2 reuses
@@ -4057,7 +4211,7 @@ public final class BlockValidator {
             rules,
             blockSlot,
             working,
-            out,
+            perTx.get(txIndex),
             blockExUnitsExceeded);
         continue;
       }
@@ -4068,8 +4222,7 @@ public final class BlockValidator {
       // W42-3: a scriptless is_valid=false disagrees with evaluation (every script passed). The
       // Plutus arm below covers a transaction that has scripts. Below W42 this stays unreported,
       // as the ranking-block monitor already left it.
-      boolean phase2Relevant =
-          bt.witnessSet().hasPlutus() || (generation.atLeast(LeiosPrototype.W42) && !bt.valid());
+      boolean phase2Relevant = isPhase2Relevant(bt, generation);
       TxInputPlan.Resolved resolved =
           phase2Relevant
               ? new TxInputPlan(
@@ -4081,91 +4234,62 @@ public final class BlockValidator {
               : null;
       boolean missingInputs = resolved != null && !resolved.missing().isEmpty();
       if (missingInputs) {
-        out.add(
-            HEX.formatHex(bt.tx().txId())
-                + ": phase-2 NOT JUDGED: input state is incomplete (resolved=false)");
+        // P1-PAR: recorded for pass 3 so refusal lines and messages keep transaction order.
+        phase2JobForTx[txIndex] =
+            ConwayPhase2Job.immediate(
+                bt,
+                null,
+                HEX.formatHex(bt.tx().txId())
+                    + ": phase-2 NOT JUDGED: input state is incomplete (resolved=false)");
       } else if (generation.atLeast(LeiosPrototype.W42)
           && !bt.valid()
           && !bt.witnessSet().hasPlutus()) {
-        recordConwayPhase2Refusal("declared validity mismatch");
-        out.add(HEX.formatHex(bt.tx().txId()) + ": bean phase-2 VALID but is_valid=false");
+        phase2JobForTx[txIndex] =
+            ConwayPhase2Job.immediate(
+                bt,
+                "declared validity mismatch",
+                HEX.formatHex(bt.tx().txId()) + ": bean phase-2 VALID but is_valid=false");
       }
       boolean txExceeded = exceedsMaxTxExUnits(rules.params(), bt.witnessSet().redeemers());
       if (!missingInputs && bt.witnessSet().hasPlutus() && !txExceeded && !blockExUnitsExceeded) {
-        // Codex R9: the 64-char tx-id hex is formatted only when a Phase-2 check actually
-        // fails — each branch below runs at most once, so this formats at most once per tx.
-        try {
-          // The judging era for era-indexed rules: the birth-era floor above the enacted
-          // major (Conway-born at major 8 judges as Conway). Without a birth era this is the
-          // enacted major, preserving the legacy behavior.
-          int eraMajor = Math.max(eraFloorMajor, rules.major());
-          ScriptPurposePlan.Plan plan =
-              ScriptPurposePlan.enforce(
-                  bt.tx(),
-                  bt.witnessSet(),
-                  resolved.scriptInputs(),
-                  this.enforce && this.scriptPlanEnforce,
-                  rules.major(),
-                  Set.of(),
-                  guardsRead(bt),
-                  null,
-                  List.of(),
-                  null,
-                  eraMajor);
-          // BEAN-AR-20260818-26: cost under the ENACTED protocol major, exactly as the enforcing
-          // path above does. The five-argument overload keys to Phase2Validator's compiled-in PV11
-          // constant, so on a pre-PV11 network this monitor costed V1/V2 scripts under the wrong
-          // cost-model variant and reported divergences bean's own follow path would not produce.
-          Phase2Validator.Result r =
-              Phase2Validator.evaluateScripts(
-                  bt.tx(),
-                  bt.witnessSet(),
-                  rules.params(),
-                  resolved.scriptInputs(),
-                  slotTime,
-                  rules.major(),
-                  eraMajor,
-                  plan);
-          if (!r.planValid()) {
-            recordConwayPhase2Refusal("script collection incomplete");
-            out.add(
-                HEX.formatHex(bt.tx().txId())
-                    + ": bean CollectErrors (phase 1, whatever is_valid="
-                    + bt.valid()
-                    + ") — "
-                    + String.join("; ", r.errors()));
-          } else if (r.valid() != bt.valid()) {
-            recordConwayPhase2Refusal("declared validity mismatch");
-            out.add(
-                HEX.formatHex(bt.tx().txId())
-                    + ": bean phase-2 "
-                    + (r.valid() ? "VALID" : "INVALID")
-                    + " but is_valid="
-                    + bt.valid()
-                    + (r.errors().isEmpty() ? "" : " — " + String.join("; ", r.errors())));
-          }
-        } catch (RuntimeException e) {
-          out.add(
-              HEX.formatHex(bt.tx().txId())
-                  + ": phase-2 threw "
-                  + e
-                  + " (is_valid="
-                  + bt.valid()
-                  + ")");
-        }
+        // P1-PAR: pass 1 records the job — the input resolution above is the only sequential
+        // dependency. Pass 2 evaluates it in parallel; pass 3 folds the verdict in order.
+        // The judging era for era-indexed rules is the birth-era floor above the enacted major
+        // (Conway-born at major 8 judges as Conway). Without a birth era this is the enacted
+        // major, preserving the legacy behavior. The job wires the floor into its validator, so
+        // the plan and cost-model variant match the enforcing path (BEAN-AR-20260818-26: cost
+        // under the ENACTED protocol major).
+        ConwayPhase2Job job =
+            new ConwayPhase2Job(
+                bt,
+                resolved.scriptInputs(),
+                rules.params(),
+                rules.major(),
+                eraFloorMajor,
+                slotTime,
+                blockSlot,
+                (this.enforce && this.scriptPlanEnforce)
+                    || ScriptPurposePlan.enforcementConfigured(),
+                guardsRead(bt),
+                this.phase2Reuse);
+        phase2JobForTx[txIndex] = job;
+        phase2Jobs.add(job);
       }
       // Update the working view for later txs in the block (Z-P2DECL + N30):
       // - valid (is_valid=true): remove spent inputs and produce regular outputs.
       // - invalid (is_valid=false): remove collateral inputs and produce only the collateral
       //   return at index |outputs| (cardano-ledger a8202cd7f3, Babbage/Collateral.hs:43-60
       //   collOuts, applied by Babbage/Rules/Utxo.hs:488-497).
+      if (txIndex >= lastNeedingWorking) {
+        continue; // no later transaction reads the working view
+      }
       if (bt.valid()) {
         for (Transaction.Input in : bt.tx().inputs()) {
           working.remove(in);
         }
         List<Transaction.Output> outs = bt.tx().outputs();
         for (int i = 0; i < outs.size(); i++) {
-          working.put(
+          working.putFresh(
               new Transaction.Input(bt.tx().txId(), i), LedgerValidator.entryOf(outs.get(i)));
         }
       } else if (bt.tx().collateral() != null) {
@@ -4173,13 +4297,198 @@ public final class BlockValidator {
           working.remove(in);
         }
         if (bt.tx().collateral().returnOutput() != null) {
-          working.put(
+          working.putFresh(
               new Transaction.Input(bt.tx().txId(), bt.tx().outputs().size()),
               LedgerValidator.entryOf(bt.tx().collateral().returnOutput()));
         }
       }
     }
+    // P1-PAR pass 2: the CEK-heavy evaluations run in parallel (the common ForkJoinPool, the
+    // same executor the vkey batch above uses — CPU-bound work, so fork/join, not virtual
+    // threads). Each job writes only its own outcome fields, and the stream join happens-before
+    // pass 3 reads them back in transaction order. Below the parallel threshold the loop stays
+    // sequential, exactly as before.
+    if (phase2Jobs.size() >= 2 && Runtime.getRuntime().availableProcessors() >= 2) {
+      phase2Jobs.parallelStream().forEach(ConwayPhase2Job::evaluate);
+    } else {
+      for (ConwayPhase2Job job : phase2Jobs) {
+        job.evaluate();
+      }
+    }
+    // P1-PAR pass 3 (sequential): fold every recorded outcome — and every refusal log line — in
+    // exact transaction order, so messages, counts and verdicts are byte-identical to the
+    // sequential loop however the block mixes Dijkstra and Conway transactions.
+    for (int txIndex = 0; txIndex < transactions.size(); txIndex++) {
+      ConwayPhase2Job job = phase2JobForTx[txIndex];
+      if (job != null) {
+        foldConwayPhase2Outcome(job, perTx.get(txIndex));
+        if (prevalidated != null) prevalidated[txIndex] = job.prevalidated;
+      }
+    }
+    for (List<String> messages : perTx) {
+      out.addAll(messages);
+    }
     return out;
+  }
+
+  /** A decoded transaction whose inputs phase 2 resolves: it has Plutus, or (W42+) is_valid=false. */
+  private static boolean isPhase2Relevant(
+      ConwayBlockBody.BlockTransaction bt, LeiosPrototype generation) {
+    return bt.witnessSet().hasPlutus()
+        || (generation.atLeast(LeiosPrototype.W42) && !bt.valid());
+  }
+
+  /**
+   * P1-PAR: one Conway transaction's Phase-2 work. Pass 1 resolves {@link #scriptInputs} against
+   * the evolving working overlay and records the job; pass 2 calls {@link #evaluate} off the
+   * sequential path; pass 3 folds the outcome (see {@link BlockValidator#foldConwayPhase2Outcome}).
+   * A job with a non-null {@link #immediateMessage} needs no script evaluation (missing inputs, or
+   * a scriptless {@code is_valid=false}); its message — and its refusal, if any — is still emitted
+   * in pass 3 so refusal log lines keep transaction order.
+   */
+  private static final class ConwayPhase2Job {
+    final ConwayBlockBody.BlockTransaction bt;
+    final Map<Transaction.Input, UtxoEntry> scriptInputs;
+    final ProtocolParams params;
+    final int major;
+    final int eraFloorMajor;
+    final SlotTime slotTime;
+    final OptionalLong slot;
+    final boolean planEnforce;
+    final Set<Credential> guards;
+    final Phase2ReuseCache reuse;
+    final String immediateRefusal;
+    final String immediateMessage;
+    // Written once by evaluate() on at most one worker thread; read after the pass-2 join.
+    Phase2Validator.Result result;
+    LedgerValidator.PrevalidatedPhase2 prevalidated;
+    RuntimeException thrown;
+
+    ConwayPhase2Job(
+        ConwayBlockBody.BlockTransaction bt,
+        Map<Transaction.Input, UtxoEntry> scriptInputs,
+        ProtocolParams params,
+        int major,
+        int eraFloorMajor,
+        SlotTime slotTime,
+        OptionalLong slot,
+        boolean planEnforce,
+        Set<Credential> guards,
+        Phase2ReuseCache reuse) {
+      this.bt = bt;
+      this.scriptInputs = scriptInputs;
+      this.params = params;
+      this.major = major;
+      this.eraFloorMajor = eraFloorMajor;
+      this.slotTime = slotTime;
+      this.slot = slot;
+      this.planEnforce = planEnforce;
+      this.guards = guards;
+      this.reuse = reuse;
+      this.immediateRefusal = null;
+      this.immediateMessage = null;
+    }
+
+    private ConwayPhase2Job(
+        ConwayBlockBody.BlockTransaction bt, String immediateRefusal, String immediateMessage) {
+      this.bt = bt;
+      this.scriptInputs = null;
+      this.params = null;
+      this.major = 0;
+      this.eraFloorMajor = 0;
+      this.slotTime = null;
+      this.slot = OptionalLong.empty();
+      this.planEnforce = false;
+      this.guards = null;
+      this.reuse = null;
+      this.immediateRefusal = immediateRefusal;
+      this.immediateMessage = immediateMessage;
+    }
+
+    static ConwayPhase2Job immediate(
+        ConwayBlockBody.BlockTransaction bt, String immediateRefusal, String immediateMessage) {
+      return new ConwayPhase2Job(bt, immediateRefusal, immediateMessage);
+    }
+
+    void evaluate() {
+      if (immediateMessage != null) {
+        return;
+      }
+      try {
+        LedgerValidator evaluator = new LedgerValidator(scriptInputs, params, -1, null, slotTime);
+        evaluator.setProtocolMajor(major);
+        evaluator.setEraFloorMajor(eraFloorMajor);
+        evaluator.setScriptPlanEnforce(planEnforce);
+        evaluator.setGuards(guards);
+        if (reuse != null) {
+          // Peer-adoption fast path: reuse the verdict the mempool already verified at admission
+          // when every fail-closed check matches. Any miss — or any surprise — falls through to
+          // the full evaluation below, so the cache can only skip redundant work, never change a
+          // verdict.
+          try {
+            prevalidated = evaluator.adoptMempoolPhase2(reuse, bt, slot);
+          } catch (RuntimeException e) {
+            prevalidated = null;
+          }
+          if (prevalidated != null) {
+            result = prevalidated.result();
+            return;
+          }
+        }
+        prevalidated = evaluator.prevalidatePhase2(bt.tx(), bt.witnessSet(), slot);
+        if (prevalidated == null) {
+          throw new IllegalStateException("phase-2 input state is incomplete");
+        }
+        result = prevalidated.result();
+      } catch (RuntimeException e) {
+        thrown = e;
+      }
+    }
+  }
+
+  /**
+   * P1-PAR pass 3: the per-transaction Phase-2 fold for one recorded job — the sequential loop's
+   * branches verbatim, reading the pass-2 outcome instead of evaluating inline.
+   */
+  private void foldConwayPhase2Outcome(ConwayPhase2Job job, List<String> messages) {
+    if (job.immediateMessage != null) {
+      if (job.immediateRefusal != null) {
+        recordConwayPhase2Refusal(job.immediateRefusal);
+      }
+      messages.add(job.immediateMessage);
+      return;
+    }
+    // Codex R9: the 64-char tx-id hex is formatted only when a Phase-2 check actually
+    // fails — each branch below runs at most once, so this formats at most once per tx.
+    if (job.thrown != null) {
+      messages.add(
+          HEX.formatHex(job.bt.tx().txId())
+              + ": phase-2 threw "
+              + job.thrown
+              + " (is_valid="
+              + job.bt.valid()
+              + ")");
+      return;
+    }
+    Phase2Validator.Result r = job.result;
+    if (!r.planValid()) {
+      recordConwayPhase2Refusal("script collection incomplete");
+      messages.add(
+          HEX.formatHex(job.bt.tx().txId())
+              + ": bean CollectErrors (phase 1, whatever is_valid="
+              + job.bt.valid()
+              + ") — "
+              + String.join("; ", r.errors()));
+    } else if (r.valid() != job.bt.valid()) {
+      recordConwayPhase2Refusal("declared validity mismatch");
+      messages.add(
+          HEX.formatHex(job.bt.tx().txId())
+              + ": bean phase-2 "
+              + (r.valid() ? "VALID" : "INVALID")
+              + " but is_valid="
+              + job.bt.valid()
+              + (r.errors().isEmpty() ? "" : " — " + String.join("; ", r.errors())));
+    }
   }
 
   /**
@@ -4268,8 +4577,7 @@ public final class BlockValidator {
         SlotTime effectiveSt = slotTime;
         if (slotTime != null && blockSlot != null && blockSlot.isPresent()) {
           boolean explicitHorizon = slotTime.horizon() != null;
-          boolean enforceAutoHorizon =
-              Boolean.getBoolean(LedgerValidator.PAST_HORIZON_BLOCK_ENFORCE_PROP);
+          boolean enforceAutoHorizon = LedgerValidator.pastHorizonBlockEnforceEnabled();
           if (explicitHorizon || enforceAutoHorizon) {
             effectiveSt = slotTime.forValidationAtSlot(blockSlot.getAsLong(), true);
           } else if (!btRedeemers.isEmpty()) {
@@ -4685,7 +4993,10 @@ public final class BlockValidator {
     transactionsChecked += decoded;
     PreDecodedHierarchy[] preDecodedHierarchies =
         new PreDecodedHierarchy[body.transactions().size()];
-    List<String> phase2 = phase2DivergencesOver(liveView, slot, body, preDecodedHierarchies);
+    LedgerValidator.PrevalidatedPhase2[] prevalidated =
+        new LedgerValidator.PrevalidatedPhase2[body.transactions().size()];
+    List<String> phase2 =
+        phase2DivergencesOver(liveView, slot, body, preDecodedHierarchies, prevalidated);
     if (!phase2.isEmpty()) {
       LOG.log(
           System.Logger.Level.WARNING,
@@ -4718,7 +5029,8 @@ public final class BlockValidator {
               + ") (is_valid disagrees with bean's recomputed verdict): "
               + String.join("; ", phase2));
     }
-    List<String> divergences = divergences(slot, body, preDecodedHierarchies, closureOnly);
+    List<String> divergences =
+        divergences(slot, body, preDecodedHierarchies, closureOnly, prevalidated);
     // GOV observability: governance txs are rare, so positively confirm bean's GOV rules actually
     // exercised real on-chain data and agreed — otherwise "no divergence" could merely mean no gov
     // tx flowed. This is the early-warning signal for the live verification of the GOV checks.

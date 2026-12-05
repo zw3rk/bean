@@ -76,6 +76,26 @@ final class FoldSinkStage {
 
   private FoldSinkStage() {}
 
+  /**
+   * Gate B's enforce switch: the synthetic-divergence soak stays MONITOR until the owner flips
+   * this to {@code =true} (mirrors the header / phase-2 enforce flips, enforcement-flips.md).
+   * Default OFF — an explicit opt-in — so production never changes behaviour unless the operator
+   * asks (P4). LF1: the property only boots with {@code --leios} (see {@link
+   * NodeConfig#LEIOS_ONLY_PROPERTIES}).
+   */
+  public static final String EB_ENFORCE_PROPERTY = "cardano.bean.leios.eb.enforce";
+
+  /**
+   * Whether Gate B parks a certified EB whose closure fails phase-1 validation (ENFORCE) or
+   * records the disagreement and folds the certified closure anyway (MONITOR, the default). A
+   * ledger-bearing CIP closure never falls back to {@code ACCEPT_ALL} when its live handle is
+   * unavailable: MONITOR records it {@code BODY_ONLY} (and still folds it) and ENFORCE parks it.
+   * Default OFF: only an explicit {@code -Dcardano.bean.leios.eb.enforce=true} opts in (P4).
+   */
+  public static boolean ebEnforceEnabled() {
+    return Boolean.getBoolean(EB_ENFORCE_PROPERTY);
+  }
+
   /** The context this stage hands to the stages after it. */
   record FoldSinks(
       LeiosClosureDivergence closureDivergence,
@@ -396,7 +416,7 @@ final class FoldSinkStage {
       // validation profile.
       LeiosParkFallbackTracker parkFallback = new LeiosParkFallbackTracker();
       LeiosEbValidatingGate.Mode ebMode =
-          "true".equalsIgnoreCase(System.getProperty("cardano.bean.leios.eb.enforce"))
+          ebEnforceEnabled()
               ? LeiosEbValidatingGate.Mode.ENFORCE
               : LeiosEbValidatingGate.Mode.MONITOR;
       MultiForkUtxoSink liveForkSink = multiForkSink;
@@ -431,6 +451,9 @@ final class FoldSinkStage {
       // the monitored-rule reports read, instead of leaving them on a per-closure applier.
       if (ledgerContext.blockValidatorForEnact() != null) {
         concreteEbGate.setMonitoredSink(ledgerContext.blockValidatorForEnact()::recordMonitored);
+        concreteEbGate.setGovernanceContextSources(
+            ledgerContext.blockValidatorForEnact()::hardForkBaseForSlot,
+            ledgerContext.blockValidatorForEnact()::enactedGovViewForSlot);
       }
       LOG.log(
           System.Logger.Level.INFO,

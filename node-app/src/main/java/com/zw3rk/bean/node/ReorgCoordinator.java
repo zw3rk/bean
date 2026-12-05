@@ -440,6 +440,7 @@ public final class ReorgCoordinator {
       // design — see above), but a throw from either used to escape with switchToFork's advance
       // already in place and NEITHER rollback run, leaving the store leading the sinks (the silent
       // gap-skip). Restore both to the common ancestor, loudly, then rethrow.
+      boolean sinkRollbackAttempted = false;
       try {
         if (t != null) {
           t.begin(AdoptionPhaseTimers.Phase.HEAL);
@@ -452,6 +453,7 @@ public final class ReorgCoordinator {
           if (t != null) {
             t.begin(AdoptionPhaseTimers.Phase.ROLLBACK);
           }
+          sinkRollbackAttempted = true;
           sink.rollbackTo(commonAncestorPoint); // null ⇒ bootstrap extend (sinks at the snapshot)
           if (t != null) {
             t.end(AdoptionPhaseTimers.Phase.ROLLBACK);
@@ -468,6 +470,14 @@ public final class ReorgCoordinator {
                 healOrRollbackFailed),
             healOrRollbackFailed);
         rollChainBackOrFail(commonAncestorHash, commonAncestorPoint, healOrRollbackFailed);
+        if (sinkRollbackAttempted || healOrRollbackFailed.getSuppressed().length > 0) {
+          // Failed heal compensation is just as unsafe as an initial rollback failure.
+          // A partial composite rollback leaves derived state inconsistent even after the chain
+          // store is restored. Treat it like a failed post-apply compensation, not a peer fault.
+          NodeFatal.fail(
+              Thread.currentThread().getName() + " (reorg heal/rollback recovery)",
+              healOrRollbackFailed);
+        }
         throw healOrRollbackFailed;
       }
       // Fix A (lode/plan/leios-adopt-throughput-under-load.md): bracket the per-block apply loop so
@@ -514,11 +524,11 @@ public final class ReorgCoordinator {
             // +
             // re-applied next adoption instead of being skipped, then rethrow.
             LedgerPoint backPoint = i == 0 ? commonAncestorPoint : newBranch.get(i - 1).point();
-            RuntimeException rollbackFailed = null;
+            Throwable rollbackFailed = null;
             if (backPoint != null) {
               try {
                 sink.rollbackTo(backPoint);
-              } catch (RuntimeException rf) {
+              } catch (RuntimeException | Error rf) {
                 rollbackFailed = rf;
                 if (rf != applyFailed) {
                   applyFailed.addSuppressed(rf);
@@ -551,15 +561,15 @@ public final class ReorgCoordinator {
             // deeper than k — ChainDb.rollbackToLocked). Ignoring that boolean is what turned a
             // real inconsistency into a log line claiming a rollback that never happened.
             rollChainBackOrFail(backHash, backPoint, applyFailed);
-            if (reportRejectedBlock
-                && !NodeFatal.isNodeWide(applyFailed)
-                && !NodeFatal.isNodeWide(rollbackFailed)) {
-              throw new BranchBlockRejected(new RejectedBlock(i, fb.point(), applyFailed));
+            if (rollbackFailed != null) {
+              // S6-4: a partially rewound composite is an integrity failure, regardless of
+              // exception class. Restoring ChainDb alone does not restore the derived state.
+              // Keep both failures and halt before another candidate can use that state.
+              NodeFatal.fail(Thread.currentThread().getName() + " (reorg sink rollback)", applyFailed);
+              throw applyFailed;
             }
-            if (rollbackFailed != null
-                && NodeFatal.isNodeWide(rollbackFailed)
-                && !NodeFatal.isNodeWide(applyFailed)) {
-              throw rollbackFailed;
+            if (reportRejectedBlock && !NodeFatal.isNodeWide(applyFailed)) {
+              throw new BranchBlockRejected(new RejectedBlock(i, fb.point(), applyFailed));
             }
             throw applyFailed;
           }
@@ -673,10 +683,26 @@ public final class ReorgCoordinator {
    */
   private void rollChainBackOrFail(
       byte[] targetHash, LedgerPoint targetPoint, RuntimeException cause) {
-    if (chainDb.rollbackTo(targetHash)) {
-      return;
+    try {
+      if (chainDb.rollbackTo(targetHash)) {
+        return;
+      }
+    } catch (RuntimeException | Error restoreFailed) {
+      if (restoreFailed != cause) {
+        cause.addSuppressed(restoreFailed);
+      }
+      NodeFatal.fail(Thread.currentThread().getName() + " (reorg chain restoration)", cause);
+      throw cause;
     }
-    long tipSlot = chainDb.tip().map(b -> b.slotNo()).orElse(-1L);
+    long tipSlot = -1L;
+    try {
+      tipSlot = chainDb.tip().map(b -> b.slotNo()).orElse(-1L);
+    } catch (RuntimeException | Error tipFailed) {
+      // Diagnostics must not bypass the fatal restoration path or hide the original failure.
+      if (tipFailed != cause) {
+        cause.addSuppressed(tipFailed);
+      }
+    }
     String message =
         "chain store rollback to slot "
             + (targetPoint != null ? targetPoint.slot() : -1L)
@@ -685,8 +711,9 @@ public final class ReorgCoordinator {
             + tipSlot
             + " LEADING the derived sinks — a later adoption would gap-skip the unapplied blocks"
             + " (σ-drift #35). A resume realign is required to converge.";
-    LOG.log(System.Logger.Level.WARNING, String.format("⚠️ [reorg] %s", message));
-    throw new ChainRollbackRefusedException(message, cause);
+    ChainRollbackRefusedException refused = new ChainRollbackRefusedException(message, cause);
+    NodeFatal.fail(Thread.currentThread().getName() + " (reorg chain restoration)", refused);
+    throw refused;
   }
 
   /**
@@ -719,6 +746,7 @@ public final class ReorgCoordinator {
     if (applied == null || applied.slot() >= commonAncestorPoint.slot()) {
       return; // sinks at/above the ancestor — the normal lockstep case (or a genuine rollback)
     }
+    LedgerPoint healedPoint = applied;
     byte[] at = applied.hash();
     int healed = 0;
     boolean capped = false;
@@ -735,7 +763,24 @@ public final class ReorgCoordinator {
         capped = true; // blocks at/below the ancestor remain unapplied: bannered below
         break;
       }
-      sink.applyBlock(new LedgerPoint(b.slotNo(), b.hash()), b.body());
+      LedgerPoint beforeApply = healedPoint;
+      try {
+        sink.applyBlock(new LedgerPoint(b.slotNo(), b.hash()), b.body());
+      } catch (RuntimeException applyFailed) {
+        // A sink may mutate before throwing. Rewind to the last completely healed block;
+        // failed compensation must reach the outer fatal guard even for non-storage faults.
+        try {
+          sink.rollbackTo(beforeApply);
+        } catch (RuntimeException | Error rollbackFailed) {
+          if (rollbackFailed != applyFailed) {
+            applyFailed.addSuppressed(rollbackFailed);
+          } else {
+            NodeFatal.fail(Thread.currentThread().getName() + " (reorg heal recovery)", applyFailed);
+          }
+        }
+        throw applyFailed;
+      }
+      healedPoint = new LedgerPoint(b.slotNo(), b.hash());
       healed++;
       at = b.hash();
     }

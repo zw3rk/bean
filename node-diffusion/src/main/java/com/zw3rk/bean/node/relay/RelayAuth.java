@@ -80,6 +80,9 @@ public final class RelayAuth {
   /** Nonce length — a full 256-bit random challenge. */
   public static final int NONCE_SIZE = 32;
 
+  // A per-message deadline: traffic on other mux channels must not keep auth alive.
+  private static final long AUTH_RECEIVE_TIMEOUT_NANOS = 5_000_000_000L;
+
   private static final SecureRandom RNG = new SecureRandom();
   private static final HexFormat HEX = HexFormat.of();
 
@@ -275,7 +278,7 @@ public final class RelayAuth {
       MuxChannel authChannel, byte[] coldVKey, long networkMagic, Policy policy) {
     Challenge challenge = newChallenge();
     authChannel.send(challenge.encode());
-    Response response = authChannel.receive(Response::decodeFrom);
+    Response response = authChannel.receive(Response::decodeFrom, AUTH_RECEIVE_TIMEOUT_NANOS);
     return verify(coldVKey, networkMagic, challenge.nonce(), response, policy);
   }
 
@@ -285,7 +288,7 @@ public final class RelayAuth {
    */
   public static void respond(
       MuxChannel authChannel, byte[] authSecretKey, RelayAuthCert cert, long networkMagic) {
-    Challenge challenge = authChannel.receive(Challenge::decodeFrom);
+    Challenge challenge = authChannel.receive(Challenge::decodeFrom, AUTH_RECEIVE_TIMEOUT_NANOS);
     authChannel.send(sign(authSecretKey, cert, networkMagic, challenge.nonce()).encode());
   }
 }

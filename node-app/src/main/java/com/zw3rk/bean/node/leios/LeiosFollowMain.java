@@ -48,6 +48,7 @@ import com.zw3rk.bean.network.protocols.leios.demo.LeiosNotifyWindow;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferDiscipline;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
+import com.zw3rk.bean.node.NativeCrypto;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
@@ -124,6 +125,7 @@ public final class LeiosFollowMain {
   }
 
   public static void main(String[] args) throws Exception {
+    NativeCrypto.installLibsodiumBlake2b(); // before any hashing latches BouncyCastle
     String host = "leios-node.play.dev.cardano.org";
     int port = 3001;
     long magic = 164L;

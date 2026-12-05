@@ -404,6 +404,7 @@ EOF
 )"
 [[ -n "${SHELLEY_GEN-}" ]] || fail "--config names no ShelleyGenesisFile (bean boots from the shelley genesis)"
 [[ -f "$SHELLEY_GEN" ]] || fail "ShelleyGenesisFile not found: $SHELLEY_GEN"
+[[ -z "${ALONZO_GEN-}" || -f "$ALONZO_GEN" ]] || fail "AlonzoGenesisFile not found: $ALONZO_GEN"
 
 # --- byron genesis file: vestigial only when the schedule proves it ---
 if [[ -n "${BYRON_GEN-}" ]]; then
@@ -432,7 +433,6 @@ done
 unset _ck
 # (AlonzoGenesisFile staging happens with the genesis siblings below: staged
 # for fork-scheduled boots, ignored with a warning for legacy ones.)
-
 # --- fork schedule vs bean era inference: mismatch exits 2 ---
 # No schedule (FORK_COUNT == 0): the genesis major alone decides, as before —
 # a preset/mainnet config carries no Test*HardForkAtEpoch keys. A schedule is

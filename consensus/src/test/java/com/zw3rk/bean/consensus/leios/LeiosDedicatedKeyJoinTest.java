@@ -82,7 +82,7 @@ final class LeiosDedicatedKeyJoinTest {
         Map.of(
             HEX.formatHex(poolId(pool)),
             new LedgerState.LeiosKeyState(
-                BlsVote.publicKey(secret), BlsVote.possessionProof(secret), registeredEpoch)),
+                BlsVote.publicKey(secret), BlsVote.possessionProof(secret, BlsVote.PopDst.SIGNING_SUITE), registeredEpoch)),
         374);
   }
 
@@ -146,7 +146,7 @@ final class LeiosDedicatedKeyJoinTest {
             .withLeiosKey(
                 Optional.of(
                     PoolParameters.encodeLeiosKey(
-                        BlsVote.publicKey(legacySecret), BlsVote.possessionProof(legacySecret))));
+                        BlsVote.publicKey(legacySecret), BlsVote.possessionProof(legacySecret, BlsVote.PopDst.SIGNING_SUITE))));
 
     PoolDistribution pd = new PoolDistribution(List.of(stake(1, 50, 100)), 50);
     LeiosBlsStakeDistribution joined =
@@ -176,7 +176,7 @@ final class LeiosDedicatedKeyJoinTest {
             .withLeiosKey(
                 Optional.of(
                     PoolParameters.encodeLeiosKey(
-                        BlsVote.publicKey(legacySecret), BlsVote.possessionProof(legacySecret))));
+                        BlsVote.publicKey(legacySecret), BlsVote.possessionProof(legacySecret, BlsVote.PopDst.SIGNING_SUITE))));
 
     PoolDistribution pd = new PoolDistribution(List.of(stake(1, 50, 100)), 50);
     LeiosBlsStakeDistribution joined =

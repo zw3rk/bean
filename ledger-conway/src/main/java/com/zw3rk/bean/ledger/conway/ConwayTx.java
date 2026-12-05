@@ -2143,6 +2143,8 @@ public final class ConwayTx {
       List<byte[]> witnesses,
       List<Transaction.Withdrawal> entries,
       boolean preConway) {
+    // Retain the legacy uint64 aggregate for callers of Transaction.withdrawals(). Value
+    // conservation must sum the entries exactly; this aggregate can wrap modulo 2^64.
     long total = 0;
     // Reward accounts are byte strings whose Java equality is reference-based: dedupe on content,
     // exactly as decodeInputs does for (tx_id, index). The value is the account's index in

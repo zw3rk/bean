@@ -80,7 +80,7 @@ class Regression_zd108_zd232_cache_tracking_and_parser_indices {
         byte[] flat = new byte[1000];
         flat[0] = (byte) i;
         PlutusProgramCache.install(keyOf(i), new PlutusProgramCache.DecodeFailed(flat, "x"));
-        expected += PlutusProgramCache.FAILURE_WEIGHT;
+        expected += 1000 + PlutusProgramCache.FAILURE_WEIGHT;
       }
       assertEquals(0L, PlutusProgramCache.weightBytes(), "all missed the lock: not yet tracked");
       release.countDown();
@@ -88,7 +88,7 @@ class Regression_zd108_zd232_cache_tracking_and_parser_indices {
 
       PlutusProgramCache.install(
           keyOf(99), new PlutusProgramCache.DecodeFailed(new byte[] {9}, "x"));
-      expected += PlutusProgramCache.FAILURE_WEIGHT;
+      expected += 1 + PlutusProgramCache.FAILURE_WEIGHT;
       assertEquals(expected, PlutusProgramCache.weightBytes(), "every winner is now tracked");
     } finally {
       PlutusProgramCache.clear();
@@ -102,7 +102,7 @@ class Regression_zd108_zd232_cache_tracking_and_parser_indices {
     try {
       PlutusProgramCache.install(
           keyOf(1), new PlutusProgramCache.DecodeFailed(new byte[] {1}, "x"));
-      assertEquals(PlutusProgramCache.FAILURE_WEIGHT, PlutusProgramCache.weightBytes());
+      assertEquals(1 + PlutusProgramCache.FAILURE_WEIGHT, PlutusProgramCache.weightBytes());
     } finally {
       PlutusProgramCache.clear();
     }

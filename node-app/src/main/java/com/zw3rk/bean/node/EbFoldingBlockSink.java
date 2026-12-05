@@ -314,6 +314,14 @@ public final class EbFoldingBlockSink implements BlockSink {
      * chain (WS93: they stop being network evidence). Stateless verifiers ignore it.
      */
     default void rollbackTo(long slot) {}
+
+    /**
+     * Fence ledger-backed committee reads and builds for the entire rollback, including re-derive
+     * rollbacks that retain network evidence. Stateless verifiers just run the ledger operation.
+     */
+    default void withRollbackFence(long slot, Runnable rollback) {
+      rollback.run();
+    }
   }
 
   /**
@@ -620,9 +628,12 @@ public final class EbFoldingBlockSink implements BlockSink {
   private volatile CertVerifier certVerifier = CertVerifier.ACCEPT_ALL;
 
   /**
-   * Whether a certificate verdict other than VALID rejects the block (ENFORCE) or is only recorded
-   * (MONITOR, the default). Per-sink rather than a mutable static, so the posture is explicit at
-   * the wiring site and a test can pin both arms without leaking global state between tests.
+   * Whether a certificate verdict other than VALID rejects the block (ENFORCE, the default) or is
+   * only recorded (MONITOR, via {@code -Dcardano.bean.leios.cert.enforce=false}). Per-sink rather
+   * than a mutable static, so the posture is explicit at the wiring site and a test can pin both
+   * arms without leaking global state between tests. The field default is {@link
+   * #CERT_ENFORCE_DEFAULT} (ENFORCE); production always declares the live posture explicitly via
+   * {@link #liveCertEnforce()} (P2).
    */
   private volatile boolean certEnforce = CERT_ENFORCE_DEFAULT;
 
@@ -635,14 +646,13 @@ public final class EbFoldingBlockSink implements BlockSink {
   private volatile LeiosCertEnforceGate certEnforceGate = LeiosCertEnforceGate.live();
 
   /**
-   * R3: header/body consistency enforcement, separate from the verdict switch above. OFF unless
-   * {@code -Dcardano.bean.leios.cert.structural.enforce=true}; MONITOR counts a mismatch as {@code
-   * malformed} and applies the block as before.
+   * R3: header/body consistency enforcement, separate from the verdict switch above. ON unless
+   * {@code -Dcardano.bean.leios.cert.structural.enforce=false}; MONITOR counts a mismatch as {@code
+   * malformed} and applies the block as before. The field default is {@link
+   * #liveStructuralEnforce()} (ENFORCE); production always declares the live posture explicitly
+   * (P3).
    */
-  private static final boolean CERT_STRUCTURAL_ENFORCE_DEFAULT =
-      Boolean.getBoolean("cardano.bean.leios.cert.structural.enforce");
-
-  private volatile boolean certStructuralEnforce = CERT_STRUCTURAL_ENFORCE_DEFAULT;
+  private volatile boolean certStructuralEnforce = liveStructuralEnforce();
 
   /**
    * F5: the structural posture a PRODUCTION fold sink declares. ON unless {@code
@@ -651,8 +661,9 @@ public final class EbFoldingBlockSink implements BlockSink {
    * presence must equal the header's {@code leios_certified} bit, and a certificate and
    * transactions never share a body ({@code Shelley/Ledger/Block.hs:224-236}, refused at BlockFetch
    * in {@code BlockFetch/ClientInterface.hs:179-181}). Leios-only: only Dijkstra headers produce
-   * the facts it judges, so mainnet Conway blocks never reach it. The sink's own field default
-   * stays opt-in so tests composing a sink for closure mechanics are unaffected.
+   * the facts it judges, so mainnet Conway blocks never reach it. Tests composing a sink for
+   * closure mechanics declare the MONITOR arm explicitly via {@link #setCertStructuralEnforce},
+   * as the field default is ENFORCE (P3).
    */
   public static boolean liveStructuralEnforce() {
     String v = System.getProperty("cardano.bean.leios.cert.structural.enforce");
@@ -1432,27 +1443,32 @@ public final class EbFoldingBlockSink implements BlockSink {
    * verifier and the memo to the ancestor.
    */
   public void rollbackForRederive(LedgerPoint point) {
-    unwind(point);
-    delegate.rollbackTo(point);
+    certVerifier.withRollbackFence(
+        point.slot(),
+        () -> {
+          unwind(point);
+          delegate.rollbackTo(point);
+        });
     foldObserver.rolledBack(point);
   }
 
   @Override
   public void rollbackTo(LedgerPoint point) {
-    unwind(point);
-    // WS93: a certificate in a rolled-back block is no longer network evidence about the committee.
-    // Drop the memo with the book. A cached VALID returns without calling the verifier, so
-    // re-adopting the same block would otherwise leave its certificate unrecorded.
-    certVerifier.rollbackTo(point.slot());
-    // CON4-1 / WS93: the observation cache skips re-verification, which would also skip
-    // re-recording that evidence when a rolled-back CertRB is re-adopted — evict entries above
-    // the point (a rollback to genesis clears the cache outright).
-    if (point.slot() <= 0) {
-      certObservation.clear();
-    } else {
-      certObservation.rollbackAbove(point.slot());
-    }
-    delegate.rollbackTo(point);
+    CertVerifier verifier = certVerifier;
+    verifier.withRollbackFence(
+        point.slot(),
+        () -> {
+          unwind(point);
+          // WS93: a cached VALID skips the verifier, so discard orphaned evidence and its memo
+          // together. Re-adopting the certificate must record it again.
+          verifier.rollbackTo(point.slot());
+          if (point.slot() <= 0) {
+            certObservation.clear();
+          } else {
+            certObservation.rollbackAbove(point.slot());
+          }
+          delegate.rollbackTo(point);
+        });
     foldObserver.rolledBack(point);
   }
 

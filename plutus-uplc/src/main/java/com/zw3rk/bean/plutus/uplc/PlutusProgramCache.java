@@ -44,7 +44,8 @@ import java.util.concurrent.locks.ReentrantLock;
  * cached pass lets the caller skip the check and a cached failure reproduces it.
  *
  * <p>Eviction is weighted CLOCK: each entry carries a weight ({@code flat.length * WEIGHT_PER_BYTE}
- * for decoded programs, {@link #FAILURE_WEIGHT} for failures), the total is bounded by {@code
+ * for retained programs, plus {@link #FAILURE_WEIGHT} overhead for failures; decode failures
+ * retain only the flat bytes and overhead), the total is bounded by {@code
  * -Dcardano.bean.plutus.programCache.bytes} (default 4 MiB), and a lookup hit sets the second
  * chance bit without moving the entry. Installs take the eviction lock with {@code tryLock} only —
  * decode work is never done under the lock (decode outside, {@code putIfAbsent}, the loser adopts
@@ -221,7 +222,7 @@ public final class PlutusProgramCache {
   /** Heap-bytes-per-flat-byte weight for decoded programs (pending Step0 measurement; see L1). */
   static final int WEIGHT_PER_BYTE = 32;
 
-  /** Weight of a failure entry: no AST is retained, just the flat bytes and a message. */
+  /** Fixed failure-entry overhead, in addition to retained bytes and any estimated AST weight. */
   static final long FAILURE_WEIGHT = 64;
 
   /** Total weight budget; {@code -Dcardano.bean.plutus.programCache.bytes}, default 4 MiB. */
@@ -273,7 +274,8 @@ public final class PlutusProgramCache {
 
   /**
    * Publish a freshly computed verdict: decode (and scope-check) happen <em>outside</em> any lock,
-   * then the entry is installed with {@code putIfAbsent}.
+   * then the entry is installed with {@code putIfAbsent}. Entries whose individual weight exceeds
+   * the budget are returned without caching or disturbing resident entries.
    *
    * @return the entry to use: the winner's on a race with identical bytes (the loser adopts the
    *     winner's identity), or {@code fresh} itself when this install won or when the resident
@@ -283,7 +285,11 @@ public final class PlutusProgramCache {
   public static Entry install(ProgramKey key, Entry fresh) {
     Objects.requireNonNull(key, "key");
     Objects.requireNonNull(fresh, "fresh");
-    Slot slot = new Slot(key, fresh, weightOf(fresh));
+    long weight = weightOf(fresh);
+    if (weight > BUDGET_BYTES) {
+      return fresh;
+    }
+    Slot slot = new Slot(key, fresh, weight);
     Slot prev = MAP.putIfAbsent(key, slot);
     if (prev == null) {
       // Always enqueue first, then drain if the lock is free: a winner that misses the lock is
@@ -335,9 +341,12 @@ public final class PlutusProgramCache {
   }
 
   private static long weightOf(Entry entry) {
-    return entry instanceof Decoded
-        ? (long) rawFlat(entry).length * WEIGHT_PER_BYTE
-        : FAILURE_WEIGHT;
+    long bytes = rawFlat(entry).length;
+    if (entry instanceof DecodeFailed) {
+      return bytes + FAILURE_WEIGHT;
+    }
+    // Scope failures retain the same program tree as successful decodes.
+    return bytes * WEIGHT_PER_BYTE + (entry instanceof ScopeFailed ? FAILURE_WEIGHT : 0);
   }
 
   private static byte[] rawFlat(Entry entry) {
