@@ -119,8 +119,18 @@ public final class GenesisStakeDistribution {
     // shared injection (parsed once per boot in BootConfigStage) instead of re-reading the
     // document.
     Map<String, PoolParameters> poolParams = new LinkedHashMap<>(injection.poolParameters());
+    // The snapshot freezes its own pool set (pool id -> VRF key hash), exactly as upstream's
+    // resetStakeDistribution does (snapShotFromInstantStake over the genesis PState, i.e.
+    // ssStakePoolsSnapShot). Left null the snapshot resolved VRF keys from the LIVE registration
+    // map, so a genesis pool retired during epoch 0 (the live Musashi respin does this to its sole
+    // genesis pool) vanished from epoch 1's leadership distribution at the first POOLREAP, while
+    // upstream keeps it for the whole epoch the genesis snapshot governs.
     StakeSnapshot snapshot =
-        new StakeSnapshot(staking.stakeByCredential, staking.delegations, null, poolParams);
+        new StakeSnapshot(
+            staking.stakeByCredential,
+            staking.delegations,
+            Map.copyOf(staking.poolVrfKeyHash),
+            poolParams);
     // Genesis operates in epoch 0; set == the genesis snapshot governs this epoch's leadership.
     ledgerState.seedSnapshots(snapshot, snapshot, snapshot, 0L);
     // Register each pool's VRF key so distributionOf keeps it (a pool with no known VRF key — and
