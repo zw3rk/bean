@@ -1076,6 +1076,22 @@ public final class ForgeLoop {
     this.protocolMajorForForge = source == null ? () -> protocolMajor : source;
   }
 
+  /** The era of a stored block from its {@code cardanoBlock} union arm; empty if unreadable. */
+  private static Optional<Era> eraOfStoredBlock(StoredBlock b) {
+    try {
+      CborReader r = new CborReader(MemorySegment.ofArray(b.body()));
+      r.readArrayHeader();
+      return Era.forBlockArm((int) r.readUInt());
+    } catch (RuntimeException unreadable) {
+      return Optional.empty();
+    }
+  }
+
+  /** The ledger major the era decision currently reads (0 = unknown); diagnostics and tests. */
+  public int ledgerMajorSuppliedForEra() {
+    return ledgerMajorForEra.getAsInt();
+  }
+
   /**
    * Install the ledger's enacted protocol major ({@code null} restores "unknown"). It lifts the
    * forged era above a scheduled birth era whose config has no trigger for the newer era.
@@ -1571,9 +1587,37 @@ public final class ForgeLoop {
     int ledgerMajor = ledgerMajorForEra.getAsInt();
     Optional<Era> ledgerEra =
         ledgerMajor > 0 ? Era.forProtocolMajor(ledgerMajor) : Optional.empty();
+    if (scheduledBirth.isPresent() && ledgerMajor > 0 && ledgerEra.isEmpty()) {
+      // Fail closed: a ledger major no era covers (e.g. 13) cannot be shaped by the birth era.
+      String reason =
+          String.format(
+              "⏭️  [forge] pool=%s slot=%d LED but refused: the ledger's protocol major %d names"
+                  + " no known era (scheduled birth era %s) — refusing rather than forging the birth"
+                  + " era",
+              poolLabel, slot, ledgerMajor, scheduledBirth.get().displayName());
+      LOG.log(System.Logger.Level.WARNING, reason);
+      forgeTrace.cannotForge(slot, reason);
+      lastDecision = new ForgeDecision(slot, OutcomeReason.ERA_NOT_FORGEABLE);
+      return Optional.empty();
+    }
+    // Boot window: right after a restart the ledger major source (parameter follower, mempool pin)
+    // is not populated until the re-fold reaches the tip, but the adopted tip block itself proves
+    // the chain era (eras change only at an epoch boundary, never backwards): a Dijkstra tip means
+    // the forge slot is Dijkstra or later whatever the schedule says.
+    Optional<Era> tipEra = verdict.tip().flatMap(ForgeLoop::eraOfStoredBlock);
     Optional<Era> chosenEra =
         scheduledBirth
-            .map(b -> ledgerEra.filter(l -> l.compareTo(b) > 0).orElse(b))
+            .map(
+                b -> {
+                  Era e = b;
+                  if (ledgerEra.isPresent() && ledgerEra.get().compareTo(e) > 0) {
+                    e = ledgerEra.get();
+                  }
+                  if (tipEra.isPresent() && tipEra.get().compareTo(e) > 0) {
+                    e = tipEra.get();
+                  }
+                  return e;
+                })
             .or(() -> stampEra);
     Optional<Era> forgeEra = chosenEra.filter(Era::forgeable);
     if (forgeEra.isEmpty()) {

@@ -827,6 +827,18 @@ public final class ProducerService {
   }
 
   /**
+   * The three sources of the forge-era decision, installed on a pool's loop: the stamp supplier,
+   * the schedule's birth era (a floor) and the ledger's enacted major (lifts above the floor).
+   * Package-visible so a test can pin the wiring.
+   */
+  static void installEraSources(ForgeLoop loop, PoolProducerSpec spec) {
+    loop.setProtocolMajorSupplier(spec.protocolMajorForForge());
+    // WB-11: the schedule's birth era, read per forge through the spec.
+    loop.setBirthEra(spec::birthEra);
+    loop.setLedgerMajorSupplier(spec.ledgerMajor());
+  }
+
+  /**
    * Build one pool's forge state — everything {@link #start} does <em>except</em> spawning the
    * runner thread: the {@link ForgeLoop} (with the leader-only forgeable gate installed if any),
    * the {@link ForgeService} (built with leap-logging OFF — the consolidated runner logs leaps
@@ -888,13 +900,11 @@ public final class ProducerService {
     if (leiosCertSource != null) {
       loop.setLeiosCertSource(leiosCertSource);
     }
-    loop.setProtocolMajorSupplier(protocolMajorForForge);
+    installEraSources(loop, spec);
     // WB-11: the schedule's birth era shapes the forged blocks (empty ⇒ the legacy rule judges
     // the stamped major alone). Read per forge through the spec, as the ForgeLoop documents —
     // the scheduled birth is fixed at boot, but the indirection keeps tests (and any future
     // dynamic spec) honest.
-    loop.setBirthEra(spec::birthEra);
-    loop.setLedgerMajorSupplier(spec.ledgerMajor());
     loop.setMaxBlockBodySizeSupplier(maxBlockBodySize);
     // #168 (LX2): the --leios-header-mode gate. AUTO (default) reads the shared detector's live
     // verdict (10-field until the network definitively moves to 12-field, then auto-switch); v1/v2

@@ -376,4 +376,32 @@ final class ForgeLoopProtocolMajorArmTest {
     loop.forgeSlot(SLOT, bytes(4, 32), one, one).orElseThrow();
     assertEquals(7, blockUnionArm(loop.chainDb().tip().orElseThrow().body()));
   }
+
+  /**
+   * Boot window (w49 forge era 2): a node resumed from a Dijkstra-era state has a Dijkstra tip but
+   * its ledger-major source is not populated yet (unknown). With a Conway birth schedule the FIRST
+   * forge must already be Dijkstra: the tip block proves the chain era.
+   */
+  @Test
+  void firstForgeAfterRestartOnADijkstraTipIsDijkstraDespiteConwayBirthAndUnknownLedger(
+      @TempDir Path dir) throws IOException {
+    ForgeLoop loop = freshLoop(dir, 12);
+    Ratio one = Ratio.of(1, 1);
+    loop.forgeSlot(SLOT, bytes(4, 32), one, one).orElseThrow(); // the resumed Dijkstra tip
+    assertEquals(8, blockUnionArm(loop.chainDb().tip().orElseThrow().body()));
+    loop.setBirthEra(() -> java.util.Optional.of(Era.CONWAY));
+    loop.setLedgerMajorSupplier(() -> 0); // not populated yet
+    loop.forgeSlot(SLOT + 1, bytes(4, 32), one, one).orElseThrow();
+    assertEquals(8, blockUnionArm(loop.chainDb().tip().orElseThrow().body()));
+  }
+
+  /** A ledger major no era covers (13) with a birth era set refuses, fail closed. */
+  @Test
+  void unmappedLedgerMajorWithBirthEraRefuses(@TempDir Path dir) throws IOException {
+    ForgeLoop loop = freshLoop(dir, 12);
+    loop.setBirthEra(() -> java.util.Optional.of(Era.CONWAY));
+    loop.setLedgerMajorSupplier(() -> 13);
+    Ratio one = Ratio.of(1, 1);
+    assertTrue(loop.forgeSlot(SLOT, bytes(4, 32), one, one).isEmpty());
+  }
 }

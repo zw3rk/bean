@@ -669,7 +669,16 @@ final class BootServices {
       int runMajor =
           ProducerWiring.resolveForgeProtocolMajor(
               cfg.producerProtocolMajor(), snapshotStateBytes, shelleyGenesis);
-      Optional<Era> runEra = birthEra.isPresent() ? birthEra : Era.forProtocolMajor(runMajor);
+      // A birth era is a floor: a resolved major whose era is newer (governance hard fork past
+      // the schedule) lifts the forged era at the forge, so the provenance row shows the lift.
+      // An explicit --protocol-major is a stamp, not a ledger fact, so it never lifts the era.
+      Optional<Era> majorEra =
+          cfg.producerProtocolMajor() >= 0 ? Optional.empty() : Era.forProtocolMajor(runMajor);
+      Optional<Era> runEra =
+          birthEra.isPresent()
+              ? birthEra.map(
+                  b -> majorEra.filter(m -> m.compareTo(b) > 0 && m.forgeImplemented()).orElse(b))
+              : majorEra;
       ProducerService.recordRun(
           producerMode,
           network,
