@@ -770,7 +770,10 @@ public final class ProducerService {
       ForgeBodyPrebuild prebuild,
       // WB-11: the schedule's birth era (empty when unconfigured). The forge shapes its blocks
       // by this era, not by the stamped ledger major.
-      java.util.Optional<com.zw3rk.bean.network.protocols.era.Era> birthEra) {
+      java.util.Optional<com.zw3rk.bean.network.protocols.era.Era> birthEra,
+      // The ledger's enacted protocol major (null = unknown); lifts the forged era above the birth
+      // era after a governance hard fork. See ForgeLoop#setLedgerMajorSupplier.
+      IntSupplier ledgerMajor) {
     /** The shape without a pre-build cache. */
     public PoolProducerSpec(
         ChainDb chainDb,
@@ -818,7 +821,8 @@ public final class ProducerService {
           leiosHeaderMode,
           leiosHeaderDetector,
           null,
-          birthEra);
+          birthEra,
+          null);
     }
   }
 
@@ -890,6 +894,7 @@ public final class ProducerService {
     // the scheduled birth is fixed at boot, but the indirection keeps tests (and any future
     // dynamic spec) honest.
     loop.setBirthEra(spec::birthEra);
+    loop.setLedgerMajorSupplier(spec.ledgerMajor());
     loop.setMaxBlockBodySizeSupplier(maxBlockBodySize);
     // #168 (LX2): the --leios-header-mode gate. AUTO (default) reads the shared detector's live
     // verdict (10-field until the network definitively moves to 12-field, then auto-switch); v1/v2

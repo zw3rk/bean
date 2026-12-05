@@ -748,6 +748,34 @@ final class ProducerWiringTest {
             .getAsInt());
   }
 
+  /**
+   * Wiring level (w49 forge era 2): with {@code --protocol-major 12} the stamp supplier is the
+   * override and ignores the live sources, so the era decision must read the LEDGER sources
+   * instead: follower enacted major and mempool pin, never the override or startup major.
+   */
+  @Test
+  void ledgerMajorForForgeEraIgnoresOverrideAndFollowsLedgerSources() {
+    java.util.concurrent.atomic.AtomicLong enacted = new java.util.concurrent.atomic.AtomicLong(11);
+    java.util.function.IntSupplier stamp =
+        ProducerWiring.forgeProtocolMajorSupplier(
+            12, null, 11, new java.util.concurrent.atomic.AtomicBoolean(false), enacted::get, null);
+    assertEquals(12, stamp.getAsInt()); // the override bypasses the from-genesis supplier
+    java.util.function.IntSupplier ledger =
+        ProducerWiring.ledgerMajorForForgeEra(enacted::get, null);
+    assertEquals(11, ledger.getAsInt()); // override 12 is not a ledger fact
+    enacted.set(12);
+    assertEquals(12, ledger.getAsInt());
+    assertEquals(0, ProducerWiring.ledgerMajorForForgeEra(null, null).getAsInt());
+    assertEquals(
+        0,
+        ProducerWiring.ledgerMajorForForgeEra(
+                () -> {
+                  throw new IllegalStateException("unreadable");
+                },
+                null)
+            .getAsInt());
+  }
+
   private static Mempool.Tx mempoolTx(int id, byte[] body, byte[] witnessSet) {
     return new Mempool.Tx(
         new Transaction(new byte[] {(byte) id}, List.of(), List.of(), 0),

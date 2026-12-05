@@ -234,6 +234,30 @@ public final class ProducerWiring {
     return ForgeServeMain.forgeProtocolMajor();
   }
 
+  /**
+   * The ledger's enacted protocol major for the forge-era decision: the highest of the parameter
+   * follower's enacted major and the mempool's era-pinned major (12 on a Dijkstra tip). Never the
+   * startup major nor an explicit {@code --protocol-major} (those are stamps, not ledger facts).
+   * Returns 0 (unknown) when neither source exists.
+   */
+  static java.util.function.IntSupplier ledgerMajorForForgeEra(
+      java.util.function.LongSupplier enactedMajor, Mempool mempool) {
+    return () -> {
+      int major = 0;
+      if (enactedMajor != null) {
+        try {
+          major = Math.toIntExact(enactedMajor.getAsLong());
+        } catch (RuntimeException unreadable) {
+          // unknown enacted array: fall through to the mempool
+        }
+      }
+      if (mempool != null) {
+        major = Math.max(major, mempool.protocolMajor());
+      }
+      return major;
+    };
+  }
+
   static java.util.function.IntSupplier forgeProtocolMajorSupplier(
       int protocolMajorArg,
       java.util.function.Supplier<byte[]> servedPParams,
@@ -5878,7 +5902,8 @@ public final class ProducerWiring {
                     leiosHeaderMode,
                     leiosHeaderDetector,
                     forgeBody.prebuild(),
-                    birthEra));
+                    birthEra,
+                    ledgerMajorForForgeEra(spec.enactedMajor(), mempool)));
         // magic-164 respin (one-shot certify): a v2 (12-field-header) Dijkstra forge extending an
         // announcing RB embeds the assembled [bitfield, aggregate] cert per the one-shot rule —
         // parent announced ∧ gap met ∧ closure held ∧ 3/4 cert ready (certifyFor). The same source
