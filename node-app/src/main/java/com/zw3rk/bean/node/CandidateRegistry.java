@@ -94,6 +94,20 @@ public final class CandidateRegistry {
   }
 
   /**
+   * Drop {@code peerId} only when its current fragment is exactly {@code expected} (reference
+   * identity). A concurrent reconnect that already registered a fresh fragment keeps it: the stale
+   * holder's removal then no-ops instead of wiping the new session's fragment. Returns whether the
+   * fragment was removed.
+   */
+  public synchronized boolean removeIfFragment(String peerId, CandidateFragment expected) {
+    if (expected != null && fragments.get(peerId) == expected) {
+      fragments.remove(peerId);
+      return true;
+    }
+    return false;
+  }
+
+  /**
    * Ban a misbehaving peer: drop its candidate and refuse any future registration. Returns whether
    * the peer was actually banned — {@code false} when it is an operator-trusted anchor ({@link
    * #setTrustedPeers}), which is <b>never</b> banned (#183): the seed defines the canonical chain,

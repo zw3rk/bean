@@ -147,7 +147,7 @@ final class Regression_shadow_live_feed_offer_on_the_run_path {
     byte[] block =
         Regression_con12_2_multipeer_follower_slot_aware_max_block_body_size.conwayBlock(bare);
 
-    var built = follower(db).branchBuilderFor(sessionServing(block)).build(List.of(header));
+    var built = follower(db).branchBuilderFor("P", sessionServing(block)).build(List.of(header));
 
     assertTrue(built.isPresent(), "the run fetch succeeded");
     assertEquals(1, offers.size(), "the verified block reached the shared feed");
@@ -176,7 +176,7 @@ final class Regression_shadow_live_feed_offer_on_the_run_path {
     byte[] block =
         Regression_con12_2_multipeer_follower_slot_aware_max_block_body_size.conwayBlock(bare);
 
-    follower(db).branchBuilderFor(sessionServing(block)).build(List.of(header));
+    follower(db).branchBuilderFor("P", sessionServing(block)).build(List.of(header));
 
     assertEquals(0, offers.size());
     assertEquals(1, delta("follow:fetched"));
