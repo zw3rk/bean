@@ -84,6 +84,9 @@ final class TextEnvelopes {
       case "cold-verification-key" -> "StakePoolVerificationKey";
       case "vrf-verification-key" -> "VrfVerificationKey";
       case "stake-verification-key" -> "StakeVerificationKey";
+      case "payment-signing-key" -> "PaymentSigningKey";
+      case "cold-signing-key" -> "StakePoolSigningKey";
+      case "stake-signing-key" -> "StakeSigningKey";
       default -> throw new IllegalArgumentException("unknown key kind: " + what);
     };
   }
