@@ -1151,6 +1151,7 @@ public final class DijkstraLedgerValidator {
         // runs unconditionally. Under W42, validateAllRefScriptSize and the treasury check also
         // run on this arm (W42-6, Ledger.hs:315-330 at :397); below W42 they stay gated.
         LedgerValidator conwayValidator = conwayValidator(resolved, body.prototype());
+        conwayValidator.setPhase2Valid(false); // owners of a pool need not sign (Utxow.hs:527)
         List<com.zw3rk.bean.ledger.conway.Credential> orderedGuards =
             fields.guarded().orderedGuards();
         conwayValidator.setGuards(fields.guarded().guardSet()); // T14
@@ -1581,6 +1582,7 @@ public final class DijkstraLedgerValidator {
     parentValidator.setHierarchyScripts(hierarchyScripts);
     // PLT-3: the plan stays enforced on guarded levels; it now covers GUARD needs.
     parentValidator.setOrderedGuards(orderedGuards);
+    parentValidator.setPhase2Valid(phase2Valid);
     // NDC-2: the parent's PlutusV4 witness scripts are scripts of its UTXOW (well-formedness only;
     // the hierarchy's TX-10 rules are not given them here).
     parentValidator.setPlutusV4ScriptsForWellFormedness(parentV4);
@@ -1699,6 +1701,7 @@ public final class DijkstraLedgerValidator {
       subValidator.setHierarchyScripts(hierarchyScripts);
       // PLT-3: the plan stays enforced on guarded levels; it now covers GUARD needs.
       subValidator.setOrderedGuards(subOrderedGuards);
+      subValidator.setPhase2Valid(phase2Valid);
       // NDC-2: SUBUTXOW judges the sub level's own witness scripts, V4 of key 8 included.
       subValidator.setPlutusV4ScriptsForWellFormedness(subV4.get(i));
       // SUBUTXO Sum 2 — dijkstraSubUtxoTransition's FIRST check (SubUtxo.hs:232 @ 1587f21a, :238 @
