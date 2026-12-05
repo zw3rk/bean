@@ -122,6 +122,10 @@ final class CertStateBatchFoldTest {
     CertState s = base;
     Map<String, String> vrf = new java.util.HashMap<>(base.poolVrfKeyHashes());
     Map<String, String> future = new java.util.HashMap<>(base.poolFutureVrfKeyHashes());
+    // The Dijkstra pool-owner witness rule's parameter fingerprints: a new pool's registration is
+    // its active parameters, a re-registration is the pending one (psFutureStakePoolParams).
+    Map<String, String> params = new java.util.HashMap<>(base.poolParamsFingerprints());
+    Map<String, String> futureParams = new java.util.HashMap<>(base.poolFutureParamsFingerprints());
     for (Certificates certs : batch) {
       for (Cert c : certs.certs()) {
         switch (c) {
@@ -140,6 +144,9 @@ final class CertStateBatchFoldTest {
             boolean isNew = !s.poolDeposits().containsKey(id);
             s = s.registerPool(id, POOL_DEPOSIT);
             (isNew ? vrf : future).put(id, HEX.formatHex(p.vrfKeyHash()));
+            String fingerprint = PoolParamsFingerprint.of(p);
+            (isNew ? params : futureParams)
+                .put(id, fingerprint == null ? PoolParamsFingerprint.UNKNOWN : fingerprint);
           }
           case Cert.UpdateDRep ignored -> {}
           case Cert.PoolRetire ignored -> {}
@@ -158,7 +165,12 @@ final class CertStateBatchFoldTest {
         s.drepDeposits(),
         s.voteDelegations(),
         vrf,
-        future);
+        future,
+        Map.of(),
+        Map.of(),
+        params,
+        futureParams,
+        ConstitutionalCommitteeState.UNKNOWN);
   }
 
   private static CertState referenceDelegate(CertState s, Credential stake, Cert.Delegatee d) {

@@ -18,11 +18,14 @@ package com.zw3rk.bean.node.replay;
 
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.Governance;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
+import com.zw3rk.bean.ledger.conway.Witnessing;
 import java.nio.ByteBuffer;
 import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -97,7 +100,7 @@ final class FoldWitnessRule {
         }
       }
     }
-    for (byte[] keyHash : tx.requiredKeyWitnesses()) {
+    for (byte[] keyHash : declaredKeyWitnesses(tx)) {
       provided = provided != null ? provided : provided(tx, witnessSet);
       if (!provided.contains(ByteBuffer.wrap(keyHash))) {
         return HexFormat.of().formatHex(keyHash);
@@ -123,6 +126,20 @@ final class FoldWitnessRule {
       }
     }
     return null;
+  }
+
+  /**
+   * The keys the body names, less what the fold cannot judge. From {@link LeiosPrototype#W49} the
+   * owners of a pool registration sign only when the pool is new or the certificate changes
+   * something but its BLS key ({@code poolOwnersWitnessRequired}, cardano-ledger {@code 7e72138b}
+   * {@code Dijkstra/UTxO.hs:187-202}). That reads the pool's parameters, which this fold does not
+   * hold, so it takes the owners of no pool registration there: the rule that does ({@code
+   * WitnessValidator}) runs on every block the node validates. Every earlier generation keeps them.
+   */
+  private static List<byte[]> declaredKeyWitnesses(Transaction tx) {
+    return LeiosPrototype.active().atLeast(LeiosPrototype.W49)
+        ? Witnessing.keyWitnessesWithoutExemptOwners(tx, registration -> false)
+        : tx.requiredKeyWitnesses();
   }
 
   /**

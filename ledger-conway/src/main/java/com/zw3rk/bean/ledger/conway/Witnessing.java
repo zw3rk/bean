@@ -344,4 +344,34 @@ public final class Witnessing {
     }
     return missing;
   }
+
+  /**
+   * {@code tx.requiredKeyWitnesses()} less the owners of every pool-registration certificate whose
+   * owners need not sign ({@code ownersRequired} answers {@code false}: Dijkstra's {@code
+   * poolOwnersWitnessRequired}). The decode adds each certificate's owners to that list once, a
+   * certificate at a time and in wire order, so removing one occurrence per exempt owner takes back
+   * exactly what the certificate added and leaves the same key needed for another reason (a
+   * withdrawal, a delegation, another pool's owner) in place.
+   */
+  public static List<byte[]> keyWitnessesWithoutExemptOwners(
+      Transaction tx, java.util.function.Predicate<Cert.PoolRegister> ownersRequired) {
+    List<byte[]> declared = tx.requiredKeyWitnesses();
+    List<byte[]> kept = null;
+    for (Cert cert : tx.certificates().certs()) {
+      if (cert instanceof Cert.PoolRegister registration
+          && !registration.owners().isEmpty()
+          && !ownersRequired.test(registration)) {
+        kept = kept == null ? new ArrayList<>(declared) : kept;
+        for (byte[] owner : registration.owners()) {
+          for (int i = 0; i < kept.size(); i++) {
+            if (Arrays.equals(kept.get(i), owner)) {
+              kept.remove(i);
+              break;
+            }
+          }
+        }
+      }
+    }
+    return kept == null ? declared : kept;
+  }
 }

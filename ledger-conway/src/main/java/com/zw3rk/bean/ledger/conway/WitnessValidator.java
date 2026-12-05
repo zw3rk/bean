@@ -127,35 +127,10 @@ final class WitnessValidator {
     this.poolOwnersRequired = required;
   }
 
-  /**
-   * {@code tx.requiredKeyWitnesses()} less the owners of every pool-registration certificate whose
-   * owners need not sign. The decode adds each certificate's owners to that list once, a
-   * certificate at a time and in wire order, so removing one occurrence per exempt owner takes back
-   * exactly what the certificate added and leaves the same key needed for another reason (a
-   * withdrawal, a delegation, another pool's owner) in place.
-   */
   private List<byte[]> declaredKeyWitnesses(Transaction tx) {
-    List<byte[]> declared = tx.requiredKeyWitnesses();
-    if (poolOwnersRequired == null) {
-      return declared;
-    }
-    List<byte[]> kept = null;
-    for (Cert cert : tx.certificates().certs()) {
-      if (cert instanceof Cert.PoolRegister registration
-          && !registration.owners().isEmpty()
-          && !poolOwnersRequired.test(registration)) {
-        kept = kept == null ? new ArrayList<>(declared) : kept;
-        for (byte[] owner : registration.owners()) {
-          for (int i = 0; i < kept.size(); i++) {
-            if (Arrays.equals(kept.get(i), owner)) {
-              kept.remove(i);
-              break;
-            }
-          }
-        }
-      }
-    }
-    return kept == null ? declared : kept;
+    return poolOwnersRequired == null
+        ? tx.requiredKeyWitnesses()
+        : Witnessing.keyWitnessesWithoutExemptOwners(tx, poolOwnersRequired);
   }
 
   /** See {@link LedgerValidator#setGuards}, which owns the public contract. */
