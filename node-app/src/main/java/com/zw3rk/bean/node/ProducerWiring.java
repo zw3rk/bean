@@ -239,6 +239,30 @@ public final class ProducerWiring {
     return ForgeServeMain.forgeProtocolMajor();
   }
 
+  /**
+   * The ledger's enacted protocol major for the forge-era decision: the highest of the parameter
+   * follower's enacted major and the mempool's era-pinned major (12 on a Dijkstra tip). Never the
+   * startup major nor an explicit {@code --protocol-major} (those are stamps, not ledger facts).
+   * Returns 0 (unknown) when neither source exists.
+   */
+  static java.util.function.IntSupplier ledgerMajorForForgeEra(
+      java.util.function.LongSupplier enactedMajor, Mempool mempool) {
+    return () -> {
+      int major = 0;
+      if (enactedMajor != null) {
+        try {
+          major = Math.toIntExact(enactedMajor.getAsLong());
+        } catch (RuntimeException unreadable) {
+          // unknown enacted array: fall through to the mempool
+        }
+      }
+      if (mempool != null) {
+        major = Math.max(major, mempool.protocolMajor());
+      }
+      return major;
+    };
+  }
+
   static java.util.function.IntSupplier forgeProtocolMajorSupplier(
       int protocolMajorArg,
       java.util.function.Supplier<byte[]> servedPParams,
@@ -261,6 +285,42 @@ public final class ProducerWiring {
       return () -> fallbackProtocolMajor;
     }
     return new ForgeProtocolMajorSource(servedPParams);
+  }
+
+  /**
+   * The forge major on a snapshot-less (from-genesis) boot, which has no served pparams. The
+   * startup major (the shelley genesis' 11 on magic-164) must not stay frozen: a chain that
+   * hard-forks by governance (HardForkInitiation, PV 11 to 12) would keep forging Conway blocks
+   * every peer rejects as {@code HardForkEnvelopeErrWrongEra}. The forge follows the live enacted
+   * major instead: the highest of the startup major, the parameter follower's enacted major, and
+   * the mempool's major (pinned to 12 once the tip is Dijkstra). An explicit {@code
+   * --protocol-major} override and a boot with served pparams are unchanged.
+   */
+  static java.util.function.IntSupplier forgeProtocolMajorSupplier(
+      int protocolMajorArg,
+      java.util.function.Supplier<byte[]> servedPParams,
+      int fallbackProtocolMajor,
+      java.util.concurrent.atomic.AtomicBoolean warnedOverride,
+      java.util.function.LongSupplier enactedMajor,
+      java.util.function.IntSupplier mempoolMajor) {
+    if (protocolMajorArg >= 0 || servedPParams != null) {
+      return forgeProtocolMajorSupplier(
+          protocolMajorArg, servedPParams, fallbackProtocolMajor, warnedOverride);
+    }
+    return () -> {
+      int major = fallbackProtocolMajor;
+      if (enactedMajor != null) {
+        try {
+          major = Math.max(major, Math.toIntExact(enactedMajor.getAsLong()));
+        } catch (RuntimeException unreadable) {
+          // unknown enacted array: keep what the other sources say
+        }
+      }
+      if (mempoolMajor != null) {
+        major = Math.max(major, mempoolMajor.getAsInt());
+      }
+      return major;
+    };
   }
 
   static BlockPacker.Limits blockPackingLimits(
@@ -871,6 +931,21 @@ public final class ProducerWiring {
       return;
     }
     adoptionSink.applyBlock(new LedgerPoint(forged.slot(), forged.hash()), forged.cardanoBlock());
+  }
+
+  /**
+   * WP14 — register a just-forged RB's Leios announcement at forge time. Passes {@link
+   * ForgeLoop.Forged#cardanoBlock()} (the era-wrapped union arm, as {@link #selfAdoptForged} does),
+   * never {@code block()}: for a Conway forge {@code block()} is the bare 5-element era block,
+   * which {@code BlockView} refuses ("era wrapper: unexpected array length 5") — the failure seen
+   * on every self-forged RB on the live Musashi. For Dijkstra the two are the same bytes.
+   *
+   * @return whether the block decoded
+   */
+  static boolean observeSelfForged(
+      com.zw3rk.bean.node.leios.LeiosProducerService leios, ForgeLoop.Forged forged) {
+    return LeiosAnnouncementBlockSink.observeForged(
+        leios, forged.slot(), forged.hash(), forged.cardanoBlock());
   }
 
   /**
@@ -4942,7 +5017,11 @@ public final class ProducerWiring {
       // WB-11: the schedule's birth era (empty when no fork schedule is configured or no
       // shelley genesis is loaded). The forge shapes its blocks by this era, not by the
       // stamped ledger major.
-      java.util.Optional<com.zw3rk.bean.network.protocols.era.Era> birthEra) {}
+      java.util.Optional<com.zw3rk.bean.network.protocols.era.Era> birthEra,
+      // The live ENACTED protocol major of a snapshot-less (from-genesis) boot, which has no served
+      // pparams: the parameter follower's folded enacted array. Null on a snapshot boot or when
+      // unavailable; the forge then reads the mempool's era-pinned major alone.
+      java.util.function.LongSupplier enactedMajor) {}
 
   /**
    * DEF-5 escalation (owner decision 2026-08-24): the pool-start loop below isolates one broken key
@@ -5120,7 +5199,12 @@ public final class ProducerWiring {
         new java.util.concurrent.atomic.AtomicBoolean(false);
     java.util.function.IntSupplier protocolMajorForForge =
         forgeProtocolMajorSupplier(
-            protocolMajorArg, servedPParams, protocolMajor, warnedProtocolMajorOverride);
+            protocolMajorArg,
+            servedPParams,
+            protocolMajor,
+            warnedProtocolMajorOverride,
+            spec.enactedMajor(),
+            mempool == null ? null : mempool::protocolMajor);
     // T1.5 (#51) blocker 1: prefer the shelley-genesis system-start (the magic table knows only
     // Preprod/Preview, so magic 164 was empty here ⇒ "producer disabled: no system start"). With a
     // genesis loaded a snapshot-less devnet gets its slot-0 wall-clock from it.
@@ -6123,8 +6207,7 @@ public final class ProducerWiring {
               // FORGE TIME so the vote pulse can cast bean's seats within the window (tip == our
               // fresh block, closure held locally). Idempotent with the heal's later delivery.
               if (leios != null) {
-                LeiosAnnouncementBlockSink.observeForged(
-                    leios, forged.slot(), forged.hash(), forged.block());
+                observeSelfForged(leios, forged);
                 leios.noteForgedBlock(forged.hash(), forged.slot());
               }
             };
@@ -6160,7 +6243,8 @@ public final class ProducerWiring {
                     leiosHeaderMode,
                     leiosHeaderDetector,
                     forgeBody.prebuild(),
-                    birthEra));
+                    birthEra,
+                    ledgerMajorForForgeEra(spec.enactedMajor(), mempool)));
         // magic-164 respin (one-shot certify): a v2 (12-field-header) Dijkstra forge extending an
         // announcing RB embeds the assembled [bitfield, aggregate] cert per the one-shot rule —
         // parent announced ∧ gap met ∧ closure held ∧ 3/4 cert ready (certifyFor). The same source

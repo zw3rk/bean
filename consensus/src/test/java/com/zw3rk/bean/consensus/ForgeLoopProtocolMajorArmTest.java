@@ -323,4 +323,57 @@ final class ForgeLoopProtocolMajorArmTest {
         DijkstraBlock.decode(cardanoBlock).bodyHashValid(),
         "the forged header's body hash matches the serialized 6-segment body");
   }
+
+  /**
+   * Regression (w49 forge era 2): the live Musashi config schedules Conway at epoch 0 with NO
+   * Dijkstra trigger, the supervisor passes {@code --protocol-major 12}, and the ledger enacted PV
+   * 12 by governance. The scheduled birth era used to pin Conway regardless, so every forged block
+   * was rejected with HardForkEnvelopeErrWrongEra. The ledger's major lifts the era to Dijkstra.
+   */
+  @Test
+  void conwayBirthWithLedgerMajor12AfterGovernanceHardForkForgesDijkstraArm(@TempDir Path dir)
+      throws IOException {
+    ForgeLoop loop = freshLoop(dir, 12); // the --protocol-major 12 stamp
+    loop.setBirthEra(() -> java.util.Optional.of(Era.CONWAY));
+    loop.setLedgerMajorSupplier(() -> 12);
+    Ratio one = Ratio.of(1, 1);
+    ForgeLoop.Forged forged = loop.forgeSlot(SLOT, bytes(4, 32), one, one).orElseThrow();
+    byte[] cardanoBlock = loop.chainDb().tip().orElseThrow().body();
+    assertEquals(8, blockUnionArm(cardanoBlock), "ledger PV12 forges the Dijkstra arm-8 block");
+    assertEquals(12, headerProtocolMajor(forged.header()));
+    assertTrue(DijkstraBlock.decode(cardanoBlock).bodyHashValid());
+  }
+
+  /** Same chain, epoch before the hard fork: ledger still at 11 keeps the Conway arm. */
+  @Test
+  void conwayBirthWithLedgerMajor11StaysConway(@TempDir Path dir) throws IOException {
+    ForgeLoop loop = freshLoop(dir, 11);
+    loop.setBirthEra(() -> java.util.Optional.of(Era.CONWAY));
+    loop.setLedgerMajorSupplier(() -> 11);
+    Ratio one = Ratio.of(1, 1);
+    loop.forgeSlot(SLOT, bytes(4, 32), one, one).orElseThrow();
+    assertEquals(7, blockUnionArm(loop.chainDb().tip().orElseThrow().body()));
+  }
+
+  /** A Conway-born workbench chain at ledger major 8 with a stamp of 12 is unchanged (Conway). */
+  @Test
+  void conwayBirthWithLedgerMajor8AndStamp12StaysConway(@TempDir Path dir) throws IOException {
+    ForgeLoop loop = freshLoop(dir, 12);
+    loop.setBirthEra(() -> java.util.Optional.of(Era.CONWAY));
+    loop.setLedgerMajorSupplier(() -> 8);
+    Ratio one = Ratio.of(1, 1);
+    loop.forgeSlot(SLOT, bytes(4, 32), one, one).orElseThrow();
+    assertEquals(7, blockUnionArm(loop.chainDb().tip().orElseThrow().body()));
+  }
+
+  /** An unreadable/unknown ledger major (0) lifts nothing. */
+  @Test
+  void unknownLedgerMajorLeavesBirthEra(@TempDir Path dir) throws IOException {
+    ForgeLoop loop = freshLoop(dir, 12);
+    loop.setBirthEra(() -> java.util.Optional.of(Era.CONWAY));
+    loop.setLedgerMajorSupplier(() -> 0);
+    Ratio one = Ratio.of(1, 1);
+    loop.forgeSlot(SLOT, bytes(4, 32), one, one).orElseThrow();
+    assertEquals(7, blockUnionArm(loop.chainDb().tip().orElseThrow().body()));
+  }
 }

@@ -640,7 +640,12 @@ final class ProductionStage {
               followSinks.liveLedger(),
               // WB-11: the schedule's birth era shapes the forged blocks (empty ⇒ the legacy
               // rule judges the stamped major alone).
-              ProducerWiring.birthEraFor(bootConfig.nodeConfig(), shelleyGenesis)));
+              ProducerWiring.birthEraFor(bootConfig.nodeConfig(), shelleyGenesis),
+              // The from-genesis boot's live enacted major: the forge era follows a governance
+              // hard fork (PV 11 to 12) instead of the frozen genesis major.
+              ledgerContext.paramFollower() == null
+                  ? null
+                  : ledgerContext.paramFollower().enactedProtocolMajor()));
     }
     return new Production(demoLeiosStore, leiosProducer, liveEpochNonce, tipEvents);
   }

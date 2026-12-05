@@ -259,6 +259,13 @@ public final class ForgeLoop {
   private volatile IntSupplier protocolMajorForForge;
 
   /**
+   * The LEDGER's enacted protocol major (governance-driven, never the stamp or an operator
+   * override); 0 or less = unknown. A scheduled birth era is a floor: a ledger that has hard-forked
+   * past it (HardForkInitiation) moves the forged era with it, as upstream's HFC transition does.
+   */
+  private volatile IntSupplier ledgerMajorForEra = () -> 0;
+
+  /**
    * The schedule's birth era, when a fork schedule is configured ({@code Optional.empty()}
    * otherwise). Read per forge, not captured at construction.
    */
@@ -1070,6 +1077,14 @@ public final class ForgeLoop {
   }
 
   /**
+   * Install the ledger's enacted protocol major ({@code null} restores "unknown"). It lifts the
+   * forged era above a scheduled birth era whose config has no trigger for the newer era.
+   */
+  public void setLedgerMajorSupplier(IntSupplier source) {
+    this.ledgerMajorForEra = source == null ? () -> 0 : source;
+  }
+
+  /**
    * Install the schedule's birth era ({@code Optional.empty()} when no fork schedule is
    * configured). On a fork-scheduled boot the forged block's era comes from the birth era, NOT the
    * stamped ledger major: a Conway-born chain stamps major 8 (the ledger version upstream keeps
@@ -1548,7 +1563,18 @@ public final class ForgeLoop {
       lastDecision = new ForgeDecision(slot, OutcomeReason.ERA_NOT_FORGEABLE);
       return Optional.empty();
     }
-    Optional<Era> chosenEra = scheduledBirth.or(() -> stampEra);
+    // The birth era is a FLOOR, not a ceiling: when the ledger itself has enacted a newer era's
+    // protocol version (a governance HardForkInitiation, e.g. Conway PV11 -> Dijkstra PV12 on a
+    // chain whose config schedules Conway at epoch 0 and has no Dijkstra trigger), the forged era
+    // is that era, whatever the stamp or an operator --protocol-major says. A ledger major below
+    // the birth era (a Conway-born workbench chain at ledger major 8) lifts nothing.
+    int ledgerMajor = ledgerMajorForEra.getAsInt();
+    Optional<Era> ledgerEra =
+        ledgerMajor > 0 ? Era.forProtocolMajor(ledgerMajor) : Optional.empty();
+    Optional<Era> chosenEra =
+        scheduledBirth
+            .map(b -> ledgerEra.filter(l -> l.compareTo(b) > 0).orElse(b))
+            .or(() -> stampEra);
     Optional<Era> forgeEra = chosenEra.filter(Era::forgeable);
     if (forgeEra.isEmpty()) {
       String eraDetail =
