@@ -58,3 +58,4 @@ node-app/src/test/resources/genesis/musashi-w49/pool-state.json:generic-api-key:
 node-app/src/test/resources/genesis/musashi-w49/pool-state.json:generic-api-key:82	b472e9e83215a7f64a87146cf68cf58e43c46e1df455f884c0f23c848d14f3f4
 node-app/src/test/resources/genesis/musashi-w49/pool-state.json:generic-api-key:85	6c2875f642d9d4f3346dbcb19797a97c0a310ced0471bdfba566a049aca24c35
 node-app/src/test/resources/genesis/musashi-w49/pool-state.json:generic-api-key:122	b472e9e83215a7f64a87146cf68cf58e43c46e1df455f884c0f23c848d14f3f4
+node-app/src/test/resources/genesis/musashi-w49/shelley-genesis-live-20261204.json:generic-api-key:21	e73a89551710ecfe5eefeaf174a4106b7926e76b05ea9c3a17c23efcc9d5cdce
