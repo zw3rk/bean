@@ -905,6 +905,21 @@ public final class ProducerWiring {
   }
 
   /**
+   * WP14 — register a just-forged RB's Leios announcement at forge time. Passes {@link
+   * ForgeLoop.Forged#cardanoBlock()} (the era-wrapped union arm, as {@link #selfAdoptForged} does),
+   * never {@code block()}: for a Conway forge {@code block()} is the bare 5-element era block,
+   * which {@code BlockView} refuses ("era wrapper: unexpected array length 5") — the failure seen
+   * on every self-forged RB on the live Musashi. For Dijkstra the two are the same bytes.
+   *
+   * @return whether the block decoded
+   */
+  static boolean observeSelfForged(
+      com.zw3rk.bean.node.leios.LeiosProducerService leios, ForgeLoop.Forged forged) {
+    return LeiosAnnouncementBlockSink.observeForged(
+        leios, forged.slot(), forged.hash(), forged.cardanoBlock());
+  }
+
+  /**
    * L-A3 — adopt a just-forged block locally only while it is still on {@code chainDb}'s selected
    * chain, and run {@code afterApply} (the mempool drain of its transactions) only if it was.
    *
@@ -5827,8 +5842,7 @@ public final class ProducerWiring {
               // FORGE TIME so the vote pulse can cast bean's seats within the window (tip == our
               // fresh block, closure held locally). Idempotent with the heal's later delivery.
               if (leios != null) {
-                LeiosAnnouncementBlockSink.observeForged(
-                    leios, forged.slot(), forged.hash(), forged.block());
+                observeSelfForged(leios, forged);
                 leios.noteForgedBlock(forged.hash(), forged.slot());
               }
             };

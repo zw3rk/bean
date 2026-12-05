@@ -144,14 +144,24 @@ public final class LeiosAnnouncementBlockSink implements BlockSink {
    *
    * <p>Under rc-2026w41 the forger also announces the block's EB on LeiosNotify here, before any
    * offer of it ({@link LeiosProducerService#announceForgedBlock}); under W36 that is a no-op.
+   *
+   * <p>{@code rawBlock} must be the era-wrapped {@code cardanoBlock} union arm ({@code [eraIdx,
+   * eraBlock]}) — the form every received block arrives in — which is {@code
+   * ForgeLoop.Forged#cardanoBlock()}, never {@code Forged#block()}: for a Conway forge that is the
+   * bare era block, which the strict decoder rightly refuses. The decoder is deliberately not made
+   * lenient; it also parses peer data.
+   *
+   * @return whether the block decoded (a plain RB counts); {@code false} also when {@code svc} is
+   *     null
    */
-  public static void observeForged(
+  public static boolean observeForged(
       LeiosProducerService svc, long slot, byte[] headerHash, byte[] rawBlock) {
     if (svc == null) {
-      return;
+      return false;
     }
-    observe(svc, slot, headerHash, rawBlock);
+    boolean decoded = observe(svc, slot, headerHash, rawBlock);
     svc.announceForgedBlock(rawBlock, headerHash);
+    return decoded;
   }
 
   /**
@@ -184,14 +194,16 @@ public final class LeiosAnnouncementBlockSink implements BlockSink {
   }
 
   /** The shared decode: register the header's field-11 announcement, if present. Never throws. */
-  private static void observe(LeiosProducerService svc, long slot, byte[] hash, byte[] rawBlock) {
+  private static boolean observe(
+      LeiosProducerService svc, long slot, byte[] hash, byte[] rawBlock) {
     com.zw3rk.bean.node.leios.LeiosIngestProbe.applied(hash, slot);
     try {
       BlockView view = BlockView.decodeHeaderOnly(rawBlock);
       if (!view.isDijkstra()) {
-        return; // only Dijkstra headers can carry an announcement
+        return true; // only Dijkstra headers can carry an announcement
       }
       register(svc, slot, hash, view.headerCbor());
+      return true;
     } catch (RuntimeException decodeFailed) {
       // Best-effort observation — never wedge the caller on a header we could not parse — but the
       // failure must be visible: a Dijkstra header this node itself adopted (or forged) whose
@@ -200,6 +212,7 @@ public final class LeiosAnnouncementBlockSink implements BlockSink {
       // committee seats can never vote on its announced EB within the [announce+3, announce+7]
       // window (the exact WP14 gap this class exists to close) — with zero trace it ever happened.
       warnUnregistered(hash, slot, decodeFailed);
+      return false;
     }
   }
 
