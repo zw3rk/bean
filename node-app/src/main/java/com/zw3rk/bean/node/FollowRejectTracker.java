@@ -45,13 +45,14 @@ final class FollowRejectTracker {
 
   private final int maxHashes;
 
-  // Insertion-order LRU: removeEldestEntry drops the oldest-inserted hash once we exceed the bound.
+  // Access-order LRU (AD10): record() refreshes recency, so a hot hash survives a flood of junk
+  // hashes; removeEldestEntry drops the least-recently-recorded hash once we exceed the bound.
   private final LinkedHashMap<String, LinkedHashSet<String>> byHash;
 
   FollowRejectTracker(int maxHashes) {
     this.maxHashes = Math.max(1, maxHashes);
     this.byHash =
-        new LinkedHashMap<>(64, 0.75f, false) {
+        new LinkedHashMap<>(64, 0.75f, true) {
           @Override
           protected boolean removeEldestEntry(Map.Entry<String, LinkedHashSet<String>> eldest) {
             return size() > FollowRejectTracker.this.maxHashes;
@@ -65,7 +66,11 @@ final class FollowRejectTracker {
    * unchanged and {@link Snapshot#added()} is false.
    */
   synchronized Snapshot record(String headerHashHex, String peer) {
-    LinkedHashSet<String> set = byHash.computeIfAbsent(headerHashHex, k -> new LinkedHashSet<>());
+    LinkedHashSet<String> set = byHash.get(headerHashHex); // access-order: refreshes recency
+    if (set == null) {
+      set = new LinkedHashSet<>();
+      byHash.put(headerHashHex, set);
+    }
     boolean added = set.add(peer);
     return new Snapshot(Set.copyOf(set), added);
   }

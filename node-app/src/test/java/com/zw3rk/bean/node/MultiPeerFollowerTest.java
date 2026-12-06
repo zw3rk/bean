@@ -1771,7 +1771,7 @@ final class MultiPeerFollowerTest {
       script.add(new ChainSyncMessage.AwaitReply());
       ScriptedPeer peer = new ScriptedPeer(Point.at(anchor.slotNo(), anchor.hash()), script);
       MultiPeerFollower f =
-          follower(db, true, peer, MultiPeerConfig.builder().seedPeers(Set.of("peerA")).build());
+          follower(db, true, peer, MultiPeerConfig.builder().seedPeers(Set.of("peerA")).securityParamK(4).build());
 
       f.runPeer("peerA", () -> !peer.exhausted());
 
@@ -1829,7 +1829,7 @@ final class MultiPeerFollowerTest {
               db,
               true,
               peer,
-              MultiPeerConfig.builder().seedPeers(Set.of("peerA")).build())
+              MultiPeerConfig.builder().seedPeers(Set.of("peerA")).securityParamK(4).build())
           .runPeer("peerA", () -> !peer.exhausted());
 
       assertEquals(2, db.tip().orElseThrow().blockNo(), "the deep chunk is the first fork block");
@@ -1906,7 +1906,7 @@ final class MultiPeerFollowerTest {
               db,
               true,
               peer,
-              MultiPeerConfig.builder().seedPeers(Set.of("peerA")).build(),
+              MultiPeerConfig.builder().seedPeers(Set.of("peerA")).securityParamK(4).build(),
               sink)
           .runPeer("peerA", () -> !peer.exhausted());
 
@@ -2119,5 +2119,133 @@ final class MultiPeerFollowerTest {
     } finally {
       LocliForgedHashes.clearForTests();
     }
+  }
+
+  /** CN139 (+): the offsets are the reference mkOffsets list, ending in the exact-k point. */
+  @Test
+  void cn139_offsetsMatchTheReferenceFibonacciListEndingInK() {
+    assertEquals(
+        List.of(
+            0L, 1L, 2L, 3L, 5L, 8L, 13L, 21L, 34L, 55L, 89L, 144L, 233L, 377L, 610L, 987L, 1597L,
+            2160L),
+        MultiPeerFollower.intersectOffsets(2160, 5001));
+    assertEquals(List.of(0L, 1L, 2L, 3L, 5L), MultiPeerFollower.intersectOffsets(5, 5001));
+    assertEquals(
+        List.of(0L, 1L, 2L, 3L, 5L, 8L, 13L, 21L, 30L),
+        MultiPeerFollower.intersectOffsets(2160, 30),
+        "a short chain uses its length as k, as the reference");
+  }
+
+  /** CN139 (-): the old exponential offsets (4, 16, 32, ... 16384) are no longer offered. */
+  @Test
+  void cn139_divergingPeerAtTip5000AnchorsAt4997NotAt4996() {
+    long tip = 5000;
+    List<Long> blocks = new ArrayList<>();
+    for (long off : MultiPeerFollower.intersectOffsets(2160, tip + 1)) {
+      blocks.add(tip - off);
+    }
+    assertEquals(List.of(5000L, 4999L, 4998L, 4997L, 4995L), blocks.subList(0, 5));
+    assertFalse(blocks.contains(4996L), "the old exponential list reached 4996 via offset 4");
+    assertEquals(
+        4997L,
+        blocks.stream().filter(b -> b <= 4997).findFirst().orElseThrow(),
+        "a peer diverging at 4997 anchors there, not at 4996");
+    assertEquals(2840L, blocks.get(blocks.size() - 1), "the exact-k point is the oldest offered");
+  }
+
+  /** CN139 regression: the MsgFindIntersect list a real follower sends uses those offsets. */
+  @Test
+  @Timeout(20)
+  void cn139_findIntersectOffersTheReferencePoints(@TempDir java.nio.file.Path dir) {
+    ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160);
+    byte[] prev = new byte[0];
+    byte[] tip = null;
+    for (int n = 0; n <= 29; n++) {
+      byte[] h = hdr(n, 100L * n, prev, 0x40);
+      db.addBlock(toBlock(h));
+      prev = hashOf(h);
+      tip = prev;
+    }
+    ScriptedPeer peer =
+        new ScriptedPeer(
+            Point.at(2900, tip),
+            List.of(
+                new ChainSyncMessage.RollBackward(Point.at(2900, tip), ANY_TIP),
+                new ChainSyncMessage.AwaitReply()));
+    MultiPeerFollower f = follower(db, true, peer);
+    f.runPeer("cn139", () -> !peer.exhausted());
+
+    List<Point> expected = new ArrayList<>();
+    for (long off : MultiPeerFollower.intersectOffsets(2160, 30)) {
+      long no = 29 - off;
+      if (no < 0) {
+        break;
+      }
+      ChainExtension.Parent p = db.atNumber(no).map(b -> new ChainExtension.Parent(b.blockNo(), b.slotNo(), b.hash())).orElseThrow();
+      expected.add(Point.at(p.slotNo(), p.hash()));
+    }
+    List<Point> offered = peer.intersectOffers.get(0);
+    assertEquals(expected, offered.subList(0, expected.size()));
+    assertEquals(8, expected.size(), "blocks 29,28,27,26,24,21,16,8");
+  }
+
+  private static ChainSyncMessage.RollBackward foreignRollback() {
+    return new ChainSyncMessage.RollBackward(Point.at(9_999, filled(32, 0x77)), ANY_TIP);
+  }
+
+  private static ChainDb sixBlockChain(java.nio.file.Path dir, byte[][] hashes) {
+    ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160);
+    byte[] prev = new byte[0];
+    for (int n = 0; n <= 5; n++) {
+      byte[] h = hdr(n, 100L * n, prev, 0x40);
+      db.addBlock(toBlock(h));
+      prev = hashOf(h);
+      hashes[n] = prev;
+    }
+    return db;
+  }
+
+  /** CN140 (-/regression): a RollBackward to a foreign point holds the peer off, no ban, once. */
+  @Test
+  @Timeout(10)
+  void cn140_foreignRollbackHoldsTheUntrustedPeerOff(@TempDir java.nio.file.Path dir) {
+    byte[][] hashes = new byte[6][];
+    ChainDb db = sixBlockChain(dir, hashes);
+    ScriptedPeer peer =
+        new ScriptedPeer(
+            Point.at(500, hashes[5]),
+            List.of(new ChainSyncMessage.RollBackward(Point.at(500, hashes[5]), ANY_TIP), foreignRollback()));
+    MultiPeerFollower f = follower(db, true, peer);
+
+    f.runPeer("stranger", () -> !peer.exhausted());
+
+    assertTrue(f.registry().isBanned("stranger"), "held off for the cooldown (CN140)");
+    assertEquals(5, db.tip().orElseThrow().blockNo(), "settled chain untouched");
+  }
+
+  /** CN140 (+): a trusted seed is never held off, and a STORED point below the anchor is honest. */
+  @Test
+  @Timeout(10)
+  void cn140_seedAndStoredPointsAreNeverHeldOff(@TempDir java.nio.file.Path dir) {
+    byte[][] hashes = new byte[6][];
+    ChainDb db = sixBlockChain(dir, hashes);
+    ScriptedPeer seed =
+        new ScriptedPeer(
+            Point.at(500, hashes[5]),
+            List.of(new ChainSyncMessage.RollBackward(Point.at(500, hashes[5]), ANY_TIP), foreignRollback()));
+    MultiPeerFollower fs =
+        follower(db, true, seed, MultiPeerConfig.builder().seedPeers(Set.of("seed")).build());
+    fs.runPeer("seed", () -> !seed.exhausted());
+    assertFalse(fs.registry().isBanned("seed"), "a trusted seed is authoritative");
+
+    ScriptedPeer honest =
+        new ScriptedPeer(
+            Point.at(500, hashes[5]),
+            List.of(
+                new ChainSyncMessage.RollBackward(Point.at(500, hashes[5]), ANY_TIP),
+                new ChainSyncMessage.RollBackward(Point.at(400, hashes[4]), ANY_TIP)));
+    MultiPeerFollower fh = follower(db, true, honest);
+    fh.runPeer("honest", () -> !honest.exhausted());
+    assertFalse(fh.registry().isBanned("honest"), "a point on our own chain is not foreign");
   }
 }

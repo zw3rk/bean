@@ -259,7 +259,13 @@ final class Regression_adopt_stuck_watchdog {
           address -> peer,
           Point.ORIGIN,
           0L,
-          MultiPeerConfig.builder().activeSlotsPerSecond(0.05).seedPeers(seeds).build());
+          // CN139: the offered points are the reference's fibonacci offsets; k = 4 puts block 1
+          // (offset 4 from the tip) among them, as the old exponential list did.
+          MultiPeerConfig.builder()
+              .activeSlotsPerSecond(0.05)
+              .seedPeers(seeds)
+              .securityParamK(4)
+              .build());
     }
   }
 

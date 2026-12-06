@@ -50,11 +50,21 @@ final class OutboundPeerSessions {
   private static final System.Logger LOG = System.getLogger(MultiPeerFollower.class.getName());
 
   /**
-   * KeepAlive probe cookie + interval (the relay resets a connection idle on KeepAlive past ~97 s).
+   * KeepAlive probe interval (the relay resets a connection idle on KeepAlive past ~97 s).
    */
-  private static final int KEEP_ALIVE_COOKIE = 0x1234;
 
   private static final long KEEP_ALIVE_INTERVAL_MILLIS = 20_000;
+
+  /**
+   * CN129: the FIRST probe cookie, uniform over word16 like the reference ({@code keepAliveClient}
+   * draws every cookie, including the first, at random — {@code
+   * ouroboros-network/lib/Ouroboros/Network/KeepAlive.hs}). A constant first cookie was a
+   * deterministic node fingerprint in the first MsgKeepAlive bytes. Later probes use {@link
+   * KeepAlive#nextCookie}.
+   */
+  static int firstKeepAliveCookie() {
+    return java.util.concurrent.ThreadLocalRandom.current().nextInt(0x10000);
+  }
 
   /**
    * Steady-state read timeout for outbound diffusion connections (#61). Shorter than the mux
@@ -256,14 +266,15 @@ final class OutboundPeerSessions {
       // separate mini-protocol with its own timer. Probe initially + periodically on a virtual
       // thread (mirrors NodeFollower); it ends when probe() throws on the connection's drop.
       keepAlive = new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE));
-      KeepAliveRtt.probeAndRecord(keepAlive, rttTracker, address, KEEP_ALIVE_COOKIE);
+      final int firstCookie = firstKeepAliveCookie();
+      KeepAliveRtt.probeAndRecord(keepAlive, rttTracker, address, firstCookie);
       Thread.ofVirtual()
           .name("keepalive-" + address)
           // WS78: per-connection: an Error ends this connection.
           .uncaughtExceptionHandler(PeerThreadFailures.endsConnection("keepalive-client", mux))
           .start(
               () -> {
-                int[] cookie = {KEEP_ALIVE_COOKIE};
+                int[] cookie = {firstCookie};
                 KeepAliveRunner.runPeriodic(
                     KEEP_ALIVE_INTERVAL_MILLIS,
                     () -> true,

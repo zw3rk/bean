@@ -89,7 +89,12 @@ public final class PeersJson {
       Map<String, TxIngestActivity.Sample> ingestByPeer) {
     String id = s.id();
     RttTracker.Sample rtt = rtts.get(stripPeerScheme(id));
+    // AD68: an accepted connection's ingest sample is keyed by the full consumer id, but a dialled
+    // one by its mux label "out host:port" (TxIngestActivity.DIALLED_PREFIXES), not "outbound:...".
     TxIngestActivity.Sample ingest = ingestByPeer.get(id);
+    if (ingest == null && id.startsWith("outbound:")) {
+      ingest = ingestByPeer.get("out " + stripPeerScheme(id));
+    }
     b.append('{');
     field(b, "id", id, true);
     field(b, "dir", direction(id), false);

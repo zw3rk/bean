@@ -141,8 +141,20 @@ public final class CatchUpParityComposition implements AutoCloseable {
     NativeCrypto.installLibsodiumBls();
     BootConfigStage.BootConfig bootConfig = BootConfigStage.resolve(args);
     StorageStage.BootStorage bootStorage = StorageStage.open(bootConfig);
-    LocalServicesStage.LocalServices started = LocalServicesStage.start(bootConfig, bootStorage);
-    LocalServicesStage.LocalServices localServices = withOwnLedgerCheckpointerHolder(started);
+    LocalServicesStage.LocalServices started;
+    LocalServicesStage.LocalServices localServices;
+    try {
+      started = LocalServicesStage.start(bootConfig, bootStorage);
+      localServices = withOwnLedgerCheckpointerHolder(started);
+    } catch (Exception | Error failed) {
+      // AD6: the storage is already open; do not leak it when the local services fail to start.
+      abortBoot(
+          failed,
+          null,
+          () -> bootStorage.chainDb().close(),
+          () -> bootStorage.stores().close());
+      throw failed;
+    }
     N2cCertRbStats n2cCertRbStats = N2cCertRbStats.exported();
     NodeToClientServer localClient =
         new NodeToClientServer(
@@ -205,8 +217,33 @@ public final class CatchUpParityComposition implements AutoCloseable {
           localClient,
           started.ledgerCheckpointerRef());
     } catch (Exception | Error failed) {
-      localClient.close();
+      // AD6: mirror close(): stop the LocalServices loops, then the listener, ChainDb and stores.
+      abortBoot(
+          failed,
+          localServices.running(),
+          localClient::close,
+          () -> bootStorage.chainDb().close(),
+          () -> bootStorage.stores().close());
       throw failed;
+    }
+  }
+
+  /**
+   * AD6: unwind a failed boot. Clears {@code running} (when given) so the started loops stop, then
+   * runs every closer in order, each guarded: a closer that throws is attached to {@code failed}
+   * as suppressed and never stops the remaining closers.
+   */
+  static void abortBoot(
+      Throwable failed, java.util.concurrent.atomic.AtomicBoolean running, AutoCloseable... closers) {
+    if (running != null) {
+      running.set(false);
+    }
+    for (AutoCloseable closer : closers) {
+      try {
+        closer.close();
+      } catch (Exception | Error closeFailed) {
+        failed.addSuppressed(closeFailed);
+      }
     }
   }
 

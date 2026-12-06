@@ -78,4 +78,35 @@ final class FollowRejectTrackerTest {
     // h1 was evicted, so recording it again looks fresh (added == true).
     assertTrue(t.record("h1", "p").added(), "the evicted hash is re-tracked from scratch");
   }
+
+  /** AD10 (+): below the bound, a re-recorded hot hash keeps its distinct-rejector set. */
+  @Test
+  void ad10_hotHashSurvivesWhenRecentlyReRecorded() {
+    FollowRejectTracker t = new FollowRejectTracker(3);
+    t.record("hot", "p1");
+    t.record("a", "p");
+    t.record("hot", "p2"); // refreshes recency
+    t.record("b", "p");
+    t.record("c", "p"); // evicts the least-recently recorded, which is "a", not "hot"
+    FollowRejectTracker.Snapshot s = t.record("hot", "p2");
+    assertFalse(s.added(), "AD10: hot's evidence survived the flood");
+    assertEquals(Set.of("p1", "p2"), s.rejectors());
+  }
+
+  /** AD10 (-/regression): 4096 distinct junk hashes cannot evict a hot hash that keeps recurring. */
+  @Test
+  void ad10_floodOf4096DistinctHashesDoesNotEvictHotHash() {
+    FollowRejectTracker t = new FollowRejectTracker(4096);
+    t.record("hot", "p1");
+    t.record("hot", "p2");
+    for (int i = 0; i < 4096; i++) {
+      t.record("junk" + i, "adv");
+      if (i % 1000 == 999) {
+        t.record("hot", "p1"); // the canonical header keeps being re-offered
+      }
+    }
+    FollowRejectTracker.Snapshot s = t.record("hot", "p1");
+    assertEquals(Set.of("p1", "p2"), s.rejectors(), "AD10: distinct-rejector evidence retained");
+    assertEquals(4096, t.trackedHashes());
+  }
 }

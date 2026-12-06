@@ -52,6 +52,7 @@ import com.zw3rk.bean.node.p2p.TipDeliveryTracker;
 import com.zw3rk.bean.node.sync.SyncTimers;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ChainExtension;
+import com.zw3rk.bean.storage.ImmutableDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -494,12 +495,59 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
   }
 
   /**
-   * Number of points offered in a ChainSync findIntersect (#67). Exponentially spaced back from the
-   * tip (0,1,2,4,8,…), so 16 reaches 2^14 ≈ 16k blocks — well past the {@code k}=2160 rollback
-   * bound (a fork deeper than k is refused anyway), while staying a short list. Enough to always
-   * find a common ancestor when our tip is on a losing fork, recovering instead of wedging.
+   * CN139: the block offsets back from our tip that a ChainSync findIntersect offers, matching the
+   * reference {@code mkOffsets} (ouroboros-consensus {@code Ouroboros/Consensus/MiniProtocol/
+   * ChainSync/Client.hs}): {@code [0] ++ takeWhile (< l) [fib n | n <- [2..]] ++ [l]} with {@code l
+   * = min k chainLength}. For k = 2160 that is {@code [0,1,2,3,5,8,13,21,34,55,89,144,233,377,610,
+   * 987,1597,2160]} — fibonacci spacing near the tip, ending in the exact-k point (a peer that
+   * shares nothing within k is not one we can ever switch to). Package-private and pure so a test
+   * pins the list.
    */
-  private static final int MAX_INTERSECT_POINTS = 16;
+  static List<Long> intersectOffsets(long k, long chainLength) {
+    long l = Math.min(k, chainLength);
+    List<Long> offsets = new ArrayList<>();
+    offsets.add(0L);
+    long a = 1; // fib 2
+    long b = 2; // fib 3
+    while (a < l) {
+      offsets.add(a);
+      long next = a + b;
+      a = b;
+      b = next;
+    }
+    offsets.add(l);
+    return offsets;
+  }
+
+  /**
+   * CN139: our chain's points at the reference offsets ({@link #intersectOffsets}), newest first.
+   * Offsets that fall before the earliest retained block (snapshot-bootstrapped start) are skipped;
+   * the seed / fallback / origin points added by the caller cover that start.
+   */
+  private List<Point> referenceIntersectPoints() {
+    Optional<ChainExtension.Parent> tip = chainDb.tipParent();
+    if (tip.isEmpty()) {
+      return List.of();
+    }
+    long tipNo = tip.get().blockNo();
+    List<Point> points = new ArrayList<>();
+    for (long off : intersectOffsets(securityParamK, tipNo + 1)) {
+      long no = tipNo - off;
+      if (no < 0) {
+        break; // the origin offset: not a block (the caller offers ORIGIN while young)
+      }
+      if (off == 0) {
+        points.add(Point.at(tip.get().slotNo(), tip.get().hash()));
+        continue;
+      }
+      Optional<ImmutableDb.StoredHeader> at = chainDb.atNumberHeader(no);
+      if (at.isEmpty()) {
+        break; // walked past the earliest retained block
+      }
+      points.add(Point.at(at.get().slotNo(), at.get().hash()));
+    }
+    return points;
+  }
 
   /**
    * #69: how long the chain tip may stay frozen while peers are connected before the follow force-
@@ -4719,7 +4767,7 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
    * if registration is refused.
    */
   private PeerState openFragment(String peer, PeerSession session) {
-    // Offer a MULTI-POINT intersect (#67): our chain-store tip plus exponentially-spaced ancestors.
+    // Offer a MULTI-POINT intersect (#67): our chain-store tip plus ancestors at the reference's fibonacci offsets (CN139).
     // The newest point is the tip, so a peer that has it anchors there exactly as before — the
     // resume-from-tip behaviour (NOT resumeStart's min(tip, snapshot): the snapshot point is FIXED,
     // so the min re-streamed from the snapshot on every reconnect and discarded all catch-up
@@ -4734,9 +4782,7 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     // are
     // seeded at the snapshot epoch, so pre-snapshot headers could not be validated anyway).
     List<Point> intersectPoints = new ArrayList<>();
-    for (ChainExtension.Parent b : chainDb.recentCheckpointParents(MAX_INTERSECT_POINTS)) {
-      intersectPoints.add(Point.at(b.slotNo(), b.hash()));
-    }
+    intersectPoints.addAll(referenceIntersectPoints()); // CN139: reference fibonacci offsets
     if (intersectPoints.isEmpty()) {
       // #110 real-tip anchor. The intersect must be sourced from the node's REAL current chain, NOT
       // the from-genesis η-fold seed captured at boot: on the snapshot-less leios producer the seed
@@ -5293,6 +5339,25 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
           }
           if (!state.fragment.rollback(
               rollBackward.point().slotNo(), rollBackward.point().hash())) {
+            // CN140: a RollBackward to a point off this peer's candidate fragment is the reference's
+            // RolledBackPastIntersection (Client.hs:1574-1578): ONE graceful per-peer termination,
+            // no ban, no reconnect loop. Hold the peer off for a bounded cooldown (as CN53/CN54)
+            // instead of re-dialling it every backoff cycle. A trusted seed is authoritative and
+            // is never held off: it keeps the re-intersect-on-reconnect path.
+            // A point we STORE is not foreign: the reference keeps the last k of OUR chain as the
+            // candidate fragment, so it accepts a rollback to it (below this bean fragment's
+            // intersect anchor) — the re-intersect path below handles that honest case, with no
+            // hold-off (never penalise an honest peer).
+            if (!TrustedPeerReanchorPolicy.isTrusted(peer, seedPeers)
+                && chainDb.get(rollBackward.point().hash()).isEmpty()) {
+              registry.cooldown(peer, PEER_COOLDOWN_NANOS);
+              LOG.log(
+                  System.Logger.Level.WARNING,
+                  String.format(
+                      "[multipeer] peer %s held off for %d s — RollBackward to %s is off its"
+                          + " candidate fragment (RolledBackPastIntersection, CN140)",
+                      peer, PEER_COOLDOWN_NANOS / 1_000_000_000L, rollBackward.point()));
+            }
             return false; // below the anchor or mismatched (slot, hash) → re-intersect on reconnect
           }
           // Rewind the validator's nonce/opcert state in lock-step with the fragment.

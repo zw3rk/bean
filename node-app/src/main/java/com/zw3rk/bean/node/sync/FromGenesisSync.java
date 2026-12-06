@@ -1188,7 +1188,7 @@ public final class FromGenesisSync {
     }
   }
 
-  private static void closeQuietly(Mux mux) {
+  static void closeQuietly(Mux mux) {
     if (mux != null) {
       try {
         mux.close();
@@ -1303,7 +1303,7 @@ public final class FromGenesisSync {
     } catch (RuntimeException dropped) {
       // peer dropped mid-handshake — caller tries the next
     }
-    m.close();
+    closeQuietly(m); // AD76: a throwing close on a broken bearer must not escape the peer walk
     return null;
   }
 
