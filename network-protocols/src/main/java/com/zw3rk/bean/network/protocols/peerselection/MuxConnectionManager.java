@@ -44,6 +44,9 @@ public final class MuxConnectionManager implements ConnectionManager {
   private final long networkMagic;
   private final int connectTimeoutMillis;
 
+  /** CN37: ids this dialer admits; the reference base set, never the Leios ids 16-19. */
+  static final java.util.Set<Integer> DIAL_PROTOCOLS = Mux.N2N_BASE_PROTOCOLS;
+
   public MuxConnectionManager(long networkMagic, int connectTimeoutMillis) {
     this.networkMagic = networkMagic;
     this.connectTimeoutMillis = connectTimeoutMillis;
@@ -56,7 +59,15 @@ public final class MuxConnectionManager implements ConnectionManager {
       InetSocketAddress sa = peer.socketAddress();
       // DIFF-10: Mux.connectTcp already starts the ingress loop, and start() is idempotent — the
       // prior explicit mux.start() here was a redundant no-op.
-      mux = Mux.connectTcp(sa.getHostString(), sa.getPort(), connectTimeoutMillis);
+      // CN37: peer selection speaks only handshake + PeerSharing; admit the reference base set,
+      // not the Leios ids 16-19.
+      mux =
+          Mux.connectTcp(
+              sa.getHostString(),
+              sa.getPort(),
+              connectTimeoutMillis,
+              Mux.DEFAULT_READ_TIMEOUT_MILLIS,
+              DIAL_PROTOCOLS);
       HandshakeResult result =
           HandshakeClient.negotiateWithPeerSharing(
               mux.channel(MiniProtocolId.HANDSHAKE), networkMagic);

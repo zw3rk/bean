@@ -922,6 +922,9 @@ public final class OutboundN2nCaptureTransport
     }
   }
 
+  /** CN37: ids the capture dialer admits; it speaks no Leios wire, so never 16-19. */
+  static final java.util.Set<Integer> DIAL_PROTOCOLS = Mux.N2N_BASE_PROTOCOLS;
+
   private static final class RealLink implements Link {
     private static final int KEEPALIVE_COOKIE = 0x5E0;
 
@@ -975,7 +978,7 @@ public final class OutboundN2nCaptureTransport
                 peer.port(),
                 millis(settings.connectTimeout()),
                 millis(settings.handshakeTimeout()),
-                Mux.N2N_PROTOCOLS);
+                DIAL_PROTOCOLS);
         int requestedPeerSharing =
             settings.peerSharingWilling()
                 ? Handshake.PEER_SHARING_ENABLED

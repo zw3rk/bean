@@ -382,6 +382,11 @@ public final class Handshake {
           "versionData for v" + version + ": expected arity " + expected + ", got " + arity);
     }
     long magic = r.readUInt();
+    // CN67: the reference decodes networkMagic as a Word32; readUInt yields a negative long for
+    // values at or above 2^63, so both bounds are checked.
+    if (magic < 0 || magic > 0xFFFFFFFFL) {
+      throw new HandshakeException("networkMagic out of bound: " + Long.toUnsignedString(magic));
+    }
     boolean initiatorOnly = r.readBool();
     int peerSharing = 0;
     boolean query = false;
