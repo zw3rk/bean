@@ -170,13 +170,13 @@ final class Regression_txsub2_era_arm_advertised_size {
   }
 
   /**
-   * A delta beyond upstream's 32-byte band stays a violation. HC20 (OWNER 2026-11-16): this used
-   * to pin {@code txWireSize + 30} as a violation under the strict 2026-07-19 posture; that size is
-   * 28 above the returned size and now accepted, so the case is one byte past the band instead.
+   * CN39 (OWNER 2026-12-06): upstream V1 ({@code Inbound/V1.hs}) checks no size at all, so a delta
+   * beyond the V2 32-byte band is NOT a violation on the V1 loop; the band is enforced only by the
+   * V2 inbound ({@code TxSubmission2InboundV2Test}). HC20 had applied it to V1 too.
    */
   @Test
   @Timeout(20)
-  void aDeltaBeyondTheToleranceIsStillAViolation() throws Exception {
+  void aDeltaBeyondTheV2BandIsAcceptedOnV1() throws Exception {
     byte[] tx = conwayTx(3);
     List<ProtocolViolation> flagged = new CopyOnWriteArrayList<>();
     Pulled p =
@@ -185,8 +185,8 @@ final class Regression_txsub2_era_arm_advertised_size {
             TxSubmission2.advertisedTxSize(tx.length) + 33,
             ProtocolViolationLog.counting(flagged::add));
 
-    assertFalse(p.latch().await(2, TimeUnit.SECONDS), "a delta beyond 32 is not admitted");
-    assertTrue(p.received().isEmpty());
-    assertTrue(flagged.size() >= 1, "the violation is recorded against the peer");
+    assertTrue(p.latch().await(10, TimeUnit.SECONDS), "V1 checks no size: the body is admitted");
+    assertEquals(1, p.received().size());
+    assertEquals(0, flagged.size());
   }
 }

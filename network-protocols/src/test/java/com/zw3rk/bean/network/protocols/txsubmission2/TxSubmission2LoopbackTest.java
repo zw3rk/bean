@@ -337,8 +337,8 @@ final class TxSubmission2LoopbackTest {
     // does exactly that — TxSubmission2Client.serve skips an entry it no longer holds and stops
     // early on its byte budget. Under the old rule two bean nodes tore each other down under load;
     // 46 such teardowns and a "pulled 532 then stopped" ingest stall were measured on magic-164.
-    // The reply must now be a SUBSEQUENCE of the request: omission tolerated, reordering and
-    // unsolicited bodies still faults (returnedTxOrderMustMatchTheRequestedOrder still holds).
+    // The reply must now be a SUBSEQUENCE of the request: omission tolerated, unsolicited
+    // bodies are still faults; order is free (CN40, returnedTxsMayComeInAnyOrder).
     ManualSession s = startManualSession();
     byte[] tx1 = tx(11);
     byte[] tx2 = tx(12);
@@ -358,9 +358,14 @@ final class TxSubmission2LoopbackTest {
     assertArrayEquals(tx1, s.received().get(0));
   }
 
+  /**
+   * CN40 (OWNER 2026-12-06): a MsgReplyTxs is any subset of the request in any order (upstream V1
+   * {@code Set.isSubsetOf}; Type.hs "requested in any order"). The old forward-only cursor ended
+   * the responder on a re-ordered reply.
+   */
   @Test
   @Timeout(20)
-  void returnedTxOrderMustMatchTheRequestedOrder() throws Exception {
+  void returnedTxsMayComeInAnyOrder() throws Exception {
     ManualSession s = startManualSession();
     byte[] tx1 = tx(21);
     byte[] tx2 = tx(22);
@@ -371,9 +376,47 @@ final class TxSubmission2LoopbackTest {
 
     s.provider().send(TxSubmission2.encode(new TxSubmission2Message.ReplyTxs(List.of(tx2, tx1))));
 
+    assertInstanceOf(
+        TxSubmission2Message.RequestTxIds.class, s.provider().receive(TxSubmission2::decode));
+    assertTrue(s.serverThread().isAlive(), "a re-ordered reply is legal");
+    assertEquals(2, s.received().size());
+    assertArrayEquals(tx2, s.received().get(0));
+    assertArrayEquals(tx1, s.received().get(1));
+  }
+
+  /** CN40 (+): a re-ordered strict subset is accepted too (omission and order both free). */
+  @Test
+  @Timeout(20)
+  void aReorderedSubsetIsAccepted() throws Exception {
+    ManualSession s = startManualSession();
+    byte[] a = tx(23);
+    byte[] b = tx(24);
+    byte[] c = tx(25);
+    advertiseAndAwaitTxRequest(s.provider(), List.of(idAndSize(a), idAndSize(b), idAndSize(c)));
+
+    s.provider().send(TxSubmission2.encode(new TxSubmission2Message.ReplyTxs(List.of(c, a))));
+
+    assertInstanceOf(
+        TxSubmission2Message.RequestTxIds.class, s.provider().receive(TxSubmission2::decode));
+    assertEquals(2, s.received().size());
+    assertArrayEquals(c, s.received().get(0));
+    assertArrayEquals(a, s.received().get(1));
+  }
+
+  /** CN40 (-): a re-ordered reply carrying a body that was never requested admits nothing. */
+  @Test
+  @Timeout(20)
+  void aReorderedReplyWithAnUnrequestedBodyAdmitsNothing() throws Exception {
+    ManualSession s = startManualSession();
+    byte[] a = tx(26);
+    byte[] b = tx(27);
+    advertiseAndAwaitTxRequest(s.provider(), List.of(idAndSize(a), idAndSize(b)));
+
+    s.provider().send(TxSubmission2.encode(new TxSubmission2Message.ReplyTxs(List.of(b, tx(28)))));
+
     s.serverThread().join(2_000);
-    assertFalse(s.serverThread().isAlive(), "wrong tx order ends the responder");
-    assertTrue(s.received().isEmpty(), "an out-of-order tx reply admits nothing");
+    assertFalse(s.serverThread().isAlive(), "an unrequested body ends the responder");
+    assertTrue(s.received().isEmpty(), "a faulty reply admits nothing, not even the good body");
   }
 
   /**
@@ -440,10 +483,10 @@ final class TxSubmission2LoopbackTest {
 
   @Test
   @Timeout(20)
-  void advertisedSizeMustMatchEvenWhenTheTxIdMatches() throws Exception {
-    // HC20 (OWNER 2026-11-16): "match" is upstream V2's band, |returned - advertised| <= 32 with
-    // the era-arm-inclusive returned size. This used txWireSize + 1, now inside the band; one byte
-    // past it is the mismatch.
+  void advertisedSizeIsNotCheckedOnV1() throws Exception {
+    // CN39 (OWNER 2026-12-06): this pinned HC20's V2 band on the V1 loop (advertised + 33 ended the
+    // responder). Upstream V1 (Inbound/V1.hs) checks no size, so the body is admitted; the band is
+    // enforced by the V2 inbound only (TxSubmission2InboundV2Test).
     ManualSession s = startManualSession();
     byte[] tx1 = tx(31);
     TxSubmission2Message.TxIdAndSize wrongSize =
@@ -455,9 +498,11 @@ final class TxSubmission2LoopbackTest {
 
     s.provider().send(TxSubmission2.encode(new TxSubmission2Message.ReplyTxs(List.of(tx1))));
 
-    s.serverThread().join(2_000);
-    assertFalse(s.serverThread().isAlive(), "advertised-size mismatch ends the responder");
-    assertTrue(s.received().isEmpty(), "a size-mismatched tx reply admits nothing");
+    assertInstanceOf(
+        TxSubmission2Message.RequestTxIds.class, s.provider().receive(TxSubmission2::decode));
+    assertTrue(s.serverThread().isAlive(), "a size discrepancy is not a V1 violation");
+    assertEquals(1, s.received().size());
+    assertArrayEquals(tx1, s.received().get(0));
   }
 
   @Test

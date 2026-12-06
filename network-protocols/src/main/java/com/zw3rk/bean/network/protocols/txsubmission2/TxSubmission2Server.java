@@ -780,41 +780,33 @@ public final class TxSubmission2Server implements Responders.Restartable {
     // adversarial / malformed / spoofed-txid bodies — its whole purpose — instead of the binding
     // ending the responder before those bodies ever reach receive().
     //
-    // D1: the binding is matched by the body's RECOMPUTED txid against a FORWARD-ONLY cursor
-    // over the ids we asked for — i.e. the reply must be a SUBSEQUENCE of the request.
+    // D1 / CN40: the binding is matched by the body's RECOMPUTED txid against the set of ids we
+    // asked for, exactly as upstream: txidsReceived `Set.isSubsetOf` txidsRequested
+    // (ouroboros-network 34831d6 Inbound/V1.hs:325-339; Type.hs: txs are returned "in any
+    // order"). The reply may be any subset in any order; a body whose id was never requested is
+    // ProtocolErrorTxNotRequested. A repeated id was already folded into one entry (RV4).
     //
-    // Omission is tolerated because providers legitimately omit (above). Re-ORDERING is NOT:
-    // nothing observed requires it, and bean's own provider preserves request order (serve()
-    // walks a LinkedHashSet built from the request). Relaxing order too would have been an
-    // unforced loss of an existing guarantee, so the cursor only ever moves forward: a body
-    // whose id sits BEHIND the cursor is out of order (a repeat was already folded into its first
-    // position, RV4), and is a peer fault exactly as before. Positional indexing could not
-    // express this — with a hole anywhere but the tail it checked every later body against the
-    // wrong id.
+    // Omission is tolerated because providers legitimately omit (above).
     // The whole reply is verified BEFORE any of it is delivered, so a faulty batch still admits
     // nothing — the atomicity the up-front count check used to provide. Delivering as we verify
     // would hand the consumer the good prefix of a batch we are about to reject.
     if (enforceBinding) {
-      int cursor = 0;
       for (int t : answered) {
         byte[] tx = txs.txs().get(t);
         byte[] returnedId = txIdOf(tx, txs.eraOf(t));
-        int found = -1;
-        for (int i = cursor; i < toRequest.size(); i++) {
+        TxSubmission2Message.TxIdAndSize match = null;
+        for (TxSubmission2Message.TxIdAndSize asked : toRequest) {
           // issue#1 review N2: the era-tagged GenTxId, as upstream keys it — a body served under
           // another arm than the one requested was not requested.
-          if (Arrays.equals(toRequest.get(i).txId(), returnedId)
-              && armsAgree(toRequest.get(i).era(), txs.eraOf(t))) {
-            found = i;
+          if (Arrays.equals(asked.txId(), returnedId) && armsAgree(asked.era(), txs.eraOf(t))) {
+            match = asked;
             break;
           }
         }
-        if (found < 0) {
-          throw new ProtocolException(
-              "provider returned a tx body we did not request, or sent out of order");
+        if (match == null) {
+          throw new ProtocolException("provider returned a tx body we did not request");
         }
-        verifyReturnedTx(toRequest.get(found), tx, returnedId);
-        cursor = found + 1; // forward-only: ids at or before this are spent
+        verifyReturnedTx(match, returnedId);
       }
     }
     for (int t : answered) {
@@ -975,18 +967,13 @@ public final class TxSubmission2Server implements Responders.Restartable {
    * inside the band: bean's per-era model (2 below), the stock node's (exact), and amaru's bare
    * standalone-tx length ({@code to_cbor(tx).len()}, 5-9 below). bean's V2 loop applies the same
    * rule ({@link TxSubmission2InboundV2#MAX_TX_SIZE_DISCREPANCY}). Upstream V1 checks no size at
-   * all ({@code Inbound/V1.hs}); bean keeps the V2 check on V1 too.
+   * all ({@code Inbound/V1.hs}), and neither does this V1 gate (CN39, OWNER 2026-12-06: align with
+   * cardano-node); the size band lives in the V2 inbound only.
    */
   private static void verifyReturnedTx(
-      TxSubmission2Message.TxIdAndSize requested, byte[] tx, byte[] returnedId) {
+      TxSubmission2Message.TxIdAndSize requested, byte[] returnedId) {
     if (!Arrays.equals(returnedId, requested.txId())) {
       throw new ProtocolException("provider returned a tx body with the wrong txid");
-    }
-    long returned = TxSubmission2.advertisedTxSize(tx.length);
-    long advertised = requested.size();
-    if (Math.abs(returned - advertised) > TxSubmission2InboundV2.MAX_TX_SIZE_DISCREPANCY) {
-      throw new ProtocolException(
-          "provider returned tx size " + returned + ", advertised " + advertised);
     }
   }
 

@@ -227,20 +227,40 @@ final class Regression_hc20_txsub2_v1_bare_size_accounting {
     assertAccepted(tx, returnedSize(tx) - 32);
   }
 
-  /** (+) One past the upper boundary: returned + 33 is a size violation. */
+  /**
+   * CN39 (OWNER 2026-12-06, supersedes HC20 for V1): upstream V1 checks no size, so returned + 33
+   * is accepted on the V1 loop. The band stays on the V2 inbound only.
+   */
   @Test
   @Timeout(20)
-  void advertisedThirtyThreeAboveIsRefused() throws Exception {
+  void advertisedThirtyThreeAboveIsAcceptedOnV1() throws Exception {
     byte[] tx = paddedConwayTx(12);
-    assertRefused(tx, returnedSize(tx) + 33);
+    assertAccepted(tx, returnedSize(tx) + 33);
   }
 
-  /** (+) One past the lower boundary: returned − 33 is a size violation. */
+  /** CN39: returned - 33 is likewise accepted on V1; a wildly wrong size too (no size check). */
   @Test
   @Timeout(20)
-  void advertisedThirtyThreeBelowIsRefused() throws Exception {
+  void advertisedThirtyThreeBelowAndWildSizesAreAcceptedOnV1() throws Exception {
     byte[] tx = paddedConwayTx(13);
-    assertRefused(tx, returnedSize(tx) - 33);
+    assertAccepted(tx, returnedSize(tx) - 33);
+    byte[] tx2 = paddedConwayTx(16);
+    assertAccepted(tx2, 5_000);
+  }
+
+  /** CN39 (-): the txid binding stays the hard reject on V1 — a wrong body is still a violation. */
+  @Test
+  @Timeout(20)
+  void aWrongTxidBodyIsStillRefusedOnV1() throws Exception {
+    byte[] advertisedTx = paddedConwayTx(17);
+    byte[] other = paddedConwayTx(18);
+    List<ProtocolViolation> flagged = new CopyOnWriteArrayList<>();
+    TxProvider.Entry spoof = new TxProvider.Entry(bodyHash(advertisedTx), returnedSize(other), other);
+    Pulled p = pull(List.of(spoof), ProtocolViolationLog.counting(flagged::add));
+    assertFalse(p.latch().await(2, TimeUnit.SECONDS), "a spoofed body is not admitted");
+    assertTrue(p.received().isEmpty());
+    p.server().join(5_000);
+    assertTrue(flagged.size() >= 1, "the violation is recorded against the peer");
   }
 
   /** (+) Former exact form: bean's per-era model (the #127 ledger accounting). */
