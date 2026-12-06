@@ -102,7 +102,8 @@ final class Regression_perf8_o1_remove {
     assertTrue(mempool.add(t3));
     assertEquals(
         List.of(hex(t1), hex(t2), hex(t3)), idHexes(mempool.snapshot()), "held in arrival order");
-    assertEquals(t1.size() + t2.size() + t3.size(), mempool.byteSize());
+    assertEquals(
+        Mempool.measure(t1) + Mempool.measure(t2) + Mempool.measure(t3), mempool.byteSize());
 
     // A block confirms the MIDDLE tx: drop it by id (O(1) keyed removal).
     mempool.remove(List.of(t2.transaction().txId()));
@@ -116,7 +117,9 @@ final class Regression_perf8_o1_remove {
         idHexes(mempool.snapshot()),
         "the survivors keep their arrival order across a middle removal");
     assertEquals(
-        t1.size() + t3.size(), mempool.byteSize(), "only the removed tx's bytes are reclaimed");
+        Mempool.measure(t1) + Mempool.measure(t3),
+        mempool.byteSize(),
+        "only the removed tx's bytes are reclaimed");
   }
 
   @Test

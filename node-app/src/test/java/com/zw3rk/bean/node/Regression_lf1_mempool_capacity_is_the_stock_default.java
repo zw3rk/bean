@@ -83,19 +83,20 @@ final class Regression_lf1_mempool_capacity_is_the_stock_default {
     assertThrows(
         IllegalArgumentException.class,
         () -> NodeConfig.parse(new String[] {"--mempool-capacity-bytes", "0"}));
-    assertEquals(1_000_000L, FullNodeMain.mempoolCapacityBytes(1_000_000L, NEVER));
+    // CN48 (owner ruling 2026-12-06): the override is rounded up to whole blocks (89 088 B each).
+    assertEquals(1069056L, FullNodeMain.mempoolCapacityBytes(1_000_000L, () -> 178_176L));
   }
 
   /** The older -D form keeps working, wins over the default, and must agree with the option. */
   @Test
   void theOlderPropertyKeepsWorkingAndMustAgree() {
     System.setProperty(FullNodeMain.MEMPOOL_BYTES_PROP, "2000000");
-    assertEquals(2_000_000L, FullNodeMain.mempoolCapacityBytes(0, () -> 178_176L));
-    assertEquals(2_000_000L, FullNodeMain.mempoolCapacityBytes(2_000_000L, NEVER));
+    assertEquals(2049024L, FullNodeMain.mempoolCapacityBytes(0, () -> 178_176L)); // CN48: whole blocks
+    assertEquals(2049024L, FullNodeMain.mempoolCapacityBytes(2_000_000L, () -> 178_176L));
     IllegalArgumentException e =
         assertThrows(
             IllegalArgumentException.class,
-            () -> FullNodeMain.mempoolCapacityBytes(1_000_000L, NEVER));
+            () -> FullNodeMain.mempoolCapacityBytes(1_000_000L, () -> 178_176L));
     assertTrue(e.getMessage().contains("--mempool-capacity-bytes"), e.getMessage());
   }
 }

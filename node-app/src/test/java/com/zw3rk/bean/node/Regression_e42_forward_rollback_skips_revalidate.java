@@ -117,7 +117,7 @@ final class Regression_e42_forward_rollback_skips_revalidate {
 
   private static Mempool.Tx labelled(byte[] label, Mempool.Tx held) {
     REAL.put(HEX.formatHex(label), held.transaction().txId());
-    SIZE.put(HEX.formatHex(label), held.size());
+    SIZE.put(HEX.formatHex(label), (int) Mempool.measure(held)); // CN19: size + 4
     return held;
   }
 

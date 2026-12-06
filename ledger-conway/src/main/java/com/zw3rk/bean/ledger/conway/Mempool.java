@@ -4456,7 +4456,17 @@ public final class Mempool {
       }
     }
     boolean overCountCap = maxTxCount > 0 && accepted.size() >= maxTxCount;
-    if (bytes + tx.size() <= maxBytes && !overCountCap) {
+    // CN19: the exUnits / reference-script dimensions (2x block maximum). Over-budget is a hard
+    // reject (the stock node answers MempoolFull); with F4 armed it waits for space like bytes.
+    boolean extraFits = fitsExtraDimensions(tx);
+    if (!extraFits && !capacityBackpressure) {
+      return observed(
+          standaloneTxCbor,
+          txId,
+          new Rejected(EXTRA_BUDGET_REJECTION),
+          TxObserver.Verdict.RESOURCE);
+    }
+    if (bytes + measure(tx) <= maxBytes && !overCountCap && extraFits) {
       // Fits without eviction. validate() runs every check before mutating the working overlay, so
       // a
       // rejection leaves the overlay — and all other state — untouched; on success it applies the
@@ -4476,7 +4486,7 @@ public final class Mempool {
     // each wake. The F5 removal batches below are untouched: while armed no admission evicts,
     // so they fire only for genuine drains.
     if (capacityBackpressure) {
-      if (tx.size() > maxBytes) {
+      if (measure(tx) > maxBytes) {
         return observed(
             standaloneTxCbor,
             txId,
@@ -4499,7 +4509,7 @@ public final class Mempool {
     // The "pure count-cap" case every CapacityPolicy generation governs: at the tx-count cap with
     // the byte budget still fitting. Byte-budget pressure is the #135 anti-wedge's business and
     // never reaches the policy.
-    boolean pureCountCap = overCountCap && bytes + tx.size() <= maxBytes;
+    boolean pureCountCap = overCountCap && bytes + measure(tx) <= maxBytes;
     // Either the byte budget or the tx-count cap (or both) requires making room. Full-validation
     // mode must rebuild the working overlay from the surviving set, so it decides on a scratch
     // overlay and commits only once the candidate has passed (failure modes i and ii); the whole
@@ -4540,7 +4550,7 @@ public final class Mempool {
     // and
     // only then evict to make room. tx.size() <= maxBytes here, so the byte evictToFit below
     // succeeds.
-    if (tx.size() > maxBytes) {
+    if (measure(tx) > maxBytes) {
       return observed(
           standaloneTxCbor,
           txId,
@@ -4599,7 +4609,7 @@ public final class Mempool {
         if (traceCounts && evicted != null) {
           shedIds = noteCount(shedIds, evicted);
         }
-        bytes -= evicted.size();
+        bytes -= measure(evicted);
         if (TRACE && (wasLocal || capacityEvictTraces.due())) {
           trace("EVICT txid=" + shortId(victimId) + " (tx-count cap) size→" + accepted.size());
         }
@@ -4610,7 +4620,7 @@ public final class Mempool {
     }
     // ZD129: the eviction cap can leave the pool over budget; storing then would commit the
     // overflow. Refuse, exactly as admitWithEviction does for the same condition.
-    if (!evictToFit(tx.size())) {
+    if (!evictToFit(measure(tx))) {
       return observed(
           standaloneTxCbor,
           txId,
@@ -4767,7 +4777,7 @@ public final class Mempool {
     if (probe) {
       // F4 probe: nothing is evicted, so the candidate is judged against everything held. Only
       // a candidate that alone exceeds the budget can never fit, whatever drains.
-      if (tx.size() > maxBytes) {
+      if (measure(tx) > maxBytes) {
         return observed(
             rawTx,
             txId,
@@ -4778,11 +4788,11 @@ public final class Mempool {
     } else {
       long survivorBytes = bytes;
       int firstSurvivor = 0;
-      while (firstSurvivor < held.size() && survivorBytes + tx.size() > maxBytes) {
-        survivorBytes -= held.get(firstSurvivor).size();
+      while (firstSurvivor < held.size() && survivorBytes + measure(tx) > maxBytes) {
+        survivorBytes -= measure(held.get(firstSurvivor));
         firstSurvivor++;
       }
-      if (survivorBytes + tx.size() > maxBytes) {
+      if (survivorBytes + measure(tx) > maxBytes) {
         // Even evicting the whole mempool cannot fit the candidate (it alone exceeds the budget).
         return observed(
             rawTx,
@@ -4938,10 +4948,10 @@ public final class Mempool {
     long total = 0;
     for (Tx survivor : kept) {
       putAccepted(HEX.formatHex(survivor.transaction().txId()), survivor);
-      total += survivor.size();
+      total += measure(survivor);
     }
     putAccepted(cId, tx);
-    total += tx.size();
+    total += measure(tx);
     this.bytes = total;
     // New-tx metadata (mirrors store()): TTL clock + optional local-origin, then wake diffusers.
     stampAdmitted(cId, effectiveSlot());
@@ -4999,7 +5009,7 @@ public final class Mempool {
       if (traceCounts && evicted != null) {
         evictedIds = noteCount(evictedIds, evicted);
       }
-      bytes -= evicted.size();
+      bytes -= measure(evicted);
     }
     // One removal batch for the shed set; the admit observer then reports the candidate's own
     // AddedTx. A no-op when untraced.
@@ -5104,7 +5114,7 @@ public final class Mempool {
       if (traceCounts && evicted != null) {
         evictedIds = noteCount(evictedIds, evicted);
       }
-      bytes -= evicted.size();
+      bytes -= measure(evicted);
     }
     // One removal batch for the shed set; the admit observer then reports the candidate's own
     // AddedTx. A no-op when untraced.
@@ -5644,7 +5654,7 @@ public final class Mempool {
       if (traceCounts && evicted != null) {
         evictedIds = noteCount(evictedIds, evicted);
       }
-      bytes -= evicted.size();
+      bytes -= measure(evicted);
       if (TRACE && (wasLocal || relayedDropTraces.due())) {
         trace("DROP-ON-EXPIRY txid=" + shortId(idHex) + " slot=" + now);
       }
@@ -5851,7 +5861,9 @@ public final class Mempool {
 
   private boolean addLocked(Tx tx, byte[] txId) {
     evictExpiredLocked(false); // prompt TTL eviction; it republishes the forge snapshot itself
-    if (accepted.containsKey(HEX.formatHex(txId)) || bytes + tx.size() > maxBytes) {
+    if (accepted.containsKey(HEX.formatHex(txId))
+        || bytes + measure(tx) > maxBytes
+        || !fitsExtraDimensions(tx)) { // CN19: exUnits / reference-script budgets
       return false;
     }
     // M-ISVALID: the second funnel into the held set owes the same invariant as admitInternal —
@@ -6609,7 +6621,7 @@ public final class Mempool {
     // fork (Dijkstra/Translation.hs:53-67, translateEraThroughCBOR), so a Conway-shaped tx held
     // across the fork must not keep reaching Dijkstra peers as four elements.
     tx = tx.asCanonicalShape(dijkstraTip.getAsBoolean());
-    if (!loweredBudget && bytes + tx.size() > maxBytes) { // w45a: a lowered budget keeps survivors
+    if (!loweredBudget && bytes + measure(tx) > maxBytes) { // w45a: a lowered budget keeps survivors
       if (TRACE && (localOrigin || relayedDropTraces.due())) {
         trace("DROP-ON-REVALIDATE txid=" + shortId(idHex) + " reason=mempool byte budget exceeded");
       }
@@ -6908,7 +6920,7 @@ public final class Mempool {
         localOriginIds.remove(idHex);
         diffusedIds.remove(idHex);
         unstampAdmitted(idHex);
-        bytes -= removed.size();
+        bytes -= measure(removed);
         if (traceCounts) {
           traced = noteCount(traced, removed);
         }
@@ -7512,7 +7524,7 @@ public final class Mempool {
         localOriginIds.remove(idHex);
         diffusedIds.remove(idHex);
         unstampAdmitted(idHex);
-        bytes -= tx.size();
+        bytes -= measure(tx);
         removed++;
         if (traceCounts) {
           traced = noteCount(traced, tx);
@@ -7600,7 +7612,7 @@ public final class Mempool {
           localOriginIds.remove(idHex);
           diffusedIds.remove(idHex);
           unstampAdmitted(idHex);
-          bytes -= tx.size();
+          bytes -= measure(tx);
           if (traceCounts) {
             traced = noteCount(traced, tx);
           }
@@ -7979,7 +7991,7 @@ public final class Mempool {
         localOriginIds.remove(idHex);
         diffusedIds.remove(idHex);
         unstampAdmitted(idHex);
-        bytes -= removed.size();
+        bytes -= measure(removed);
         if (traceCounts) {
           traced = noteCount(traced, removed);
         }
@@ -8408,7 +8420,7 @@ public final class Mempool {
         // redeemer-container rule is decode-time only (validate reads the decoded model), so
         // without this a pre-fork Conway transaction re-entered a Dijkstra mempool and was forged.
         Tx tx = d.tx().asCanonicalShape(dijkstraTip.getAsBoolean());
-        if (bytes + tx.size() > maxBytes || (maxTxCount > 0 && accepted.size() >= maxTxCount)) {
+        if (bytes + measure(tx) > maxBytes || (maxTxCount > 0 && accepted.size() >= maxTxCount)) {
           continue; // no room right now (or the tx-count cap is reached); leave buffered for a
           // later attempt
         }
@@ -10170,7 +10182,7 @@ public final class Mempool {
       if (traceCounts && oldest != null) {
         evictedIds = noteCount(evictedIds, oldest);
       }
-      bytes -= oldest.size();
+      bytes -= measure(oldest);
       evicted++;
       if (TRACE && (wasLocal || capacityEvictTraces.due())) {
         trace("EVICT txid=" + shortId(idHex) + " (capacity pressure) size→" + accepted.size());
@@ -10199,11 +10211,159 @@ public final class Mempool {
   // snapshot-cache key) in step with the held set. Every add/remove/clear of `accepted` goes
   // through one of these so the cached snapshot can never go stale.
 
+  // ----- CN19: the reference's multi-dimensional admission measure ----------------------------------
+  // ouroboros-consensus Shelley/Ledger/Mempool.hs (txMeasure, perTxOverhead): a transaction costs
+  // its size PLUS a 4-byte per-tx overhead, and its summed redeemer ExUnits (sub-transactions
+  // included) and reference-script bytes are budgeted too, each against 2x the per-block maximum
+  // (Capacity.hs computeMempoolCapacity). The forge side was already capped by BlockPacker.
+
+  /** The stock node's {@code perTxOverhead}: bytes added to every held transaction's size. */
+  public static final long PER_TX_OVERHEAD = 4;
+
+  /** The byte-dimension measure of {@code tx}: its size plus the stock node's per-tx overhead. */
+  public static long measure(Tx tx) {
+    return tx.size() + PER_TX_OVERHEAD;
+  }
+
+  /** The non-byte dimensions of one held transaction: exUnits memory, exUnits steps, ref-script bytes. */
+  private record ExtraMeasure(long exMem, long exSteps, long refScriptBytes) {
+    static final ExtraMeasure ZERO = new ExtraMeasure(0, 0, 0);
+  }
+
+  /** Per-held-tx extra measure, kept in step with {@link #accepted} by its three funnels. */
+  private final HashMap<String, ExtraMeasure> heldExtra = new HashMap<>();
+
+  /**
+   * Whether the exUnits / reference-script budgets bind. On unless the node runs the Leios
+   * prototype: there the stock node's capacity adds an endorser block's measure to the ranking
+   * block's (Capacity.hs, {@code computeMempoolCapacity}), which bean models for bytes only, so
+   * binding these two dimensions at the ranking block's 2x would refuse transactions the Leios
+   * mempool must hold.
+   */
+  private volatile boolean extraBudgetsEnabled = true;
+
+  /** Switch the exUnits / reference-script budgets (see {@link #extraBudgetsEnabled}). */
+  public void setExtraDimensionBudgets(boolean enabled) {
+    this.extraBudgetsEnabled = enabled;
+  }
+
+  private long heldExMem;
+  private long heldExSteps;
+  private long heldRefScriptBytes;
+
+  private void addExtra(String idHex, Tx tx) {
+    ExtraMeasure m = extraMeasureOf(tx);
+    heldExtra.put(idHex, m);
+    heldExMem += m.exMem();
+    heldExSteps += m.exSteps();
+    heldRefScriptBytes += m.refScriptBytes();
+  }
+
+  private void dropExtra(String idHex) {
+    ExtraMeasure m = heldExtra.remove(idHex);
+    if (m != null) {
+      heldExMem -= m.exMem();
+      heldExSteps -= m.exSteps();
+      heldRefScriptBytes -= m.refScriptBytes();
+    }
+  }
+
+  /**
+   * The exUnits and reference-script measure of {@code tx} (the three dimensions {@link
+   * #measures(List, long)} reports). Reference scripts resolve through the pre-mempool base first,
+   * then the working set (MEM9-1), so a spent input still counts. Any failure to measure is zero:
+   * the dimension then simply does not bind, as before CN19.
+   */
+  private ExtraMeasure extraMeasureOf(Tx tx) {
+    long exMem = 0;
+    long exSteps = 0;
+    try {
+      for (WitnessSet.Redeemer r : tx.witnessSet().redeemers()) {
+        exMem += r.exUnitsMem();
+        exSteps += r.exUnitsSteps();
+      }
+      for (WitnessSet.Redeemer r : TxLevelProjection.active().subTransactionRedeemers(tx.rawBody)) {
+        exMem += r.exUnitsMem();
+        exSteps += r.exUnitsSteps();
+      }
+    } catch (RuntimeException e) {
+      exMem = 0;
+      exSteps = 0;
+    }
+    long ref = 0;
+    if (validator != null && pparams != null) {
+      try {
+        Map<Transaction.Input, UtxoEntry> rootBase =
+            validationBase != null ? validationBase : Map.of();
+        Map<Transaction.Input, UtxoEntry> view =
+            new AbstractMap<>() {
+              @Override
+              public UtxoEntry get(Object key) {
+                UtxoEntry e = rootBase.get(key);
+                return e != null ? e : working.get(key);
+              }
+
+              @Override
+              public boolean containsKey(Object key) {
+                return get(key) != null;
+              }
+
+              @Override
+              public Set<Entry<Transaction.Input, UtxoEntry>> entrySet() {
+                throw new UnsupportedOperationException("measure view is not iterable");
+              }
+            };
+        LedgerValidator v = newValidator(new OverlayUtxoMap(view), pparams);
+        for (TxLevelProjection.TxLevel level : tx.levels()) {
+          ref += v.referenceScriptsSize(level.conway());
+        }
+      } catch (RuntimeException e) {
+        ref = 0;
+      }
+    }
+    return new ExtraMeasure(exMem, exSteps, ref);
+  }
+
+  /**
+   * Whether {@code tx} fits the exUnits and reference-script dimensions, each budgeted at twice the
+   * per-block maximum like the stock node's default capacity. Does not bind without parameters.
+   */
+  private boolean fitsExtraDimensions(Tx tx) {
+    ProtocolParams p = pparams;
+    if (p == null || !extraBudgetsEnabled) {
+      return true;
+    }
+    ExtraMeasure m = extraMeasureOf(tx);
+    long refCap =
+        LedgerValidator.refScriptSizeCapPerBlock(
+            Math.max(decodeFloorMajor, effectiveProtocolMajor()), p);
+    return fitsDim(heldExMem, m.exMem(), p.maxBlockExUnitsMem())
+        && fitsDim(heldExSteps, m.exSteps(), p.maxBlockExUnitsSteps())
+        && fitsDim(heldRefScriptBytes, m.refScriptBytes(), refCap);
+  }
+
+  /**
+   * One dimension of the multi-dimensional budget: {@code held + incoming} within twice the
+   * per-block maximum. A non-positive maximum means "no bound"; a maximum above half the long range
+   * is an unbounded sentinel, so the doubling saturates rather than wrapping negative.
+   */
+  static boolean fitsDim(long held, long incoming, long perBlockMax) {
+    if (perBlockMax <= 0 || perBlockMax > Long.MAX_VALUE / 2) {
+      return true;
+    }
+    return held + incoming <= 2L * perBlockMax;
+  }
+
+  private static final String EXTRA_BUDGET_REJECTION =
+      "mempool exUnits/reference-script budget exceeded (2x block maximum)";
+
   /**
    * Add a newly-accepted tx to the store (caller has dedup-checked {@code idHex}); bump version.
    */
   private void putAccepted(String idHex, Tx tx) {
     Tx replaced = accepted.put(idHex, tx); // id-keyed store; insertion order == arrival order
+    dropExtra(idHex); // CN19: a replaced entry's extra measure goes before the new one is added
+    addExtra(idHex, tx);
     heldIds.add(idHex); // M-HASTX: published AFTER the store — see the heldIds field doc
     contentVersion++;
     if (replaced != null) {
@@ -10412,6 +10572,7 @@ public final class Mempool {
     heldIds.remove(idHex); // M-HASTX: withdrawn BEFORE the store — see the heldIds field doc
     Tx removed = accepted.remove(idHex); // O(1) keyed removal, was an O(n) list scan+shift
     if (removed != null) {
+      dropExtra(idHex);
       unindexHeld(idHex, removed); // keep the closure/expiry indices in step with the set
       contentVersion++;
       publishAppendOnly = false; // the buffer is no longer a prefix — rebuild on the next publish
@@ -10432,6 +10593,10 @@ public final class Mempool {
     if (!accepted.isEmpty()) {
       heldIds.clear(); // M-HASTX: withdrawn BEFORE the store — see the heldIds field doc
       accepted.clear();
+      heldExtra.clear();
+      heldExMem = 0;
+      heldExSteps = 0;
+      heldRefScriptBytes = 0;
       // An emptied held set has empty indices — by definition, not by n unindex calls. The
       // admitted stamps are NOT cleared here: they track admittedAtSlot, which survives this
       // (commitEvictionAdmit clears+re-puts the held map while survivors keep their TTL stamps).
@@ -10461,7 +10626,7 @@ public final class Mempool {
     if (localOrigin) {
       localOriginIds.add(idHex); // LF-7 (#186): diffusible even while relaxed
     }
-    bytes += tx.size();
+    bytes += measure(tx);
     bumpChangeVersion(); // release awaitChange() waiters — a new tx is available to diffuse
     // During a rebuild a single summary line replaces per-survivor spam; and under a sustained
     // relayed flood the per-tx line is throttled (a LOCAL submission always logs — LF-7 exists to

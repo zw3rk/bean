@@ -125,13 +125,14 @@ final class Regression_w45a_dynamic_mempool_capacity {
     Mempool cli = assemble("--network", "mainnet", "--mempool-capacity-bytes", "1000000");
     assertNull(cli.dynamicCapacity());
     cli.setProtocolParams(withBody(131_072));
-    assertEquals(1_000_000L, cli.capacityBytes());
+    // CN48 (owner ruling 2026-12-06): the override is rounded up to whole 89 088 B blocks.
+    assertEquals(1_069_056L, cli.capacityBytes());
 
     System.setProperty(FullNodeMain.MEMPOOL_BYTES_PROP, "134217728");
     Mempool prop = assemble("--network", "mainnet");
     assertNull(prop.dynamicCapacity());
     prop.setProtocolParamsAndMajor(withBody(131_072), 10);
-    assertEquals(134_217_728L, prop.capacityBytes());
+    assertEquals(134255616L, prop.capacityBytes());
     assertTrue(FullNodeMain.mempoolBytesOverridden(0));
   }
 

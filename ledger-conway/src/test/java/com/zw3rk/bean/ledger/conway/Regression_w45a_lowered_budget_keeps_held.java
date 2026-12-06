@@ -79,7 +79,7 @@ final class Regression_w45a_lowered_budget_keeps_held {
 
   @Test
   void heldTransactionsSurviveALoweredBudgetAndAdmissionResumesAfterDrain() {
-    long each = tx(0).length;
+    long each = tx(0).length + Mempool.PER_TX_OVERHEAD; // CN19: measure = size + 4
     AtomicLong budget = new AtomicLong(each * HELD);
     Mempool m = Mempool.witnessesValid(1);
     m.setDynamicCapacity(p -> budget.get());

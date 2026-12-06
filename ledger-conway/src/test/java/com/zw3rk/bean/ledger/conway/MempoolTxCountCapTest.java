@@ -205,7 +205,7 @@ final class MempoolTxCountCapTest {
     Transaction.Input inB = new Transaction.Input(filled(32, 0x0B), 0);
     byte[] txA = standaloneTx(inA, 1000);
     byte[] txB = standaloneTx(inB, 1000);
-    Mempool mempool = Mempool.witnessesValid(txA.length); // byte budget holds exactly ONE tx
+    Mempool mempool = Mempool.witnessesValid(txA.length + Mempool.PER_TX_OVERHEAD); // byte budget holds exactly ONE tx
     mempool.setMaxTxCount(100); // count cap is generous — must not be what binds here
 
     assertInstanceOf(Mempool.Accepted.class, mempool.admit(txA));

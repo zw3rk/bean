@@ -94,7 +94,7 @@ final class MempoolCountTraceTest {
 
     assertEquals(1, rec.removedCalls);
     assertEquals(1L, rec.numTxs.get(0));
-    assertEquals((long) t2.size(), rec.bytes.get(0));
+    assertEquals(Mempool.measure(t2), rec.bytes.get(0)); // CN19: +4 per tx
     assertEquals(mempool.byteSize(), rec.bytes.get(0));
     assertEquals(1, mempool.size());
   }
@@ -244,7 +244,7 @@ final class MempoolCountTraceTest {
     Transaction.Input inB = new Transaction.Input(filled(32, 0x0B), 0);
     byte[] txA = standaloneTx(inA, 1000);
     byte[] txB = standaloneTx(inB, 1000);
-    Mempool mempool = Mempool.witnessesValid(txA.length);
+    Mempool mempool = Mempool.witnessesValid(txA.length + Mempool.PER_TX_OVERHEAD);
     Recording rec = listen(mempool);
 
     assertInstanceOf(Mempool.Accepted.class, mempool.admit(txA));
@@ -312,7 +312,7 @@ final class MempoolCountTraceTest {
     utxo.put(inB, UtxoEntry.ofCoin(1000));
     // A byte budget that holds exactly one of the two txs: admitting the second evicts the
     // first through the legacy decide-then-commit path.
-    Mempool mempool = new Mempool(utxo, null, -1, txA.length);
+    Mempool mempool = new Mempool(utxo, null, -1, txA.length + Mempool.PER_TX_OVERHEAD);
     Recording rec = listen(mempool);
 
     assertInstanceOf(Mempool.Accepted.class, mempool.admit(txA));

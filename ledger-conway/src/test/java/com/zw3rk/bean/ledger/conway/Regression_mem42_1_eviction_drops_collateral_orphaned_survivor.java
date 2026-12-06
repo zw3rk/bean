@@ -65,7 +65,7 @@ final class Regression_mem42_1_eviction_drops_collateral_orphaned_survivor {
             baseWith(input(0x01), input(0x02), input(0x03)),
             new ProtocolParams(0, 0, 0, 0, 16_384),
             0,
-            first.length + survivor.length);
+            first.length + survivor.length + 2 * Mempool.PER_TX_OVERHEAD);
     Mempool.Result gotFirst = mempool.admit(first);
     assertInstanceOf(Mempool.Accepted.class, gotFirst, () -> "first rejected: " + gotFirst);
     Mempool.Result gotSurvivor = mempool.admit(survivor);
@@ -102,7 +102,7 @@ final class Regression_mem42_1_eviction_drops_collateral_orphaned_survivor {
             baseWith(input(0x01), input(0x02), input(0x03)),
             new ProtocolParams(0, 0, 0, 0, 16_384),
             0,
-            first.length + survivor.length + newcomer.length);
+            first.length + survivor.length + newcomer.length + 3 * Mempool.PER_TX_OVERHEAD);
     Mempool.Result gotFirst = mempool.admit(first);
     assertInstanceOf(Mempool.Accepted.class, gotFirst, () -> "first rejected: " + gotFirst);
     Mempool.Result gotSurvivor = mempool.admit(survivor);

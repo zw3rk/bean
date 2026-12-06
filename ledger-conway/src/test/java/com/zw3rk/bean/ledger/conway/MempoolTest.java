@@ -145,7 +145,7 @@ final class MempoolTest {
     assertTrue(mempool.add(t2), "a tx spending a mempool output chains correctly");
 
     assertEquals(2, mempool.size());
-    assertEquals(t1.size() + t2.size(), mempool.byteSize());
+    assertEquals(Mempool.measure(t1) + Mempool.measure(t2), mempool.byteSize()); // CN19: +4 per tx
     assertEquals(2, mempool.snapshot().size());
   }
 
@@ -756,7 +756,7 @@ final class MempoolTest {
     byte[] noWits = new CborWriter().writeMapHeader(0).toByteArray();
     byte[] txA = standaloneTx(inA, 1000, noWits);
     byte[] txB = standaloneTx(inB, 1000, noWits);
-    Mempool mempool = Mempool.witnessesValid(txA.length); // budget holds exactly one tx
+    Mempool mempool = Mempool.witnessesValid(txA.length + Mempool.PER_TX_OVERHEAD); // budget holds exactly one tx
 
     assertInstanceOf(Mempool.Accepted.class, mempool.admit(txA));
     assertEquals(1, mempool.size());
@@ -768,7 +768,10 @@ final class MempoolTest {
     assertEquals(1, mempool.size(), "still exactly one tx — the oldest evicted for the newer");
     assertTrue(mempool.hasTx(idB), "the newer tx was admitted under pressure");
     assertFalse(mempool.hasTx(idA), "the oldest tx was evicted under capacity pressure");
-    assertEquals(txB.length, mempool.byteSize(), "byte counter reflects only the surviving tx");
+    assertEquals(
+        txB.length + Mempool.PER_TX_OVERHEAD,
+        mempool.byteSize(),
+        "byte counter reflects only the surviving tx");
   }
 
   @Test
@@ -799,7 +802,7 @@ final class MempoolTest {
     byte[] noWits = new CborWriter().writeMapHeader(0).toByteArray();
     byte[] txA = standaloneTx(inA, 1000, noWits);
     byte[] txB = standaloneTx(inB, 1000, noWits);
-    Mempool mempool = Mempool.witnessesValid(txA.length); // holds exactly one tx
+    Mempool mempool = Mempool.witnessesValid(txA.length + Mempool.PER_TX_OVERHEAD); // holds exactly one tx
     assertInstanceOf(Mempool.Accepted.class, mempool.admit(txA));
 
     byte[] idA = Mempool.Tx.decode(txA).transaction().txId();

@@ -138,6 +138,11 @@ public final class FullNodeMain {
    * change ({@code Mempool/Impl/Common.hs:214, 439}); see {@link DynamicMempoolCapacity}.
    */
   static long stockMempoolCapacityBytes(long maxBlockBodySize) {
+    // CN47 (WONTFIX_GUARD, owner ruling 2026-12-06): the reference wraps this Word32 subtraction
+    // and boots with a wrapped or empty mempool. Bean keeps the fail-fast: a block body size at
+    // or below the overhead is a configuration error, and booting a node whose mempool silently
+    // admits nothing is not a behaviour to copy. The operator's way out is an explicit
+    // --mempool-capacity-bytes.
     if (maxBlockBodySize <= FIXED_BLOCK_BODY_OVERHEAD) {
       throw new IllegalArgumentException(
           "maxBlockBodySize "
@@ -193,15 +198,17 @@ public final class FullNodeMain {
   /**
    * LF1: the mempool byte budget in force — {@code --mempool-capacity-bytes} when given, else
    * {@code -Dcardano.bean.mempool.bytes} (its older form, {@link #overriddenMempoolBytes}), else
-   * {@code defaultBytes}. Both explicit forms are exact byte counts: unlike the stock node's {@code
-   * MempoolCapacityBytesOverride}, bean does not round them up to a whole number of blocks. Given
-   * together they must agree, rather than one silently winning.
+   * {@code defaultBytes}. Both explicit forms are rounded up to a whole number of blocks like the
+   * stock node's {@code MempoolCapacityBytesOverride} ({@code Mempool/Capacity.hs:73-76}, CN48; see
+   * {@link #roundUpToWholeBlocks}). Given together they must agree, rather than one silently
+   * winning.
    *
    * @param cliBytes {@link NodeConfig#mempoolCapacityBytes()}, 0 when not given
    */
   static long mempoolCapacityBytes(long cliBytes, java.util.function.LongSupplier defaultBytes) {
     if (cliBytes <= 0) {
-      return overriddenMempoolBytes(defaultBytes.getAsLong());
+      long def = defaultBytes.getAsLong();
+      return roundUpToWholeBlocks(overriddenMempoolBytes(def), def);
     }
     String property = System.getProperty(MEMPOOL_BYTES_PROP);
     if (property != null && !property.isBlank() && Long.parseLong(property.trim()) != cliBytes) {
@@ -214,13 +221,36 @@ public final class FullNodeMain {
               + property.trim()
               + " — give one of them");
     }
+    long def;
+    try {
+      def = defaultBytes.getAsLong();
+    } catch (IllegalArgumentException noStockCapacity) {
+      def = 0; // CN47 guard: the pparams give no block size to round to — keep the exact override
+    }
+    long rounded = roundUpToWholeBlocks(cliBytes, def);
     LOG.log(
         System.Logger.Level.INFO,
         String.format(
-            "🌿 mempool capacity OVERRIDE: %d bytes (--mempool-capacity-bytes): fixed, the"
-                + " dynamic upstream sizing is not applied",
-            cliBytes));
-    return cliBytes;
+            "🌿 mempool capacity OVERRIDE: %d bytes requested (--mempool-capacity-bytes), %d bytes"
+                + " after rounding up to whole blocks of %d: fixed, the dynamic upstream sizing is"
+                + " not applied",
+            cliBytes, rounded, def / 2));
+    return rounded;
+  }
+
+  /**
+   * CN48: round an operator capacity override up to a whole number of blocks, as the stock node
+   * does ({@code Capacity.hs:73-76}: {@code MempoolCapacityBytesOverride} becomes {@code
+   * ceiling(override / blockBytes)} blocks). One block's byte capacity is half the default, which
+   * is two blocks' worth ({@link #stockMempoolCapacityBytes}, {@link #leiosMempoolBytes}). Returns
+   * {@code override} unchanged when the block size is unknown ({@code defaultBytes <= 1}).
+   */
+  static long roundUpToWholeBlocks(long override, long defaultBytes) {
+    long block = defaultBytes / 2;
+    if (block <= 0 || override <= 0) {
+      return override;
+    }
+    return Math.multiplyExact(Math.floorDiv(override + block - 1, block), block);
   }
 
   /**

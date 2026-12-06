@@ -75,6 +75,9 @@ final class MempoolBoot {
             cfg.mempoolCapacityBytes(),
             () -> FullNodeMain.defaultMempoolBytes(cfg, leiosParams, maxBlockBodySize));
     Mempool mempool = Mempool.witnessesValid(mempoolBytes);
+    // CN19: the exUnits / reference-script budgets (2x the ranking block's) bind off Leios only;
+    // the Leios capacity adds an endorser block's measure, which bean models for bytes alone.
+    mempool.setExtraDimensionBudgets(!(cfg.leios() && cfg.leiosWire() != NodeConfig.LeiosWire.NONE));
     installDynamicCapacity(mempool, cfg, leiosParams, maxBlockBodySize);
     mempool.setBootstrapWitnessEnforce(enforceBootstrapWitnesses);
     // Fix 2 (tx-count shed-cap, ops/stress-test knob) — disabled (0, unbounded by count) unless an

@@ -108,7 +108,7 @@ final class Regression_zd129_relaxed_admit_respects_byte_budget {
 
   /** A pool filled to its byte budget with {@link #HELD} equal-sized small transactions. */
   private static Mempool fullPool() {
-    long each = tx(0, 0).length;
+    long each = tx(0, 0).length + Mempool.PER_TX_OVERHEAD; // CN19: measure = size + 4
     Mempool mempool = Mempool.witnessesValid(each * HELD);
     mempool.setMaxTxCount(HELD + 10);
     for (int i = 0; i < HELD; i++) {
@@ -124,8 +124,9 @@ final class Regression_zd129_relaxed_admit_respects_byte_budget {
     Mempool mempool = fullPool();
     long budget = mempool.byteSize();
     // As large as the whole budget: it fits only if every held tx goes, but the cap stops at 4096.
-    byte[] big = tx(HELD + 1, paddingFor(HELD + 1, budget));
-    assertEquals(budget, big.length, "fixture: the candidate is exactly the budget");
+    long bigSize = budget - Mempool.PER_TX_OVERHEAD; // its measure (size + 4) is the whole budget
+    byte[] big = tx(HELD + 1, paddingFor(HELD + 1, bigSize));
+    assertEquals(bigSize, big.length, "fixture: the candidate is exactly the budget");
     Mempool.Result result = mempool.admit(big);
     Mempool.Rejected rejected = assertInstanceOf(Mempool.Rejected.class, result);
     assertTrue(rejected.reason().contains("byte budget exceeded"), rejected.reason());

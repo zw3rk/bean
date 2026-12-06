@@ -124,11 +124,11 @@ final class Regression_pool01_evict_after_validate {
     Transaction.Input b0 = new Transaction.Input(filled(32, 0x0A), 0);
     byte[] valid = stx(b0);
     // Budget holds exactly one tx: after the first admit the mempool is byte-full.
-    Mempool mempool = new Mempool(baseWith(b0), null, -1, valid.length);
+    Mempool mempool = new Mempool(baseWith(b0), null, -1, valid.length + Mempool.PER_TX_OVERHEAD);
     assertInstanceOf(Mempool.Accepted.class, mempool.admit(valid));
     byte[] validId = txidOf(valid);
     assertEquals(1, mempool.size());
-    assertEquals(valid.length, mempool.byteSize());
+    assertEquals(valid.length + Mempool.PER_TX_OVERHEAD, mempool.byteSize());
 
     // An invalid-but-well-formed submission: decodes fine, but spends an input absent from the base
     // (BadInputsUTxO). Pre-fix, admit() evicted the held valid tx "to make room" and then rejected.
@@ -137,14 +137,14 @@ final class Regression_pool01_evict_after_validate {
 
     assertEquals(1, mempool.size(), "an invalid admission must not evict a held valid transaction");
     assertTrue(mempool.hasTx(validId), "the pre-existing valid tx is still held after the reject");
-    assertEquals(valid.length, mempool.byteSize(), "byte accounting is unchanged by a reject");
+    assertEquals(valid.length + Mempool.PER_TX_OVERHEAD, mempool.byteSize(), "byte accounting is unchanged by a reject");
   }
 
   @Test
   void relaxedInvalidAdmissionEvictsNothingFromAFullMempool() {
     Transaction.Input b0 = new Transaction.Input(filled(32, 0x0A), 0);
     byte[] valid = stx(b0);
-    Mempool mempool = Mempool.witnessesValid(valid.length); // holds exactly one tx, witness-only
+    Mempool mempool = Mempool.witnessesValid(valid.length + Mempool.PER_TX_OVERHEAD); // holds exactly one tx, witness-only
     assertInstanceOf(Mempool.Accepted.class, mempool.admit(valid));
     byte[] validId = txidOf(valid);
 
@@ -166,7 +166,7 @@ final class Regression_pool01_evict_after_validate {
 
     assertEquals(1, mempool.size(), "a relaxed invalid admission must not evict the held valid tx");
     assertTrue(mempool.hasTx(validId));
-    assertEquals(valid.length, mempool.byteSize());
+    assertEquals(valid.length + Mempool.PER_TX_OVERHEAD, mempool.byteSize());
   }
 
   // ---- (ii) an evicted parent's output cannot be spent by a later child
@@ -178,7 +178,7 @@ final class Regression_pool01_evict_after_validate {
     byte[] parent = stx(b0);
     byte[] parentId = txidOf(parent);
     // One-tx budget: admitting the child forces eviction of the (oldest) parent to make room.
-    Mempool mempool = new Mempool(baseWith(b0), null, -1, parent.length);
+    Mempool mempool = new Mempool(baseWith(b0), null, -1, parent.length + Mempool.PER_TX_OVERHEAD);
     assertInstanceOf(Mempool.Accepted.class, mempool.admit(parent));
 
     byte[] child = stx(new Transaction.Input(parentId, 0)); // spends the parent's output
@@ -195,6 +195,6 @@ final class Regression_pool01_evict_after_validate {
     assertTrue(mempool.hasTx(parentId), "hard-reject leaves the parent held (nothing evicted)");
     assertFalse(mempool.hasTx(childId), "the child was not admitted against a stale overlay");
     assertEquals(1, mempool.size());
-    assertEquals(parent.length, mempool.byteSize());
+    assertEquals(parent.length + Mempool.PER_TX_OVERHEAD, mempool.byteSize());
   }
 }

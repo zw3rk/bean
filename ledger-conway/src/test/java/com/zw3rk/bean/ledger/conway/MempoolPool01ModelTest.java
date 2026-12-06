@@ -116,7 +116,7 @@ final class MempoolPool01ModelTest {
     byte[] parent = stx(b0);
     byte[] parentId = txidOf(parent);
     // One-tx budget; two independent base inputs so an UNRELATED valid tx can evict the parent.
-    Mempool mempool = new Mempool(baseWith(b0, b1), null, -1, parent.length);
+    Mempool mempool = new Mempool(baseWith(b0, b1), null, -1, parent.length + Mempool.PER_TX_OVERHEAD);
     assertInstanceOf(Mempool.Accepted.class, mempool.admit(parent));
     assertTrue(
         mempool.resolvesInWorking(new Transaction.Input(parentId, 0)),
@@ -155,7 +155,7 @@ final class MempoolPool01ModelTest {
     for (int i = 0; i < baseInputs.length; i++) {
       baseInputs[i] = new Transaction.Input(filled(32, 0x0A + i), 0);
     }
-    long unit = stx(baseInputs[0]).length; // constant per-tx standalone length
+    long unit = stx(baseInputs[0]).length + Mempool.PER_TX_OVERHEAD; // CN19: measure = size + 4
     long budget = 3 * unit;
     Map<Transaction.Input, UtxoEntry> base = baseWith(baseInputs);
 

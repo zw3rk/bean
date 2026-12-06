@@ -243,6 +243,10 @@ final class Regression_dijkstra_eb_refscript_budget {
   /** Admit one transaction spending each of {@code inputs}#0, in order. */
   private static Mempool admitAll(Map<Transaction.Input, UtxoEntry> tip, List<byte[]> inputs) {
     Mempool mempool = new Mempool(tip, new ProtocolParams(0, 0), -1, 1 << 20);
+    // CN19: this fixture is the Leios case — the mempool holds more reference-script bytes than
+    // twice the ranking block's cap (the endorser block's share); MempoolBoot unbinds these
+    // budgets on a Leios node.
+    mempool.setExtraDimensionBudgets(false);
     for (byte[] in : inputs) {
       Mempool.Result admitted = mempool.admit(tx(in));
       assertTrue(

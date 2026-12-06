@@ -108,7 +108,7 @@ final class Regression_o_gauge_mempool_gauge_is_o1_per_scrape {
     Mempool.Served published = mempool.servedView();
     long walked = 0;
     for (Mempool.Tx tx : published.transactions()) {
-      walked += tx.size();
+      walked += Mempool.measure(tx); // CN19: the byte measure is size + 4
     }
     assertEquals(walked, published.bytes(), "the running total drifted from the held set");
     assertEquals(walked, MempoolGauges.of(mempool).bytes());

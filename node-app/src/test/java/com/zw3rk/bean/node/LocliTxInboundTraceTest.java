@@ -308,7 +308,7 @@ final class LocliTxInboundTraceTest {
   void capacityEvictionEmitsRemoveTxsThenAddedTx() {
     byte[] txA = standaloneTx(filled(32, 0x51), 1000);
     byte[] txB = standaloneTx(filled(32, 0x52), 1000);
-    Mempool mempool = Mempool.witnessesValid(txA.length);
+    Mempool mempool = Mempool.witnessesValid(txA.length + Mempool.PER_TX_OVERHEAD);
     StringBuilder sink = new StringBuilder();
     LocliTraceEmitter emitter = new LocliTraceEmitter(sink);
     LocliTraceHookup.setInstalledForTests(emitter);
@@ -336,7 +336,7 @@ final class LocliTxInboundTraceTest {
     Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
     utxo.put(inA, UtxoEntry.ofCoin(1000));
     utxo.put(inB, UtxoEntry.ofCoin(1000));
-    Mempool mempool = new Mempool(utxo, null, -1, txA.length);
+    Mempool mempool = new Mempool(utxo, null, -1, txA.length + Mempool.PER_TX_OVERHEAD);
     StringBuilder sink = new StringBuilder();
     LocliTraceEmitter emitter = new LocliTraceEmitter(sink);
     LocliTraceHookup.setInstalledForTests(emitter);

@@ -70,9 +70,10 @@ final class Regression_leios_mempool_default_is_the_prototype_formula {
   void theExplicitOverridesStillWinOverTheDefault() {
     long def = FullNodeMain.leiosMempoolBytes(magic164(1_000_000));
     System.setProperty(FullNodeMain.MEMPOOL_BYTES_PROP, "134217728");
-    assertEquals(134_217_728L, FullNodeMain.mempoolCapacityBytes(0, () -> def));
+    // CN48 (owner ruling 2026-12-06): an override rounds up to whole blocks (1 089 088 B each).
+    assertEquals(135046912L, FullNodeMain.mempoolCapacityBytes(0, () -> def));
     System.clearProperty(FullNodeMain.MEMPOOL_BYTES_PROP);
     assertEquals(def, FullNodeMain.mempoolCapacityBytes(0, () -> def));
-    assertEquals(24_090_112L, FullNodeMain.mempoolCapacityBytes(24_090_112L, NEVER));
+    assertEquals(25049024L, FullNodeMain.mempoolCapacityBytes(24_090_112L, () -> def));
   }
 }
