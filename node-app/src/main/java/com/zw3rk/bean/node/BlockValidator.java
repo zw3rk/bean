@@ -4882,31 +4882,43 @@ public final class BlockValidator {
   }
 
   /**
-   * The HE-B3 governance-state divergences in {@code body} — <b>always monitor-only</b>, never
-   * enforced. These currently judge votes against bean's accumulated governance view ({@link
-   * GovStateChecks}): {@code GovActionsDoNotExist} (a vote on an action not tabled in the parent
-   * {@link GovState}). Proposal return-account membership is no longer duplicated here: it is an
-   * enforced phase-1 rule using the exact post-CERTS state in {@link #divergences}. The remaining
-   * two checks ({@code VotingOnExpiredGovAction}, {@code InvalidPrevGovActionId}) are implemented +
-   * unit-tested in {@link GovStateChecks} but await the live proposal-epoch / lineage-root
-   * populator before they can run here (a documented follow-up; see
-   * lode/plan/honest-enforcing-node.md HE-B3).
+   * The HE-B3 governance-state divergences in {@code body}: {@code GovActionsDoNotExist}, a vote on
+   * an action that is neither tabled in the parent {@link GovState} nor proposed by the same or an
+   * EARLIER valid transaction of this block (CN12; {@code Conway/Rules/Gov.hs:592}, run per
+   * transaction in block order, proposals before votes). A vote on a proposal of a LATER
+   * transaction is a divergence, as is one on a proposal of a transaction with {@code
+   * is_valid=false} (its governance never applies).
+   *
+   * <p>Count-first: {@link #check} counts every divergence under {@link
+   * MonitoredRule#GOV_VOTE_ORDER} and refuses the block only when that rule is enforced
+   * (default-off, {@code -Dcardano.bean.govVoteOrder.blockEnforce=true}). An empty parent proposal
+   * table disables the check (fail-open before the live GovState is seeded). Proposal return-
+   * account membership is an enforced phase-1 rule in {@link #divergences}; {@code
+   * VotingOnExpiredGovAction} and {@code InvalidPrevGovActionId} live in {@link GovStateChecks}
+   * and the {@link MonitoredRule} rules.
    */
   public List<String> governanceDivergences(ConwayBlockBody body) {
     GovState gov = govStateSource == null ? null : govStateSource.get();
     if (gov == null) {
       return List.of(); // nothing wired → fail-open
     }
-    java.util.Set<Governance.GovActionId> known =
-        gov == null ? java.util.Set.of() : gov.tabledProposals().keySet();
+    java.util.Set<Governance.GovActionId> parent = gov.tabledProposals().keySet();
+    if (parent.isEmpty()) {
+      return List.of(); // not seeded → fail-open (as GovStateChecks.votesOnUnknownActions)
+    }
+    // The parent table plus the proposals of the transactions judged so far, in block order.
+    java.util.Set<Governance.GovActionId> known = new java.util.HashSet<>(parent);
     List<String> out = new ArrayList<>();
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
-      if (!bt.decoded()) {
-        continue; // its governance content is unknown, not empty — see #undecodableSkipped
+      if (!bt.decoded() || !bt.valid()) {
+        continue; // undecodable: unknown, not empty (#undecodableSkipped); invalid: never applied
       }
       Governance.TxGovernance txGov = bt.tx().governance();
       if (txGov.isEmpty()) {
         continue;
+      }
+      for (int i = 0; i < txGov.proposals().size(); i++) {
+        known.add(new Governance.GovActionId(bt.tx().txId(), i));
       }
       // Codex R9: the 64-char tx-id hex is formatted only when a governance check actually
       // fails — an empty divergence list formats nothing.
@@ -5047,18 +5059,34 @@ public final class BlockValidator {
               + votes
               + " voter(s))");
     }
-    // HE-B3: the state-dependent GOV checks — always monitor-only (never enforced; see
-    // governanceDivergences), so they log but never halt the follower.
+    // HE-B3 / CN12: the state-dependent GOV check (a vote's action must exist when its transaction
+    // runs, earlier transactions of the block included). Counted always under GOV_VOTE_ORDER;
+    // refuses the block only when that default-off rule is enforced.
     List<String> govState = governanceDivergences(body);
+    recordMonitored(MonitoredRule.GOV_VOTE_ORDER, votes, govState.size(), govState);
     if (!govState.isEmpty()) {
+      boolean refuse = MonitoredRule.GOV_VOTE_ORDER.enforcementConfigured();
       LOG.log(
           System.Logger.Level.WARNING,
           "⚠ block GOV-state divergence at slot "
               + slot
               + " ("
               + govState.size()
-              + ", monitor-only): "
+              + (refuse ? ", REJECTING" : ", monitor-only")
+              + "): "
               + String.join("; ", govState));
+      if (refuse) {
+        lastRejectionCause = MonitoredRule.GOV_VOTE_ORDER.name(); // WS64 — read by the follow loop
+        throw new ValidationException(
+            "[rejection] cause="
+                + MonitoredRule.GOV_VOTE_ORDER.name()
+                + " "
+                + rejectionContext(slot, blockHash)
+                + " switch=-D"
+                + MonitoredRule.GOV_VOTE_ORDER.property()
+                + "=false: "
+                + String.join("; ", govState));
+      }
     }
     phase1DivergenceTxs += divergences.size();
     if (divergences.isEmpty()) {

@@ -672,6 +672,12 @@ INSTANCE (mutable), (ii). NDC\-3 GOV, InvalidPrevGovActionId (Governance/Proposa
 \fBcardano.bean.govVotersExist.blockEnforce\fR
 INSTANCE (mutable), (ii). NDC\-3 GOV, the DRep and stake\-pool half of VotersDoNotExist (Conway/Rules/Gov.hs:593\-604); off by default, counted and logged on the block path; admission enforces where it has an analogue — enforcement rollout posture
 .TP
+\fBcardano.bean.govVoteOrder.blockEnforce\fR
+INSTANCE (mutable), (ii). CN12, GovActionsDoNotExist across the transactions of one block (Conway/Rules/Gov.hs:592): a vote may name only a parent\-state action or one proposed by the same or an earlier valid transaction; off by default (owner 2026\-12\-06, count\-first), counted and logged on the block path, =true refuses the block
+.TP
+\fBcardano.bean.foldInvalidBootstrapWitness.enforce\fR
+PROCESS, (ii). CN6, InvalidWitnessesUTXOW for a bootstrap witness whose signature does not verify when no consumed output needs it; off by default (owner 2026\-12\-06, count\-first): the import fold counts it always, =true refuses the transaction
+.TP
 \fBcardano.bean.govTreasuryAccounts.blockEnforce\fR
 INSTANCE (mutable), (ii). NDC\-3 GOV, TreasuryWithdrawalReturnAccountsDoNotExist (Sum 17, Conway/Rules/Gov.hs:504\-519); off by default, counted and logged on the block path; admission enforces where it has an analogue — enforcement rollout posture
 .TP

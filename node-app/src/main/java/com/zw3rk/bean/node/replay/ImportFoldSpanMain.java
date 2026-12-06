@@ -154,12 +154,14 @@ public final class ImportFoldSpanMain {
     }
     System.out.printf(
         "[span] verdicts: witnessViolations=%d danglingInputs=%d conservationChecked=%d"
-            + " conservationViolations=%d missingWitnesses=%d%s%n",
+            + " conservationViolations=%d missingWitnesses=%d"
+            + " invalidUnneededBootstrapWitnesses=%d%s%n",
         replay.witnessViolations(),
         replay.danglingInputs(),
         replay.conservationChecked(),
         replay.conservationViolations(),
         replay.missingWitnesses(),
+        FoldWitnessRule.invalidUnneededBootstrapWitnesses(),
         (replay.danglingInputs() == 0 ? "" : " firstDangling=" + replay.firstDanglingInput())
             + (replay.conservationViolations() == 0
                 ? ""

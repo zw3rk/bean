@@ -66,8 +66,10 @@ import java.util.Set;
  *   <li>the genesis delegates' signatures on a protocol-parameter update before Conway ({@code
  *       witsVKeyNeededGenDelegs}): the delegation map is ledger state this fold does not have;
  *   <li>a bootstrap witness that is present and does not verify, when no consumed output needs it
- *       (the ledger refuses every invalid witness; the fold's signature pass covers vkey
- *       witnesses);
+ *       (the ledger refuses every invalid witness with {@code InvalidWitnessesUTXOW}; the fold's
+ *       signature pass covers vkey witnesses). CN6: {@link #invalidBootstrapWitness} finds it; the
+ *       fold always COUNTS it and refuses only under {@value #ENFORCE_INVALID_BOOTSTRAP_PROPERTY}
+ *       (default off, count-first);
  *   <li><b>a Byron transaction</b> (in a Byron block). Its witness is checked against the whole
  *       address of the output it spends, attributes included ({@code validateWitness}, {@code
  *       eras/byron/ledger/impl/src/Cardano/Chain/UTxO/Validation.hs:298-331}), and the fold keeps
@@ -76,7 +78,45 @@ import java.util.Set;
  */
 final class FoldWitnessRule {
 
+  /**
+   * CN6, default-off: refuse a transaction with a bootstrap witness whose signature does not verify
+   * even when no consumed output needs its address root. Read when a transaction carries a
+   * bootstrap witness that does not verify and nothing else is missing.
+   */
+  static final String ENFORCE_INVALID_BOOTSTRAP_PROPERTY =
+      "cardano.bean.foldInvalidBootstrapWitness.enforce";
+
+  /**
+   * CN6 disagreement counter: transactions {@link #firstMissing} judged complete that carry an
+   * invalid bootstrap witness no consumed output needs. A process-wide monotonic count, exported
+   * by {@link ImportFoldSpanMain}; the rule itself stays a pure function of its inputs.
+   */
+  private static final java.util.concurrent.atomic.LongAdder INVALID_UNNEEDED_BOOTSTRAP =
+      new java.util.concurrent.atomic.LongAdder();
+
+  /** CN6: the count of invalid bootstrap witnesses no consumed output needed, so far. */
+  static long invalidUnneededBootstrapWitnesses() {
+    return INVALID_UNNEEDED_BOOTSTRAP.sum();
+  }
+
   private FoldWitnessRule() {}
+
+  /**
+   * CN6: the address root, as hex, of the first bootstrap witness of {@code tx} whose signature over
+   * the transaction id does not verify, or {@code null} when every bootstrap witness verifies. The
+   * ledger fails every such witness ({@code InvalidWitnessesUTXOW}, cardano-ledger {@code
+   * Utxow.hs}) whether or not an output needs it; {@link #firstMissing} sees it only when one does.
+   * A malformed witness does not decode and is refused with the transaction itself.
+   */
+  static String invalidBootstrapWitness(Transaction tx, WitnessSet witnessSet) {
+    for (WitnessSet.BootstrapWitness witness : witnessSet.bootstrapWitnesses()) {
+      if (witness instanceof WitnessSet.BootstrapWitness.Valid valid
+          && !valid.verifySignature(tx.txId())) {
+        return HexFormat.of().formatHex(valid.addressRoot());
+      }
+    }
+    return null;
+  }
 
   /**
    * The first key hash the transaction needs and no witness provides, as hex, or {@code null} when
@@ -123,6 +163,15 @@ final class FoldWitnessRule {
         if (!provided.contains(ByteBuffer.wrap(voter.hash()))) {
           return HexFormat.of().formatHex(voter.hash());
         }
+      }
+    }
+    // CN6: nothing is missing. An invalid bootstrap witness that nothing needed is a divergence
+    // from the ledger (InvalidWitnessesUTXOW): counted always, refused only when the flag is on.
+    String invalid = invalidBootstrapWitness(tx, witnessSet);
+    if (invalid != null) {
+      INVALID_UNNEEDED_BOOTSTRAP.increment();
+      if (Boolean.getBoolean(ENFORCE_INVALID_BOOTSTRAP_PROPERTY)) {
+        return "InvalidWitnessesUTXOW: bootstrap witness " + invalid;
       }
     }
     return null;

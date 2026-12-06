@@ -258,6 +258,17 @@ public enum MonitoredRule {
   GOV_VOTERS_EXIST("cardano.bean.govVotersExist.blockEnforce"),
 
   /**
+   * CN12, {@code GovActionsDoNotExist} across the transactions of one block: a vote may name only
+   * an action tabled in the parent state or proposed by the same or an EARLIER valid transaction of
+   * the block ({@code Conway/Rules/Gov.hs:592}, run per transaction in LEDGERS order). A vote on a
+   * proposal of a LATER transaction is refused upstream; the block path judged only the parent
+   * state. Default-off, count-first (OWNER 2026-12-06): every divergence is counted and logged;
+   * {@code -Dcardano.bean.govVoteOrder.blockEnforce=true} rejects the block. Not in {@link
+   * #DEFAULT_ENFORCED}.
+   */
+  GOV_VOTE_ORDER("cardano.bean.govVoteOrder.blockEnforce"),
+
+  /**
    * NDC-3 GOV, {@code TreasuryWithdrawalReturnAccountsDoNotExist} (GOV Sum 17): outside the
    * bootstrap phase every treasury-withdrawal account must be registered after CERTS ({@code
    * Conway/Rules/Gov.hs:504-519} at cardano-ledger {@code a8202cd7f3}; tag {@code :515-530}; the
