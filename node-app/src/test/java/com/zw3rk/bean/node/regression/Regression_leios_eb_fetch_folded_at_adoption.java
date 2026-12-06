@@ -140,10 +140,13 @@ final class Regression_leios_eb_fetch_folded_at_adoption {
 
     // The producer fetched the EB announced at RB_SLOT and retained its tx body (the capture
     // half); WP7: the decorator folds it ONLY when the direct-child CertRB is adopted.
-    BlockSink followSink =
+    EbFoldingBlockSink followSink =
         new EbFoldingBlockSink(
             utxo,
             (slot, ebHash) -> slot == RB_SLOT ? Optional.of(List.of(ebSpend)) : Optional.empty());
+    // This test composes the sink for closure mechanics: it declares the structural MONITOR arm
+    // explicitly, as the field default is ENFORCE (P3); the captured RB carries leios_cert = [].
+    followSink.setCertStructuralEnforce(false);
 
     assertEquals(
         1,
@@ -192,7 +195,10 @@ final class Regression_leios_eb_fetch_folded_at_adoption {
     byte[] rb = loadDijkstraRb();
     SnapshotUtxoLsm utxo = withTargetPresent(dir);
     // No EB txs known for the slot (e.g. a non-Leios net, or an RB anchoring no EB).
-    BlockSink followSink = new EbFoldingBlockSink(utxo, (slot, ebHash) -> Optional.empty());
+    EbFoldingBlockSink followSink =
+        new EbFoldingBlockSink(utxo, (slot, ebHash) -> Optional.empty());
+    // Closure mechanics only: declare the structural MONITOR arm (the field default is ENFORCE).
+    followSink.setCertStructuralEnforce(false);
 
     followSink.applyBlock(new LedgerPoint(RB_SLOT, new byte[32]), rb);
 

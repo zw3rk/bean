@@ -199,6 +199,24 @@ final class Regression_e21_adoption_scope_and_prune_sink {
    */
   @Test
   void theRealFollowSinkCompositionPublishesInFlightAndHoldsTheOrderingLock() throws Exception {
+    // composeFollowSink now enables the prune sink's async worker by default, which clears the
+    // in-flight flag on the worker after the scope closes (MempoolPruneBlockSinkAsyncTest covers
+    // that path). This test's oracle is the synchronous bracket: scope close clears on this
+    // thread. Pin that mode for this test only.
+    String asyncBefore = System.getProperty(MempoolPruneBlockSink.ASYNC_PROP);
+    System.setProperty(MempoolPruneBlockSink.ASYNC_PROP, "false");
+    try {
+      realFollowSinkCompositionBracketsTheScope();
+    } finally {
+      if (asyncBefore == null) {
+        System.clearProperty(MempoolPruneBlockSink.ASYNC_PROP);
+      } else {
+        System.setProperty(MempoolPruneBlockSink.ASYNC_PROP, asyncBefore);
+      }
+    }
+  }
+
+  private void realFollowSinkCompositionBracketsTheScope() throws Exception {
     Mempool mempool = armed();
     EbFoldingBlockSink.ClosureResolver closures = (slot, hash) -> Optional.empty();
     try (CollateralFeeStore store = CollateralFeeStore.inMemory()) {

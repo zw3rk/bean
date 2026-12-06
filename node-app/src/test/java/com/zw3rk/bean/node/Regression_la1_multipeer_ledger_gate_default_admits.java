@@ -242,6 +242,12 @@ final class Regression_la1_multipeer_ledger_gate_default_admits {
       return db.tip().orElseThrow().blockNo();
     }
 
+    /** The point of our tip: the parent every forward-extension fixture here extends. */
+    LedgerPoint tipPoint() {
+      BlockHeader tip = chain.get(chain.size() - 1);
+      return new LedgerPoint(tip.slot(), tip.headerHash());
+    }
+
     @Override
     public void close() {
       db.close();
@@ -271,6 +277,7 @@ final class Regression_la1_multipeer_ledger_gate_default_admits {
    * genuinely valid before the adoption question is asked — so neither verdict can pass vacuously.
    */
   private static MultiPeerBranchLedgerGate productionGate(
+      LedgerPoint parent,
       Map<Transaction.Input, UtxoEntry> live,
       MultiPeerBranchLedgerGate.Mode mode,
       List<byte[]> rawBranch,
@@ -297,8 +304,12 @@ final class Regression_la1_multipeer_ledger_gate_default_admits {
               + divergences);
     }
     // The SAME call FullNodeMain makes; a re-implementation here would not characterize the node.
+    // B3 (S6-3): an enforcing gate judges a forward chunk only against a derived ledger that has
+    // applied the chunk's parent, as the node wires it; the harness chain's tip is that parent.
+    BlockValidator gateValidator = new BlockValidator(live, null, -1);
     MultiPeerBranchLedgerGate gate =
-        MultiPeerBranchLedgerGate.configure(new BlockValidator(live, null, -1), mode, false);
+        MultiPeerBranchLedgerGate.configure(
+            gateValidator, mode, false, DerivedLedgerSeat.appliedAt(gateValidator, parent));
     assertNotNull(gate, "the production decision installs a gate whenever a validator exists");
     return gate;
   }
@@ -357,6 +368,7 @@ final class Regression_la1_multipeer_ledger_gate_default_admits {
       List<BlockHeader> candidate = h.forwardExtensionCarrying(rawBranch);
       MultiPeerBranchLedgerGate gate =
           productionGate(
+              h.tipPoint(),
               liveView(SEED, seedCredential, 2_000_000),
               MultiPeerBranchLedgerGate.Mode.parse("monitor"),
               rawBranch,
@@ -419,7 +431,8 @@ final class Regression_la1_multipeer_ledger_gate_default_admits {
       long tipBefore = h.tipBlockNo();
       int appliedBefore = h.sink.applied.size();
       MultiPeerBranchLedgerGate gate =
-          productionGate(liveView(SEED, seedCredential, 2_000_000), mode, rawBranch, rule);
+          productionGate(
+              h.tipPoint(), liveView(SEED, seedCredential, 2_000_000), mode, rawBranch, rule);
 
       ChainDbReorgExecutor.ExecReport report =
           h.executorWith(gate).executeReport(h.chain.get(0).headerHash(), candidate);
@@ -505,7 +518,7 @@ final class Regression_la1_multipeer_ledger_gate_default_admits {
       List<BlockHeader> candidate = h.forwardExtensionCarrying(raw);
       // The seed carries no payment credential, so the spend needs no witness and conserves value.
       MultiPeerBranchLedgerGate gate =
-          productionGate(liveView(SEED, null, 2_000_000), mode, raw, null);
+          productionGate(h.tipPoint(), liveView(SEED, null, 2_000_000), mode, raw, null);
 
       ChainDbReorgExecutor.ExecReport report =
           h.executorWith(gate).executeReport(h.chain.get(0).headerHash(), candidate);

@@ -159,9 +159,15 @@ final class Regression_ws33_async_monitor_gate {
     Map<Transaction.Input, UtxoEntry> live = blocking(judgeEntered, release, judgeThread);
     byte[] raw = conwayBlockWith(3, txBody(SEED_TXID, 0, SCRIPT_ADDR, 9_000_000, 100_000));
     try (Harness h = new Harness(dir)) {
+      // B3 (S6-3): ENFORCE judges a forward chunk only against a derived ledger that has applied
+      // the chunk's parent (our tip), as the node wires it.
+      BlockValidator validator = new BlockValidator(live, null, -1);
       MultiPeerBranchLedgerGate gate =
           MultiPeerBranchLedgerGate.configure(
-              new BlockValidator(live, null, -1), MultiPeerBranchLedgerGate.Mode.ENFORCE, false);
+              validator,
+              MultiPeerBranchLedgerGate.Mode.ENFORCE,
+              false,
+              DerivedLedgerSeat.appliedAt(validator, h.tipPoint()));
       assertNotNull(gate);
       List<BlockHeader> candidate = h.forwardExtensionCarrying(List.of(raw));
       AtomicReference<ChainDbReorgExecutor.ExecReport> reportRef = new AtomicReference<>();
@@ -340,6 +346,12 @@ final class Regression_ws33_async_monitor_gate {
                 new byte[] {1}));
         prev = h.headerHash();
       }
+    }
+
+    /** The point of our tip: the parent the forward-extension fixture extends. */
+    LedgerPoint tipPoint() {
+      BlockHeader tip = chain.get(chain.size() - 1);
+      return new LedgerPoint(tip.slot(), tip.headerHash());
     }
 
     List<BlockHeader> forwardExtensionCarrying(List<byte[]> rawBlocks) {

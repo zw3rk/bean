@@ -187,6 +187,9 @@ final class N2cWiringTest {
     List<String> names =
         com.zw3rk.bean.plutus.uplc.CostModelParamOrder.names(
             com.zw3rk.bean.plutus.uplc.CostModelParamOrder.PlutusLanguage.PLUTUS_V1);
+    // The fixture is the deployed 332-name v8 vector; the enum has grown past it (plutus 1.73
+    // appends names), so name only the prefix the fixture has values for.
+    names = names.subList(0, values.size());
     assertEquals(values.size(), names.size());
     StringBuilder obj = new StringBuilder("{");
     for (int i = 0; i < names.size(); i++) {

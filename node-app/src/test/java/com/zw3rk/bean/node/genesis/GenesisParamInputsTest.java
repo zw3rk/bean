@@ -355,6 +355,8 @@ final class GenesisParamInputsTest {
     List<String> names =
         com.zw3rk.bean.plutus.uplc.CostModelParamOrder.names(
             com.zw3rk.bean.plutus.uplc.CostModelParamOrder.PlutusLanguage.PLUTUS_V1);
+    // The fixture is the deployed 332-name vector; the enum has grown past it (plutus 1.73).
+    names = names.subList(0, values.size());
     assertEquals(values.size(), names.size());
     StringBuilder obj = new StringBuilder("{");
     for (int i = 0; i < names.size(); i++) {
@@ -414,6 +416,8 @@ final class GenesisParamInputsTest {
     List<String> names =
         com.zw3rk.bean.plutus.uplc.CostModelParamOrder.names(
             com.zw3rk.bean.plutus.uplc.CostModelParamOrder.PlutusLanguage.PLUTUS_V1);
+    // The fixture is the deployed 332-name vector; the enum has grown past it (plutus 1.73).
+    names = names.subList(0, values.size());
     // 175 entries: neither the legacy 166 nor the current enum length.
     StringBuilder wrong = new StringBuilder("{");
     for (int i = 0; i < 175; i++) {

@@ -183,6 +183,7 @@ final class Regression_lcert_verify_eb_certificates {
     // claiming leios_certified without a certificate is refused even with the structural check off
     // (Regression_f5_reapply_exemption_and_structural_escape).
     sink.setCertEnforce(false);
+    sink.setCertStructuralEnforce(false); // the structural field default is ENFORCE now (P3)
 
     SyntheticLeiosBlocks.Built blk =
         SyntheticLeiosBlocks.v2Block(1, 100, filled(32, 0x01), null, true, null, List.of());

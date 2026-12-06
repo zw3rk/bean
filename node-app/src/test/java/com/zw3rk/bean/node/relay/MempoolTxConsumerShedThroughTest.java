@@ -110,7 +110,10 @@ final class MempoolTxConsumerShedThroughTest {
     byte[] txC = standaloneTx(filled(32, 0x0C), 5_000);
     Mempool mempool = fullValidationMempoolWith(txA, txB, txC);
     mempool.setMaxTxCount(2);
-    // atCapShedOldest deliberately NOT armed.
+    // atCapShedOldest deliberately NOT armed. The default policy is SHED now (CapacityPolicy
+    // AtCapPolicy), so the precondition is disarmed explicitly instead of left to the default.
+    mempool.setAtCapShedOldest(false);
+    assertFalse(mempool.atCapShedOldestArmed(), "the precondition: the at-cap policy is disarmed");
     MempoolTxConsumer consumer =
         new MempoolTxConsumer(mempool, /* cap= */ 2, /* shedThrough= */ true);
 

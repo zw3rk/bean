@@ -144,6 +144,18 @@ final class Regression_x20_forward_judge_threads_certified_closures {
     }
   }
 
+  /**
+   * B3 (S6-3): the gate judges a forward chunk only when the derived ledger has applied exactly
+   * the chunk's parent, so a fixture whose parent is not the tip the sink was seeded with (c2)
+   * seats the sink on it first: the sink rolls back to a1 and applies {@code tip} in c2's place.
+   * The judged UTxO still comes from {@link #live}; the sink only answers where the derived ledger
+   * stands.
+   */
+  private void seatDerivedLedgerOn(Built tip) {
+    sink.rollbackTo(a1.point());
+    sink.applyBlock(tip.point(), tip.raw());
+  }
+
   private byte[] closureOutput() {
     return ConwayTx.txId(closureBody);
   }
@@ -468,6 +480,7 @@ final class Regression_x20_forward_judge_threads_certified_closures {
     Built next =
         leios(
             5, boundary + 20, certifier.hash(), null, false, spend(closureOutput(), 0, -1, 1_000));
+    seatDerivedLedgerOn(tip);
     BlockValidator v = validator();
     EpochSchedule preview = EpochSchedule.forNetwork("preview");
     v.scheduleProtocolParams(
@@ -617,6 +630,7 @@ final class Regression_x20_forward_judge_threads_certified_closures {
     long boundary = boundary();
     Built tip = leios(3, boundary + 5, a1.hash(), EB, false);
     EpochCrossing x = epochCrossing(tip, boundary + 5);
+    seatDerivedLedgerOn(tip);
     List<ReorgCoordinator.ForkBlock> chunk = forkBlocks(x.certifier(), x.next());
     MultiPeerBranchLedgerGate enforcing = gate(x.validator(), ENFORCE, x.closures());
 
@@ -705,6 +719,10 @@ final class Regression_x20_forward_judge_threads_certified_closures {
               throw new AssertionError("a Conway chunk started a fetch");
             });
 
+    sink.rollbackTo(LedgerPoint.GENESIS);
+    for (Built b : List.of(b0, b1)) {
+      sink.applyBlock(b.point(), b.raw()); // the derived ledger has applied the chunk's parent
+    }
     for (List<Built> chunk : List.of(List.of(good, goodNext), List.of(bad))) {
       var before =
           gate(MultiPeerBranchLedgerGate.Mode.ENFORCE, null)
@@ -782,6 +800,7 @@ final class Regression_x20_forward_judge_threads_certified_closures {
   @Test
   void anAloneClosureReachesTheTickedViewRequestOfTheBlocksLeg() {
     EpochCrossing x = epochCrossing();
+    seatDerivedLedgerOn(x.tip());
     RecordingSource source =
         new RecordingSource(EpochSchedule.forNetwork("preview").epochOf(boundary() - 1));
     x.validator().setTickedLedger(source);
@@ -806,6 +825,7 @@ final class Regression_x20_forward_judge_threads_certified_closures {
   void anInsideLegClosureIsNotInTheTickedViewRequest() {
     long boundary = boundary();
     EpochCrossing x = epochCrossing(leios(3, boundary - 1, a1.hash(), EB, false), boundary + 5);
+    seatDerivedLedgerOn(x.tip());
     RecordingSource source =
         new RecordingSource(EpochSchedule.forNetwork("preview").epochOf(boundary - 1));
     x.validator().setTickedLedger(source);

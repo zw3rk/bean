@@ -76,6 +76,25 @@ final class Regression_198b_eta_boundary_reconcile {
 
   @Test
   void aBoundaryRollingOverRefoldsEtaFromTheCanonicalChain(@TempDir Path dir) {
+    // The boundary reconciliation runs on a background thread by default now (P3-B, covered by
+    // FromGenesisEpochNonceAsyncReconcileTest). This test's oracle is the synchronous rollover:
+    // η read right after the boundary block already equals the straight-line fold. Pin that mode
+    // for this test only.
+    String async = FromGenesisEpochNonce.BOUNDARY_RECONCILE_ASYNC_PROPERTY;
+    String asyncBefore = System.getProperty(async);
+    System.setProperty(async, "false");
+    try {
+      boundaryRolloverRefoldsEta(dir);
+    } finally {
+      if (asyncBefore == null) {
+        System.clearProperty(async);
+      } else {
+        System.setProperty(async, asyncBefore);
+      }
+    }
+  }
+
+  private void boundaryRolloverRefoldsEta(Path dir) {
     try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160)) {
       addStored(db, 0, 10, block(10, OUT_A));
       addStored(db, 1, 50, block(50, OUT_B));

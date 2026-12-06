@@ -116,6 +116,20 @@ final class Regression_z_w36guard_folded_in_block_validator {
   private static final byte[] V3_SCRIPT_DATA_HASH =
       HexFormat.of().parseHex("b494624c84c3057325d6bc5627601c82be9b2ed92ce0db2ae62a94fecaa38c45");
 
+  /**
+   * The {@code script_data_hash} a guarded single-level body must declare now that the Dijkstra
+   * hierarchy judge enforces L-SDH like the ordinary block path (Audit Wave A2/D3): the Blake2b-256
+   * of the {@code redeemer(6, 0)} the guarding witness carries and the language views of the
+   * frozen deployed models ({@link AuthoritativeCostModels#VAN_ROSSEM_V3}), for a guard that needs
+   * no Plutus language ({@link #WELLFORMED}, {@link #FAILS}).
+   */
+  private static final byte[] GUARD_SCRIPT_DATA_HASH =
+      HexFormat.of().parseHex("0b5c521fa93632b61add308c40783ab3fae0458b5887dd09847c667b8078b11f");
+
+  /** As {@link #GUARD_SCRIPT_DATA_HASH}, for a guard that is the PlutusV3 {@link #V3_SUCCEEDS}. */
+  private static final byte[] V3_GUARD_SCRIPT_DATA_HASH =
+      HexFormat.of().parseHex("f379e23f4257dc6eb64f92be8a63daf83667411c041e16f1468eb627088c08b2");
+
   private static final long FOUR_ADA = 4_000_000L;
   private static final long TWO_ADA = 2_000_000L;
   private static final long ONE_ADA = 1_000_000L;
@@ -510,6 +524,7 @@ final class Regression_z_w36guard_folded_in_block_validator {
             .writeBytes(KEY_HASH)
             .writeUInt(TWO_ADA)
             .toByteArray());
+    fields.put(11, new CborWriter().writeBytes(GUARD_SCRIPT_DATA_HASH).toByteArray());
     fields.put(13, DijkstraSubTxWire.inputSet(INPUT_C, 0));
     fields.put(
         14,
@@ -533,6 +548,7 @@ final class Regression_z_w36guard_folded_in_block_validator {
     fields.put(0, DijkstraSubTxWire.inputSet(INPUT_B, 0));
     fields.put(1, DijkstraSubTxWire.outputs(DijkstraSubTxWire.txOut(address(), FOUR_ADA - FEE)));
     fields.put(2, new CborWriter().writeUInt(FEE).toByteArray());
+    fields.put(11, new CborWriter().writeBytes(GUARD_SCRIPT_DATA_HASH).toByteArray());
     fields.put(13, DijkstraSubTxWire.inputSet(INPUT_C, 0));
     fields.put(
         14,
@@ -801,6 +817,14 @@ final class Regression_z_w36guard_folded_in_block_validator {
             .writeUInt(0)
             .writeBytes(KEY_HASH)
             .writeUInt(TWO_ADA)
+            .toByteArray());
+    fields.put(
+        11,
+        new CborWriter()
+            .writeBytes(
+                java.util.Arrays.equals(guardScriptHash, V3_SUCCEEDS.scriptHash())
+                    ? V3_GUARD_SCRIPT_DATA_HASH
+                    : GUARD_SCRIPT_DATA_HASH)
             .toByteArray());
     fields.put(13, DijkstraSubTxWire.inputSet(INPUT_C, 0));
     fields.put(
