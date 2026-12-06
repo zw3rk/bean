@@ -192,16 +192,16 @@ public record ByronTx(
    * @throws com.zw3rk.bean.cbor.CborException exactly when {@link #decodeBlockTxs} throws
    */
   public static Body decodeBlock(byte[] rawBlock) {
-    CborReader r = new CborReader(MemorySegment.ofArray(rawBlock));
-    r.readArrayHeader(); // [tag, block]
-    long tag = r.readUInt();
+    // AD181: the shared [tag, block] envelope reader (arity, boundary block element, trailing).
+    ByronEnvelope.Opened envelope = ByronEnvelope.open(rawBlock);
+    long tag = envelope.tag();
     if (tag == 0) {
       return new Body(List.of(), null); // EBB: a boundary block carries no transactions
     }
     if (tag != 1) {
       throw new CborException("not a Byron block: era tag " + Long.toUnsignedString(tag));
     }
-    CborReader ir = new CborReader(r.readRawItem());
+    CborReader ir = new CborReader(envelope.block());
     // ZD31: the arities and the end of each item are the node's. Block is `enforceSize "Block" 3`
     // and Body `enforceSize "Body" 4`, and a block is read whole (cardano-ledger 9df9f98c,
     // Byron/Chain/Block/Block.hs decCBORABlock; Chain/Block/Body.hs:81-88).

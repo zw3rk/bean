@@ -265,10 +265,10 @@ public final class ByronUpdates {
    */
   public static Signal readSignal(byte[] rawBlock) {
     try {
-      CborReader r = new CborReader(MemorySegment.ofArray(rawBlock));
-      r.readArrayHeader();
-      require(r.readUInt() == 1, "not a main block");
-      CborReader block = new CborReader(r.readRawItem());
+      // AD182: the shared [tag, block] envelope reader (arity, trailing bytes; gated).
+      ByronEnvelope.Opened envelope = ByronEnvelope.open(rawBlock);
+      require(envelope.tag() == 1, "not a main block");
+      CborReader block = new CborReader(envelope.block());
       require(block.readArrayHeader() == 3, "a block is [header, body, extra]");
       CborReader h = new CborReader(block.readRawItem());
       require(h.readArrayHeader() == 5, "a header is 5 fields");
@@ -421,14 +421,14 @@ public final class ByronUpdates {
 
   /** The header of a main block, or {@code null} for a boundary block. */
   private static CborReader header(byte[] rawBlock) {
-    CborReader r = new CborReader(MemorySegment.ofArray(rawBlock));
-    require(r.readArrayHeader() == 2, "a block is [tag, block]");
-    long tag = r.readUInt();
+    ByronEnvelope.Opened envelope = ByronEnvelope.open(rawBlock);
+    require(envelope.arity() == 2, "a block is [tag, block]");
+    long tag = envelope.tag();
     if (tag == 0) {
       return null;
     }
     require(tag == 1, "not a Byron block");
-    CborReader block = new CborReader(r.readRawItem());
+    CborReader block = new CborReader(envelope.block());
     require(block.readArrayHeader() == 3, "a block is [header, body, extra]");
     CborReader h = new CborReader(block.readRawItem());
     require(h.readArrayHeader() == 5, "a header is 5 fields");

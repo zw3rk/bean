@@ -146,6 +146,13 @@ public final class ByronUtxoReplay {
     utxo.put(entry, entry);
   }
 
+  /** CN130: as {@link #seedAvvm(byte[], long)} for a genesis that requires network magic. */
+  public void seedAvvm(byte[] redeemPubKey, long coin, java.util.OptionalLong testnetMagic) {
+    ByronGenesisUtxo.GenesisEntry e = ByronGenesisUtxo.avvmEntry(redeemPubKey, coin, testnetMagic);
+    OutRef entry = ref(e.input(), e.output().coin());
+    utxo.put(entry, entry);
+  }
+
   /**
    * Apply every transaction in a raw Byron block, consuming inputs and producing outputs. Returns
    * the number of <b>dangling</b> inputs in this block (inputs that did not resolve to a UTxO) — a

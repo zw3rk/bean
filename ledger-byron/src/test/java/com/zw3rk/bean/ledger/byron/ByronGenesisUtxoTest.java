@@ -77,4 +77,45 @@ final class ByronGenesisUtxoTest {
     assertThrows(
         IllegalArgumentException.class, () -> ByronGenesisUtxo.redeemAddress(new byte[31]));
   }
+
+  // ------------------------------------------------------------------ CN130: the network arm
+
+  @Test
+  void cn130MainOrStageArmIsByteIdenticalToTheMainnetPins() { // + (mainnet values pinned)
+    java.util.OptionalLong mainOrStage = java.util.OptionalLong.empty();
+    assertEquals(
+        ADDR0, HexFormat.of().formatHex(ByronGenesisUtxo.redeemAddress(pk(PK0), mainOrStage)));
+    assertEquals(
+        ADDR1, HexFormat.of().formatHex(ByronGenesisUtxo.redeemAddress(pk(PK1), mainOrStage)));
+    assertEquals(
+        TXID0, HexFormat.of().formatHex(ByronGenesisUtxo.redeemTxId(pk(PK0), mainOrStage)));
+    assertEquals(
+        TXID1, HexFormat.of().formatHex(ByronGenesisUtxo.redeemTxId(pk(PK1), mainOrStage)));
+    assertArrayEquals(
+        HexFormat.of().parseHex(TXID0),
+        ByronGenesisUtxo.avvmEntry(pk(PK0), 1L, mainOrStage).input().txId());
+  }
+
+  @Test
+  void cn130TestnetArmCarriesTheMagicAttributeAndANewRoot() { // - (the old a0 derivation is wrong)
+    long magic = 1_097_911_063L; // testnet (RequiresMagic)
+    java.util.OptionalLong testnet = java.util.OptionalLong.of(magic);
+    byte[] address = ByronGenesisUtxo.redeemAddress(pk(PK0), testnet);
+    ByronAddress decoded = ByronAddress.decode(address);
+    assertEquals(true, decoded.crcValid(), "CRC covers the testnet attributes");
+    assertEquals(2, decoded.addrType(), "redeem address type");
+    assertArrayEquals(
+        HexFormat.of().parseHex("a102451a4170cb17"),
+        decoded.attributesCbor(),
+        "NetworkTestnet: key 2 = Word32 magic (1097911063 = 0x4170cb17)");
+    org.junit.jupiter.api.Assertions.assertFalse(
+        java.util.Arrays.equals(address, ByronGenesisUtxo.redeemAddress(pk(PK0))),
+        "the hardcoded a0 derivation differs from the testnet one");
+    org.junit.jupiter.api.Assertions.assertFalse(
+        java.util.Arrays.equals(
+            ByronGenesisUtxo.redeemTxId(pk(PK0), testnet), ByronGenesisUtxo.redeemTxId(pk(PK0))));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> ByronGenesisUtxo.redeemAddress(pk(PK0), java.util.OptionalLong.of(1L << 32)));
+  }
 }

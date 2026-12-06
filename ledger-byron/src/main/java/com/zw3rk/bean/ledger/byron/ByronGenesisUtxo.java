@@ -20,6 +20,7 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Sha3;
 import java.util.Objects;
+import java.util.OptionalLong;
 import java.util.zip.CRC32;
 
 /**
@@ -45,7 +46,13 @@ import java.util.zip.CRC32;
  * For a mainnet redeem address the attribute set is empty ({@code 0xa0}, an empty CBOR map) — no HD
  * derivation path and no network-magic attribute (mainnet is {@code NetworkMainOrStage}).
  *
- * <p><b>Mainnet only by construction — a real bound, not a stylistic note.</b> Upstream's {@code
+ * <p><b>Network arm (CN130).</b> The one-argument methods are the mainnet ({@code
+ * NetworkMainOrStage}, {@code a0}) arm and stay byte-identical; the {@link OptionalLong
+ * testnetMagic} overloads emit the {@code NetworkTestnet} arm. Callers that know the genesis
+ * ({@code GenesisUtxo.fromByronGenesis} and the replays in node-app) must thread its magic through
+ * the overloads; the older "mainnet only" note below describes the one-argument arm.
+ *
+ * <p><b>Mainnet only by construction (one-argument methods).</b> Upstream's {@code
  * makeRedeemAddress :: NetworkMagic -> RedeemVerificationKey -> Address} takes the magic and puts
  * it in the attributes (cardano-ledger 9edd1c664054803348e5f9edfa13529e4e844284, {@code
  * eras/byron/ledger/impl/src/Cardano/Chain/Common/AddrAttributes.hs}):
@@ -85,23 +92,35 @@ public final class ByronGenesisUtxo {
    * @return the CRC-protected Byron address CBOR ({@code [#6.24(...), crc32]})
    */
   public static byte[] redeemAddress(byte[] redeemPubKey) {
+    return redeemAddress(redeemPubKey, OptionalLong.empty());
+  }
+
+  /**
+   * CN130: as {@link #redeemAddress(byte[])} for the network the genesis names. {@code
+   * testnetMagic} is empty for {@code NetworkMainOrStage} ({@code RequiresNoMagic}: mainnet, empty
+   * attributes {@code a0}); present for {@code NetworkTestnet x} ({@code RequiresMagic}), where
+   * upstream's {@code makeRedeemAddress} puts key 2 = the Word32 magic in the attributes ({@code a1
+   * 02 45 1a XXXXXXXX}), in both the address root pre-image and the address itself.
+   *
+   * @param testnetMagic the genesis protocol magic when the genesis requires network magic
+   */
+  public static byte[] redeemAddress(byte[] redeemPubKey, OptionalLong testnetMagic) {
     if (redeemPubKey.length != 32) {
       throw new IllegalArgumentException(
           "redeem public key must be 32 bytes: " + redeemPubKey.length);
     }
-    // Address' = [addrType=2, spendingData=[2, bstr32(pk)], attrs={}]  (a canonical 3-element
+    byte[] attrs = addressAttributes(testnetMagic);
+    // Address' = [addrType=2, spendingData=[2, bstr32(pk)], attrs]  (a canonical 3-element
     // array).
     byte[] addrPrime =
         ByronWitness.concat(
-            new byte[] {(byte) 0x83, 0x02, (byte) 0x82, 0x02, 0x58, 0x20},
-            redeemPubKey,
-            new byte[] {(byte) 0xa0});
+            new byte[] {(byte) 0x83, 0x02, (byte) 0x82, 0x02, 0x58, 0x20}, redeemPubKey, attrs);
     // addrRoot = Blake2b224(SHA3-256(Address')) — the Byron double-hash address root (28 bytes).
     byte[] root = Blake2b.hash224(Sha3.hash256(addrPrime));
-    // The CRC-protected pre-image: [addrRoot(bstr28), attrs={}, addrType=2].
+    // The CRC-protected pre-image: [addrRoot(bstr28), attrs, addrType=2].
     byte[] inner =
         ByronWitness.concat(
-            new byte[] {(byte) 0x83, 0x58, 0x1c}, root, new byte[] {(byte) 0xa0, 0x02});
+            new byte[] {(byte) 0x83, 0x58, 0x1c}, root, attrs, new byte[] {0x02});
     CRC32 crc = new CRC32();
     crc.update(inner);
     long crcValue = crc.getValue();
@@ -113,6 +132,27 @@ public final class ByronGenesisUtxo {
         .toByteArray();
   }
 
+  /** {@code a0} (MainOrStage), or {@code a1 02 45 1a <Word32 magic>} (Testnet magic). */
+  private static byte[] addressAttributes(OptionalLong testnetMagic) {
+    if (testnetMagic.isEmpty()) {
+      return new byte[] {(byte) 0xa0};
+    }
+    long magic = testnetMagic.getAsLong();
+    if (magic < 0 || magic > 0xFFFFFFFFL) {
+      throw new IllegalArgumentException("protocol magic is not a Word32: " + magic);
+    }
+    return new byte[] {
+      (byte) 0xa1,
+      0x02,
+      0x45,
+      0x1a,
+      (byte) (magic >>> 24),
+      (byte) (magic >>> 16),
+      (byte) (magic >>> 8),
+      (byte) magic
+    };
+  }
+
   /**
    * The genesis input tx id for a redeem address: {@code Blake2b256(CBOR address)} (cardano-ledger
    * {@code serializeCborHash addr}). The genesis {@code TxIn} is {@code (redeemTxId, 0)}.
@@ -122,6 +162,11 @@ public final class ByronGenesisUtxo {
    */
   public static byte[] redeemTxId(byte[] redeemPubKey) {
     return txIdOfAddress(redeemAddress(redeemPubKey));
+  }
+
+  /** CN130: as {@link #redeemTxId(byte[])} for the network the genesis names. */
+  public static byte[] redeemTxId(byte[] redeemPubKey, OptionalLong testnetMagic) {
+    return txIdOfAddress(redeemAddress(redeemPubKey, testnetMagic));
   }
 
   /** The genesis tx id of an already-built Byron address: {@code Blake2b256(CBOR address)}. */
@@ -139,6 +184,12 @@ public final class ByronGenesisUtxo {
   public static GenesisEntry avvmEntry(byte[] redeemPubKey, long coin) {
     byte[] address = redeemAddress(redeemPubKey);
     return addressEntry(address, coin);
+  }
+
+  /** CN130: as {@link #avvmEntry(byte[], long)} for the network the genesis names. */
+  public static GenesisEntry avvmEntry(
+      byte[] redeemPubKey, long coin, OptionalLong testnetMagic) {
+    return addressEntry(redeemAddress(redeemPubKey, testnetMagic), coin);
   }
 
   /**
