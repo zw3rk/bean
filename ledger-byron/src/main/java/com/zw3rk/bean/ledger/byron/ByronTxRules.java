@@ -375,7 +375,9 @@ public final class ByronTxRules {
   static FeePolicy readFeePolicy(CborReader r) {
     require(r.readArrayHeader() == 2, "a TxFeePolicy is not a 2-element array");
     require(r.readUInt() == 0, "a TxFeePolicy tag is not 0");
-    CborReader in = new CborReader(r.readCborInCbor());
+    // CN1: upstream reads this wrapper with decodeNestedCborBytes >> decodeBytes at byronProtVer=1,
+    // definite-only below decoder version 12, so an indefinite byte string is refused.
+    CborReader in = new CborReader(r.readCborInCborDefinite());
     require(in.readArrayHeader() == 2, "a TxSizeLinear is not a 2-element array");
     BigInteger aNano = in.readBigInteger();
     BigInteger bNano = in.readBigInteger();

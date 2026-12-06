@@ -190,6 +190,25 @@ final class CborCodecTest {
     assertEquals(1, new CborReader(innerSeg).readUInt());
   }
 
+  /** CN1 (+): the definite-only twin accepts a definite tag-24 byte string. */
+  @Test
+  void cborInCborDefiniteAcceptsADefiniteWrapper() {
+    CborReader r = reader(hex("d8184101"));
+    assertArrayEquals(hex("01"), bytesOf(r.readCborInCborDefinite()));
+  }
+
+  /**
+   * CN1 (-, regression): tag 24 over an indefinite byte string ({@code D8 18 5F 41 00 FF}) is
+   * refused by the definite-only twin; the lenient {@code readCborInCbor} still concatenates it
+   * (kept for callers whose decoder version admits it).
+   */
+  @Test
+  void cborInCborDefiniteRefusesAnIndefiniteWrapper() {
+    assertThrows(
+        CborException.class, () -> reader(hex("d8185f4100ff")).readCborInCborDefinite());
+    assertArrayEquals(hex("00"), bytesOf(reader(hex("d8185f4100ff")).readCborInCbor()));
+  }
+
   @Test
   void peekMajorType() {
     assertEquals(0, reader(hex("01")).peekMajorType());
