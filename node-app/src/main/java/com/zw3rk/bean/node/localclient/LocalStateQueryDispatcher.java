@@ -1868,7 +1868,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     writeNonce(inner, nonces == null ? null : nonces.epoch());
     writeNonce(inner, nonces == null ? null : nonces.lab());
     writeNonce(inner, nonces == null ? null : nonces.lastEpochBlock());
-    return new CborWriter().writeCborInCbor(inner.toByteArray()).toByteArray();
+    return inner.toByteArray();
   }
 
   /**
@@ -1973,7 +1973,11 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
       CborReader r = new CborReader(MemorySegment.ofArray(pointCbor));
       long n = r.readArrayHeader();
       if (n == 0) {
-        return tip.isEmpty() ? AcquireOutcome.ACQUIRED : AcquireOutcome.POINT_TOO_OLD;
+        if (tip.isEmpty()) {
+          return AcquireOutcome.ACQUIRED;
+        }
+        PastPointFallbacks.tipOnlyPastPointRefused.incrementAndGet(); // CN56 gate counter
+        return AcquireOutcome.POINT_TOO_OLD;
       }
       if (n != 2) {
         return AcquireOutcome.POINT_NOT_ON_CHAIN;
@@ -1990,7 +1994,11 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     if (slot == tipSlot && java.util.Arrays.equals(hash, tip.get().point().hash())) {
       return AcquireOutcome.ACQUIRED;
     }
-    return slot < tipSlot ? AcquireOutcome.POINT_TOO_OLD : AcquireOutcome.POINT_NOT_ON_CHAIN;
+    if (slot < tipSlot) {
+      PastPointFallbacks.tipOnlyPastPointRefused.incrementAndGet(); // CN56 gate counter
+      return AcquireOutcome.POINT_TOO_OLD;
+    }
+    return AcquireOutcome.POINT_NOT_ON_CHAIN;
   }
 
   /**
@@ -2089,7 +2097,11 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   @Override
   public AcquireOutcome acquireImmutableTip() {
     Optional<Tip> tip = state.tip();
-    return tip.isEmpty() ? AcquireOutcome.ACQUIRED : AcquireOutcome.POINT_TOO_OLD;
+    if (tip.isEmpty()) {
+      return AcquireOutcome.ACQUIRED;
+    }
+    PastPointFallbacks.tipOnlyImmutableTipRefused.incrementAndGet(); // CN57 gate counter
+    return AcquireOutcome.POINT_TOO_OLD;
   }
 
   /** {@code Point}: GenesisPoint {@code []}, or {@code [slot, hash]} at the chain tip. */

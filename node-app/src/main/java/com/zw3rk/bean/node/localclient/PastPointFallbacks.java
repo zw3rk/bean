@@ -36,6 +36,20 @@ final class PastPointFallbacks {
   /** Past points refused {@code PointTooOld} because the UTxO lost them. */
   static final AtomicLong lostRefused = new AtomicLong();
 
+  /**
+   * CN56: acquires the tip-only path refused {@code PointTooOld} for a slot below the tip. These
+   * are the acquires past points ({@link LocalStateQueryDispatcher#PAST_POINTS_PROPERTY}) would
+   * serve when the point is in the window, so the count is how often the default-off path answers
+   * differently from the enabled one. Counted whatever the mode, with no resolver bound.
+   */
+  static final AtomicLong tipOnlyPastPointRefused = new AtomicLong();
+
+  /**
+   * CN57: {@code ImmutableTip} acquires the tip-only path refused {@code PointTooOld} (once a block
+   * is adopted); past points serve the window anchor instead.
+   */
+  static final AtomicLong tipOnlyImmutableTipRefused = new AtomicLong();
+
   private PastPointFallbacks() {}
 
   /** Count one fallback acquire for {@code target}. */

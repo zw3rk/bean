@@ -94,6 +94,12 @@ final class Regression_hc21_lsq_acquires_past_points {
     final AtomicInteger utxoReleased = new AtomicInteger();
     final AtomicBoolean serving = new AtomicBoolean(true);
     final LocalStateQueryDispatcher dispatcher;
+    final ChainNodeQueryState liveState;
+
+    /** The dispatcher of a default node: no resolver bound, the tip-only acquire. */
+    LocalStateQueryDispatcher unbound() {
+      return new LocalStateQueryDispatcher(MAGIC, liveState, () -> Era.CONWAY);
+    }
 
     Node() {
       tracker.ledgerState().seedJournalAnchor(point(9, 0));
@@ -122,6 +128,7 @@ final class Regression_hc21_lsq_acquires_past_points {
             }
           };
       ChainNodeQueryState live = new ChainNodeQueryState(reader, null);
+      liveState = live;
       dispatcher = new LocalStateQueryDispatcher(MAGIC, live, () -> Era.CONWAY);
       dispatcher.bindPastPoints(
           new PastPointResolver(
@@ -350,6 +357,111 @@ final class Regression_hc21_lsq_acquires_past_points {
     assertTrue(PastPointShadow.agreed.get() > agreed, "the pinned session agreed at the tip");
     tip.release().run();
     assertEquals(0, n.ledgerPins());
+  }
+
+  // ---- CN56 / CN57 / CN58: the default-off gate (owner ruling: stays off) ---------------------
+
+  /**
+   * CN56, both flag states. Off (no resolver, or a resolver that is not serving): a past point is
+   * refused PointTooOld and the gate counter shows it. On: the same acquire is served and the
+   * counter stays still.
+   */
+  @Test
+  void cn56PastPointAcquireOffIsRefusedAndCountedOnIsServed() {
+    Node n = chainOf(10);
+    byte[] past = pointCbor(n.chain.get(7));
+    long before = PastPointFallbacks.tipOnlyPastPointRefused.get();
+    // off, default node: no resolver bound
+    assertEquals(AcquireOutcome.POINT_TOO_OLD, n.unbound().acquireSession(past, false).outcome());
+    assertEquals(before + 1, PastPointFallbacks.tipOnlyPastPointRefused.get());
+    // off, shadow bound but not serving
+    n.serving.set(false);
+    assertEquals(
+        AcquireOutcome.POINT_TOO_OLD, n.dispatcher.acquireSession(past, false).outcome());
+    assertEquals(before + 2, PastPointFallbacks.tipOnlyPastPointRefused.get());
+    // the tip itself is granted off and is not counted as a refusal
+    Acquisition tip = n.unbound().acquireSession(pointCbor(n.chain.get(9)), false);
+    assertEquals(AcquireOutcome.ACQUIRED, tip.outcome());
+    tip.release().run();
+    assertEquals(before + 2, PastPointFallbacks.tipOnlyPastPointRefused.get());
+    // on
+    n.serving.set(true);
+    Acquisition a = n.dispatcher.acquireSession(past, false);
+    assertEquals(AcquireOutcome.ACQUIRED, a.outcome());
+    assertArrayEquals(chainPointAnswer(n.chain.get(7)), a.session().answer(GET_CHAIN_POINT));
+    a.release().run();
+    assertEquals(before + 2, PastPointFallbacks.tipOnlyPastPointRefused.get());
+  }
+
+  /**
+   * CN57, both flag states: ImmutableTip off is refused once a block is adopted (counted); on it
+   * is served at the window anchor.
+   */
+  @Test
+  void cn57ImmutableTipOffIsRefusedAndCountedOnIsServed() {
+    Node n = chainOf(10);
+    long before = PastPointFallbacks.tipOnlyImmutableTipRefused.get();
+    assertEquals(AcquireOutcome.POINT_TOO_OLD, n.unbound().acquireSession(null, true).outcome());
+    assertEquals(before + 1, PastPointFallbacks.tipOnlyImmutableTipRefused.get());
+    n.serving.set(false);
+    assertEquals(AcquireOutcome.POINT_TOO_OLD, n.dispatcher.acquireSession(null, true).outcome());
+    assertEquals(before + 2, PastPointFallbacks.tipOnlyImmutableTipRefused.get());
+    n.serving.set(true);
+    Acquisition imm = n.dispatcher.acquireSession(null, true);
+    assertEquals(AcquireOutcome.ACQUIRED, imm.outcome());
+    assertArrayEquals(chainPointAnswer(n.chain.get(5)), imm.session().answer(GET_CHAIN_POINT));
+    imm.release().run();
+    assertEquals(before + 2, PastPointFallbacks.tipOnlyImmutableTipRefused.get());
+  }
+
+  /** CN58, GetUTxOByTxIn through QueryIfCurrent Conway: {@code [0,[0,[6,[15,<txins>]]]]}. */
+  private static final byte[] GET_UTXO_BY_TXIN =
+      new CborWriter()
+          .writeArrayHeader(2)
+          .writeUInt(0)
+          .writeArrayHeader(2)
+          .writeUInt(0)
+          .writeArrayHeader(2)
+          .writeUInt(6)
+          .writeArrayHeader(2)
+          .writeUInt(15)
+          .writeArrayHeader(0)
+          .toByteArray();
+
+  /**
+   * CN58, both flag states. On, a content query of a held session answers from its pinned UTxO
+   * (the test's pin answers its own slot) however far the chain moves. Off, a tip session's
+   * content query reads the live state (this node's live UTxO source is empty), so it does not.
+   */
+  @Test
+  void cn58ContentQueriesAreAnsweredFromThePinOnlyWhenPastPointsServe() {
+    Node n = chainOf(10);
+    LedgerPoint held = n.chain.get(7);
+    Acquisition on = n.dispatcher.acquireSession(pointCbor(held), false);
+    assertEquals(AcquireOutcome.ACQUIRED, on.outcome());
+    n.extend(21, 0);
+    n.extend(22, 0);
+    byte[] pinned = on.session().answer(GET_UTXO_BY_TXIN);
+    on.release().run();
+    // Off: a tip acquire on the unbound dispatcher answers the content query from the live state.
+    Acquisition off = n.unbound().acquireSession(null, false);
+    assertEquals(AcquireOutcome.ACQUIRED, off.outcome());
+    // This node's live UTxO source is unbound, so the default-off session (which reads the mutable
+    // live state) answers the empty map; the pinned one answers from its pin.
+    byte[] live = off.session().answer(GET_UTXO_BY_TXIN);
+    off.release().run();
+    assertArrayEquals(new byte[] {(byte) 0x81, (byte) 0xa0}, live, "default-off: live state");
+    assertTrue(
+        !java.util.Arrays.equals(pinned, live),
+        "past points on: the answer comes from the pin at the held point");
+  }
+
+  /** The gate counters are exported next to the shadow's on /metrics (mode off included). */
+  @Test
+  void theDefaultOffRefusalCountersAreExported() {
+    String text = PastPointMetrics.render("off", 0, false, 0, 0, 0);
+    assertTrue(text.contains("bean_lsq_tip_only_refused_acquires_total{kind=\"past_point\"} "));
+    assertTrue(text.contains("bean_lsq_tip_only_refused_acquires_total{kind=\"immutable_tip\"} "));
   }
 
   /**

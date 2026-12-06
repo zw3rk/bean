@@ -151,6 +151,15 @@ public final class PastPointMetrics {
         .append("bean_lsq_past_point_lost_refusals_total ")
         .append(PastPointFallbacks.lostRefused.get())
         .append('\n');
+    out.append("# HELP bean_lsq_tip_only_refused_acquires_total Acquires the tip-only path")
+        .append(" refused PointTooOld that past points (HC21; CN56/CN57) would serve, by kind.\n")
+        .append("# TYPE bean_lsq_tip_only_refused_acquires_total counter\n")
+        .append("bean_lsq_tip_only_refused_acquires_total{kind=\"past_point\"} ")
+        .append(PastPointFallbacks.tipOnlyPastPointRefused.get())
+        .append('\n')
+        .append("bean_lsq_tip_only_refused_acquires_total{kind=\"immutable_tip\"} ")
+        .append(PastPointFallbacks.tipOnlyImmutableTipRefused.get())
+        .append('\n');
     gauge(out, "bean_lsq_ledger_pins", "Ledger pins held (sessions and shadow).", ledgerPins);
     gauge(
         out,
