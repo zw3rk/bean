@@ -46,12 +46,16 @@ final class Regression_hc38_compiled_group_cap_falls_back {
         new UplcAst.Version(1, 1, 0), new UplcAst.Term.Constr(BigInteger.ZERO, kids));
   }
 
-  private static CompiledProgram hotForUses(UplcAst.Program program) {
+  private static CompiledProgram hotForUses(UplcAst.Program program) throws InterruptedException {
     String prev = System.getProperty(CompiledProgram.ENABLE_PROPERTY);
     System.setProperty(CompiledProgram.ENABLE_PROPERTY, "true");
     try {
       PlutusProgramCache.Decoded decoded = new PlutusProgramCache.Decoded(new byte[] {0}, program);
       CompiledProgram first = CompiledProgram.forUses(decoded, CompiledProgram.COMPILE_AFTER_USES);
+      // Compilation runs on the background pool now (the first hot use enqueues it and returns
+      // null): wait for it before asking again, so the tier's answer is the installed program or
+      // its decline.
+      CompiledProgram.awaitPendingForTest(10_000);
       CompiledProgram again =
           CompiledProgram.forUses(decoded, CompiledProgram.COMPILE_AFTER_USES + 1);
       return first == null ? again : first;
@@ -66,7 +70,7 @@ final class Regression_hc38_compiled_group_cap_falls_back {
 
   /** (-) Past the group cap the tier declines (null) instead of throwing a verdict. */
   @Test
-  void overGroupCapDeclinesToCompile() {
+  void overGroupCapDeclinesToCompile() throws InterruptedException {
     UplcAst.Program program = wideConstr(40_000);
     assertNull(hotForUses(program));
     // The interpreted tier still evaluates it.
@@ -75,7 +79,7 @@ final class Regression_hc38_compiled_group_cap_falls_back {
 
   /** (+) A program under the cap still compiles. */
   @Test
-  void underGroupCapStillCompiles() {
+  void underGroupCapStillCompiles() throws InterruptedException {
     assertNotNull(hotForUses(wideConstr(100)));
   }
 }
