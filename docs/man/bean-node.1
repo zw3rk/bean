@@ -573,6 +573,12 @@ LIVE, (ii). at\-cap admission policy: park submitters until space instead of evi
 \fBcardano.bean.mempool.backpressureWaitMillis\fR
 LIVE (boot\-time), (ii). park budget for capacity back\-pressure; default 0 = no time limit (as upstream), negative rejected at boot; only meaningful with capacityBackpressure on
 .TP
+\fBcardano.bean.mempool.reval.noop\fR
+INSTANCE, (iii). a "noop detector" — dev diagnostic
+.TP
+\fBcardano.bean.mempool.reval.shadow\fR
+INSTANCE, (iii). shadow\-revalidation sampling, diagnostic
+.TP
 \fBcardano.bean.phase2.enforce\fR
 INSTANCE (mutable), (ii). see also the 3 independent FullNodeMain reads of the same key below — 4 total readers of one key
 .TP
@@ -1006,6 +1012,9 @@ LIVE (once, at DiffusionTracker construction), (i). path override; MetricsCsvPat
 \fBcardano.bean.relay.promotionTimeoutMillis\fR
 LIVE, (i). N\-PROMO: failure bound (ms, default 30 000) on waiting for the relay to promote the backhaul; sized from the relay's own handshake+auth and RELAY\-7 bounds, not from the network
 .TP
+\fBcardano.bean.diffusion.tentativeHeaders\fR
+LIVE, (i). P0 kill\-switch for tentative\-header diffusion pipelining: false restores the pure post\-commit serve path (publication inert, readers byte\-identical to before). Default true
+.TP
 \fBcardano.bean.relay.proxyPerIpCap\fR
 INSTANCE (mutable), (i). Z\-PROXYIPCAP / IF\-MUX\-2: enforce the per\-IP connection cap on real client IPs parsed from PROXY\-v2 headers behind trusted forwarders (default off = shadow count via proxiedOverIpCapCount)
 .SS NODE\-OBSERVABILITY\-API
@@ -1125,6 +1134,9 @@ FROZEN, (iii). Integer bytes, default 512: cap on the raw tx body dumped on a de
 FROZEN, (iii). Boolean, default false: log the raw transaction body bytes when body decoding fails. Diagnostic only; it logs tx bytes, so keep off outside testnets.
 .TP
 \fBcardano.bean.mempool.evictExpiredPromptly\fR
+See the audit document.
+.TP
+\fBcardano.bean.mempool.reval.confirmedSet\fR
 See the audit document.
 .TP
 \fBcardano.bean.mempool.shedRootProbeBudget\fR

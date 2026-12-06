@@ -11,7 +11,13 @@
 # stay), 7 readCore call sites (the L0 LiveLedger reads + the confined Leios tip-state
 # helper), 15/115/74 nonce sidelines (Q5/N4: unchanged in L0), 27/9 governance reads (GT
 # stays; the S4d RM move is blocked, see the step report).
-\.ledgerState\(\) 225
+#
+# 2026-12-06: 225 -> 240. The 15 added reads are all in consensus/src/test/.../runtime/
+# LedgerStateTrackerAsyncRewardsTest.java (f0b3c51c7, async precomputed epoch rewards): the
+# tracker's own unit test reads the tracker's state directly to compare the precomputed result
+# with a straight-line oracle, which is the "fixtures read the tracker directly and stay" case.
+# No production reader was added.
+\.ledgerState\(\) 240
 ::ledgerState 11
 readCore\( 7
 HeaderMonitorEpochNonceView 15
