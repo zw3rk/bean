@@ -33,6 +33,7 @@ import com.zw3rk.bean.ledger.conway.StakeDelegationCerts;
 import com.zw3rk.bean.ledger.conway.TickedLedgerView;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;
+import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -287,6 +288,7 @@ public final class LedgerStateTracker
                 new Thread(
                     runnable, "bean-reward-pulser-" + PULSER_THREAD_SEQ.incrementAndGet());
             thread.setDaemon(true);
+            thread.setUncaughtExceptionHandler(NodeFatal.HANDLER);
             return thread;
           });
 

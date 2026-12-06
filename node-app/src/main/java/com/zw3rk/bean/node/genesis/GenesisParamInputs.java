@@ -324,15 +324,29 @@ public final class GenesisParamInputs {
           case CostModels.PLUTUS_V2 -> PlutusLanguage.PLUTUS_V2;
           default -> PlutusLanguage.PLUTUS_V3;
         };
-    // The legacy on-chain lengths (166/175/251, every file up to the preview era) and the current
-    // enum lengths (the v8-preview files name every parameter the build knows): a named map is
-    // exactly one of the two, never anything in between. A 175-entry PlutusV1 map is a corrupt
-    // file, not a new shape — the count pins the flat vector order, so it stays exact.
+    // The legacy on-chain lengths (166/175/251, every file up to the preview era), the deployed
+    // frozen-history lengths (332/332/350: the v8-preview files name every parameter plutus
+    // 1.71 knew) and the current enum lengths (plutus 1.73: 351/351/369): a named map is exactly
+    // one of those, never anything in between. A 175-entry PlutusV1 map is a corrupt file, not a
+    // new shape - the count pins the flat vector order, so it stays exact. PlutusV4 has no
+    // alternative: the dijkstra-genesis document's generation decides its count alone, so a
+    // 369-name map must stay refused below rc-2026w49 even though the V3 enum now has 369 names.
     int orderCount = CostModelParamOrder.names(plutusLang).size();
+    int deployedCount =
+        switch (language) {
+          // The lengths of AuthoritativeCostModels.VAN_ROSSEM_V1/V2/V3, the frozen plutus 1.71
+          // vectors that the deployed history (and every v8-preview file) is spelled in.
+          case CostModels.PLUTUS_V1, CostModels.PLUTUS_V2 -> 332;
+          case CostModels.PLUTUS_V3 -> 350;
+          default -> expectedCount;
+        };
+    boolean generationOnly = language == CostModels.PLUTUS_V4;
     int count;
     if (m.size() == expectedCount) {
       count = expectedCount;
-    } else if (m.size() == orderCount) {
+    } else if (!generationOnly && m.size() == deployedCount) {
+      count = deployedCount;
+    } else if (!generationOnly && m.size() == orderCount) {
       count = orderCount;
     } else {
       throw new IllegalArgumentException(
@@ -341,8 +355,7 @@ public final class GenesisParamInputs {
               + m.size()
               + " does not match the expected number of "
               + expectedCount
-              + " or "
-              + orderCount);
+              + (generationOnly ? "" : ", " + deployedCount + " or " + orderCount));
     }
     List<String> names = CostModelParamOrder.names(plutusLang).subList(0, count);
     long[] out = new long[count];

@@ -476,6 +476,16 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
       return pinnedProtocolParameters;
     }
 
+    /**
+     * The session's parameters are frozen at acquire ({@link #protocolParametersCbor}), whatever
+     * slot is asked: delegating to the live state would un-pin them. Declared explicitly so the
+     * interface default can never be what answers a pinned session by accident.
+     */
+    @Override
+    public byte[] protocolParametersAtSlot(long slot) {
+      return pinnedProtocolParameters;
+    }
+
     @Override
     public byte[] utxoByAddressCbor(byte[] addressSetCbor) {
       return live.utxoByAddressCbor(addressSetCbor);

@@ -29,6 +29,7 @@ import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraTx;
+import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
@@ -270,6 +271,7 @@ public final class MempoolPruneBlockSink implements BlockSink, AutoCloseable {
     asyncQueue = new LinkedBlockingQueue<>();
     Thread worker = new Thread(this::asyncLoop, "bean-mempool-prune");
     worker.setDaemon(true);
+    worker.setUncaughtExceptionHandler(NodeFatal.HANDLER);
     async = true;
     worker.start();
     asyncWorker = worker;

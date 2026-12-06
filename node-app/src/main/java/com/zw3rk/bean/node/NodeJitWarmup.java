@@ -32,6 +32,7 @@ import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
+import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.plutus.uplc.CekMachine;
 import com.zw3rk.bean.plutus.uplc.CompiledCek;
 import com.zw3rk.bean.plutus.uplc.CompiledProgram;
@@ -101,6 +102,7 @@ final class NodeJitWarmup {
       future = pending;
       Thread warmup = new Thread(() -> runQuietly(pending), "bean-jit-warmup");
       warmup.setDaemon(true);
+      warmup.setUncaughtExceptionHandler(NodeFatal.HANDLER);
       warmup.setPriority(Thread.MIN_PRIORITY);
       warmup.start();
     }

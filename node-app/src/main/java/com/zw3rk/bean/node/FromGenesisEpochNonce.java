@@ -22,6 +22,7 @@ import com.zw3rk.bean.consensus.GenesisVrfReplay;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.era.Era;
@@ -147,6 +148,7 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
           r -> {
             Thread t = new Thread(r, "bean-eta-reconcile");
             t.setDaemon(true);
+            t.setUncaughtExceptionHandler(NodeFatal.HANDLER);
             return t;
           });
 
