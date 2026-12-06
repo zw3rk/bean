@@ -24,6 +24,7 @@ import com.zw3rk.bean.cbor.CborWriter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
@@ -230,6 +231,66 @@ final class MuxProtocolGuardTest {
         mux.close();
       }
     }
+  }
+
+  private static Mux muxServing(int protocolId, byte[] payload, Set<Integer> allowed) {
+    byte[] header = new SduHeader(0, protocolId, false, payload.length).encode();
+    byte[] frame = new byte[header.length + payload.length];
+    System.arraycopy(header, 0, frame, 0, header.length);
+    System.arraycopy(payload, 0, frame, header.length, payload.length);
+    return new Mux(new OneFrameBearer(frame), 0, allowed);
+  }
+
+  /** CN37 (+): every reference-registered id is still carried by the base set. */
+  @Test
+  @Timeout(10)
+  void baseN2nSetStillCarriesTheReferenceProtocols() {
+    for (MiniProtocolId protocol :
+        List.of(
+            MiniProtocolId.CHAIN_SYNC,
+            MiniProtocolId.BLOCK_FETCH,
+            MiniProtocolId.TX_SUBMISSION2,
+            MiniProtocolId.KEEP_ALIVE,
+            MiniProtocolId.PEER_SHARING)) {
+      Mux mux =
+          muxServing(
+              protocol.number(),
+              new CborWriter().writeUInt(protocol.number()).toByteArray(),
+              Mux.N2N_BASE_PROTOCOLS);
+      try {
+        MuxChannel ch = mux.responderChannel(protocol);
+        mux.start();
+        long received = ch.receive(r -> r.readUInt());
+        assertEquals(protocol.number(), received, protocol.name());
+      } finally {
+        mux.close();
+      }
+    }
+    assertEquals(Set.of(0, 2, 3, 4, 8, 10), Mux.N2N_BASE_PROTOCOLS);
+  }
+
+  /** CN37 (-, regression): Leios/Peras ids 16-19 on a base-set bearer tear it down. */
+  @Test
+  @Timeout(10)
+  void leiosIdsOnABaseN2nBearerTearItDown() {
+    for (int id : List.of(16, 17, 18, 19)) {
+      Mux mux = muxServing(id, new byte[] {1, 2, 3, 4}, Mux.N2N_BASE_PROTOCOLS);
+      try {
+        MuxChannel ch = mux.channel(MiniProtocolId.CHAIN_SYNC);
+        mux.start();
+        assertThrows(MuxException.class, () -> ch.receive(r -> r.readUInt()), "id " + id);
+      } finally {
+        mux.close();
+      }
+    }
+  }
+
+  /** CN37: the negotiated set drops peer-sharing unless negotiated and adds 18/19 only on Leios. */
+  @Test
+  void negotiatedSetFollowsTheWiring() {
+    assertEquals(Set.of(0, 2, 3, 4, 8), Mux.n2nProtocols(false, false));
+    assertEquals(Set.of(0, 2, 3, 4, 8, 10), Mux.n2nProtocols(true, false));
+    assertEquals(Set.of(0, 2, 3, 4, 8, 18, 19), Mux.n2nProtocols(false, true));
   }
 
   @Test

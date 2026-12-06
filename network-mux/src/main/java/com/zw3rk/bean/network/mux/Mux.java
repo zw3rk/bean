@@ -81,6 +81,37 @@ public final class Mux implements AutoCloseable {
   public static final Set<Integer> N2N_PROTOCOLS = Set.of(0, 2, 3, 4, 8, 10, 16, 17, 18, 19);
 
   /**
+   * CN37: the mini-protocol ids the pinned reference registers on every N2N bearer — handshake(0),
+   * chain-sync(2), block-fetch(3), tx-submission2(4), keep-alive(8) and peer-sharing(10, itself
+   * gated on the negotiated peer-sharing flag). An SDU for any other id (the Peras pair 16/17 are
+   * gated on a negotiated {@code perasSupport}; 18/19 exist only in the Leios demo applications)
+   * is an {@code UnknownMiniProtocol} at {@code Network/Mux/Ingress.hs:126} and tears the
+   * connection down. A client that speaks no Leios wire passes this set — or {@link
+   * #n2nProtocols} — instead of {@link #N2N_PROTOCOLS}, which is the superset a Leios-wired bearer
+   * may carry.
+   */
+  public static final Set<Integer> N2N_BASE_PROTOCOLS = Set.of(0, 2, 3, 4, 8, 10);
+
+  /**
+   * CN37: the ids a bearer is entitled to once its wiring is known: {@link #N2N_BASE_PROTOCOLS}
+   * without peer-sharing(10) unless it was negotiated, plus the Leios demo pair (18/19) only when
+   * the caller runs the Leios wire. The bean-local Leios split ids 16/17 are never added here:
+   * they are the reference's Peras ids and are admitted only where a bearer opts into the full
+   * {@link #N2N_PROTOCOLS} set explicitly.
+   */
+  public static Set<Integer> n2nProtocols(boolean peerSharingNegotiated, boolean leiosDemoWire) {
+    java.util.HashSet<Integer> ids = new java.util.HashSet<>(N2N_BASE_PROTOCOLS);
+    if (!peerSharingNegotiated) {
+      ids.remove(MiniProtocolId.PEER_SHARING.number());
+    }
+    if (leiosDemoWire) {
+      ids.add(MiniProtocolId.LEIOS_FETCH.number());
+      ids.add(MiniProtocolId.LEIOS_VOTES.number());
+    }
+    return Set.copyOf(ids);
+  }
+
+  /**
    * The mini-protocol ids valid on an N2C bearer (MUX-A2): handshake(0), local-chain-sync(5),
    * local-tx-submission(6), local-state-query(7), local-tx-monitor(9).
    */
