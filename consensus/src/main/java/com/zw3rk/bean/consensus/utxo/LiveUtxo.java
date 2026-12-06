@@ -59,6 +59,16 @@ public interface LiveUtxo extends BlockSink, SnapshotUtxoView {
   /** The chain point the live overlay is current at (advances on every applied block). */
   LedgerPoint currentPoint();
 
+  /**
+   * AD15: whether {@code point} (slot AND hash) is on the chain this overlay's durable checkpoint
+   * was folded over, as proven by a recorded checkpoint lineage. The default is {@code false} (no
+   * lineage: descent unproven), which keeps the safe reset on a restart that finds the checkpoint
+   * ahead of the chain store.
+   */
+  default boolean checkpointLineageContains(LedgerPoint point) {
+    return false;
+  }
+
   /** Attach the off-heap snapshot base (no-op where the base is injected at construction). */
   void attachBaseStore(RawUtxoStore base);
 

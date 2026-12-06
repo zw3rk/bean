@@ -444,8 +444,13 @@ final class SnapshotBoot {
     // matches — spanning the volatile + immutable stores (ChainDb.get). A pure read; no mutation.
     java.util.function.Predicate<LedgerPoint> onChain =
         p -> chainDb.get(p.hash()).filter(b -> b.slotNo() == p.slot()).isPresent();
+    // AD15: an ahead checkpoint realigns only with PROOF that it descends from the store tip: the
+    // tip (slot AND hash) must lie in the lineage recorded with the checkpoint. A fork that
+    // diverged below the tip, or a checkpoint from a build without a lineage, is unproven and
+    // takes the reset.
+    boolean aheadLineageProven = tip.map(snapshotUtxo::checkpointLineageContains).orElse(false);
     switch (GenesisOverlayResume.decide(
-        Optional.ofNullable(resume), tip, onChain, refoldRequired)) {
+        Optional.ofNullable(resume), tip, onChain, refoldRequired, aheadLineageProven)) {
       case RESET_TO_GENESIS -> {
         // A genuine divergence (a fork, or an ahead checkpoint over an empty/wiped store): the
         // checkpoint is on a chain the local store does not hold and there is no tip to realign

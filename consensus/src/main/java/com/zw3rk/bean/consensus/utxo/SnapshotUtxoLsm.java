@@ -109,6 +109,21 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
   private static final int MAX_CHECKPOINT_BYTES = 1024;
 
   /**
+   * AD15: the checkpoint-lineage sidecar's filename suffix — a {@link #pointFile} sibling. It is a
+   * SEPARATE file (not a field of the checkpoint envelope) so a build that predates it reads the
+   * unchanged {@code [1, point]} checkpoint and never sees it (downgrade-safe), and a checkpoint
+   * written by such a build simply has no sidecar (no lineage, so not proven). Content: {@code [1,
+   * [point, ...]]}, oldest to newest, the LAST point being the checkpoint's own point.
+   */
+  private static final String LINEAGE_SUFFIX = ".lineage";
+
+  /** Sidecar read bound: 4400 points of about 45 bytes is about 200 KB; 1 MiB leaves ample room. */
+  private static final int MAX_LINEAGE_BYTES = 1 << 20;
+
+  /** Sidecar write bound: the newest this many points of a lineage are persisted (2 k + margin). */
+  public static final int MAX_LINEAGE_POINTS = 4400;
+
+  /**
    * The restore-intent marker's filename suffix — a {@link #pointFile} sibling in the SAME
    * directory (never the LSM run dir). Present on disk exactly while a below-frontier restore has
    * begun but the durable runs + checkpoint have not yet re-converged (DEF-2 window (b)): a reopen
@@ -173,6 +188,13 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
 
   /** The chain point the live overlay is current at. */
   private volatile LedgerPoint currentPoint;
+
+  /**
+   * AD15: the lineage recovered from the checkpoint sidecar at open (oldest to newest, last == the
+   * checkpoint point), trimmed by {@link #realignTo} and emptied by a reset/discard. Boot-time
+   * state only: it is the proof that an ahead checkpoint's chain contains the chain store's tip.
+   */
+  private volatile List<LedgerPoint> recoveredLineage = List.of();
 
   /**
    * F2: the EXACT number of currently-unspent outputs in the live view (volatile layers over the
@@ -2410,6 +2432,10 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
       liveUtxoCount -= shedVolatileDeltasAbove(resumePoint.slot());
     }
     currentPoint = resumePoint;
+    // AD15: the recovered lineage describes the chain up to the ahead checkpoint; the overlay now
+    // sits at resumePoint, so keep only the ancestors through it.
+    recoveredLineage =
+        recoveredLineage.stream().filter(q -> q.slot() <= resumePoint.slot()).toList();
     // The settled point cannot exceed the live point any more than it did; if it raced ahead of the
     // resume point too (it was folded+flushed past the chain store's durable tip), pull it back so
     // the next flush re-folds from the resume point rather than believing it is already settled.
@@ -2482,6 +2508,18 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    *     fold cadence already flushed the settled prefix via {@code foldThrough}).
    */
   public synchronized void checkpointResume(LedgerPoint settled, boolean flushAll) {
+    checkpointResume(settled, flushAll, null);
+  }
+
+  /**
+   * As {@link #checkpointResume(LedgerPoint, boolean)}, also persisting the checkpoint's
+   * <b>lineage</b> (AD15): the points of the chain the overlay was folded over, oldest to newest,
+   * the last being {@code settled}. A restart reads it back to PROVE that the chain-store tip is an
+   * ancestor of an ahead checkpoint ({@link #checkpointLineageContains}) instead of guessing from
+   * slot order. {@code null}/empty/mismatching lineage persists none (that restart is unproven).
+   */
+  public synchronized void checkpointResume(
+      LedgerPoint settled, boolean flushAll, List<LedgerPoint> lineage) {
     if (settled == null || refuseWhileRestoreIncomplete("checkpointResume")) {
       return;
     }
@@ -2494,7 +2532,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
       throw new UncheckedIOException("flushing/compacting the UTxO overlay failed", e);
     }
     this.settledPoint = settled;
-    checkpoint(settledPoint);
+    checkpoint(settledPoint, lineage);
     invalidateQueryCaches();
   }
 
@@ -2843,6 +2881,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     sinceFlush = 0;
     this.settledPoint = base;
     this.currentPoint = base;
+    this.recoveredLineage = List.of(); // AD15: nothing of the old chain survives a reset
     // F2: the live view is the snapshot base again — recount it (rare path, exact), unless the
     // trace is off (no recount then either).
     if (countLive) {
@@ -2869,6 +2908,10 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
 
   /** Write the durable resume point atomically (temp file + rename). */
   private void checkpoint(LedgerPoint point) {
+    checkpoint(point, null);
+  }
+
+  private void checkpoint(LedgerPoint point, List<LedgerPoint> lineage) {
     if (pointFile == null || point == null || refuseWhileRestoreIncomplete("checkpoint")) {
       return;
     }
@@ -2890,6 +2933,9 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
             .writeUInt(CHECKPOINT_VERSION); // [version, point]
     writePoint(w, point);
     try {
+      // AD15: the lineage sidecar goes FIRST. A crash between the two writes leaves a sidecar whose
+      // last point is not the (old) checkpoint's, which loadLineage rejects (unproven, safe).
+      publishLineage(point, lineage);
       atomicPublish(pointFile, w.toByteArray());
       // Durable convergence: every call site checkpoints at slot == highestFlushedSlot, so this
       // write proves the runs and the checkpoint agree again — a pending below-frontier
@@ -2924,6 +2970,101 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     } finally {
       Files.deleteIfExists(tmp);
     }
+  }
+
+  // ------------------------------------------------------- checkpoint lineage (AD15)
+
+  private Path lineageFile() {
+    return pointFile.resolveSibling(pointFile.getFileName() + LINEAGE_SUFFIX);
+  }
+
+  /**
+   * Persist {@code lineage} (newest {@link #MAX_LINEAGE_POINTS}) beside the checkpoint, only when
+   * it is well formed and ends at {@code point}; otherwise write nothing. Publication failure is
+   * not fatal to the checkpoint (a missing sidecar only makes the next restart unproven).
+   */
+  private void publishLineage(LedgerPoint point, List<LedgerPoint> lineage) {
+    if (lineage == null || lineage.isEmpty() || !lineage.get(lineage.size() - 1).equals(point)) {
+      return;
+    }
+    List<LedgerPoint> tail =
+        lineage.size() > MAX_LINEAGE_POINTS
+            ? lineage.subList(lineage.size() - MAX_LINEAGE_POINTS, lineage.size())
+            : lineage;
+    CborWriter w =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(CHECKPOINT_VERSION)
+            .writeArrayHeader(tail.size());
+    for (LedgerPoint q : tail) {
+      writePoint(w, q);
+    }
+    try {
+      atomicPublish(lineageFile(), w.toByteArray());
+    } catch (IOException | RuntimeException e) {
+      // best effort: the old sidecar (if any) no longer ends at the new checkpoint, so it is
+      // ignored at the next load
+    }
+  }
+
+  /**
+   * Read the sidecar for {@code checkpoint}: valid only if well formed, strictly slot-ascending,
+   * and ending exactly at the checkpoint point. Anything else (absent, torn, stale, from an older
+   * build) is "no lineage" - never an error.
+   */
+  private List<LedgerPoint> loadLineage(LedgerPoint checkpoint) {
+    try {
+      Path file = lineageFile();
+      if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+        return List.of();
+      }
+      CborReader r =
+          new CborReader(MemorySegment.ofArray(readBoundedNoFollow(file, MAX_LINEAGE_BYTES)));
+      if (r.readArrayHeader() != 2 || r.readUInt() != CHECKPOINT_VERSION) {
+        return List.of();
+      }
+      long n = r.readArrayHeader();
+      if (n < 1 || n > MAX_LINEAGE_POINTS) {
+        return List.of();
+      }
+      List<LedgerPoint> out = new ArrayList<>((int) n);
+      for (long i = 0; i < n; i++) {
+        LedgerPoint q = readPoint(r);
+        if (!out.isEmpty() && q.slot() <= out.get(out.size() - 1).slot()) {
+          return List.of();
+        }
+        out.add(q);
+      }
+      if (r.hasRemaining() || !out.get(out.size() - 1).equals(checkpoint)) {
+        return List.of();
+      }
+      return List.copyOf(out);
+    } catch (IOException | UncheckedIOException | CborException | IllegalArgumentException e) {
+      return List.of();
+    }
+  }
+
+  /** The lineage recovered at open (oldest to newest, ending at the checkpoint); may be empty. */
+  public List<LedgerPoint> recoveredLineage() {
+    return recoveredLineage;
+  }
+
+  /**
+   * AD15: whether {@code point} (slot AND hash) lies on the chain the checkpointed overlay was
+   * folded over, per the recovered lineage. {@code false} when there is no lineage (legacy or
+   * discarded) - the caller then treats descent as unproven.
+   */
+  @Override
+  public boolean checkpointLineageContains(LedgerPoint point) {
+    if (point == null) {
+      return false;
+    }
+    for (LedgerPoint q : recoveredLineage) {
+      if (q.slot() == point.slot()) {
+        return Arrays.equals(q.hash(), point.hash());
+      }
+    }
+    return false;
   }
 
   // ------------------------------------------------- restore-intent marker (DEF-2 window (b))
@@ -3021,6 +3162,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
       if (consistent) {
         settledPoint = p;
         currentPoint = p;
+        recoveredLineage = loadLineage(p);
         valid = true;
       }
     } catch (IOException | UncheckedIOException | CborException | IllegalArgumentException e) {
@@ -3064,6 +3206,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     sinceFlush = 0;
     settledPoint = basePoint;
     currentPoint = basePoint;
+    recoveredLineage = List.of(); // AD15
   }
 
   private byte[] readCheckpointBytes() throws IOException {
@@ -3076,18 +3219,22 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    * both the attribute probe and the open, and a stable size across the read.
    */
   private static byte[] readBoundedNoFollow(Path file) throws IOException {
+    return readBoundedNoFollow(file, MAX_CHECKPOINT_BYTES);
+  }
+
+  private static byte[] readBoundedNoFollow(Path file, int maxBytes) throws IOException {
     BasicFileAttributes attributes =
         Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
     if (!attributes.isRegularFile()
         || attributes.isSymbolicLink()
         || attributes.size() < 1
-        || attributes.size() > MAX_CHECKPOINT_BYTES) {
+        || attributes.size() > maxBytes) {
       throw new IOException("UTxO checkpoint is not a bounded regular file");
     }
     try (FileChannel channel =
         FileChannel.open(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
       long size = channel.size();
-      if (size < 1 || size > MAX_CHECKPOINT_BYTES) {
+      if (size < 1 || size > maxBytes) {
         throw new IOException("UTxO checkpoint size changed or is out of range");
       }
       ByteBuffer encoded = ByteBuffer.allocate(Math.toIntExact(size));

@@ -102,6 +102,15 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
   private final Deque<LedgerPoint> volatilePoints = new ArrayDeque<>();
 
   /**
+   * AD15: the hash-exact chain of the selected fork - settled AND volatile, oldest to newest,
+   * bounded to {@link SnapshotUtxoLsm#MAX_LINEAGE_POINTS} - persisted beside each checkpoint so a
+   * restart can PROVE that the chain-store tip lies on the overlay's chain. Maintained in step with
+   * {@link #volatilePoints}: appended on each applied block, cut on {@link #rollbackTo}/{@link
+   * #realignTo}; seeded at construction from the lineage recovered with the checkpoint.
+   */
+  private final Deque<LedgerPoint> lineage = new ArrayDeque<>();
+
+  /**
    * Hash-exact immutable handles for the volatile points. A slot alone is not a chain point: two
    * competing blocks may legally occupy the same slot, and truncating the selected tip by slot can
    * therefore return a descendant or a handle from the wrong fork. Candidate validation consumes
@@ -196,10 +205,41 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
     this.settledPoint = basePoint;
     this.settledHandle = forks.selected();
     forks.adopt(mainId);
+    seedLineage(snapshotUtxo, basePoint);
     // Publish the (empty) base view so the live query view starts consistent with this sink.
     if (snapshotUtxo != null) {
       snapshotUtxo.adoptHandle(forks.selected());
     }
+  }
+
+  /** AD15: start the lineage from the checkpoint's recovered one, only if it ends at the base. */
+  private void seedLineage(SnapshotUtxoLsm lsm, LedgerPoint base) {
+    if (lsm == null || base == null) {
+      return;
+    }
+    java.util.List<LedgerPoint> recovered = lsm.recoveredLineage();
+    if (!recovered.isEmpty() && recovered.get(recovered.size() - 1).equals(base)) {
+      lineage.addAll(recovered);
+    }
+  }
+
+  private void noteLineage(LedgerPoint point) {
+    lineage.addLast(point);
+    while (lineage.size() > SnapshotUtxoLsm.MAX_LINEAGE_POINTS) {
+      lineage.removeFirst();
+    }
+  }
+
+  /** The lineage through {@code point} (oldest to newest) iff it ends exactly there, else null. */
+  private java.util.List<LedgerPoint> lineageThrough(LedgerPoint point) {
+    java.util.ArrayList<LedgerPoint> out = new java.util.ArrayList<>(lineage.size());
+    for (LedgerPoint p : lineage) {
+      if (p.slot() > point.slot()) {
+        break;
+      }
+      out.add(p);
+    }
+    return !out.isEmpty() && out.get(out.size() - 1).equals(point) ? out : null;
   }
 
   /** As the 7-argument constructor, without a window bound (no fold from the apply path). */
@@ -274,6 +314,7 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
     if (diff == null) {
       // pre-Conway / unknown era — nothing to apply (matches SnapshotUtxoLsm). The block is still
       // on the chain: record it so a later rollback onto it is recognised as hash-exact (ZD61).
+      noteLineage(point);
       if (currentHandleExact) {
         recorded.put(point.slot(), point);
       }
@@ -288,6 +329,7 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
     forks.apply(mainId, diff, point.slot());
     currentHandleExact = currentHandleExact || (settledPoint != null && settledPoint.equals(point));
     volatilePoints.addLast(point);
+    noteLineage(point);
     if (currentHandleExact) {
       volatileHandles.addLast(new HandleCheckpoint(point, forks.handle(mainId)));
       recorded.put(point.slot(), point);
@@ -417,6 +459,9 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
     while (!volatileHandles.isEmpty() && above(volatileHandles.peekLast().point(), point)) {
       volatileHandles.removeLast();
     }
+    while (!lineage.isEmpty() && above(lineage.peekLast(), point)) {
+      lineage.removeLast();
+    }
     recorded.tailMap(point.slot(), false).clear();
     currentPoint = point;
     // wbheld: losing exactness here blinds the ancestor reads the ledger gate needs — every later
@@ -513,6 +558,9 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
         && volatileHandles.peekLast().point().slot() > resumePoint.slot()) {
       volatileHandles.removeLast();
     }
+    while (!lineage.isEmpty() && lineage.peekLast().slot() > resumePoint.slot()) {
+      lineage.removeLast();
+    }
     recorded.tailMap(resumePoint.slot(), false).clear();
     currentPoint = resumePoint;
     // wbheld: same blinding transition as rollbackTo above — name it at the source.
@@ -566,7 +614,7 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
     recorded.clear();
     settledPoint = currentPoint;
     settledHandle = currentHandleExact ? forks.selected() : null; // ZD61: fail closed
-    snapshotUtxo.checkpointResume(currentPoint, true);
+    snapshotUtxo.checkpointResume(currentPoint, true, lineageThrough(currentPoint));
     publish();
   }
 
@@ -627,7 +675,7 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
     // The runs were just flushed by foldThrough to target.slot(); persist the durable resume point
     // +
     // compact (checkpoint slot == highestFlushedSlot, so the reload consistency guard holds).
-    snapshotUtxo.checkpointResume(target, false);
+    snapshotUtxo.checkpointResume(target, false, lineageThrough(target));
     publish();
   }
 
