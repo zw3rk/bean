@@ -3037,6 +3037,11 @@ public final class ProducerWiring {
           }
         }
         withdrawing.addAll(tx.accountReads());
+        // ZD126: and the stake credentials its certificates are judged against, which covers()
+        // holds the pass to (see LedgerValidator.openAccountsPass). Without these the ticked
+        // accounts do not cover a stake certificate whose credential neither withdraws nor reads,
+        // and the block path refuses the forged block with "reward-account state does not cover".
+        LedgerValidator.collectStakeCredentials(tx, withdrawing);
         for (Cert cert : tx.certificates().certs()) {
           if (cert instanceof Cert.PoolRegister registration) {
             vrfQueries.add(

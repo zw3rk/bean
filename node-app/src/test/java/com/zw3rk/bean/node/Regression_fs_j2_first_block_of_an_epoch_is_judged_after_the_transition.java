@@ -124,9 +124,11 @@ final class Regression_fs_j2_first_block_of_an_epoch_is_judged_after_the_transit
   private static final byte[] K_SEED = SyntheticConwayChain.filled(32, 0x4B);
   private static final byte[] R_SEED = SyntheticConwayChain.filled(32, 0x52);
   private static final byte[] U_SEED = SyntheticConwayChain.filled(32, 0x55);
+  private static final byte[] V_SEED = SyntheticConwayChain.filled(32, 0x56);
   private static final Credential K = credential(K_SEED);
   private static final Credential R = credential(R_SEED);
   private static final Credential U = credential(U_SEED);
+  private static final Credential V = credential(V_SEED);
 
   private static Credential credential(byte[] seed) {
     return Credential.keyHash(Blake2b.hash224(Ed25519.derivePublicKey(seed)));
@@ -183,6 +185,78 @@ final class Regression_fs_j2_first_block_of_an_epoch_is_judged_after_the_transit
 
   private static Spec declareTreasury(byte[] signer, int n, long treasury) {
     return new Spec(owned(signer, n), signer, -1, treasury);
+  }
+
+  /**
+   * {@code signer} registers the fresh stake credential {@code c} without touching any reward
+   * account: stake_registration = (0, stake_credential). Tag 0 carries no deposit and needs no
+   * witness, so the signer is any funded key.
+   */
+  private static Spec register(byte[] signer, int n, Credential c) {
+    byte[] certificate =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeBytes(c.hash())
+            .toByteArray();
+    return new Spec(owned(signer, n), signer, -1, -1, certificate, null, 0);
+  }
+
+  /**
+   * {@code signer} registers its own stake key and delegates it to {@code pool} in the same
+   * transaction, without touching any reward account: stake_reg_deleg_cert = (11,
+   * stake_credential, pool_keyhash, coin). The credential authorizes, so it signs its own
+   * transaction; the deposit coin is 0, unchecked with the null parameters of this fixture.
+   */
+  private static Spec registerDeleg(byte[] signer, int n, byte[] pool) {
+    byte[] certificate =
+        new CborWriter()
+            .writeArrayHeader(4)
+            .writeUInt(11)
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeBytes(credential(signer).hash())
+            .writeBytes(pool)
+            .writeUInt(0)
+            .toByteArray();
+    return new Spec(owned(signer, n), signer, -1, -1, certificate, null, 0);
+  }
+
+  /**
+   * {@code signer} delegates its own stake key to {@code pool} without touching any reward
+   * account: stake_delegation = (2, stake_credential, pool_keyhash). The credential authorizes,
+   * so it signs its own transaction.
+   */
+  private static Spec delegate(byte[] signer, int n, byte[] pool) {
+    byte[] certificate =
+        new CborWriter()
+            .writeArrayHeader(3)
+            .writeUInt(2)
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeBytes(credential(signer).hash())
+            .writeBytes(pool)
+            .toByteArray();
+    return new Spec(owned(signer, n), signer, -1, -1, certificate, null, 0);
+  }
+
+  /**
+   * {@code signer} deregisters the stake key of {@code cosigner} without touching any reward
+   * account: stake_deregistration = (1, stake_credential). The credential authorizes, so its key
+   * co-signs a transaction spending the signer's input.
+   */
+  private static Spec deregisterOnly(byte[] signer, int n, Credential c, byte[] cosigner) {
+    byte[] certificate =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(1)
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeBytes(c.hash())
+            .toByteArray();
+    return new Spec(owned(signer, n), signer, -1, -1, certificate, cosigner, 0);
   }
 
   /**
@@ -618,6 +692,44 @@ final class Regression_fs_j2_first_block_of_an_epoch_is_judged_after_the_transit
             new Node(),
             List.of(new Chain().next(400, declareTreasury(K_SEED, 0, TREASURY_BEFORE)))),
         "ConwayTreasuryValueMismatch");
+  }
+
+  // ── (3b) stake certificates without withdrawals in the first block of the epoch ──────────
+
+  /**
+   * ZD126: the first block of epoch 4 carries one transaction per stake-certificate shape —
+   * registration, registration+delegation, delegation, deregistration — none of which withdraws
+   * from or deposits into a reward account. The boundary judge resolves the ticked accounts for
+   * exactly the union the account pass judges against ({@link
+   * LedgerValidator#openAccountsPass}), so the block path's registration rules find every
+   * certificate credential covered and accept the leg. Before the fix the union held only
+   * withdrawals, direct deposits and account reads, and catch-up validation refused the leg with
+   * {@code reward-account state does not cover}.
+   *
+   * <p>V is fresh: the first transaction registers it and the last deregisters it (a zero-balance
+   * account deregisters cleanly), so every certificate is judged valid on its own merits.
+   */
+  @Test
+  void stakeCertificatesWithoutWithdrawalsAreJudgedInTheFirstBlockOfTheNewEpoch() {
+    Node node = new Node();
+    byte[] before = node.checkpoint();
+
+    assertAccepted(
+        judge(
+            node,
+            List.of(
+                new Chain()
+                    .next(
+                        400,
+                        register(K_SEED, 0, V),
+                        registerDeleg(U_SEED, 0, POOL_A),
+                        delegate(K_SEED, 1, POOL_A),
+                        deregisterOnly(K_SEED, 2, V, V_SEED)))));
+
+    assertEquals(3, node.tracker.currentEpoch(), "the judge did not move the tracker");
+    assertArrayEquals(before, node.checkpoint(), "nor change one byte of its checkpoint");
+    assertEquals(
+        0, node.validator.boundaryAbstained(), "and nothing was left unjudged (no withdrawals)");
   }
 
   // ── (4) one chunk, two legs, block by block ──────────────────────────────────────────────────

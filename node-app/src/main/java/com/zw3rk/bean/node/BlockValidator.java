@@ -3059,6 +3059,12 @@ public final class BlockValidator {
           // HC8: and the accounts a Dijkstra account_balance_intervals binds (read, never changed).
           withdrawing.addAll(tx.accountReads());
           intervalBound.addAll(tx.accountReads());
+          // ZD126: and the stake credentials its certificates are judged against, which covers()
+          // holds the pass to (see LedgerValidator.openAccountsPass). Without these the ticked
+          // accounts — and the fallback lookup below — do not cover a stake certificate whose
+          // credential neither withdraws nor reads, and the block path refuses the leg with
+          // "reward-account state does not cover".
+          LedgerValidator.collectStakeCredentials(tx, withdrawing);
           for (Cert cert : tx.certificates().certs()) {
             if (cert instanceof Cert.PoolRegister registration) {
               vrfQueries.add(

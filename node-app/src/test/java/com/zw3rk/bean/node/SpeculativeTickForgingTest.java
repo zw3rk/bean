@@ -134,6 +134,72 @@ final class SpeculativeTickForgingTest {
         "no NDC-B22 boundaryEmpty recorded when speculative TICK succeeds");
   }
 
+  /**
+   * (+) ZD126: the speculative-TICK request covers the stake credentials its certificates are
+   * judged against, not just withdrawals. A registration-only transaction (no withdrawal, no
+   * deposit, no account read) is packed at the boundary once the ticked view covers its
+   * credential. Before the fix the request carried only withdrawals, direct deposits and account
+   * reads, so the forged block's own registration rules found no covering account state.
+   */
+  @Test
+  void boundarySlotTickedRequestCoversStakeCertificateCredentials() {
+    byte[] vHash = Blake2b.hash224(Ed25519.derivePublicKey(filled(32, 0x56)));
+    Credential v = Credential.keyHash(vHash);
+    byte[] regTx = regStakingTx(filled(32, 0x06), vHash);
+
+    Map<Transaction.Input, UtxoEntry> tip = new HashMap<>();
+    for (byte[] raw : List.of(A, regTx)) {
+      for (Transaction.Input in : Mempool.Tx.decode(raw).transaction().readInputs()) {
+        tip.put(in, UtxoEntry.ofCoin(5_000L));
+      }
+    }
+    Mempool mempool = new Mempool(tip, PARAMS, -1, 1 << 20);
+    mempool.setProtocolMajor(10);
+    mempool.setEpochOfSlot(slot -> slot / EPOCH_LENGTH);
+    mempool.setLedgerEpochSource(() -> STATE_EPOCH);
+    mempool.setDRepDelegations(ignored -> true);
+    mempool.setRewardAccounts(fixedAccounts(Map.of(), 1L));
+    Mempool.Result rA = mempool.admit(A);
+    assertTrue(rA instanceof Mempool.Accepted, "fixture A: " + rA);
+    Mempool.Result rReg = mempool.admit(regTx);
+    assertTrue(rReg instanceof Mempool.Accepted, "fixture regTx: " + rReg);
+
+    AtomicReference<TickedLedgerView.Request> seen = new AtomicReference<>();
+    TickedLedgerView.Source tickedSource =
+        sourceOf(
+            STATE_EPOCH,
+            req -> {
+              seen.set(req);
+              // V is not yet registered at the boundary: covered, with no balance.
+              RewardAccountView.Accounts tickedAccounts =
+                  new RewardAccountView.Accounts(Set.of(v), Map.of(), 2L, Set.of());
+              return Optional.of(
+                  new TickedLedgerView(
+                      STATE_EPOCH,
+                      STATE_EPOCH + 1,
+                      tickedAccounts,
+                      CertState.EMPTY,
+                      Map.of(),
+                      OptionalLong.of(10_000_000L),
+                      false,
+                      Set.of(),
+                      true));
+            });
+
+    LongFunction<List<RawTx>> supplier =
+        supplier(mempool, UNLIMITED, new AtomicReference<>(), tickedSource);
+    List<RawTx> body = supplier.apply(BOUNDARY);
+
+    assertTrue(
+        seen.get() != null && seen.get().rewardCredentials().contains(v),
+        "the ticked request must cover the stake credential the certificate is judged against");
+    assertEquals(2, body.size(), "plain transfer and registration tx are packed at boundary");
+    assertEquals(
+        0L,
+        mempool.registrationRefusals().boundaryEmptyBodies(),
+        "speculative TICK succeeded so boundaryEmpty remains 0");
+  }
+
   /** (−) When tickedSource returns Optional.empty(), fail closed to NDC-B22 empty body. */
   @Test
   void boundarySlotFailsClosedWhenTickedSourceReturnsEmpty() {
@@ -425,6 +491,38 @@ final class SpeculativeTickForgingTest {
             .writeUInt(2)
             .writeUInt(0);
     return wrapSignedTx(body.toByteArray(), sk, pk);
+  }
+
+  /**
+   * Plain transfer carrying a Conway stake_registration cert (tag 0, no deposit), unsigned: tag 0
+   * needs no witness, so no signature is required for the certificate itself.
+   */
+  private static byte[] regStakingTx(byte[] inputId, byte[] stakeHash) {
+    CborWriter body =
+        new CborWriter()
+            .writeMapHeader(4)
+            .writeUInt(0)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(inputId)
+            .writeUInt(0)
+            .writeUInt(1)
+            .writeArrayHeader(1)
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10))
+            .writeUInt(1)
+            .writeUInt(5_000)
+            .writeUInt(2)
+            .writeUInt(0)
+            .writeUInt(4) // certs
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeUInt(0) // stake_registration
+            .writeArrayHeader(2)
+            .writeUInt(0) // key hash credential
+            .writeBytes(stakeHash);
+    return wrapTx(body.toByteArray());
   }
 
   /** Plain transfer carrying a Conway RegDRep cert (tag 16, deposit 0, null anchor), signed. */
