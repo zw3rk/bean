@@ -863,6 +863,43 @@ public final class ChainDb implements AutoCloseable {
   }
 
   /**
+   * AD143: system property that turns the empty-store first-block linkage check from count-only
+   * (default, admits) into a refusal. Count-first posture: the check is a new rejection of
+   * block-carried data and has no clean history scan yet.
+   */
+  public static final String FIRST_BLOCK_LINKAGE_ENFORCE_PROPERTY =
+      "cardano.bean.chaindb.firstBlockLinkage.enforce";
+
+  private static final java.util.concurrent.atomic.LongAdder FIRST_BLOCK_LINKAGE_DISAGREEMENTS =
+      new java.util.concurrent.atomic.LongAdder();
+
+  /** AD143: how many first blocks of an empty store did not extend the verified anchor. */
+  public static long firstBlockLinkageDisagreements() {
+    return FIRST_BLOCK_LINKAGE_DISAGREEMENTS.sum();
+  }
+
+  /**
+   * AD143: whether the first block of an empty store (no volatile tip, no immutable tip) extends
+   * the verified anchor by hash — upstream {@code validateEnvelope} checks the first header against
+   * the snapshot AnnTip. Hash only, never block number, so ADR-03's blockNo-succession posture is
+   * untouched. A genesis-origin placeholder anchor (empty hash) has nothing to compare and an
+   * absent anchor likewise passes. A disagreement is counted; the caller decides whether to refuse.
+   * Caller holds {@code this}.
+   */
+  private boolean firstBlockLinksToAnchor(Block block) {
+    if (immutable.tipParent().isPresent()
+        || verifiedAnchorParent == null
+        || isOriginPlaceholder(verifiedAnchorParent)) {
+      return true;
+    }
+    if (java.util.Arrays.equals(block.prevHash(), verifiedAnchorParent.hash())) {
+      return true;
+    }
+    FIRST_BLOCK_LINKAGE_DISAGREEMENTS.increment();
+    return false;
+  }
+
+  /**
    * The append body proper; caller holds {@code this}. Split from {@link #addBlock} so the
    * fork-switch re-append ({@link #switchToForkLocked}) can bypass the backlog valve: the valve is
    * a producer-ingress guard, and parking mid-switch (while the settler is deliberately paused and
@@ -887,6 +924,12 @@ public final class ChainDb implements AutoCloseable {
     }
     if (parent == null && enforceExactChainExtensions) {
       return false; // strict mode never guesses the position of an unknown snapshot anchor
+    }
+    if (currentTip == null
+        && parent == null
+        && !firstBlockLinksToAnchor(block)
+        && Boolean.getBoolean(FIRST_BLOCK_LINKAGE_ENFORCE_PROPERTY)) {
+      return false; // AD143: upstream's always-on first-header envelope check
     }
     // Borrow the Block's arrays into the StoredBlock rather than re-cloning them (PERF-4/5): the
     // Block record already cloned hash/header/body at its own trust boundary (a public-API caller

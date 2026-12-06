@@ -21,7 +21,6 @@ import java.io.BufferedOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.nio.channels.FileChannel;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
@@ -2035,7 +2034,8 @@ public final class ImmutableDb implements AutoCloseable {
     } catch (IOException forceFailed) {
       // The directory opened, so fsync was expected to work: a failed force must not be
       // swallowed — the rename's durability is unproven and the caller must hear about it.
-      throw new UncheckedIOException(forceFailed);
+      // CN158: classified as a storage failure (node halt), not a raw UncheckedIOException.
+      throw new StorageException("forcing directory " + directory, forceFailed);
     }
   }
 

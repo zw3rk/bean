@@ -23,7 +23,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -185,9 +184,24 @@ final class LedgerHandleFoldObserverTest {
       Watching s = new Watching(inner, 0);
       s.failFlush = true;
       LedgerHandle h = chain(s);
-      assertThrows(UncheckedIOException.class, () -> h.foldThrough(35));
+      // CN158: the settled flush fault is a StorageException (was a raw UncheckedIOException).
+      assertThrows(StorageException.class, () -> h.foldThrough(35));
       assertEquals("begin:35", s.calls.get(0));
       assertEquals("end:35", s.calls.get(s.calls.size() - 1), "endFold ran on the failure path");
+    }
+  }
+
+  @Test
+  void cn158SettledFlushFaultClassifiesAsAStorageFailureWithTheCauseKept(@TempDir Path dir)
+      throws Exception {
+    try (LsmUtxoStore inner = LsmUtxoStore.create(dir, BPK)) {
+      Watching s = new Watching(inner, 0);
+      s.failFlush = true;
+      LedgerHandle h = chain(s);
+      StorageException e = assertThrows(StorageException.class, () -> h.foldThrough(35));
+      assertTrue(StorageFailures.isStorageFailure(e), "the node-halt classifier sees it");
+      assertInstanceOf(IOException.class, e.getCause());
+      assertEquals("injected flush failure", e.getCause().getMessage());
     }
   }
 

@@ -17,7 +17,6 @@
 package com.zw3rk.bean.storage;
 
 import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
@@ -175,7 +174,8 @@ public final class LedgerHandle {
       try {
         settled.flush(settledSlot);
       } catch (IOException e) {
-        throw new UncheckedIOException("folding settled UTxO layers failed", e);
+        // CN158: a disk fault is a storage failure (upstream FsError -> ShutdownNode), not a raw IO one.
+        throw new StorageException("folding settled UTxO layers failed", e);
       }
     } finally {
       settled.endFold(settledSlot);

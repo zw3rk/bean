@@ -291,4 +291,51 @@ final class CollateralFeeStoreTest {
       delegate.close();
     }
   }
+
+  /**
+   * AD145: a channel-death rescan rebuilds the index into a fresh map; a lock-free reader never
+   * sees a present record as unrecorded while it runs (the old clear-then-refill window), and the
+   * rescan still rebuilds from disk (+) and still truncates a torn tail (-, see the torn-tail test
+   * above).
+   */
+  @Test
+  void aRescanNeverHidesARecordedFeeFromALockFreeReader(@TempDir Path dir) throws Exception {
+    java.lang.reflect.Field channelField = CollateralFeeStore.class.getDeclaredField("channel");
+    channelField.setAccessible(true);
+    try (CollateralFeeStore s = CollateralFeeStore.open(dir)) {
+      for (int i = 0; i < 1_000; i++) {
+        byte[] h = new byte[32];
+        h[0] = (byte) i;
+        h[1] = (byte) (i >> 8);
+        h[2] = 0x55;
+        s.record(i, h, List.of(new CollateralFeeStore.Fee(filled(0x01), 100L + i)));
+      }
+      byte[] probe = new byte[32];
+      probe[2] = 0x55; // block 0
+      java.util.concurrent.atomic.AtomicBoolean stop = new java.util.concurrent.atomic.AtomicBoolean();
+      java.util.concurrent.atomic.AtomicLong misses = new java.util.concurrent.atomic.AtomicLong();
+      Thread reader =
+          new Thread(
+              () -> {
+                while (!stop.get()) {
+                  if (s.fee(probe, filled(0x01)).isEmpty()) {
+                    misses.incrementAndGet();
+                  }
+                }
+              });
+      reader.start();
+      for (int round = 0; round < 30; round++) {
+        ((java.nio.channels.FileChannel) channelField.get(s)).close(); // the channel dies
+        s.record(
+            100_000L + round,
+            filled(0xC0 + round),
+            List.of(new CollateralFeeStore.Fee(filled(0x02), 1L)));
+      }
+      stop.set(true);
+      reader.join();
+      assertEquals(0L, misses.get(), "a present record was never seen as unrecorded");
+      assertEquals(OptionalLong.of(100L), s.fee(probe, filled(0x01)));
+      assertEquals(1_030, s.blockCount(), "the rescan rebuilt every durable record");
+    }
+  }
 }

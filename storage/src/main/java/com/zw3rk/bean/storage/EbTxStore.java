@@ -1452,7 +1452,7 @@ public final class EbTxStore implements AutoCloseable {
               StandardOpenOption.READ,
               StandardOpenOption.WRITE,
               LinkOption.NOFOLLOW_LINKS);
-    } catch (UncheckedIOException | IOException publishFailed) {
+    } catch (UncheckedIOException | StorageException | IOException publishFailed) {
       // The rename above already published the compacted file, so the old channel now dangles
       // on the unlinked inode: any later put through it would vanish silently. Close it — but
       // keep the survivors' (post-compaction) index, so contains/size/get still see the records
@@ -1657,7 +1657,8 @@ public final class EbTxStore implements AutoCloseable {
     try (opened) {
       forceChannel(opened);
     } catch (IOException forceFailed) {
-      throw new UncheckedIOException(forceFailed);
+      // CN158: classified as a storage failure (node halt), not a raw UncheckedIOException.
+      throw new StorageException("forcing directory " + directory, forceFailed);
     }
   }
 

@@ -106,7 +106,10 @@ public final class CollateralFeeStore implements AutoCloseable {
   }
 
   private final Path dir; // null for an in-memory store
-  private final ConcurrentHashMap<HashKey, Map<HashKey, Long>> byBlock = new ConcurrentHashMap<>();
+  // AD145: volatile reference, swapped whole by scan() — lock-free fee()/blockCount() readers must
+  // never see a half-rebuilt index (a cleared-then-refilled map hid recorded fees mid-rescan).
+  private volatile ConcurrentHashMap<HashKey, Map<HashKey, Long>> byBlock =
+      new ConcurrentHashMap<>();
   private FileChannel channel; // guarded by this; null in memory
   private long writeOffset; // guarded by this
   private volatile boolean complete;
@@ -352,11 +355,20 @@ public final class CollateralFeeStore implements AutoCloseable {
 
   /** Rebuild the index from disk; truncate a torn tail; return the append offset. */
   private long scan() throws IOException {
-    byBlock.clear();
-    return scanTail();
+    // AD145: rebuild into a fresh map and publish it in one volatile write; readers keep the
+    // complete old index until then, and an I/O failure mid-scan leaves it untouched.
+    ConcurrentHashMap<HashKey, Map<HashKey, Long>> fresh = new ConcurrentHashMap<>();
+    long offset = scanTail(fresh);
+    byBlock = fresh;
+    return offset;
   }
 
+  /** Extend the live index from the data file (idempotent: the same keys are put again). */
   private long scanTail() throws IOException {
+    return scanTail(byBlock);
+  }
+
+  private long scanTail(ConcurrentHashMap<HashKey, Map<HashKey, Long>> into) throws IOException {
     long size = channel.size();
     if (size > Integer.MAX_VALUE) {
       throw new IOException("implausible collateral-fee store size " + size);
@@ -403,7 +415,7 @@ public final class CollateralFeeStore implements AutoCloseable {
       for (Fee f : fees) {
         entry.put(HashKey.wrap(f.txId()), f.coin());
       }
-      byBlock.put(HashKey.wrap(hash), Map.copyOf(entry));
+      into.put(HashKey.wrap(hash), Map.copyOf(entry));
       good = all.position();
     }
     truncatedLastScan = good < size;
