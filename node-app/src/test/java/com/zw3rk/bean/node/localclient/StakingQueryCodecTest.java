@@ -19,6 +19,7 @@ package com.zw3rk.bean.node.localclient;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborReader;
@@ -836,5 +837,77 @@ final class StakingQueryCodecTest {
     byte[] out = StakingQueryCodec.encodeProposals(many);
     assertEquals((byte) 0x9f, out[0], "indefinite array header");
     assertEquals((byte) 0xff, out[out.length - 1], "break terminator");
+  }
+
+  // ---- CN22 / CN51: credential-set arguments ---------------------------------------------------
+
+  /** {@code 9f 00 581c<h> ff}: an indefinite-length Credential tuple. */
+  private static byte[] indefTuple(int credType, int fill) {
+    return new CborWriter()
+        .writeEncoded(hex("9f"))
+        .writeUInt(credType)
+        .writeBytes(h28(fill))
+        .writeEncoded(hex("ff"))
+        .toByteArray();
+  }
+
+  private static byte[] concat(byte[]... parts) {
+    java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream();
+    for (byte[] p : parts) {
+      o.writeBytes(p);
+    }
+    return o.toByteArray();
+  }
+
+  /** CN51 (+): an indefinite tuple decodes, in a definite set and beside a definite tuple. */
+  @Test
+  void cn51IndefiniteCredentialTupleIsAccepted() {
+    byte[] set = concat(hex("82"), indefTuple(0, 0x11), cred(1, 0x22));
+    Set<Credential> out = StakingQueryCodec.decodeCredentialSet(set);
+    assertEquals(2, out.size());
+    assertTrue(out.contains(new Credential(false, h28(0x11))));
+    assertTrue(out.contains(new Credential(true, h28(0x22))));
+  }
+
+  /** CN51 (-): a 3-element tuple and a tuple missing its break are still refused. */
+  @Test
+  void cn51MalformedTuplesAreRefused() {
+    byte[] three =
+        concat(
+            hex("81 83 00"), new CborWriter().writeBytes(h28(1)).toByteArray(), hex("00"));
+    assertThrows(IllegalArgumentException.class, () -> StakingQueryCodec.decodeCredentialSet(three));
+    byte[] extra =
+        concat(
+            hex("81 9f 00"),
+            new CborWriter().writeBytes(h28(1)).toByteArray(),
+            hex("00 ff"));
+    assertThrows(IllegalArgumentException.class, () -> StakingQueryCodec.decodeCredentialSet(extra));
+  }
+
+  /** CN22 (-): a repeated credential or pool id fails the whole query decode. */
+  @Test
+  void cn22DuplicateElementsAreRefused() {
+    byte[] dupCreds = concat(hex("d90102 82"), cred(0, 0x33), cred(0, 0x33));
+    assertThrows(
+        IllegalArgumentException.class, () -> StakingQueryCodec.decodeCredentialSet(dupCreds));
+    byte[] dupIndef = concat(hex("82"), indefTuple(1, 0x44), cred(1, 0x44));
+    assertThrows(
+        IllegalArgumentException.class, () -> StakingQueryCodec.decodeCredentialSet(dupIndef));
+    byte[] dupPools =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeBytes(h28(0x05))
+            .writeBytes(h28(0x05))
+            .toByteArray();
+    assertThrows(IllegalArgumentException.class, () -> StakingQueryCodec.decodePoolIdSet(dupPools));
+  }
+
+  /** CN22 (+): distinct elements and the same hash under the two constructors decode; so does {}. */
+  @Test
+  void cn22DistinctAndEmptySetsStillDecode() {
+    byte[] distinct = concat(hex("d90102 82"), cred(0, 0x33), cred(1, 0x33));
+    assertEquals(2, StakingQueryCodec.decodeCredentialSet(distinct).size());
+    assertEquals(0, StakingQueryCodec.decodeCredentialSet(hex("80")).size());
+    assertEquals(0, StakingQueryCodec.decodePoolIdSet(hex("d9010280")).size());
   }
 }

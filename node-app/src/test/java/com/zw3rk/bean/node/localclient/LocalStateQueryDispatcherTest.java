@@ -640,6 +640,30 @@ final class LocalStateQueryDispatcherTest {
     }
   }
 
+  /** CN60: the direct DebugChainDepState query [2, era, [13]] is served, bare, not closed. */
+  @Test
+  void cn60DirectDebugChainDepStateIsServedBareAndGetCborFormIsUnchanged() {
+    byte[] direct = preview.answer(hex("82 00 82 00 82 06 81 0d"));
+    byte[] wrapped = preview.answer(hex("82 00 82 00 82 06 82 09 81 0d"));
+    CborReader dr = new CborReader(MemorySegment.ofArray(direct));
+    assertEquals(1, dr.readArrayHeader()); // current-era success envelope
+    assertEquals(2, dr.readArrayHeader()); // Versioned [0, PraosState]: no GetCBOR bstr wrap
+    assertEquals(0, dr.readUInt());
+    assertEquals(7, dr.readArrayHeader());
+    // - the GetCBOR form is unchanged (envelope, then tag 24 over the very same bytes).
+    CborReader wr = new CborReader(MemorySegment.ofArray(wrapped));
+    assertEquals(1, wr.readArrayHeader());
+    byte[] inner = wr.readCborInCbor().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
+    byte[] directBody = java.util.Arrays.copyOfRange(direct, 1, direct.length);
+    assertArrayEquals(directBody, inner, "the direct reply is the GetCBOR payload, unwrapped");
+  }
+
+  @Test
+  void cn60DirectDebugChainDepStateWithAnArgumentIsRefused() {
+    assertThrows(
+        RuntimeException.class, () -> preview.answer(hex("82 00 82 00 82 06 82 0d 80")));
+  }
+
   @Test
   void ocertCountersReturnsTheStateMap() {
     // Regression_n2c_ocert_counters_exposure_gap: a chain-following node's real, tracked op-cert

@@ -901,7 +901,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
       // N2C27-1: no-arg queries are exactly [tag], one-arg queries exactly [tag, arg] — any
       // other arity is a malformed envelope, not a query with extra items to skip.
       switch (tag) {
-        case 0, 1, 3, 5, 7, 11, 16, 37 -> {
+        case 0, 1, 3, 5, 7, 11, 13, 16, 37 -> {
           requireLen(innerLen, 1, "Conway query tag " + tag);
           arg = null;
         }
@@ -958,6 +958,9 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
           // as 80. eraIndex is this query's own envelope arm. Tag 36 (GetPoolDistr2, the API form
           // with the set-snapshot source) is served under GetCBOR (case 9) below.
           case 37 -> poolDistrOrEmpty(state.stakeDistributionCbor(eraIndex == DIJKSTRA_ERA_INDEX));
+          // CN60: DebugChainDepState served directly ([2, era, [13]], decodeShelleyQuery (1, 13)):
+          // the bare ChainDepState, not the GetCBOR mkSerialised bytestring of the [9, [13]] form.
+          case 13 -> protocolStateBytes();
           // GetStakeDistribution (tag 5, deprecated) — older cardano-cli versions (10.x) send
           // this for `query stake-distribution`. Upstream (0ce94ef21 Shelley/Ledger/Query.hs:
           // 164-165, :950) decodes (1, 5) as GetStakeDistribution, whose result type is the
@@ -1849,6 +1852,11 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * computes against the wrong randomness, so the follow boot is the fix, not the query.
    */
   private byte[] protocolState() {
+    return new CborWriter().writeCborInCbor(protocolStateBytes()).toByteArray();
+  }
+
+  /** The bare {@code ChainDepState} (Versioned PraosState) the direct query answers (CN60). */
+  private byte[] protocolStateBytes() {
     CborWriter inner = new CborWriter();
     inner.writeArrayHeader(2).writeUInt(0); // Util.Versioned wrapper, format version 0
     inner.writeArrayHeader(7); // PraosState's 7 fields (pre-previousEpochNonce form)

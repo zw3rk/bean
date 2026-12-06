@@ -123,8 +123,10 @@ final class StakingQueryCodec {
     long n = r.readArrayHeader();
     boolean indef = n < 0;
     for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
-      long tupleLen = r.readArrayHeader(); // [credType, hash]
-      if (tupleLen != 2) {
+      // CN51: the reference reads the tuple with decodeListLenOrIndef, so a definite 2-element
+      // array and an indefinite one (9f 00 581c<28B> ff) both decode; anything else is refused.
+      long tupleLen = r.readArrayHeader(); // [credType, hash]; -1 = indefinite
+      if (tupleLen != 2 && tupleLen != -1) {
         throw new IllegalArgumentException(
             "expected 2-element Credential [credType, hash], got length " + tupleLen);
       }
@@ -134,7 +136,14 @@ final class StakingQueryCodec {
             "unknown Credential constructor tag: " + Long.toUnsignedString(credType));
       }
       byte[] hash = CborSegments.bytes(r.readByteString());
-      creds.add(new Credential(credType == 1, hash));
+      if (tupleLen == -1 && !r.tryReadBreak()) {
+        throw new IllegalArgumentException(
+            "indefinite Credential tuple has more than 2 elements or no break");
+      }
+      // CN22: decodeSetEnforceNoDuplicates (era version >= 9) fails the whole query on a repeat.
+      if (!creds.add(new Credential(credType == 1, hash))) {
+        throw new IllegalArgumentException("duplicate Credential in the query set");
+      }
     }
     return creds;
   }
@@ -163,7 +172,10 @@ final class StakingQueryCodec {
       if (poolBytes.length != 28) {
         throw new IllegalArgumentException("pool id must be 28 bytes, got " + poolBytes.length);
       }
-      ids.add(java.util.HexFormat.of().formatHex(poolBytes));
+      // CN22: no-duplicates enforcement, as for the credential set.
+      if (!ids.add(java.util.HexFormat.of().formatHex(poolBytes))) {
+        throw new IllegalArgumentException("duplicate pool id in the query set");
+      }
     }
     return ids;
   }
