@@ -56,6 +56,25 @@ final class HeaderValidationSources {
     }
   }
 
+  /** CN49: {@link #strictMaxBlockHeaderSizeAt} answer for a wired source that cannot answer. */
+  static final long BOUND_UNAVAILABLE = -1L;
+
+  /**
+   * CN49: as {@link #maxBlockHeaderSizeAt}, but a source that IS wired yet answers 0 (no pparams)
+   * or throws gives {@link #BOUND_UNAVAILABLE}: the reference's {@code HeaderSizeTooLarge} check
+   * (EnvelopeChecks.hs:86) reads the ledger's {@code ccMaxBHSize} unconditionally, so a header is
+   * never admitted unjudged once a ledger source exists. Both sources null (unwired fixture or
+   * boot) still answers 0, "no check".
+   */
+  static long strictMaxBlockHeaderSizeAt(
+      long slot, LongUnaryOperator maxBlockHeaderSizeAt, LongSupplier maxBlockHeaderSize) {
+    if (maxBlockHeaderSizeAt == null && maxBlockHeaderSize == null) {
+      return 0L;
+    }
+    long bound = maxBlockHeaderSizeAt(slot, maxBlockHeaderSizeAt, maxBlockHeaderSize);
+    return bound > 0 ? bound : BOUND_UNAVAILABLE;
+  }
+
   /**
    * The Leios parameters in force at {@code slot}, or {@code null} when none can be had. Judged as
    * unknown parameters: refused, never admitted unjudged.

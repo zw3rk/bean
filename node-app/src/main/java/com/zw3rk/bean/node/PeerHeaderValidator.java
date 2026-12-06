@@ -433,8 +433,8 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
   private java.util.function.LongUnaryOperator maxBlockHeaderSizeAt;
 
   /**
-   * HDR27-1: wire the flat max block-header size (the snapshot's served pparams). A failing source
-   * reads as unset (0), never as a refusal.
+   * HDR27-1: wire the flat max block-header size (the snapshot's served pparams). Once wired, a source that
+   * fails or answers 0 refuses headers (CN49), as the reference does.
    */
   public void setMaxBlockHeaderSize(java.util.function.LongSupplier source) {
     this.maxBlockHeaderSize = source;
@@ -454,9 +454,12 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     this.maxBlockHeaderSizeAt = source;
   }
 
-  /** HDR27-1: the header-size bound in force at {@code slot}, or 0 when unknown/unreadable. */
+  /**
+   * HDR27-1: the header-size bound in force at {@code slot}; 0 when no source is wired, {@link
+   * HeaderValidationSources#BOUND_UNAVAILABLE} when one is wired but cannot answer (CN49).
+   */
   private long maxBlockHeaderSizeAt(long slot) {
-    return HeaderValidationSources.maxBlockHeaderSizeAt(
+    return HeaderValidationSources.strictMaxBlockHeaderSizeAt(
         slot, maxBlockHeaderSizeAt, maxBlockHeaderSize);
   }
 
@@ -757,8 +760,13 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     // against the bound in force at its slot. Before the Leios checks and before any state
     // mutation, so an oversize header is refused with nothing to unwind — and never recorded as
     // HEADER_CRYPTO (a bloated envelope is not a crypto failure, and must not de-peer the issuer).
-    // Unset (0) or unreadable fails open, exactly as before this fix.
+    // CN49: fully unwired (no source at all: fixtures, a boot with no parameters) means no check;
+    // a WIRED source that answers 0 or throws refuses (the reference reads ccMaxBHSize
+    // unconditionally and never admits a header it cannot size-check).
     long maxBhSize = maxBlockHeaderSizeAt(slot);
+    if (maxBhSize == HeaderValidationSources.BOUND_UNAVAILABLE && header.rawHeader() != null) {
+      return false;
+    }
     if (maxBhSize > 0 && header.rawHeader() != null && header.rawHeader().length > maxBhSize) {
       return false;
     }
@@ -920,6 +928,13 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     if (sigma == null) {
       sigma = Ratio.ZERO; // absent issuer: σ = 0, exactly as the direct computation reads
     }
+    // CN20 (owner ruling 2026-12-06): the OFF/MONITOR operator switch (-Dcardano.bean.peer.leadership,
+    // default ENFORCE) is KEPT as a safety switch for the #156/#149 σ-pipeline hazards. Open
+    // divergence, NEEDS_OWNER_DECISION: under ENFORCE a header whose leadership cannot be judged
+    // (distribution unwired, or beyond the settled frontier) is still admitted on the σ-independent
+    // chain only. The reference holds such a header back until the ledger view can judge it; bean's
+    // header-first follow has no "defer until forecastable" state, and refusing here would
+    // false-reject canonical headers and wedge the follow (#149).
     boolean checkLeadership = leadershipMode == LeadershipMode.ENFORCE && leadershipApplicable;
     // The same switch that decides whether the leader threshold refuses decides whether absence
     // does: enforce refuses, monitor reports (below), off asserts neither.

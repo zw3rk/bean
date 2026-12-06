@@ -1738,6 +1738,52 @@ final class MultiPeerFollowerTest {
   }
 
   /**
+   * CN24 (owner ruling 2026-12-06): by DEFAULT a trusted seed's chain that forks deeper than k below
+   * our tip is not switched to — the reference never makes such a switch. The opt-in is exercised
+   * by {@link #trustedDeepSwitchEmitsTheDeepChunksTip}. The seed stays unbanned.
+   */
+  @Test
+  @Timeout(20)
+  void cn24_defaultRefusesTheDeepSwitchOntoATrustedSeed(@TempDir java.nio.file.Path dir) {
+    System.clearProperty(MultiPeerFollower.DEEP_TRUSTED_REANCHOR_PROPERTY);
+    ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2);
+    setReanchorPauses(db, 1);
+    try {
+      byte[] prev = new byte[0];
+      for (int n = 0; n <= 5; n++) {
+        byte[] ns8 = hdr(n, 100L * n, prev, 0x40);
+        db.addBlock(toBlock(ns8));
+        prev = hashOf(ns8);
+      }
+      ChainExtension.Parent anchor =
+          db.recentCheckpointParents(16).stream()
+              .filter(parent -> parent.blockNo() == 1)
+              .findFirst()
+              .orElseThrow();
+      byte[] forkPrev = anchor.hash();
+      List<ChainSyncMessage> script = new ArrayList<>();
+      script.add(new ChainSyncMessage.RollBackward(Point.at(anchor.slotNo(), anchor.hash()), AHEAD));
+      for (int n = 2; n <= 6; n++) {
+        byte[] ns8 = hdr(n, 100L * n + 1, forkPrev, 0x41, 9_000_000L);
+        forkPrev = hashOf(ns8);
+        script.add(new ChainSyncMessage.RollForward(ns8, AHEAD));
+      }
+      script.add(new ChainSyncMessage.AwaitReply());
+      ScriptedPeer peer = new ScriptedPeer(Point.at(anchor.slotNo(), anchor.hash()), script);
+      MultiPeerFollower f =
+          follower(db, true, peer, MultiPeerConfig.builder().seedPeers(Set.of("peerA")).build());
+
+      f.runPeer("peerA", () -> !peer.exhausted());
+
+      assertEquals(5, db.tip().orElseThrow().blockNo(), "bean keeps its own chain, as the reference");
+      assertFalse(f.registry().isBanned("peerA"), "the trusted seed is held, never banned");
+    } finally {
+      setReanchorPauses(db, 0);
+      db.close();
+    }
+  }
+
+  /**
    * ChainDb {@code k} is 2 and the settler is paused, so block 1 stays in the volatile fragment and
    * a fork from it is deeper than {@code k}. The trusted seed's deep report chunks on the declared
    * body size, so the committed tip is the first fork header, not the fragment tip.
@@ -1745,6 +1791,8 @@ final class MultiPeerFollowerTest {
   @Test
   @Timeout(20)
   void trustedDeepSwitchEmitsTheDeepChunksTip(@TempDir java.nio.file.Path dir) {
+    // CN24: the deep re-anchor onto a trusted seed is an explicit operator opt-in (default off).
+    System.setProperty(MultiPeerFollower.DEEP_TRUSTED_REANCHOR_PROPERTY, "true");
     ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2);
     setReanchorPauses(db, 1);
     try (TraceCapture trace = new TraceCapture()) {
@@ -1794,6 +1842,7 @@ final class MultiPeerFollowerTest {
       assertFalse(lines.get(0).contains("AddedToCurrentChain"));
       assertFalse(trace.out.toString().contains("AdoptedBlock"));
     } finally {
+      System.clearProperty(MultiPeerFollower.DEEP_TRUSTED_REANCHOR_PROPERTY);
       setReanchorPauses(db, 0);
       db.close();
     }

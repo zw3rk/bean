@@ -307,6 +307,8 @@ final class Regression_adopt_stuck_watchdog {
   @Test
   @Timeout(30)
   void aTrustedReanchorTheGateHoldsIsRecordedAsHeldAndBansNoOne(@TempDir java.nio.file.Path dir) {
+    // CN24: the deep re-anchor is an explicit operator opt-in (default off, as the reference).
+    System.setProperty(MultiPeerFollower.DEEP_TRUSTED_REANCHOR_PROPERTY, "true");
     DeepFork f = new DeepFork(dir);
     MultiPeerFollower follower = f.follower(java.util.Set.of("seed"));
     java.util.concurrent.atomic.AtomicInteger calls =
@@ -315,7 +317,11 @@ final class Regression_adopt_stuck_watchdog {
 
     // One tick: the shallow attempt is refused as too deep, the re-anchor is held. Stop there, so a
     // later tick's re-anchor backoff (REJECTED_TOO_DEEP, no report) cannot overwrite the stamp.
-    follower.runPeer("seed", () -> !f.peer.drained() && calls.get() == 0);
+    try {
+      follower.runPeer("seed", () -> !f.peer.drained() && calls.get() == 0);
+    } finally {
+      System.clearProperty(MultiPeerFollower.DEEP_TRUSTED_REANCHOR_PROPERTY);
+    }
 
     assertEquals(1, calls.get(), "only the re-anchor consulted the gate");
     assertEquals(5, f.db.tip().orElseThrow().blockNo(), "nothing adopted unjudged");

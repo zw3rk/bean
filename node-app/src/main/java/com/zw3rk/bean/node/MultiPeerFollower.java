@@ -543,6 +543,26 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
   static final long RE_ANCHOR_BACKOFF_MILLIS = 30_000;
 
   /**
+   * CN24: operator opt-in (default OFF) to switch onto an operator-trusted seed's chain that forks
+   * deeper than k below our tip (#183 / LF-2). The reference never makes such a switch
+   * (RolledBackPastIntersection ends the sync), so by default bean refuses too; a node that
+   * stranded itself on a wrong fork (a testnet respin) sets this to re-anchor, and every use is
+   * logged at WARNING by {@code reAnchorToTrustedPeer}.
+   */
+  static final String DEEP_TRUSTED_REANCHOR_PROPERTY = "cardano.bean.reanchor.deepTrustedSeed";
+
+  static boolean deepTrustedReanchorEnabled() {
+    return Boolean.getBoolean(DEEP_TRUSTED_REANCHOR_PROPERTY);
+  }
+
+  /**
+   * CN53/CN54: how long a peer is held off after IntersectNotFound or a deeper-than-k RollBackward
+   * (the reference only ends that peer's ChainSync client and keeps it eligible for retry). Ten
+   * minutes bounds the redial churn of a peer that keeps failing the same way.
+   */
+  static final long PEER_COOLDOWN_NANOS = 10L * 60L * 1_000_000_000L;
+
+  /**
    * #88 fast peer-quality eviction. The producer orphans a forged block when it is behind / on a
    * stale tip at its leader slot; the parallel-follower study (#84) traced that to slow
    * ledger-peers not evicted fast enough — the 150 s {@link #STALL_RECOVERY_MILLIS} backstop is far
@@ -4788,13 +4808,16 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
                 peer, intersectPoints.size()));
         return null;
       }
-      registry.ban(peer);
+      // CN53: the reference ends only this peer's ChainSync client (SendMsgDone) and leaves the
+      // peer eligible for retry (Client.hs:1076). Hold it off for a bounded cooldown instead of
+      // banning it for the process lifetime; SEC-F-3 (never adopt, no fragment) is unchanged.
+      registry.cooldown(peer, PEER_COOLDOWN_NANOS);
       LOG.log(
           System.Logger.Level.WARNING,
           String.format(
-              "[multipeer] peer %s BANNED — no intersection found among the %d points we offered."
-                  + " Rejecting the fragment; no adopt.",
-              peer, intersectPoints.size()));
+              "[multipeer] peer %s held off for %d s — no intersection found among the %d points we"
+                  + " offered. Rejecting the fragment; no adopt (CN53).",
+              peer, PEER_COOLDOWN_NANOS / 1_000_000_000L, intersectPoints.size()));
       return null;
     }
     if (!intersectPoints.contains(found.point())) {
@@ -5253,13 +5276,19 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
                       peer, rollBackward.point(), securityParamK));
               return false;
             }
-            registry.ban(peer);
+            // CN54: the reference returns RolledBackPastIntersection as a graceful per-peer
+            // termination, no ban, retryable (Client.hs:1574). The settled chain stays untouched;
+            // the peer is held off for a bounded cooldown rather than banned for the process.
+            registry.cooldown(peer, PEER_COOLDOWN_NANOS);
             LOG.log(
                 System.Logger.Level.WARNING,
                 String.format(
-                    "[multipeer] peer %s BANNED — rollback to %s is deeper than k=%d below our tip;"
-                        + " refusing to truncate settled history (#110)",
-                    peer, rollBackward.point(), securityParamK));
+                    "[multipeer] peer %s held off for %d s — rollback to %s is deeper than k=%d"
+                        + " below our tip; refusing to truncate settled history (#110, CN54)",
+                    peer,
+                    PEER_COOLDOWN_NANOS / 1_000_000_000L,
+                    rollBackward.point(),
+                    securityParamK));
             return false;
           }
           if (!state.fragment.rollback(
@@ -5608,6 +5637,20 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
                   String.format("[multipeer] peer %s BANNED — fork deeper than k", peer));
             }
             case REANCHOR -> {
+              if (!deepTrustedReanchorEnabled()) {
+                // CN24 (owner ruling 2026-12-06): like the reference, never switch to a chain
+                // that forks more than k blocks back. The seed is not banned (it is trusted);
+                // the tick ends so no untrusted sibling is adopted in its place.
+                LOG.log(
+                    System.Logger.Level.WARNING,
+                    String.format(
+                        "[multipeer] trusted seed %s offers a chain forked deeper than k=%d below"
+                            + " our tip — NOT switching (default, as the reference); opt in to the"
+                            + " deep re-anchor with -D%s=true (#183)",
+                        peer, securityParamK, DEEP_TRUSTED_REANCHOR_PROPERTY));
+                trustedSeedReanchorHeld = true;
+                break;
+              }
               ReanchorResult deep =
                   reAnchorToTrustedPeer(peer, fragment, session, report); // never ban the seed
               outcome = deep.outcome();

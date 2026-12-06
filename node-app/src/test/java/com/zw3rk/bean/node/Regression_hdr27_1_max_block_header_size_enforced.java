@@ -166,10 +166,9 @@ final class Regression_hdr27_1_max_block_header_size_enforced {
     exact.setMaxBlockHeaderSize(() -> (long) raw.length);
     assertTrue(exact.verify(header(5, 6, new byte[raw.length])), "length == max must pass");
 
-    PeerHeaderValidator unset = validator(counters(ISSUER, 5));
-    unset.setMaxBlockHeaderSize(() -> 0L);
-    assertTrue(
-        unset.verify(header(5, 6, new byte[raw.length + 1])), "an unset (0) bound must fail open");
+    // CN49 (owner ruling 2026-12-06, aligned with EnvelopeChecks.hs:86): a WIRED source that
+    // answers 0 no longer fails open for PeerHeaderValidator — see cn49_* below. HeaderMonitor
+    // (observe-only) keeps its fail-open reading, asserted further down.
 
     PeerHeaderValidator unwired = validator(counters(ISSUER, 5));
     assertTrue(
@@ -187,6 +186,50 @@ final class Regression_hdr27_1_max_block_header_size_enforced {
     unsetMonitor.setMaxBlockHeaderSize(() -> 0L);
     unsetMonitor.setEnforce(true);
     assertTrue(unsetMonitor.check(raw), "an unset (0) bound must fail open in enforce mode");
+  }
+
+  // ---- CN49: a wired-but-unreadable bound refuses; a fully unwired validator still passes -------
+
+  /** CN49 (-): a wired source answering 0 refuses an oversize AND an ordinary header. */
+  @Test
+  void cn49_wiredSourceAnsweringZeroRefuses() {
+    PeerHeaderValidator v = validator(counters(ISSUER, 5));
+    v.setMaxBlockHeaderSize(() -> 0L);
+    assertFalse(v.verify(header(5, 6, new byte[200])), "no bound to check against: refused");
+    assertEquals(
+        Map.of(HexFormat.of().formatHex(Blake2b.hash224(ISSUER)), 5L),
+        v.opcertCountersSnapshot(),
+        "the refusal leaves the opcert baseline alone");
+  }
+
+  /** CN49 (-): a wired source that throws refuses, as does a throwing per-slot schedule. */
+  @Test
+  void cn49_wiredSourceThatThrowsRefuses() {
+    PeerHeaderValidator flat = validator(counters(ISSUER, 5));
+    flat.setMaxBlockHeaderSize(
+        () -> {
+          throw new IllegalStateException("pparams unreadable");
+        });
+    assertFalse(flat.verify(header(5, 6, new byte[10])));
+    PeerHeaderValidator perSlot = validator(counters(ISSUER, 5));
+    perSlot.setMaxBlockHeaderSizeAt(
+        slot -> {
+          throw new IllegalStateException("schedule unreadable");
+        });
+    assertFalse(perSlot.verify(header(5, 6, new byte[10])));
+  }
+
+  /** CN49 (+): fully unwired (fixture) validators and readable bounds still admit. */
+  @Test
+  void cn49_unwiredAndReadableStillAdmit() {
+    assertTrue(validator(counters(ISSUER, 5)).verify(header(5, 6, new byte[500])), "unwired");
+    PeerHeaderValidator readable = validator(counters(ISSUER, 5));
+    readable.setMaxBlockHeaderSizeAt(slot -> 1_100L);
+    assertTrue(readable.verify(header(5, 6, new byte[1_100])), "length == bound");
+    assertEquals(
+        HeaderValidationSources.BOUND_UNAVAILABLE,
+        HeaderValidationSources.strictMaxBlockHeaderSizeAt(1L, null, () -> 0L));
+    assertEquals(0L, HeaderValidationSources.strictMaxBlockHeaderSizeAt(1L, null, null));
   }
 
   // ---- harness

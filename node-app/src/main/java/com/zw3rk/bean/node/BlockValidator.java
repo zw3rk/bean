@@ -797,8 +797,57 @@ public final class BlockValidator {
               + MonitoredRule.BLOCK_BODY_SIZE.property()
               + "=true enforces)");
     }
+    judgeHeaderProtVerTooHigh(view, point);
     judgeW41BlockBody(view, point);
   }
+
+  /**
+   * CN28: the Conway BBODY rule {@code HeaderProtVerTooHigh} (cardano-ledger {@code a8202cd7f3
+   * eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Bbody.hs:296-318}): a header whose declared
+   * protocol major exceeds the ledger's major plus one is refused. Upstream applies it on Mainnet,
+   * and on any network once the ledger major is 12 or more ("disable ... for testnets until we are
+   * in Dijkstra", cardano-ledger #5763); a testnet below that signals freely (Preview signals PV12
+   * over enacted PV11, which the {@code +1} form accepts anyway). The ledger major is {@link
+   * #rulesForSlot} for the block's slot, as {@link #judgeW41BlockBody} reads it. Dijkstra blocks
+   * keep their own rule there; Babbage and earlier blocks have none.
+   *
+   * <p>An enforcing validator throws {@link ProtocolException}; a monitoring one logs the
+   * violation and lets the block through, the posture of every phase-1 rule {@link #check} judges.
+   */
+  void judgeHeaderProtVerTooHigh(BlockView view, Point point) {
+    if (view.isDijkstra()) {
+      return;
+    }
+    long expectedCurrent = rulesForSlot(view.header().slot()).major();
+    if (expectedCurrent < CONWAY_FIRST_MAJOR) {
+      return;
+    }
+    boolean mainnet = networkId == MAINNET_NETWORK_ID;
+    if (!mainnet && expectedCurrent < DIJKSTRA_FIRST_MAJOR) {
+      return;
+    }
+    long supplied = view.header().protocolMajor();
+    long expected = expectedCurrent + 1;
+    if (supplied <= expected) {
+      return;
+    }
+    String message =
+        "Conway BBODY at "
+            + point
+            + ": header protocol major "
+            + supplied
+            + " > ledger protocol major "
+            + expectedCurrent
+            + " + 1 (HeaderProtVerTooHigh)";
+    if (enforce) {
+      throw new ProtocolException(message);
+    }
+    LOG.log(System.Logger.Level.WARNING, "⚠ " + message + " (monitor-only)");
+  }
+
+  private static final long CONWAY_FIRST_MAJOR = 9;
+  private static final long DIJKSTRA_FIRST_MAJOR = 12;
+  private static final int MAINNET_NETWORK_ID = 1;
 
   /**
    * LF4 (rc-2026w41 step 7b): the two BBODY rules cardano-ledger {@code 505fa722} adds for a

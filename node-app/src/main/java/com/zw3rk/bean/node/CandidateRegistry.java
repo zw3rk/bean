@@ -43,6 +43,22 @@ public final class CandidateRegistry {
   private final Set<String> banned = new HashSet<>();
 
   /**
+   * CN53/CN54: peers held off for a bounded time, not banned for the process lifetime. The
+   * reference ends only the ChainSync client of a peer whose chain shares none of our points
+   * (IntersectNotFound) or that rolls back past our k (RolledBackPastIntersection) and leaves the
+   * peer eligible for retry. Value: the {@link #nanoClock} reading at which the cooldown ends.
+   */
+  private final Map<String, Long> cooling = new HashMap<>();
+
+  /** Monotonic clock for {@link #cooling}; replaced by tests. */
+  private java.util.function.LongSupplier nanoClock = System::nanoTime;
+
+  /** Test seam: replace the monotonic clock behind {@link #cooldown}. */
+  synchronized void setNanoClock(java.util.function.LongSupplier clock) {
+    this.nanoClock = clock;
+  }
+
+  /**
    * #183 (LF-2): the operator-configured trust anchors ({@code --peers} / {@code --target} /
    * bootstrap peers). A trusted peer is <b>never</b> added to the ban set — {@link #ban} is a no-op
    * for it — so a {@code >k} deep-fork (or any other adversary reason) can never remove bean's path
@@ -78,7 +94,7 @@ public final class CandidateRegistry {
    * exceed the bound (replacing an existing peer never does).
    */
   public synchronized boolean register(String peerId, CandidateFragment fragment) {
-    if (banned.contains(peerId)) {
+    if (banned.contains(peerId) || isCooling(peerId)) {
       return false;
     }
     if (!fragments.containsKey(peerId) && fragments.size() >= maxPeers) {
@@ -137,8 +153,38 @@ public final class CandidateRegistry {
     return banned.remove(peerId);
   }
 
+  /**
+   * Whether {@code peerId} is refused now: banned for the process, or inside a {@link #cooldown}.
+   * A cooldown lapses by itself, after which the peer is eligible again.
+   */
   public synchronized boolean isBanned(String peerId) {
-    return banned.contains(peerId);
+    return banned.contains(peerId) || isCooling(peerId);
+  }
+
+  private boolean isCooling(String peerId) {
+    Long until = cooling.get(peerId);
+    if (until == null) {
+      return false;
+    }
+    if (nanoClock.getAsLong() - until >= 0) {
+      cooling.remove(peerId);
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * CN53/CN54: hold {@code peerId} off for {@code nanos} — drop its candidate and refuse
+   * registration until the time passes — without a permanent ban. Returns {@code false} for an
+   * operator-trusted anchor (never held off, as {@link #ban}) or a peer already banned.
+   */
+  public synchronized boolean cooldown(String peerId, long nanos) {
+    if (trusted.contains(peerId) || banned.contains(peerId)) {
+      return false;
+    }
+    cooling.put(peerId, nanoClock.getAsLong() + nanos);
+    fragments.remove(peerId);
+    return true;
   }
 
   public synchronized Optional<CandidateFragment> fragment(String peerId) {
@@ -151,7 +197,8 @@ public final class CandidateRegistry {
 
   /** Peers banned for this process (the 📶 sync status line). */
   public synchronized int bannedCount() {
-    return banned.size();
+    new java.util.ArrayList<>(cooling.keySet()).forEach(this::isCooling); // expire lapsed
+    return banned.size() + cooling.size();
   }
 
   /**
