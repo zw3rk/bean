@@ -118,7 +118,14 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.MempoolFailure,
         ConwayApplyTxErr.WrongNetworkWithdrawal,
         ConwayApplyTxErr.WrongNetworkInTxBody,
-        ConwayApplyTxErr.ProposalReturnAccountDoesNotExist {
+        ConwayApplyTxErr.ProposalReturnAccountDoesNotExist,
+        ConwayApplyTxErr.DelegIncorrectDeposit,
+        ConwayApplyTxErr.DelegRefundMismatch,
+        ConwayApplyTxErr.DRepIncorrectRefund,
+        ConwayApplyTxErr.DisallowedVotesDuringBootstrap,
+        ConwayApplyTxErr.MalformedProposal,
+        ConwayApplyTxErr.ExpirationEpochTooSmall,
+        ConwayApplyTxErr.UnspendableUtxoNoDatumHash {
 
   /**
    * {@code AlonzoUtxoPredFailure.BadInputsUTxO} — one or more transaction inputs are not present in
@@ -487,9 +494,15 @@ public sealed interface ConwayApplyTxErr
     /**
      * The address + value of one too-large output (the fields Ogmios's TransactionOutput needs).
      */
-    public record Output(byte[] address, long coin, MultiAsset assets) {
+    public record Output(
+        byte[] address, long coin, MultiAsset assets, long actualSize, long maxValueSize) {
       public Output {
         address = address.clone();
+      }
+
+      /** An output without a measured size (the size/limit Ints read back as zero). */
+      public Output(byte[] address, long coin, MultiAsset assets) {
+        this(address, coin, assets, 0, 0);
       }
     }
   }
@@ -602,6 +615,10 @@ public sealed interface ConwayApplyTxErr
     /** The text upstream prefixes to the unelected-voters refusal ({@code Mempool.hs:131}). */
     public static final String UNELECTED_VOTERS_PREFIX =
         "Unelected committee members are not allowed to cast votes: ";
+
+    /** The text of the MEMPOOL rule's duplicate guard ({@code Mempool.hs:121-123}; CN78). */
+    public static final String ALL_INPUTS_SPENT =
+        "All inputs are spent. Transaction has probably already been included";
 
     public MempoolFailure {
       java.util.Objects.requireNonNull(text, "text");
@@ -984,13 +1001,28 @@ public sealed interface ConwayApplyTxErr
    * ToGroup}, no swap) → wire {@code [providedMaybe, computedMaybe]}. Each side is nullable ({@code
    * StrictMaybe}: {@code []}/{@code [hash]}). Maps to 3113 {@code {providedScriptIntegrity,
    * computedScriptIntegrity}}.
+   *
+   * <p>CN104: from protocol major 11 on the reference selects {@code ScriptIntegrityHashMismatch}
+   * (UTXOW Sum 18, {@code To mismatch !> To expectedOriginalBytes}) instead (Alonzo {@code
+   * Utxow.hs:294-298}); {@code sum18} selects that wire form and {@code expectedOriginalBytes} is
+   * the computed integrity's serialised preimage ({@code null} = {@code SNothing}).
    */
-  record ScriptIntegrityHashMismatch(byte[] provided, byte[] computed) implements ConwayApplyTxErr {
+  record ScriptIntegrityHashMismatch(
+      byte[] provided, byte[] computed, boolean sum18, byte[] expectedOriginalBytes)
+      implements ConwayApplyTxErr {
     public ScriptIntegrityHashMismatch {
       provided = provided == null ? null : provided.clone();
       computed = computed == null ? null : computed.clone();
+      expectedOriginalBytes =
+          expectedOriginalBytes == null ? null : expectedOriginalBytes.clone();
+    }
+
+    /** The pre-protocol-11 form: {@code PPViewHashesDontMatch}, Sum 13. */
+    public ScriptIntegrityHashMismatch(byte[] provided, byte[] computed) {
+      this(provided, computed, false, null);
     }
   }
+
 
   /**
    * {@code ScriptsNotPaidUTxO} (UTXO Sum 13) — collateral inputs that are locked by a script (so
@@ -1019,10 +1051,29 @@ public sealed interface ConwayApplyTxErr
     }
   }
 
-  /** A missing-redeemer entry for a spending purpose — the spent {@code TxIn} + the script hash. */
-  record SpendRedeemer(Transaction.Input input, byte[] scriptHash) {
+  /**
+   * A missing-redeemer entry: {@code (PlutusPurpose AsItem, ScriptHash)} (CN89/CN103). {@code
+   * purposeTag} is the {@code PlutusPurpose} constructor tag (0 Spending, 1 Minting, 2 Certifying, 3
+   * Rewarding, 4 Voting, 5 Proposing) and {@code rawItem} the CBOR of the purpose's {@code AsItem}
+   * value (TxIn, PolicyID, TxCert, RewardAccount, Voter, ProposalProcedure). A spending entry keeps
+   * its {@code TxIn} in {@code input} (and {@code rawItem} null); every other purpose has a null
+   * {@code input} and the verbatim item in {@code rawItem}.
+   */
+  record SpendRedeemer(
+      Transaction.Input input, byte[] scriptHash, int purposeTag, byte[] rawItem) {
     public SpendRedeemer {
       scriptHash = scriptHash.clone();
+      rawItem = rawItem == null ? null : rawItem.clone();
+    }
+
+    /** A spending-purpose entry (the original shape): the spent {@code TxIn} + script hash. */
+    public SpendRedeemer(Transaction.Input input, byte[] scriptHash) {
+      this(input, scriptHash, 0, null);
+    }
+
+    /** A non-spending entry carrying its verbatim {@code AsItem} CBOR. */
+    public static SpendRedeemer ofItem(int purposeTag, byte[] rawItem, byte[] scriptHash) {
+      return new SpendRedeemer(null, scriptHash, purposeTag, rawItem);
     }
   }
 
@@ -1192,6 +1243,86 @@ public sealed interface ConwayApplyTxErr
   record MalformedReferenceScripts(List<byte[]> scriptHashes) implements ConwayApplyTxErr {
     public MalformedReferenceScripts {
       scriptHashes = copyHashes(scriptHashes);
+    }
+  }
+
+  /**
+   * {@code IncorrectDepositDELEG} (DELEG Sum 1, {@code Coin}) — the pre-protocol-11 form of both a
+   * wrong registration deposit and a wrong deregistration refund: {@code
+   * hardforkConwayDELEGIncorrectDepositsAndRefunds pv = pvMajor pv > 10} selects {@link
+   * DelegDepositMismatch} (Sum 7) / {@link DelegRefundMismatch} (Sum 8) from major 11 on, and this
+   * constructor below (cardano-ledger {@code a8202cd7f3} {@code Conway/Rules/Deleg.hs:196-208,
+   * :243-256}, {@code Conway/Era.hs:266-267}; CN80/CN81/CN86). Carries the supplied coin.
+   */
+  record DelegIncorrectDeposit(long deposit) implements ConwayApplyTxErr {}
+
+  /**
+   * {@code RefundIncorrectDELEG} (DELEG Sum 8, {@code Mismatch RelEQ Coin}) — a deregistration
+   * whose declared refund differs from the registered deposit, from protocol major 11 on ({@code
+   * Conway/Rules/Deleg.hs:243-256}; CN81/CN86). Wire {@code [8, [supplied, expected]]}.
+   */
+  record DelegRefundMismatch(long provided, long expected) implements ConwayApplyTxErr {}
+
+  /**
+   * {@code ConwayDRepIncorrectRefund} (GOVCERT Sum 4) — a DRep deregistration whose declared refund
+   * differs from the registered deposit. A {@code Mismatch Coin} encoded {@code ToGroup} (Conway:
+   * {@code [4, provided, expected]}; Dijkstra nested) ({@code Conway/Rules/GovCert.hs:135,
+   * :236-242}; CN87).
+   */
+  record DRepIncorrectRefund(long provided, long expected) implements ConwayApplyTxErr {}
+
+  /**
+   * {@code DisallowedVotesDuringBootstrap} (GOV Sum 13, {@code NonEmpty (Voter, GovActionId)}) —
+   * votes a DRep may not cast while the chain is in the bootstrap phase ({@code
+   * Conway/Rules/Gov.hs:288}; CN96). Same wire shape as {@link DisallowedVoters}.
+   */
+  record DisallowedVotesDuringBootstrap(List<VoterVote> votes) implements ConwayApplyTxErr {
+    public DisallowedVotesDuringBootstrap {
+      votes = List.copyOf(votes);
+    }
+  }
+
+  /**
+   * {@code MalformedProposal} (GOV Sum 1) — a {@code ParameterChange} proposal whose update is not
+   * well formed. Upstream carries the whole {@code GovAction}; the only action {@code
+   * actionWellFormed} can refuse is the parameter change, so bean carries its three fields: the
+   * previous action id (absent = null), the verbatim {@code PParamsUpdate} CBOR and the guardrails
+   * script hash ({@code Conway/Rules/Gov.hs:392-398}; CN82).
+   */
+  record MalformedProposal(
+      Optional<Transaction.Input> prevAction,
+      byte[] protocolParamUpdate,
+      Optional<byte[]> guardrailScriptHash)
+      implements ConwayApplyTxErr {
+    public MalformedProposal {
+      protocolParamUpdate = protocolParamUpdate.clone();
+      guardrailScriptHash = guardrailScriptHash.map(byte[]::clone);
+    }
+  }
+
+  /**
+   * {@code ExpirationEpochTooSmall} (GOV Sum 7, {@code NonEmptyMap (Credential ColdCommitteeRole)
+   * EpochNo}) — the committee members an {@code UpdateCommittee} adds whose expiration epoch is not
+   * after the current epoch. Wire {@code [7, {cred => epoch}]} ({@code Conway/Rules/Gov.hs:553-555};
+   * CN83). Every offending member, in credential order.
+   */
+  record ExpirationEpochTooSmall(List<Member> members) implements ConwayApplyTxErr {
+    public ExpirationEpochTooSmall {
+      members = List.copyOf(members);
+    }
+
+    /** One offending member: its cold credential and the (too small) expiration epoch. */
+    public record Member(Cred credential, long epoch) {}
+  }
+
+  /**
+   * {@code UnspendableUTxONoDatumHash} (UTXOW Sum 14, {@code NonEmptySet TxIn}) — script-locked
+   * spending inputs, of a PlutusV1/V2 script, whose output carries no datum hash ({@code
+   * Conway/Rules/Utxow.hs:252}, Alonzo {@code Utxow.hs:310}; CN102).
+   */
+  record UnspendableUtxoNoDatumHash(List<Transaction.Input> inputs) implements ConwayApplyTxErr {
+    public UnspendableUtxoNoDatumHash {
+      inputs = List.copyOf(inputs);
     }
   }
 

@@ -201,6 +201,18 @@ public final class ScriptIntegrity {
    */
   public static Optional<byte[]> scriptDataHash(
       byte[] rawWitnessSet, Set<Language> languages, CostModels costModels, int eraMajor) {
+    return scriptDataPreimage(rawWitnessSet, languages, costModels, eraMajor)
+        .map(Blake2b::hash256);
+  }
+
+  /**
+   * The byte preimage {@link #scriptDataHash(byte[], Set, CostModels, int)} hashes — upstream's
+   * {@code originalBytes} of the computed {@code ScriptIntegrity} (CN104: the expected-integrity
+   * field of {@code ScriptIntegrityHashMismatch}) — or {@link Optional#empty()} when there is
+   * nothing to bind.
+   */
+  public static Optional<byte[]> scriptDataPreimage(
+      byte[] rawWitnessSet, Set<Language> languages, CostModels costModels, int eraMajor) {
     byte[][] pieces = witnessPieces(rawWitnessSet);
     byte[] redeemers = pieces[0];
     byte[] datums = pieces[1];
@@ -220,7 +232,7 @@ public final class ScriptIntegrity {
     }
     byte[] redeemerBytes =
         redeemers != null ? redeemers : new byte[] {(byte) (eraMajor >= 9 ? 0xA0 : 0x80)};
-    return Optional.of(Blake2b.hash256(preimage(redeemerBytes, datums, languageViews(views))));
+    return Optional.of(preimage(redeemerBytes, datums, languageViews(views)));
   }
 
   /**

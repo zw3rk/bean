@@ -401,6 +401,65 @@ public final class LedgerApplyTxErrorDecoder {
 
   public record DRepIncorrectDeposit(long provided, long expected) implements Failure {}
 
+  /** GOVCERT Sum 4, {@code ConwayDRepIncorrectRefund} (CN87). */
+  public record DRepIncorrectRefund(long provided, long expected) implements Failure {}
+
+  /** DELEG Sum 1, {@code IncorrectDepositDELEG} (the pre-protocol-11 deposit/refund form). */
+  public record DelegIncorrectDeposit(long deposit) implements Failure {}
+
+  /** DELEG Sum 8, {@code RefundIncorrectDELEG} (protocol 11+). */
+  public record DelegRefundMismatch(long provided, long expected) implements Failure {}
+
+  /** GOV Sum 1, {@code MalformedProposal}: the offending parameter-change action's parts. */
+  public record MalformedProposal(
+      java.util.Optional<LedgerTransactionProjection.Input> prevAction,
+      byte[] protocolParamUpdate,
+      java.util.Optional<byte[]> guardrailScriptHash)
+      implements Failure {
+    public MalformedProposal {
+      protocolParamUpdate = copy(protocolParamUpdate);
+      guardrailScriptHash = guardrailScriptHash.map(byte[]::clone);
+    }
+
+    @Override
+    public byte[] protocolParamUpdate() {
+      return copy(protocolParamUpdate);
+    }
+
+    @Override
+    public java.util.Optional<byte[]> guardrailScriptHash() {
+      return guardrailScriptHash.map(byte[]::clone);
+    }
+  }
+
+  /** GOV Sum 7, {@code ExpirationEpochTooSmall}: the offending members and their epochs. */
+  public record ExpirationEpochTooSmall(List<Member> members) implements Failure {
+    public ExpirationEpochTooSmall {
+      members = List.copyOf(members);
+    }
+
+    public record Member(Cred credential, long epoch) {
+      public Member {
+        Objects.requireNonNull(credential, "credential");
+      }
+    }
+  }
+
+  /** GOV Sum 13, {@code DisallowedVotesDuringBootstrap}. */
+  public record DisallowedVotesDuringBootstrap(List<VoterVote> votes) implements Failure {
+    public DisallowedVotesDuringBootstrap {
+      votes = List.copyOf(votes);
+    }
+  }
+
+  /** UTXOW Sum 14, {@code UnspendableUTxONoDatumHash}. */
+  public record UnspendableUtxoNoDatumHash(List<LedgerTransactionProjection.Input> inputs)
+      implements Failure {
+    public UnspendableUtxoNoDatumHash {
+      inputs = List.copyOf(inputs);
+    }
+  }
+
   public record Voter(int tag, byte[] hash) {
     public Voter {
       hash = copy(hash);
@@ -739,15 +798,35 @@ public final class LedgerApplyTxErrorDecoder {
     }
   }
 
-  public record SpendRedeemer(LedgerTransactionProjection.Input input, byte[] scriptHash) {
+  /**
+   * One {@code (PlutusPurpose AsItem, ScriptHash)} entry. A spending entry carries its {@code
+   * input} ({@code purposeTag} 0, {@code rawItem} null); every other purpose (1 minting, 2
+   * certifying, 3 rewarding, 4 voting, 5 proposing) has a null {@code input} and the item's
+   * verbatim CBOR in {@code rawItem} (CN89/CN103).
+   */
+  public record SpendRedeemer(
+      LedgerTransactionProjection.Input input, byte[] scriptHash, int purposeTag, byte[] rawItem) {
     public SpendRedeemer {
-      Objects.requireNonNull(input, "input");
+      if (rawItem == null) {
+        Objects.requireNonNull(input, "input");
+      }
       scriptHash = copy(scriptHash);
+      rawItem = copyNullable(rawItem);
+    }
+
+    /** A spending entry. */
+    public SpendRedeemer(LedgerTransactionProjection.Input input, byte[] scriptHash) {
+      this(input, scriptHash, 0, null);
     }
 
     @Override
     public byte[] scriptHash() {
       return copy(scriptHash);
+    }
+
+    @Override
+    public byte[] rawItem() {
+      return copyNullable(rawItem);
     }
   }
 
@@ -955,6 +1034,25 @@ public final class LedgerApplyTxErrorDecoder {
           new GovActionsDoNotExist(inputs(f.govActions()));
       case ConwayApplyTxErr.DRepIncorrectDeposit f ->
           new DRepIncorrectDeposit(f.provided(), f.expected());
+      case ConwayApplyTxErr.DRepIncorrectRefund f ->
+          new DRepIncorrectRefund(f.provided(), f.expected());
+      case ConwayApplyTxErr.DelegIncorrectDeposit f -> new DelegIncorrectDeposit(f.deposit());
+      case ConwayApplyTxErr.DelegRefundMismatch f ->
+          new DelegRefundMismatch(f.provided(), f.expected());
+      case ConwayApplyTxErr.MalformedProposal f ->
+          new MalformedProposal(
+              f.prevAction().map(LedgerApplyTxErrorDecoder::input),
+              f.protocolParamUpdate(),
+              f.guardrailScriptHash());
+      case ConwayApplyTxErr.ExpirationEpochTooSmall f ->
+          new ExpirationEpochTooSmall(
+              f.members().stream()
+                  .map(m -> new ExpirationEpochTooSmall.Member(cred(m.credential()), m.epoch()))
+                  .toList());
+      case ConwayApplyTxErr.DisallowedVotesDuringBootstrap f ->
+          new DisallowedVotesDuringBootstrap(votes(f.votes()));
+      case ConwayApplyTxErr.UnspendableUtxoNoDatumHash f ->
+          new UnspendableUtxoNoDatumHash(inputs(f.inputs()));
       case ConwayApplyTxErr.VotersDoNotExist f ->
           new VotersDoNotExist(f.voters().stream().map(LedgerApplyTxErrorDecoder::voter).toList());
       case ConwayApplyTxErr.UnelectedCommitteeVoters f ->
@@ -1032,7 +1130,12 @@ public final class LedgerApplyTxErrorDecoder {
           new MissingRedeemers(
               f.redeemers().stream()
                   .map(
-                      redeemer -> new SpendRedeemer(input(redeemer.input()), redeemer.scriptHash()))
+                      redeemer ->
+                          new SpendRedeemer(
+                              redeemer.input() == null ? null : input(redeemer.input()),
+                              redeemer.scriptHash(),
+                              redeemer.purposeTag(),
+                              redeemer.rawItem()))
                   .toList());
       case ConwayApplyTxErr.InvalidPrevGovActionId f ->
           new InvalidPrevGovActionId(f.govActionType(), f.anchorUrl(), f.anchorHash());

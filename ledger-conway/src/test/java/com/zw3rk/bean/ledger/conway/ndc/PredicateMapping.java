@@ -145,7 +145,14 @@ final class PredicateMapping {
           // TEXT_RULES for the same names stay for a rejection that still carries no structure.
           Map.entry("WrongNetworkWithdrawal", "WrongNetworkWithdrawal"),
           Map.entry("WrongNetworkInTxBody", "WrongNetworkInTxBody"),
-          Map.entry("ProposalReturnAccountDoesNotExist", "ProposalReturnAccountDoesNotExist"));
+          Map.entry("ProposalReturnAccountDoesNotExist", "ProposalReturnAccountDoesNotExist"),
+          // IL1 (CN80-CN83, CN87, CN102): the structured form of rejections that carried only text;
+          // each keeps the vocabulary name its TEXT_RULES entry gave it.
+          Map.entry("DelegIncorrectDeposit", "IncorrectDepositDELEG"),
+          Map.entry("DRepIncorrectRefund", "IncorrectDepositDRep"),
+          Map.entry("ExpirationEpochTooSmall", "ExpirationEpochTooSmall"),
+          Map.entry("MalformedProposal", "MalformedProposal"),
+          Map.entry("UnspendableUtxoNoDatumHash", "UnspendableUTxONoDatumHash"));
 
   /**
    * Structured variants with no vocabulary name. They are reported as {@code bean:<Variant>} and
@@ -185,6 +192,10 @@ final class PredicateMapping {
           "BlsKeyAlreadyRegistered",
           "BootstrapAddrAttrsTooBig",
           "BadTranslation",
+          // IL1 (CN81, CN96): structured now, still without a vocabulary name (they were text
+          // rejections no TEXT_RULES entry named): RefundIncorrectDELEG (DELEG Sum 8) and GOV Sum 13.
+          "DelegRefundMismatch",
+          "DisallowedVotesDuringBootstrap",
           // NDC-B5: the MEMPOOL rule's text failure (LEDGER Sum 7). FixtureRunner drops the
           // unelected-voters policy as mempool-only; any other text is reported as
           // bean:MempoolFailure.

@@ -262,6 +262,12 @@ public final class HardForkApplyTxErrCodec {
         if (govTag == 6 && govLen == 2) { // ConflictingCommitteeUpdate [6, Set Credential]
           return Optional.of(new ConwayApplyTxErr.ConflictingCommitteeUpdate(readCredentialSet(r)));
         }
+        if (govTag == 1 && govLen == 2) { // MalformedProposal [1, GovAction] (CN82)
+          return readMalformedProposal(r);
+        }
+        if (govTag == 7 && govLen == 2) { // ExpirationEpochTooSmall [7, {cred => epoch}] (CN83)
+          return Optional.of(readExpirationEpochTooSmall(r));
+        }
         if (govTag == 10
             && govLen == 4) { // ProposalCantFollow [10, prevgaid, proposedVer, current]
           Transaction.Input prevAction = null;
@@ -364,12 +370,14 @@ public final class HardForkApplyTxErrCodec {
           }
           return Optional.of(new ConwayApplyTxErr.UnelectedCommitteeVoters(creds));
         }
-        if (govLen == 2 && (govTag == 5 || govTag == 9)) { // (Voter, GovActionId) vote lists
+        if (govLen == 2 && (govTag == 5 || govTag == 9 || govTag == 13)) { // vote lists
           List<ConwayApplyTxErr.VoterVote> votes = readVotes(r);
           return Optional.of(
-              govTag == 5 // DisallowedVoters(5) / VotingOnExpiredGovAction(9)
-                  ? new ConwayApplyTxErr.DisallowedVoters(votes)
-                  : new ConwayApplyTxErr.VotingOnExpiredActions(votes));
+              switch ((int) govTag) { // DisallowedVoters(5) / VotingOnExpiredGovAction(9) /
+                case 5 -> new ConwayApplyTxErr.DisallowedVoters(votes);
+                case 9 -> new ConwayApplyTxErr.VotingOnExpiredActions(votes);
+                default -> new ConwayApplyTxErr.DisallowedVotesDuringBootstrap(votes); // 13
+              });
         }
         // NDC-3/4 (GOV): TreasuryWithdrawalReturnAccountsDoNotExist [17, NonEmpty AccountAddress]
         if (govTag == 17 && govLen == 2) {
@@ -444,6 +452,11 @@ public final class HardForkApplyTxErrCodec {
             long expected = r.readUInt();
             return Optional.of(new ConwayApplyTxErr.DRepIncorrectDeposit(provided, expected));
           }
+          if (govcertTag == 4 && govcertLen == 3) { // DRepIncorrectRefund [4, provided, expected]
+            long provided = r.readUInt(); // CN87: ToGroup Mismatch, no swap
+            long expected = r.readUInt();
+            return Optional.of(new ConwayApplyTxErr.DRepIncorrectRefund(provided, expected));
+          }
           if (govcertLen == 2
               && (govcertTag == 0 || govcertTag == 1 || govcertTag == 3 || govcertTag == 5)) {
             ConwayApplyTxErr.Cred cred = readCredential(r);
@@ -514,26 +527,20 @@ public final class HardForkApplyTxErrCodec {
         return Optional.of(new ConwayApplyTxErr.ScriptIntegrityHashMismatch(provided, computed));
       }
       if (utxowTag == 10 && utxowLen == 2) { // MissingRedeemers [10, NonEmpty (AsItem, ScriptHash)]
-        long n = r.readArrayHeader();
-        boolean indef = n < 0;
-        List<ConwayApplyTxErr.SpendRedeemer> redeemers = new ArrayList<>();
-        for (long i = 0; indef ? !r.atBreak() : i < n; i++) {
-          r.readArrayHeader(); // (PlutusPurpose AsItem, ScriptHash)
-          r.readArrayHeader(); // PlutusPurpose [tag, item]
-          if (r.readUInt() != 0) {
-            return Optional.empty(); // only Spending modelled; fall back for cert/propose/…
-          }
-          r.readArrayHeader(); // TxIn [txId, index]
-          byte[] txId = CborSegments.bytes(r.readByteString());
-          long ix = r.readUInt();
-          byte[] scriptHash = CborSegments.bytes(r.readByteString());
-          redeemers.add(
-              new ConwayApplyTxErr.SpendRedeemer(new Transaction.Input(txId, ix), scriptHash));
+        return Optional.of(new ConwayApplyTxErr.MissingRedeemers(readMissingRedeemers(r)));
+      }
+      if (utxowTag == 14 && utxowLen == 2) { // UnspendableUTxONoDatumHash [14, NonEmptySet TxIn]
+        return Optional.of(new ConwayApplyTxErr.UnspendableUtxoNoDatumHash(readTxInSet(r)));
+      }
+      if (utxowTag == 18 && utxowLen == 3) { // ScriptIntegrityHashMismatch [18, mm, origBytes]
+        if (r.readArrayHeader() != 2) { // CN104: Mismatch (StrictMaybe hash) nested
+          return Optional.empty();
         }
-        if (indef && !r.tryReadBreak()) {
-          throw new CborException("missing break after indefinite-length collection");
-        }
-        return Optional.of(new ConwayApplyTxErr.MissingRedeemers(redeemers));
+        byte[] provided = readStrictMaybeBytes(r);
+        byte[] computed = readStrictMaybeBytes(r);
+        byte[] original = readStrictMaybeBytes(r);
+        return Optional.of(
+            new ConwayApplyTxErr.ScriptIntegrityHashMismatch(provided, computed, true, original));
       }
       if (utxowTag == 15 && utxowLen == 2) { // ExtraRedeemers [15, NonEmpty PlutusPurpose AsIx]
         List<ConwayApplyTxErr.RedeemerPointer> pointers = new ArrayList<>();
@@ -733,9 +740,9 @@ public final class HardForkApplyTxErrCodec {
             r,
             () -> {
               r.readArrayHeader(); // (Int, Int, TxOut)
-              r.readInt();
-              r.readInt(); // the two Ints (size / limit)
-              outs.add(readBabbageOutput(r));
+              long actualSize = r.readInt(); // CN88: the serialised value size and the pp limit
+              long maxValueSize = r.readInt();
+              outs.add(withSizes(readBabbageOutput(r), actualSize, maxValueSize));
             });
         return Optional.of(new ConwayApplyTxErr.OutputTooBig(outs));
       }
@@ -994,14 +1001,14 @@ public final class HardForkApplyTxErrCodec {
       case ConwayApplyTxErr.MissingRedeemers mr -> {
         w.writeArrayHeader(2).writeUInt(1); // ConwayUtxowFailure
         w.writeArrayHeader(2).writeUInt(10); // MissingRedeemers [10, NonEmpty (AsItem, ScriptHash)]
-        boolean indef = beginColl(w, mr.redeemers().size());
-        for (ConwayApplyTxErr.SpendRedeemer sr : mr.redeemers()) {
-          w.writeArrayHeader(2); // (PlutusPurpose AsItem, ScriptHash)
-          w.writeArrayHeader(2).writeUInt(0); // PlutusPurpose [0=Spending, TxIn]
-          w.writeArrayHeader(2).writeBytes(sr.input().txId()).writeUInt(sr.input().index()); // TxIn
-          w.writeBytes(sr.scriptHash());
-        }
-        endColl(w, indef);
+        writeMissingRedeemers(w, mr.redeemers());
+      }
+      case ConwayApplyTxErr.UnspendableUtxoNoDatumHash un -> {
+        w.writeArrayHeader(2).writeUInt(1); // ConwayUtxowFailure
+        // UnspendableUTxONoDatumHash (UTXOW Sum 14) !> To (NonEmptySet TxIn) (CN102,
+        // Conway/Rules/Utxow.hs:252): tag 258, then the TxIns in Ord order.
+        w.writeArrayHeader(2).writeUInt(14);
+        writeTxInSet(w, un.inputs());
       }
       case ConwayApplyTxErr.ExtraneousRedeemers er -> {
         w.writeArrayHeader(2).writeUInt(1); // ConwayUtxowFailure
@@ -1014,9 +1021,19 @@ public final class HardForkApplyTxErrCodec {
       }
       case ConwayApplyTxErr.ScriptIntegrityHashMismatch sih -> {
         w.writeArrayHeader(2).writeUInt(1); // ConwayUtxowFailure
-        w.writeArrayHeader(3).writeUInt(13); // PPViewHashesDontMatch [13, providedMaybe, computed]
-        writeStrictMaybeBytes(w, sih.provided());
-        writeStrictMaybeBytes(w, sih.computed());
+        if (sih.sum18()) {
+          // CN104: ScriptIntegrityHashMismatch (Sum 18) !> To mismatch !> To expectedOriginalBytes
+          // (Alonzo Utxow.hs:294-298 selects it from pvMajor 11): [18, [supplied, expected], bytes?]
+          w.writeArrayHeader(3).writeUInt(18);
+          w.writeArrayHeader(2);
+          writeStrictMaybeBytes(w, sih.provided());
+          writeStrictMaybeBytes(w, sih.computed());
+          writeStrictMaybeBytes(w, sih.expectedOriginalBytes());
+        } else {
+          w.writeArrayHeader(3).writeUInt(13); // PPViewHashesDontMatch [13, providedMaybe, computed]
+          writeStrictMaybeBytes(w, sih.provided());
+          writeStrictMaybeBytes(w, sih.computed());
+        }
       }
       case ConwayApplyTxErr.MissingRequiredDatums mrd ->
           encodeUtxowTwoSets(w, 11, mrd.missing(), mrd.received());
@@ -1249,6 +1266,66 @@ public final class HardForkApplyTxErrCodec {
         w.writeArrayHeader(2).writeUInt(7);
         writeMismatch(w, ddm.provided(), ddm.expected());
       }
+      case ConwayApplyTxErr.DelegIncorrectDeposit did -> {
+        // IncorrectDepositDELEG (DELEG Sum 1) !> To Coin (pvMajor <= 10, Deleg.hs:196-208).
+        beginDelegFailure(w);
+        w.writeArrayHeader(2).writeUInt(1).writeUInt(did.deposit());
+      }
+      case ConwayApplyTxErr.DelegRefundMismatch drm -> {
+        // RefundIncorrectDELEG (DELEG Sum 8) !> To mm: nested Mismatch [supplied, expected]
+        // (Conway/Rules/Deleg.hs:145,:243-256).
+        beginDelegFailure(w);
+        w.writeArrayHeader(2).writeUInt(8);
+        writeMismatch(w, drm.provided(), drm.expected());
+      }
+      case ConwayApplyTxErr.DRepIncorrectRefund dir -> {
+        // CERTS(2)→CertFailure(1)→GovCertFailure(3)→ConwayDRepIncorrectRefund(4) !> ToGroup mm
+        // (Conway/Rules/GovCert.hs:135): [4, supplied, expected].
+        w.writeArrayHeader(2).writeUInt(2);
+        w.writeArrayHeader(2).writeUInt(1);
+        w.writeArrayHeader(2).writeUInt(3);
+        w.writeArrayHeader(3).writeUInt(4).writeUInt(dir.provided()).writeUInt(dir.expected());
+      }
+      case ConwayApplyTxErr.MalformedProposal mp -> {
+        // ConwayGovFailure(3) → MalformedProposal (GOV Sum 1) !> To GovAction (Gov.hs:263-264,
+        // :395): the offending ParameterChange [0, prev|null, ppUpdate, guardrail|null].
+        w.writeArrayHeader(2).writeUInt(3);
+        w.writeArrayHeader(2).writeUInt(1);
+        w.writeArrayHeader(4).writeUInt(0);
+        if (mp.prevAction().isPresent()) {
+          w.writeArrayHeader(2)
+              .writeBytes(mp.prevAction().get().txId())
+              .writeUInt(mp.prevAction().get().index());
+        } else {
+          w.writeNull();
+        }
+        w.writeEncoded(mp.protocolParamUpdate());
+        if (mp.guardrailScriptHash().isPresent()) {
+          w.writeBytes(mp.guardrailScriptHash().get());
+        } else {
+          w.writeNull();
+        }
+      }
+      case ConwayApplyTxErr.ExpirationEpochTooSmall eet -> {
+        // ConwayGovFailure(3) → ExpirationEpochTooSmall (GOV Sum 7) !> To NonEmptyMap (Gov.hs:275)
+        // → [7, {credential => epoch}], keys in Ord Credential order (script before key).
+        w.writeArrayHeader(2).writeUInt(3);
+        w.writeArrayHeader(2).writeUInt(7);
+        List<ConwayApplyTxErr.ExpirationEpochTooSmall.Member> ordered =
+            new ArrayList<>(eet.members());
+        ordered.sort(
+            Comparator.comparingInt(
+                    (ConwayApplyTxErr.ExpirationEpochTooSmall.Member m) ->
+                        m.credential().kind() == 1 ? 0 : 1)
+                .thenComparing(m -> m.credential().hash(), Arrays::compareUnsigned));
+        boolean indefMap = beginMap(w, ordered.size());
+        for (ConwayApplyTxErr.ExpirationEpochTooSmall.Member m : ordered) {
+          w.writeArrayHeader(2).writeUInt(m.credential().kind()).writeBytes(m.credential().hash());
+          w.writeUInt(m.epoch());
+        }
+        endColl(w, indefMap);
+      }
+      case ConwayApplyTxErr.DisallowedVotesDuringBootstrap dvb -> writeVotes(w, 13, dvb.votes());
       case ConwayApplyTxErr.PoolNotRegistered pnr -> {
         beginPoolFailure(w);
         writePoolFailure(w, pnr, false, false);
@@ -1422,7 +1499,9 @@ public final class HardForkApplyTxErrCodec {
         w.writeArrayHeader(2).writeUInt(11);
         boolean indef = beginColl(w, o.outputs().size());
         for (ConwayApplyTxErr.OutputTooBig.Output out : o.outputs()) {
-          w.writeArrayHeader(3).writeUInt(0).writeUInt(0); // (Int, Int) — size/limit (unused)
+          // (Int, Int, TxOut): the serialised value size and the pp maxValueSize (CN88,
+          // Conway/Rules/Utxo.hs:337).
+          w.writeArrayHeader(3).writeUInt(out.actualSize()).writeUInt(out.maxValueSize());
           writeBabbageOutput(w, out);
         }
         endColl(w, indef);
@@ -1752,6 +1831,124 @@ public final class HardForkApplyTxErrCodec {
    * order) of byte strings: {@code ConwayUtxowFailure(1) → [utxowTag, [item, …]]}. Uses the same
    * length-threshold rule as the failure list itself.
    */
+  /**
+   * Read a {@code NonEmpty (PlutusPurpose AsItem, ScriptHash)} (CN89/CN103). A spending entry's
+   * {@code TxIn} is parsed; every other purpose keeps its {@code AsItem} value verbatim.
+   */
+  private static List<ConwayApplyTxErr.SpendRedeemer> readMissingRedeemers(CborReader r) {
+    List<ConwayApplyTxErr.SpendRedeemer> redeemers = new ArrayList<>();
+    readArrayElements(
+        r,
+        () -> {
+          r.readArrayHeader(); // (PlutusPurpose AsItem, ScriptHash)
+          r.readArrayHeader(); // PlutusPurpose [tag, item]
+          int tag = readBoundedInt(r, 6); // 0..5 (Dijkstra adds 6 = Guarding)
+          if (tag == 0) {
+            r.readArrayHeader(); // TxIn [txId, index]
+            byte[] txId = CborSegments.bytes(r.readByteString());
+            long ix = r.readUInt();
+            byte[] scriptHash = CborSegments.bytes(r.readByteString());
+            redeemers.add(
+                new ConwayApplyTxErr.SpendRedeemer(new Transaction.Input(txId, ix), scriptHash));
+          } else {
+            byte[] item = CborSegments.bytes(r.readRawItem());
+            byte[] scriptHash = CborSegments.bytes(r.readByteString());
+            redeemers.add(ConwayApplyTxErr.SpendRedeemer.ofItem(tag, item, scriptHash));
+          }
+        });
+    return redeemers;
+  }
+
+  /** Write the {@code NonEmpty (PlutusPurpose AsItem, ScriptHash)} body of {@code MissingRedeemers}. */
+  private static void writeMissingRedeemers(
+      CborWriter w, List<ConwayApplyTxErr.SpendRedeemer> redeemers) {
+    boolean indef = beginColl(w, redeemers.size());
+    for (ConwayApplyTxErr.SpendRedeemer sr : redeemers) {
+      w.writeArrayHeader(2); // (PlutusPurpose AsItem, ScriptHash)
+      if (sr.rawItem() == null) {
+        w.writeArrayHeader(2).writeUInt(0); // PlutusPurpose [0=Spending, TxIn]
+        w.writeArrayHeader(2).writeBytes(sr.input().txId()).writeUInt(sr.input().index()); // TxIn
+      } else {
+        w.writeArrayHeader(2).writeUInt(sr.purposeTag()).writeEncoded(sr.rawItem());
+      }
+      w.writeBytes(sr.scriptHash());
+    }
+    endColl(w, indef);
+  }
+
+  /** Write a {@code NonEmptySet TxIn}: tag 258 then the {@code TxIn}s in {@code Ord} order. */
+  private static void writeTxInSet(CborWriter w, List<Transaction.Input> inputs) {
+    List<Transaction.Input> ordered = inputs.stream().sorted(TXIN_ORDER).toList();
+    w.writeTag(SET_TAG);
+    boolean indef = beginColl(w, ordered.size());
+    for (Transaction.Input in : ordered) {
+      w.writeArrayHeader(2).writeBytes(in.txId()).writeUInt(in.index());
+    }
+    endColl(w, indef);
+  }
+
+  /** Read a {@code NonEmptySet TxIn} (the 258 tag optional). */
+  private static List<Transaction.Input> readTxInSet(CborReader r) {
+    readSetTag(r);
+    List<Transaction.Input> inputs = new ArrayList<>();
+    readArrayElements(
+        r,
+        () -> {
+          r.readArrayHeader(); // TxIn [txId, index]
+          byte[] txId = CborSegments.bytes(r.readByteString());
+          inputs.add(new Transaction.Input(txId, r.readUInt()));
+        });
+    return inputs;
+  }
+
+  /** {@code out} carrying the measured value size and the pp limit of an {@code OutputTooBig}. */
+  private static ConwayApplyTxErr.OutputTooBig.Output withSizes(
+      ConwayApplyTxErr.OutputTooBig.Output out, long actualSize, long maxValueSize) {
+    return new ConwayApplyTxErr.OutputTooBig.Output(
+        out.address(), out.coin(), out.assets(), actualSize, maxValueSize);
+  }
+
+  /**
+   * Read the {@code GovAction} of a {@code MalformedProposal}: only a {@code ParameterChange}
+   * ({@code [0, prev|null, ppUpdate, guardrail|null]}) can fail {@code actionWellFormed}, so any
+   * other action reads as unmodelled (empty).
+   */
+  private static Optional<ConwayApplyTxErr> readMalformedProposal(CborReader r) {
+    long len = r.readArrayHeader();
+    if (len != 4 || r.readUInt() != 0) {
+      return Optional.empty();
+    }
+    Optional<Transaction.Input> prev = Optional.empty();
+    if (r.peekMajorType() == 4) { // GovActionId [txId, index]; otherwise null
+      r.readArrayHeader();
+      byte[] txId = CborSegments.bytes(r.readByteString());
+      prev = Optional.of(new Transaction.Input(txId, r.readUInt()));
+    } else {
+      r.skipValue();
+    }
+    byte[] update = CborSegments.bytes(r.readRawItem());
+    Optional<byte[]> guardrail = Optional.empty();
+    if (r.peekMajorType() == 2) {
+      guardrail = Optional.of(CborSegments.bytes(r.readByteString()));
+    } else {
+      r.skipValue();
+    }
+    return Optional.of(new ConwayApplyTxErr.MalformedProposal(prev, update, guardrail));
+  }
+
+  /** Read the {@code {credential => epoch}} map of an {@code ExpirationEpochTooSmall}. */
+  private static ConwayApplyTxErr.ExpirationEpochTooSmall readExpirationEpochTooSmall(
+      CborReader r) {
+    List<ConwayApplyTxErr.ExpirationEpochTooSmall.Member> members = new ArrayList<>();
+    readMapEntries(
+        r,
+        () -> {
+          ConwayApplyTxErr.Cred cred = readCredential(r);
+          members.add(new ConwayApplyTxErr.ExpirationEpochTooSmall.Member(cred, r.readUInt()));
+        });
+    return new ConwayApplyTxErr.ExpirationEpochTooSmall(members);
+  }
+
   private static void encodeUtxowList(CborWriter w, int utxowTag, List<byte[]> items) {
     w.writeArrayHeader(2).writeUInt(1); // ConwayLedgerPredFailure.ConwayUtxowFailure
     w.writeArrayHeader(2).writeUInt(utxowTag);
@@ -1931,6 +2128,12 @@ public final class HardForkApplyTxErrCodec {
       return Optional.empty();
     }
     return switch ((int) delegTag) {
+      case 1 -> // IncorrectDepositDELEG Coin (CN80/CN81/CN86; pvMajor <= 10 form)
+          Optional.of(new ConwayApplyTxErr.DelegIncorrectDeposit(r.readUInt()));
+      case 8 -> { // RefundIncorrectDELEG [8, [supplied, expected]] (CN81/CN86; nested Mismatch)
+        long[] mm = readMismatch(r);
+        yield Optional.of(new ConwayApplyTxErr.DelegRefundMismatch(mm[0], mm[1]));
+      }
       case 2 -> Optional.of(new ConwayApplyTxErr.StakeKeyAlreadyRegistered(readCredential(r)));
       case 3 -> Optional.of(new ConwayApplyTxErr.StakeKeyNotRegistered(readCredential(r)));
       case 4 -> Optional.of(new ConwayApplyTxErr.StakeKeyNonZeroBalance(r.readUInt())); // Coin
@@ -2398,6 +2601,12 @@ public final class HardForkApplyTxErrCodec {
       if (govTag == 6 && govLen == 2) {
         return Optional.of(new ConwayApplyTxErr.ConflictingCommitteeUpdate(readCredentialSet(r)));
       }
+      if (govTag == 1 && govLen == 2) { // MalformedProposal [1, GovAction] (CN82)
+        return readMalformedProposal(r);
+      }
+      if (govTag == 7 && govLen == 2) { // ExpirationEpochTooSmall [7, {cred => epoch}] (CN83)
+        return Optional.of(readExpirationEpochTooSmall(r));
+      }
       if (govTag == 10 && govLen == 3) { // ProposalCantFollow [10, prevgaid, [proposed, current]]
         Transaction.Input prevAction = null;
         if (r.readArrayHeader() != 0) {
@@ -2500,12 +2709,14 @@ public final class HardForkApplyTxErrCodec {
         }
         return Optional.of(new ConwayApplyTxErr.UnelectedCommitteeVoters(creds));
       }
-      if (govLen == 2 && (govTag == 5 || govTag == 9)) {
+      if (govLen == 2 && (govTag == 5 || govTag == 9 || govTag == 13)) {
         List<ConwayApplyTxErr.VoterVote> votes = readVotes(r);
         return Optional.of(
-            govTag == 5
-                ? new ConwayApplyTxErr.DisallowedVoters(votes)
-                : new ConwayApplyTxErr.VotingOnExpiredActions(votes));
+            switch ((int) govTag) {
+              case 5 -> new ConwayApplyTxErr.DisallowedVoters(votes);
+              case 9 -> new ConwayApplyTxErr.VotingOnExpiredActions(votes);
+              default -> new ConwayApplyTxErr.DisallowedVotesDuringBootstrap(votes); // 13
+            });
       }
       // NDC-3/4 (GOV): TreasuryWithdrawalReturnAccountsDoNotExist [17, NonEmpty AccountAddress]
       if (govTag == 17 && govLen == 2) {
@@ -2550,6 +2761,10 @@ public final class HardForkApplyTxErrCodec {
           if (govcertTag == 2 && govcertLen == 2) { // DijkstraDRepIncorrectDeposit [2, [prov, exp]]
             long[] mm = readMismatch(r);
             return Optional.of(new ConwayApplyTxErr.DRepIncorrectDeposit(mm[0], mm[1]));
+          }
+          if (govcertTag == 4 && govcertLen == 2) { // DijkstraDRepIncorrectRefund [4, [p, e]]
+            long[] mm = readMismatch(r);
+            return Optional.of(new ConwayApplyTxErr.DRepIncorrectRefund(mm[0], mm[1]));
           }
           if (govcertLen == 2
               && (govcertTag == 0 || govcertTag == 1 || govcertTag == 3 || govcertTag == 5)) {
@@ -2665,26 +2880,20 @@ public final class HardForkApplyTxErrCodec {
       return Optional.of(new ConwayApplyTxErr.ScriptIntegrityHashMismatch(provided, computed));
     }
     if (utxowTag == 10 && utxowLen == 2) {
-      long n = r.readArrayHeader();
-      boolean indef = n < 0;
-      List<ConwayApplyTxErr.SpendRedeemer> redeemers = new ArrayList<>();
-      for (long i = 0; indef ? !r.atBreak() : i < n; i++) {
-        r.readArrayHeader();
-        r.readArrayHeader();
-        if (r.readUInt() != 0) {
-          return Optional.empty();
-        }
-        r.readArrayHeader();
-        byte[] txId = CborSegments.bytes(r.readByteString());
-        long ix = r.readUInt();
-        byte[] scriptHash = CborSegments.bytes(r.readByteString());
-        redeemers.add(
-            new ConwayApplyTxErr.SpendRedeemer(new Transaction.Input(txId, ix), scriptHash));
+      return Optional.of(new ConwayApplyTxErr.MissingRedeemers(readMissingRedeemers(r)));
+    }
+    if (utxowTag == 14 && utxowLen == 2) { // UnspendableUTxONoDatumHash [14, NonEmptySet TxIn]
+      return Optional.of(new ConwayApplyTxErr.UnspendableUtxoNoDatumHash(readTxInSet(r)));
+    }
+    if (utxowTag == 18 && utxowLen == 3) { // ScriptIntegrityHashMismatch [18, [p, c], bytes]
+      if (r.readArrayHeader() != 2) {
+        return Optional.empty();
       }
-      if (indef && !r.tryReadBreak()) {
-        throw new CborException("missing break after indefinite-length collection");
-      }
-      return Optional.of(new ConwayApplyTxErr.MissingRedeemers(redeemers));
+      byte[] provided = readStrictMaybeBytes(r);
+      byte[] computed = readStrictMaybeBytes(r);
+      byte[] original = readStrictMaybeBytes(r);
+      return Optional.of(
+          new ConwayApplyTxErr.ScriptIntegrityHashMismatch(provided, computed, true, original));
     }
     if (utxowTag == 15 && utxowLen == 2) {
       List<ConwayApplyTxErr.RedeemerPointer> pointers = new ArrayList<>();
@@ -2831,9 +3040,9 @@ public final class HardForkApplyTxErrCodec {
           r,
           () -> {
             r.readArrayHeader();
-            r.readInt();
-            r.readInt();
-            outs.add(readBabbageOutput(r));
+            long actualSize = r.readInt();
+            long maxValueSize = r.readInt();
+            outs.add(withSizes(readBabbageOutput(r), actualSize, maxValueSize));
           });
       return Optional.of(new ConwayApplyTxErr.OutputTooBig(outs));
     }
@@ -2950,7 +3159,7 @@ public final class HardForkApplyTxErrCodec {
         w.writeArrayHeader(2).writeUInt(10);
         boolean indef = beginColl(w, o.outputs().size());
         for (ConwayApplyTxErr.OutputTooBig.Output out : o.outputs()) {
-          w.writeArrayHeader(3).writeUInt(0).writeUInt(0);
+          w.writeArrayHeader(3).writeUInt(out.actualSize()).writeUInt(out.maxValueSize());
           writeBabbageOutput(w, out);
         }
         endColl(w, indef);
@@ -3039,10 +3248,18 @@ public final class HardForkApplyTxErrCodec {
       }
       case ConwayApplyTxErr.ScriptIntegrityHashMismatch sih -> {
         w.writeArrayHeader(2).writeUInt(1); // DijkstraUtxowFailure
-        w.writeArrayHeader(2).writeUInt(13); // PPViewHashesDontMatch [13, [provided, computed]]
-        w.writeArrayHeader(2);
-        writeStrictMaybeBytes(w, sih.provided());
-        writeStrictMaybeBytes(w, sih.computed());
+        if (sih.sum18()) { // CN104: ScriptIntegrityHashMismatch (Sum 18) !> To mm !> To bytes
+          w.writeArrayHeader(3).writeUInt(18);
+          w.writeArrayHeader(2);
+          writeStrictMaybeBytes(w, sih.provided());
+          writeStrictMaybeBytes(w, sih.computed());
+          writeStrictMaybeBytes(w, sih.expectedOriginalBytes());
+        } else {
+          w.writeArrayHeader(2).writeUInt(13); // PPViewHashesDontMatch [13, [provided, computed]]
+          w.writeArrayHeader(2);
+          writeStrictMaybeBytes(w, sih.provided());
+          writeStrictMaybeBytes(w, sih.computed());
+        }
       }
       case ConwayApplyTxErr.TreasuryValueMismatch tv -> {
         // DijkstraTreasuryValueMismatch (LEDGER Sum 4) !> To mm -> [4, [provided, computed]]
@@ -3101,6 +3318,23 @@ public final class HardForkApplyTxErrCodec {
         beginDijkstraDelegFailure(w);
         w.writeArrayHeader(2).writeUInt(7);
         w.writeArrayHeader(2).writeUInt(ddm.provided()).writeUInt(ddm.expected());
+      }
+      case ConwayApplyTxErr.DelegIncorrectDeposit did -> {
+        beginDijkstraDelegFailure(w);
+        w.writeArrayHeader(2).writeUInt(1).writeUInt(did.deposit()); // IncorrectDepositDELEG [1, c]
+      }
+      case ConwayApplyTxErr.DelegRefundMismatch drm -> {
+        beginDijkstraDelegFailure(w);
+        w.writeArrayHeader(2).writeUInt(8); // RefundIncorrectDELEG [8, [supplied, expected]]
+        w.writeArrayHeader(2).writeUInt(drm.provided()).writeUInt(drm.expected());
+      }
+      case ConwayApplyTxErr.DRepIncorrectRefund dir -> {
+        w.writeArrayHeader(2).writeUInt(2); // DijkstraEntitiesFailure
+        w.writeArrayHeader(2).writeUInt(0); // CertsFailure
+        w.writeArrayHeader(2).writeUInt(1); // CertFailure
+        w.writeArrayHeader(2).writeUInt(3); // GovCertFailure
+        w.writeArrayHeader(2).writeUInt(4); // DijkstraDRepIncorrectRefund [4, [prov, exp]]
+        w.writeArrayHeader(2).writeUInt(dir.provided()).writeUInt(dir.expected());
       }
       case ConwayApplyTxErr.PoolNotRegistered pnr -> {
         beginDijkstraPoolFailure(w);
