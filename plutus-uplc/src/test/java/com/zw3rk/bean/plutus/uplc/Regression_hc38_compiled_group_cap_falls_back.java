@@ -19,6 +19,7 @@ package com.zw3rk.bean.plutus.uplc;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
@@ -46,11 +47,14 @@ final class Regression_hc38_compiled_group_cap_falls_back {
         new UplcAst.Version(1, 1, 0), new UplcAst.Term.Constr(BigInteger.ZERO, kids));
   }
 
+  private static PlutusProgramCache.Decoded lastDecoded;
+
   private static CompiledProgram hotForUses(UplcAst.Program program) throws InterruptedException {
     String prev = System.getProperty(CompiledProgram.ENABLE_PROPERTY);
     System.setProperty(CompiledProgram.ENABLE_PROPERTY, "true");
     try {
       PlutusProgramCache.Decoded decoded = new PlutusProgramCache.Decoded(new byte[] {0}, program);
+      lastDecoded = decoded;
       CompiledProgram first = CompiledProgram.forUses(decoded, CompiledProgram.COMPILE_AFTER_USES);
       // Compilation runs on the background pool now (the first hot use enqueues it and returns
       // null): wait for it before asking again, so the tier's answer is the installed program or
@@ -73,6 +77,8 @@ final class Regression_hc38_compiled_group_cap_falls_back {
   void overGroupCapDeclinesToCompile() throws InterruptedException {
     UplcAst.Program program = wideConstr(40_000);
     assertNull(hotForUses(program));
+    // The tier declined for good: a dropped task or an expired await would also read null.
+    assertTrue(lastDecoded.irRefused(), "the compile ran and refused the over-cap program");
     // The interpreted tier still evaluates it.
     assertInstanceOf(CekMachine.CekValue.ConstrApp.class, CekMachine.evaluate(program.term()));
   }

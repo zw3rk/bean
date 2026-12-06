@@ -72,6 +72,11 @@ import org.junit.jupiter.api.io.TempDir;
  * the one of {@code d9b141543} with the delegator map's header 2 to 1 and its entry d2 → {s1}
  * removed, 65 bytes; nothing else moved. The major-10 migration rebuilds that set from the account
  * pointer, and the ledger-state hashes at B, C and D are the ones of {@code d9b141543}.
+ *
+ * <p>Batch w49-red-master (2026-12-06) re-took the four ledger-state hashes (A, B, C, D): audit wave
+ * E1 ({@code d3bcf011b}) writes checkpoint format v17 whenever a DRep delegator or account-pointer
+ * field is present, so this fixture's ledger-state blob is v17 per d3bcf011b, arity 31→32, with the
+ * exact stakeDRep pointer map appended. The governance hashes are untouched.
  */
 final class Regression_fs_p1_checkpoint_bytes_unchanged {
 
@@ -83,10 +88,10 @@ final class Regression_fs_p1_checkpoint_bytes_unchanged {
    */
   private static final String EXPECTED =
       """
-      A major 9, four blocks: governance=af32c036b32fa68ec39533c90eb01eccc2b0555094016c4ff283974d100a91b0 ledger=c56359a818ab5e7f44140e331f0a21e0aa0c9e6ca569aa8d4335a9a7c3a45582
-      B after the major-10 migration: governance=b0a2bd348579f46d120a4d728da826dd1028ba6f93e1e383ccdb2aaff3fdb151 ledger=45de32a1edb71c253658e618f04b82da06c007fe6ba6dfb6c66bf3803219de12
-      C three more blocks, then rolled back two: governance=58aa715516974209ab7bbba9104624213f8713c5d1ffa650a47fa4d161fb36f6 ledger=aba19f96f4e4b261f8c15f6a7f647deff6eee31526d2f2c6ecb4726beb0e72f8
-      D another branch from there: governance=8a614a9d5ad5a6e17625ddb1fdef1baf303182e67ae7db65fb9fd758225b3b05 ledger=58d0ced633a78a49308472652554e6026be4a65ef481f1a4fe6dcf5d98f44eb1
+      A major 9, four blocks: governance=af32c036b32fa68ec39533c90eb01eccc2b0555094016c4ff283974d100a91b0 ledger=294c1e343b4ce4ddea6551e31a3c84a60ef660d78f7365f52e30d415f9a70421
+      B after the major-10 migration: governance=b0a2bd348579f46d120a4d728da826dd1028ba6f93e1e383ccdb2aaff3fdb151 ledger=eec18b7f8fe9455765b8379afa6f3c4d84ad6256dce7a502e8c0dda0a9c44c91
+      C three more blocks, then rolled back two: governance=58aa715516974209ab7bbba9104624213f8713c5d1ffa650a47fa4d161fb36f6 ledger=2f5db90b475586a56abdf43309a75fd9de53ff2129932b1dc09f3c757fb3843f
+      D another branch from there: governance=8a614a9d5ad5a6e17625ddb1fdef1baf303182e67ae7db65fb9fd758225b3b05 ledger=a81f5a80644b467a6d68651189356f1580b77f45b93dc633bdf0ea2b4ba775ef
       """;
 
   @Test

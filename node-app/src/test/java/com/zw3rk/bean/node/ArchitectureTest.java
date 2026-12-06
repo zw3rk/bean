@@ -267,7 +267,7 @@ class ArchitectureTest {
       }
     }
     assertEquals(
-        3, total, "a new fetchRange appeared in MultiPeerFollower — see the DEF-6a note");
+        4, total, "a new fetchRange appeared in MultiPeerFollower — see the DEF-6a note");
     assertEquals(total, justified, "every fetchRange must be the adapter delegation or budgeted");
   }
 

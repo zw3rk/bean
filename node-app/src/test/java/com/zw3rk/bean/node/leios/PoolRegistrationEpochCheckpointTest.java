@@ -172,8 +172,11 @@ final class PoolRegistrationEpochCheckpointTest {
 
     byte[] first = LedgerStateCheckpointCodec.encode(live.snapshot());
     assertEquals(
-        11, versionOf(first), "the staged re-registration of poolA forces checkpoint v11");
-    assertEquals(25L, arityOf(first), "v11 is the v10 record plus psFutureStakePoolParams");
+        17,
+        versionOf(first),
+        "the staged re-registration of poolA and the DRep delegators (reverse memberships, so the"
+            + " exact account pointers must travel, Audit Wave E1) force checkpoint v17");
+    assertEquals(32L, arityOf(first), "v17 is the v16 record plus the stakeDRep pointer map");
     LedgerState restored = restore(live);
     assertArrayEquals(
         first,

@@ -5997,8 +5997,9 @@ public final class Mempool {
    * CapacityPolicy.AtCapIncrementalShed}. Armed, a new transaction at the tx-count cap is admitted
    * by evicting the oldest shed-eligible transaction plus its dependent closure in O(closure); it
    * supersedes {@link #setAtCapReject} when both are armed and degrades to that policy's bounded
-   * reject wherever it cannot shed within its bounds. Disarmed (the default) keeps today's
-   * behaviour byte-for-byte. Takes effect on the next {@link #admit} (mirrors {@link
+   * reject wherever it cannot shed within its bounds. Armed is the default: the at-cap policy
+   * defaults to SHED (see {@link CapacityPolicy.AtCapPolicy}); {@code setAtCapShedOldest(false)}
+   * disarms it explicitly. Takes effect on the next {@link #admit} (mirrors {@link
    * #setMaxTxCount}).
    */
   public synchronized void setAtCapShedOldest(boolean shed) {

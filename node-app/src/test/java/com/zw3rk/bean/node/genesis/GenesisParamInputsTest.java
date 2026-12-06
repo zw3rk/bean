@@ -418,7 +418,7 @@ final class GenesisParamInputsTest {
             com.zw3rk.bean.plutus.uplc.CostModelParamOrder.PlutusLanguage.PLUTUS_V1);
     // The fixture is the deployed 332-name vector; the enum has grown past it (plutus 1.73).
     names = names.subList(0, values.size());
-    // 175 entries: neither the legacy 166 nor the current enum length.
+    // 175 entries: neither the legacy 166, the deployed 332 nor the current enum length (351).
     StringBuilder wrong = new StringBuilder("{");
     for (int i = 0; i < 175; i++) {
       if (i > 0) {
