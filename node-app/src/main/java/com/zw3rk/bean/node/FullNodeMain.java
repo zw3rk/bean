@@ -2188,6 +2188,12 @@ public final class FullNodeMain {
       tracker.setRandomnessStabilisationWindow(
           com.zw3rk.bean.ledger.conway.RewardsCalculator.randomnessStabilisationWindow(
               genesis.securityParam(), genesis.activeSlotCoeffRatio()));
+      // CN71: the exact ceiling (3k / f) settlement window (rational f, not truncated 1/f).
+      tracker.setStabilityWindow(
+          LedgerStateTracker.exactStabilityWindow(
+              genesis.securityParam(),
+              genesis.activeSlotCoeffRatio().numerator().longValueExact(),
+              genesis.activeSlotCoeffRatio().denominator().longValueExact()));
     }
     seedSnapshotDonation(tracker, snapshotStateBytes, resume.isPresent());
     return tracker;
