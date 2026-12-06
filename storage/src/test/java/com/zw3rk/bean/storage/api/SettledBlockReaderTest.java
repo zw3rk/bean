@@ -132,8 +132,9 @@ final class SettledBlockReaderTest {
     byte[] ebbHash = filled(32, 0x12);
     byte[] blockHash = filled(32, 0x13);
     try (ImmutableDb db = new ImmutableDb(root)) {
-      db.append(40, 43_200, ebbHash, new byte[] {0x00}, new byte[] {0x01});
-      db.append(41, 43_200, blockHash, new byte[] {0x02}, new byte[] {0x03});
+      // CN29: the store admits a repeated slot only as the Byron EBB (arm 0) then a main block (1).
+      db.append(40, 43_200, ebbHash, new byte[] {0x00}, new byte[] {(byte) 0x82, 0x00, 0x01});
+      db.append(41, 43_200, blockHash, new byte[] {0x02}, new byte[] {(byte) 0x82, 0x01, 0x03});
     }
 
     try (SettledBlockReader reader = SettledBlockReader.open(root)) {
@@ -147,9 +148,26 @@ final class SettledBlockReaderTest {
   @Test
   void rejectsDecreasingSlots() {
     Path root = temporaryDirectory.resolve("decreasing-slot");
-    try (ImmutableDb db = new ImmutableDb(root)) {
-      db.append(40, 101, filled(32, 0x14), new byte[] {0x00}, new byte[] {0x01});
-      db.append(41, 100, filled(32, 0x15), new byte[] {0x02}, new byte[] {0x03});
+    // CN29: ImmutableDb.append now refuses a decreasing slot itself, so the corrupt store is laid
+    // down as raw segment framing (the reader's open is what is under test).
+    try {
+      Files.createDirectories(root);
+      try (var out =
+          new java.io.DataOutputStream(Files.newOutputStream(root.resolve("seg-00000000.dat")))) {
+        long[][] records = {{40, 101}, {41, 100}};
+        for (int i = 0; i < records.length; i++) {
+          out.writeLong(records[i][0]);
+          out.writeLong(records[i][1]);
+          out.writeInt(32);
+          out.write(filled(32, 0x14 + i));
+          out.writeInt(1);
+          out.write(i * 2);
+          out.writeInt(1);
+          out.write(i * 2 + 1);
+        }
+      }
+    } catch (java.io.IOException e) {
+      throw new java.io.UncheckedIOException(e);
     }
 
     assertThrows(

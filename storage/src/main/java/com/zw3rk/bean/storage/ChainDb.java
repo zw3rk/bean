@@ -2912,11 +2912,11 @@ public final class ChainDb implements AutoCloseable {
       return;
     }
     Optional<VolatileFragmentStore.Loaded> loaded =
-        VolatileFragmentStore.read(volatileFragmentFile, k);
+        VolatileFragmentStore.readSalvaging(volatileFragmentFile, k); // CN70: keeps a valid prefix
     if (loaded.isEmpty()) {
       return; // absent, wrong-format, or corrupt sidecar — nothing to resume (network re-follow)
     }
-    List<StoredBlock> blocks = loaded.get().blocks();
+    List<StoredBlock> blocks = new ArrayList<>(loaded.get().blocks());
     if (blocks.isEmpty()) {
       return; // the fragment was empty at close (nothing volatile to resume)
     }
@@ -2947,16 +2947,20 @@ public final class ChainDb implements AutoCloseable {
     }
     long expectedNo = recoveryParent == null ? 0L : recoveryParent.blockNo() + 1;
     byte[] expectedParentHash = recoveryParentHash;
+    // CN70: keep the blocks BEFORE the first bad one (upstream VolatileDB parser truncates at the
+    // first invalid block and keeps the valid prefix). Each kept block was validated against its
+    // parent and the settled anchor, so the prefix is itself a complete, linked suffix.
+    int validPrefix = 0;
     for (StoredBlock b : blocks) {
       if (b.blockNo() != expectedNo) {
         LOG.log(
             System.Logger.Level.WARNING,
             String.format(
                 "↻ fast-restart: volatile-fragment sidecar is non-contiguous at block %d (expected"
-                    + " %d) — discarding it; the last-k window will be re-followed from the"
-                    + " network",
-                b.blockNo(), expectedNo));
-        return;
+                    + " %d) — keeping the %d valid block(s) before it; the rest of the last-k"
+                    + " window will be re-followed from the network",
+                b.blockNo(), expectedNo, validPrefix));
+        break;
       }
       boolean valid;
       String reason = "its header, hash or parent does not match the record";
@@ -2968,19 +2972,29 @@ public final class ChainDb implements AutoCloseable {
       }
       if (!valid) {
         // WS77 (WS75-REVIEW F6): name the block and the reason; an earlier build may have stored a
-        // block this build refuses. The re-follow is the re-sync of the last-k window.
+        // block this build refuses. The re-follow is the re-sync of the rest of the last-k window.
         LOG.log(
             System.Logger.Level.WARNING,
             String.format(
                 "↻ fast-restart: volatile-fragment block %d (hash %s) at slot %d fails"
-                    + " header/body/hash/parent integrity: %s — discarding the whole fragment;"
-                    + " the last-k window will be re-followed from the network",
-                b.blockNo(), java.util.HexFormat.of().formatHex(b.hash()), b.slotNo(), reason));
-        return;
+                    + " header/body/hash/parent integrity: %s — keeping the %d valid block(s)"
+                    + " before it; the rest of the last-k window will be re-followed from the"
+                    + " network",
+                b.blockNo(),
+                java.util.HexFormat.of().formatHex(b.hash()),
+                b.slotNo(),
+                reason,
+                validPrefix));
+        break;
       }
       expectedParentHash = b.hash();
       expectedNo++;
+      validPrefix++;
     }
+    if (validPrefix == 0) {
+      return;
+    }
+    blocks = blocks.subList(0, validPrefix);
     // Publish only after the complete suffix has passed every structural and era-aware check.
     fragment.beginBulk(); // the recovered suffix becomes visible as one chain, not block by block
     try {

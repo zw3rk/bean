@@ -154,6 +154,52 @@ final class VolatileFragmentStoreTest {
         "an integrity failure must discard the exact persisted suffix");
   }
 
+  /** CN70 (+): an undamaged sidecar salvages to exactly what the verified read returns. */
+  @Test
+  void salvagingAnIntactFragmentEqualsTheVerifiedRead(@TempDir Path dir) throws Exception {
+    Path file = dir.resolve("vf");
+    VolatileFragmentStore.write(file, new byte[] {5}, List.of(sb(1), sb(2), sb(3)));
+    assertEquals(3, VolatileFragmentStore.readSalvaging(file, 10).orElseThrow().blocks().size());
+  }
+
+  /** CN70 (-, regression): a digest mismatch keeps every block before the first bad one. */
+  @Test
+  void salvagingAfterADigestMismatchKeepsTheDecodableBlocks(@TempDir Path dir) throws Exception {
+    Path file = dir.resolve("vf");
+    VolatileFragmentStore.write(file, new byte[] {5}, List.of(sb(1), sb(2), sb(3)));
+    byte[] encoded = Files.readAllBytes(file);
+    encoded[encoded.length - 1] ^= 1; // parse-valid mutation inside the last block's body
+    Files.write(file, encoded);
+    assertTrue(VolatileFragmentStore.read(file).isEmpty(), "the verified read still refuses it");
+
+    VolatileFragmentStore.Loaded salvaged = VolatileFragmentStore.readSalvaging(file, 10).orElseThrow();
+    assertEquals(3, salvaged.blocks().size(), "structurally decodable; the caller re-validates");
+    assertArrayEquals(new byte[] {5}, salvaged.anchorHash());
+  }
+
+  /** CN70 (-): a truncated record loses only itself and what follows. */
+  @Test
+  void salvagingATruncatedFileKeepsTheCompleteRecordsBeforeTheCut(@TempDir Path dir)
+      throws Exception {
+    Path file = dir.resolve("vf");
+    VolatileFragmentStore.write(file, new byte[] {5}, List.of(sb(1), sb(2), sb(3)));
+    byte[] encoded = Files.readAllBytes(file);
+    Files.write(file, java.util.Arrays.copyOf(encoded, encoded.length - 5));
+    assertTrue(VolatileFragmentStore.read(file).isEmpty());
+
+    List<StoredBlock> kept = VolatileFragmentStore.readSalvaging(file, 10).orElseThrow().blocks();
+    assertEquals(2, kept.size());
+    assertEquals(2, kept.get(1).blockNo());
+  }
+
+  @Test
+  void salvagingANonexistentOrForeignFileIsEmpty(@TempDir Path dir) throws Exception {
+    assertTrue(VolatileFragmentStore.readSalvaging(dir.resolve("nope"), 10).isEmpty());
+    Path foreign = dir.resolve("foreign");
+    Files.write(foreign, new byte[] {1, 2, 3, 4, 5, 6, 7, 8, 9});
+    assertTrue(VolatileFragmentStore.readSalvaging(foreign, 10).isEmpty());
+  }
+
   @Test
   void anIntegrityProtectedFragmentStillRoundTrips(@TempDir Path dir) throws Exception {
     Path file = dir.resolve("vf");

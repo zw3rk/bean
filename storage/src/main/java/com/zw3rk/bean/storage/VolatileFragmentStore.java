@@ -234,6 +234,81 @@ final class VolatileFragmentStore {
     }
   }
 
+  /**
+   * CN70: like {@link #read(Path, int)}, but a sidecar that fails whole-file verification (a
+   * digest mismatch, a corrupt or truncated record, trailing bytes) still yields the structurally
+   * decodable, contiguous blocks that precede the first bad byte — the upstream VolatileDB parser
+   * keeps every valid block before the first bad one and truncates there. The whole-file digest is
+   * only a fast path: the caller ({@link ChainDb#reloadVolatileFragment}) re-validates every
+   * returned block with the era-aware validator against its parent and the settled anchor, exactly
+   * as it does for the digest-less BVF1 format, so no unverified block is ever published.
+   * Returns empty for an absent file, a foreign magic or version, or when no block decodes.
+   */
+  static Optional<Loaded> readSalvaging(Path file, int maximumBlocks) {
+    Optional<Loaded> verified = read(file, maximumBlocks);
+    if (verified.isPresent()) {
+      return verified;
+    }
+    try {
+      if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS)) {
+        return Optional.empty();
+      }
+      BasicFileAttributes attributes =
+          Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+      if (!attributes.isRegularFile()
+          || attributes.isSymbolicLink()
+          || attributes.size() < Integer.BYTES * 2L
+          || attributes.size() > MAX_FILE_BYTES) {
+        return Optional.empty();
+      }
+    } catch (IOException unreadable) {
+      return Optional.empty();
+    }
+    try (DataInputStream in =
+        new DataInputStream(
+            new BufferedInputStream(
+                Files.newInputStream(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)))) {
+      int magic = in.readInt();
+      int version = in.readInt();
+      if (magic == MAGIC_V2 && version == VERSION_V2) {
+        in.readNBytes(DIGEST_LEN); // not trusted here: every block is validated by the caller
+      } else if (magic != MAGIC_V1 || version != VERSION_V1) {
+        return Optional.empty();
+      }
+      byte[] anchorHash = readBytes(in);
+      int count = in.readInt();
+      if (count < 0) {
+        return Optional.empty();
+      }
+      List<StoredBlock> blocks = new ArrayList<>();
+      long previousBlock = -1;
+      long previousSlot = -1;
+      try {
+        for (int i = 0; i < Math.min(count, maximumBlocks); i++) {
+          long blockNo = in.readLong();
+          long slotNo = in.readLong();
+          byte[] hash = readBytes(in);
+          byte[] blockHeader = readBytes(in);
+          byte[] body = readBytes(in);
+          if (blockNo < 0
+              || slotNo < 0
+              || hash.length != HASH_LEN
+              || (i > 0 && (blockNo != previousBlock + 1 || slotNo < previousSlot))) {
+            break;
+          }
+          blocks.add(new StoredBlock(blockNo, slotNo, hash, blockHeader, body));
+          previousBlock = blockNo;
+          previousSlot = slotNo;
+        }
+      } catch (IOException | RuntimeException badRecord) {
+        // the prefix decoded so far is what survives
+      }
+      return blocks.isEmpty() ? Optional.empty() : Optional.of(new Loaded(anchorHash, blocks));
+    } catch (IOException | RuntimeException corrupt) {
+      return Optional.empty();
+    }
+  }
+
   private static Optional<Loaded> readPayload(DataInputStream in, int maximumBlocks)
       throws IOException {
     byte[] anchorHash = readBytes(in);

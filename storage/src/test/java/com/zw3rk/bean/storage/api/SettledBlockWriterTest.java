@@ -70,8 +70,9 @@ final class SettledBlockWriterTest {
     try (SettledBlockWriter writer = SettledBlockWriter.create(root)) {
       // Distinct hashes: ImmutableDb rejects a duplicate block hash on open.
       writer.append(1, 10, filled(32, 0x11), header, body);
-      writer.append(2, 11, filled(32, 0x12), header, body);
-      writer.append(3, 11, filled(32, 0x13), header, body);
+      // CN29: a repeated slot is the Byron EBB (arm 0) then its main block (arm 1), nothing else.
+      writer.append(2, 11, filled(32, 0x12), header, new byte[] {(byte) 0x82, 0x00, 0x33});
+      writer.append(3, 11, filled(32, 0x13), header, new byte[] {(byte) 0x82, 0x01, 0x33});
       assertThrows(
           IllegalArgumentException.class,
           () -> writer.append(4, 11, hash, header, body),
@@ -90,6 +91,23 @@ final class SettledBlockWriterTest {
 
     try (SettledBlockReader reader = SettledBlockReader.open(root)) {
       assertEquals(4, reader.tip().orElseThrow().blockNumber());
+    }
+  }
+
+  /** CN29 (-, regression): two regular blocks at one slot are refused, and leave no trace. */
+  @Test
+  void appendRefusesTwoRegularBlocksAtOneSlot(@TempDir Path parent) {
+    Path root = parent.resolve("settled");
+    byte[] header = {0x21, 0x22};
+    byte[] main = {(byte) 0x82, 0x01, 0x33};
+    try (SettledBlockWriter writer = SettledBlockWriter.create(root)) {
+      writer.append(1, 7, filled(32, 0x11), header, main);
+      assertThrows(
+          com.zw3rk.bean.storage.StorageException.class,
+          () -> writer.append(2, 7, filled(32, 0x12), header, main));
+    }
+    try (SettledBlockReader reader = SettledBlockReader.open(root)) {
+      assertEquals(1, reader.tip().orElseThrow().blockNumber());
     }
   }
 

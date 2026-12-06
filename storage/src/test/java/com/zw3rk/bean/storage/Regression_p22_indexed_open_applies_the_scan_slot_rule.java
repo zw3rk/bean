@@ -64,11 +64,21 @@ final class Regression_p22_indexed_open_applies_the_scan_slot_rule {
     return new byte[] {(byte) b, (byte) (b + 1), (byte) (b + 2)};
   }
 
+  /** A stored {@code [arm, block]} body: arm 0 is a Byron EBB, arm 1 a Byron main block. */
+  private static byte[] eraBody(int arm) {
+    return new byte[] {(byte) 0x82, (byte) arm, 0x00};
+  }
+
   /** Append blocks 0..n-1 at {@code slots} and close, which publishes the sidecar. */
   private static void writeAndClose(Path store, SealPolicy policy, long... slots) {
     try (ImmutableDb db = new ImmutableDb(store, policy)) {
       for (int i = 0; i < slots.length; i++) {
-        db.append(i, slots[i], hash(i), header(i), body(i));
+        // A repeated slot is only admitted as the Byron EBB (arm 0) then its main block (arm 1).
+        boolean repeatsNext = i + 1 < slots.length && slots[i + 1] == slots[i];
+        boolean repeatsPrev = i > 0 && slots[i - 1] == slots[i];
+        byte[] stored = repeatsNext ? eraBody(0) : repeatsPrev ? eraBody(1) : body(i);
+        // The refusal tests below need stores the checked append would already refuse (CN29).
+        db.appendWithoutSlotRuleForTest(i, slots[i], hash(i), header(i), stored);
       }
     }
     assertTrue(Files.exists(store.resolve(INDEX)), "precondition: the sidecar was published");

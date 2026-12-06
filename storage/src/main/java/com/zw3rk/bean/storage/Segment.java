@@ -858,6 +858,35 @@ final class Segment implements AutoCloseable {
   }
 
   /**
+   * The first {@code n} bytes of a located record's body (CN29: the era arm of a stored body), or
+   * {@code null} when the segment is retired. Same {@code inflight}/{@code retired} discipline as
+   * {@link #readHeader}.
+   */
+  byte[] readBodyPrefix(long bodyOffset, int n) {
+    inflight.incrementAndGet();
+    try {
+      if (retired) {
+        return null;
+      }
+      ByteBuffer prefix = ByteBuffer.allocate(n);
+      readFullyAt(prefix, bodyOffset);
+      return prefix.array();
+    } catch (IOException e) {
+      if (retired) {
+        return null;
+      }
+      throw new StorageException("reading from segment " + file + " failed", e);
+    } catch (StorageException pruned) {
+      if (retired) {
+        return null;
+      }
+      throw pruned;
+    } finally {
+      inflight.decrementAndGet();
+    }
+  }
+
+  /**
    * Read back a located record's header bytes alone, without reading its body (Z-BFPREBODY). Same
    * {@code inflight}/{@code retired} discipline as {@link #read}.
    */

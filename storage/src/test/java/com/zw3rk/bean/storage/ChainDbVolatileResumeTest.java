@@ -203,6 +203,55 @@ final class ChainDbVolatileResumeTest {
     }
   }
 
+  /**
+   * CN70 (-, regression): one corrupt byte in the last block (digest mismatch) costs only that
+   * block, not the whole k-window — the upstream VolatileDB parser keeps the valid prefix.
+   */
+  @Test
+  void aCorruptLastBlockKeepsTheValidPrefix(@TempDir Path dir) throws Exception {
+    try (ChainDb db = open(dir, 3)) {
+      for (int i = 0; i < 6; i++) {
+        db.addBlock(block(i));
+      }
+      db.awaitSettled();
+    }
+    Path file = dir.resolve("volatile-fragment");
+    byte[] encoded = Files.readAllBytes(file);
+    encoded[encoded.length - 1] ^= 1; // the last block's body: fails the whole-file digest
+    Files.write(file, encoded);
+
+    try (ChainDb db = open(dir, 3)) {
+      assertEquals(
+          4,
+          db.tip().orElseThrow().blockNo(),
+          "blocks 3 and 4 survive; only the corrupt block 5 is re-followed");
+    }
+  }
+
+  /** CN70 (-): a valid digest with a bad last block (reload logic) also keeps the prefix. */
+  @Test
+  void anInvalidLastBlockWithAValidDigestKeepsThePrefix(@TempDir Path dir) throws Exception {
+    try (ChainDb db = open(dir, 3)) {
+      for (int i = 0; i < 6; i++) {
+        db.addBlock(block(i));
+      }
+      db.awaitSettled();
+    }
+    Path file = dir.resolve("volatile-fragment");
+    VolatileFragmentStore.Loaded loaded = VolatileFragmentStore.read(file, 3).orElseThrow();
+    StoredBlock last = loaded.blocks().get(2);
+    StoredBlock wrongHash =
+        new StoredBlock(last.blockNo(), last.slotNo(), hash(99), last.header(), last.body());
+    VolatileFragmentStore.write(
+        file,
+        loaded.anchorHash(),
+        List.of(loaded.blocks().get(0), loaded.blocks().get(1), wrongHash));
+
+    try (ChainDb db = open(dir, 3)) {
+      assertEquals(4, db.tip().orElseThrow().blockNo());
+    }
+  }
+
   @Test
   void discardsAnAuthenticatedFragmentWhoseClaimedHashDoesNotMatchItsPayload(@TempDir Path dir)
       throws Exception {

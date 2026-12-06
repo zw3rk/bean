@@ -138,6 +138,27 @@ public final class ImmutableDb implements AutoCloseable {
     default boolean verifyHeader(StoredHeader header) {
       return true;
     }
+
+    /**
+     * CN68: whether this verifier can name a header's parent. When {@code true}, every scanning
+     * open (no sidecar, a stale sidecar, or a read-only audit) checks that each record's {@link
+     * #parentHashOf parent hash} equals the preceding record's hash — upstream's {@code
+     * checkIfHashesLineUp} (ImmutableDB/Impl/Parser.hs) — and refuses the store on a mismatch. The
+     * default is {@code false}: the store keeps opaque header bytes and has no era decoder of its
+     * own, so linkage is checked only when the node wires one in.
+     */
+    default boolean linksHeaders() {
+      return false;
+    }
+
+    /**
+     * The previous-block hash a stored header names, or {@code null} when it has none (a chain's
+     * first block). Consulted only when {@link #linksHeaders()} is {@code true}; a thrown {@link
+     * RuntimeException} means the header cannot be decoded and refuses the open.
+     */
+    default byte[] parentHashOf(byte[] header) {
+      return null;
+    }
   }
 
   /**
@@ -389,6 +410,26 @@ public final class ImmutableDb implements AutoCloseable {
    */
   public synchronized void append(
       long blockNo, long slotNo, byte[] hash, byte[] header, byte[] body, boolean fsync) {
+    append(blockNo, slotNo, hash, header, body, fsync, true);
+  }
+
+  /**
+   * Test seam (CN29): append WITHOUT the slot-order rule, so a test can build the corrupt store
+   * whose refusal on reopen it asserts. Production code never reaches this.
+   */
+  synchronized void appendWithoutSlotRuleForTest(
+      long blockNo, long slotNo, byte[] hash, byte[] header, byte[] body) {
+    append(blockNo, slotNo, hash, header, body, true, false);
+  }
+
+  private void append(
+      long blockNo,
+      long slotNo,
+      byte[] hash,
+      byte[] header,
+      byte[] body,
+      boolean fsync,
+      boolean enforceSlotRule) {
     requireWritable("append");
     if (blockNo < 0) {
       throw new StorageException("negative block number: " + blockNo);
@@ -406,6 +447,23 @@ public final class ImmutableDb implements AutoCloseable {
     if (current != null && blockNo != current.blockNo() + 1) {
       throw new StorageException(
           "out-of-order append: expected block " + (current.blockNo() + 1) + " but got " + blockNo);
+    }
+    if (current != null && enforceSlotRule) {
+      // CN29: the slot must strictly advance. The one exception is the Byron (IsEBB, IsNotEBB)
+      // transition (ouroboros-consensus ImmutableDB/Impl.hs, CompareTip): an epoch boundary block
+      // may be followed by a main block at the same slot, and nothing else may share a slot.
+      if (slotNo < current.slotNo()) {
+        throw new StorageException(
+            "out-of-order append: slot " + slotNo + " is behind the tip's slot " + current.slotNo());
+      }
+      if (slotNo == current.slotNo()
+          && !(eraArm(body) == MAIN_ARM && tipArm(current) == BOUNDARY_ARM)) {
+        throw new StorageException(
+            "out-of-order append: slot "
+                + slotNo
+                + " repeats the tip's slot and is not a Byron epoch boundary block followed by a"
+                + " main block");
+      }
     }
     try {
       // Roll over to a fresh segment when the active one has reached its seal limit. The just-sealed
@@ -1271,6 +1329,77 @@ public final class ImmutableDb implements AutoCloseable {
     }
   }
 
+  /**
+   * CN68: a record's header must name the preceding record's hash as its parent. Refuses the open
+   * rather than truncating — settled data is never shortened automatically (see CN69).
+   */
+  private void requireHeaderLinksToPrevious(
+      Segment seg, Segment.Located loc, Segment.Located previous) {
+    byte[] parent;
+    try {
+      parent = contentVerifier.parentHashOf(seg.readHeader(loc.headerOffset(), loc.headerLen()));
+    } catch (RuntimeException undecodable) {
+      throw new StorageException(
+          "settled record "
+              + loc.blockNo()
+              + " has a header that cannot be decoded for the chain-linkage check: "
+              + reasonOf(undecodable),
+          undecodable);
+    }
+    if (parent != null && !java.util.Arrays.equals(parent, previous.hash())) {
+      throw new StorageException(
+          "settled chain linkage broken: record "
+              + loc.blockNo()
+              + " (slot "
+              + loc.slotNo()
+              + ") names a parent other than record "
+              + previous.blockNo()
+              + "'s hash; refusing to open and leaving the store untouched. Operator action:"
+              + " restore the affected segment from a backup or another node, or move it and every"
+              + " later segment out of the store directory and restart to re-sync.");
+    }
+  }
+
+  /** cardanoBlock arm of a Byron epoch boundary block in a stored {@code [arm, block]} body. */
+  private static final int BOUNDARY_ARM = 0;
+
+  /** cardanoBlock arm of a Byron main block in a stored {@code [arm, block]} body. */
+  private static final int MAIN_ARM = 1;
+
+  /**
+   * The era arm of a stored body ({@code 0x82 <arm>}), or -1 when the bytes are not an era-tagged
+   * block — such a body can never take part in the one admitted same-slot pair.
+   */
+  private static int eraArm(byte[] body) {
+    return body != null && body.length >= 2 && body[0] == (byte) 0x82 && body[1] >= 0 && body[1] <= 8
+        ? body[1]
+        : -1;
+  }
+
+  /** Arm of the current tip's stored body, read back from its segment. */
+  private int tipArm(Entry entry) {
+    return armOfBody(entry.segmentId(), entry.bodyOffset(), entry.bodyLen());
+  }
+
+  /** Arm of the body at the given location, or -1 when it cannot be read as an era-tagged block. */
+  private int armOfBody(int segmentId, long bodyOffset, int bodyLen) {
+    Segment seg = segments.get(segmentId);
+    if (seg == null || bodyLen < 2) {
+      return -1;
+    }
+    byte[] prefix = seg.readBodyPrefix(bodyOffset, 2);
+    return prefix == null ? -1 : eraArm(prefix);
+  }
+
+  /** Arm of a just-scanned record; hands the descriptor back again unless {@code keepOpen}. */
+  private int armAt(Segment seg, Segment.Located loc, boolean keepOpen) {
+    int arm = loc.bodyLen() < 2 ? -1 : eraArm(seg.readBodyPrefix(loc.bodyOffset(), 2));
+    if (!keepOpen) {
+      seg.releaseChannel();
+    }
+    return arm;
+  }
+
   /** Scan every present segment (ascending id) to rebuild the indices; open the tail as active. */
   private void openAndScanSegments(long maxBlocks) throws IOException {
     openAndScanSegments(maxBlocks, false);
@@ -1288,6 +1417,8 @@ public final class ImmutableDb implements AutoCloseable {
     Long previousBlock = null;
     Long previousSlot = null;
     boolean previousSlotWasRepeat = false;
+    Segment previousSeg = null;
+    Segment.Located previousLoc = null;
     Integer previousSegment = null;
     int highestSegment = ids.get(ids.size() - 1);
     for (int id : ids) {
@@ -1299,12 +1430,34 @@ public final class ImmutableDb implements AutoCloseable {
       Segment seg = openSegment(id);
       recoveryScans++;
       long remaining = maxBlocks - attemptedRecords;
-      List<Segment.Located> located =
-          strict
-              ? seg.scanStrict(remaining)
-              : id == highestSegment
-                  ? seg.scanRecovering(remaining, committedExtents.getOrDefault(id, 0L))
-                  : seg.scanComplete(remaining);
+      List<Segment.Located> located;
+      try {
+        located =
+            strict
+                ? seg.scanStrict(remaining)
+                : id == highestSegment
+                    ? seg.scanRecovering(remaining, committedExtents.getOrDefault(id, 0L))
+                    : seg.scanComplete(remaining);
+      } catch (StorageException corrupt) {
+        if (id == highestSegment) {
+          throw corrupt;
+        }
+        // CN69: a sealed segment was complete when it was sealed, so a framing error here is
+        // on-disk corruption, not a torn append. Upstream truncates to the last valid prefix; bean
+        // never deletes or shortens settled data on its own (S-IMM-ENOSPC), so it refuses the open
+        // with the segment and the operator action named, leaving every byte in place.
+        throw new StorageException(
+            "sealed settled segment "
+                + id
+                + " is corrupt ("
+                + corrupt.getMessage()
+                + "); refusing to open and leaving the store untouched. Operator action: restore"
+                + " this segment file (seg "
+                + id
+                + ") from a backup or another node, or move it and every later segment out of the"
+                + " store directory and restart so the node re-syncs from the last intact block.",
+            corrupt);
+      }
       recoveryRecordInspections += located.size();
       for (Segment.Located loc : located) {
         if (loc.blockNo() < 0 || loc.slotNo() < 0) {
@@ -1347,11 +1500,28 @@ public final class ImmutableDb implements AutoCloseable {
           throw new StorageException(
               "repeated immutable slot beyond an epoch boundary pair: " + loc.slotNo());
         }
+        if (previousLoc != null && contentVerifier != null && contentVerifier.linksHeaders()) {
+          requireHeaderLinksToPrevious(seg, loc, previousLoc);
+        }
+        if (slotRepeats) {
+          // CN29: the single admitted repeat is the Byron EBB then its successor main block. The
+          // store keeps era-tagged bodies ([arm, block]); arm 0 is the boundary, arm 1 a main block.
+          int previousArm = armAt(previousSeg, previousLoc, id == highestSegment);
+          int arm = armAt(seg, loc, true);
+          if (!(previousArm == BOUNDARY_ARM && arm == MAIN_ARM)) {
+            throw new StorageException(
+                "repeated immutable slot outside a Byron epoch boundary block followed by a main"
+                    + " block: "
+                    + loc.slotNo());
+          }
+        }
         previousSlotWasRepeat = slotRepeats;
         attemptedRecords++;
         indexLocated(id, loc);
         previousBlock = loc.blockNo();
         previousSlot = loc.slotNo();
+        previousSeg = seg;
+        previousLoc = loc;
       }
       if (id != highestSegment) {
         // AR2-08: the scan needed this sealed segment's descriptor and is now done with it. Nothing
@@ -1608,6 +1778,9 @@ public final class ImmutableDb implements AutoCloseable {
       long previousEntryBlockNo = -1;
       long previousEntrySlot = -1; // none yet: every entry's slot is checked non-negative below
       boolean previousEntrySlotWasRepeat = false;
+      int previousEntrySegment = -1;
+      long previousEntryBodyOffset = -1;
+      int previousEntryBodyLen = -1;
       for (int i = 0; i < entryCount; i++) {
         long blockNo = in.readLong();
         long slotNo = in.readLong();
@@ -1653,8 +1826,18 @@ public final class ImmutableDb implements AutoCloseable {
         if (slotNo < previousEntrySlot || (slotRepeats && previousEntrySlotWasRepeat)) {
           throw new IOException("immutable index entries break the settled slot order");
         }
+        if (slotRepeats
+            && !(armOfBody(previousEntrySegment, previousEntryBodyOffset, previousEntryBodyLen)
+                    == BOUNDARY_ARM
+                && armOfBody(segmentId, bodyOffset, bodyLen) == MAIN_ARM)) {
+          // CN29: only an EBB then a main block may share a slot; the scan refuses the store.
+          throw new IOException("immutable index entries repeat a slot outside an EBB pair");
+        }
         previousEntrySlotWasRepeat = slotRepeats;
         previousEntrySlot = slotNo;
+        previousEntrySegment = segmentId;
+        previousEntryBodyOffset = bodyOffset;
+        previousEntryBodyLen = bodyLen;
         long parsedForSegment = parsedPerSegment.merge(segmentId, 1L, Long::sum);
         if (parsedForSegment > segmentMeta.count()) {
           throw new IOException("corrupt immutable index per-segment entry count");

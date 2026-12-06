@@ -97,6 +97,24 @@ final class ImmutableDbTest {
     }
   }
 
+  /** Like {@link #writeSegmentRecords(Path, int, long[][])} with caller-chosen stored bodies. */
+  private static void writeSegmentRecords(
+      Path store, int segmentId, long[][] records, byte[][] bodies) throws Exception {
+    Files.createDirectories(store);
+    Path segment = store.resolve("seg-" + String.format("%08d", segmentId) + ".dat");
+    try (Segment writer = new Segment(segmentId, segment)) {
+      writer.scan();
+      for (int i = 0; i < records.length; i++) {
+        writer.append(records[i][0], records[i][1], hash(i), header(i), bodies[i]);
+      }
+    }
+  }
+
+  /** A stored {@code [arm, block]} body: arm 0 is a Byron EBB, arm 1 a Byron main block. */
+  private static byte[] eraBody(int arm) {
+    return new byte[] {(byte) 0x82, (byte) arm, 0x00};
+  }
+
   @Test
   void appendsAndReadsBackByHash(@TempDir Path dir) {
     try (ImmutableDb db = new ImmutableDb(dir.resolve("immutable"))) {
@@ -563,7 +581,9 @@ final class ImmutableDbTest {
           {1, 43_200}, // the EBB — a fresh position, strictly later slot
           {2, 43_200}, // its successor — shares the EBB's slot
           {3, 43_201} // and the chain moves on
-        });
+        },
+        // CN29: the stored bodies say which record is the EBB (arm 0) and which a main block (1).
+        new byte[][] {eraBody(1), eraBody(0), eraBody(1), eraBody(1)});
 
     try (ImmutableDb opened = ImmutableDb.openReadOnly(store, 10)) {
       assertEquals(4, opened.size());
@@ -571,6 +591,151 @@ final class ImmutableDbTest {
       assertEquals(43_200, opened.atNumber(1).orElseThrow().slotNo());
       assertEquals(43_200, opened.atNumber(2).orElseThrow().slotNo());
     }
+  }
+
+  /**
+   * CN69 (-, regression): a corrupt framing byte in a SEALED segment refuses the open with the
+   * segment and the operator action named, and leaves every byte on disk untouched (settled data
+   * is never shortened automatically).
+   */
+  @Test
+  void aCorruptSealedSegmentRefusesTheOpenAndLeavesTheBytes(@TempDir Path dir) throws Exception {
+    Path store = dir.resolve("immutable");
+    try (ImmutableDb db = perBlockSegments(store)) {
+      for (int i = 0; i < 3; i++) {
+        db.append(i, 100 + i, hash(i), header(i), body(i));
+      }
+    }
+    Files.deleteIfExists(store.resolve("index")); // force the full scan
+    Path sealed = store.resolve("seg-00000000.dat");
+    byte[] bytes = Files.readAllBytes(sealed);
+    bytes[16] = 0x7F; // the first record's hash-length field: framing corruption
+    Files.write(sealed, bytes);
+
+    StorageException refused =
+        assertThrows(
+            StorageException.class, () -> new ImmutableDb(store, new SealPolicy(40, 0, 0)).close());
+    assertTrue(refused.getMessage().contains("sealed settled segment 0"), refused.getMessage());
+    assertTrue(refused.getMessage().contains("Operator action"), refused.getMessage());
+    assertArrayEquals(bytes, Files.readAllBytes(sealed), "the refusal does not touch the segment");
+  }
+
+  /** CN69 (+): an intact multi-segment store reopens through the scan. */
+  @Test
+  void anIntactSealedSegmentStoreStillReopensThroughTheScan(@TempDir Path dir) throws Exception {
+    Path store = dir.resolve("immutable");
+    try (ImmutableDb db = perBlockSegments(store)) {
+      for (int i = 0; i < 3; i++) {
+        db.append(i, 100 + i, hash(i), header(i), body(i));
+      }
+    }
+    Files.deleteIfExists(store.resolve("index"));
+    try (ImmutableDb reopened = new ImmutableDb(store, new SealPolicy(40, 0, 0))) {
+      assertEquals(3, reopened.size());
+    }
+  }
+
+  /** A verifier that links headers: a block's header IS its parent's hash (empty for the first). */
+  private static final class LinkingVerifier implements ImmutableDb.SettledContentVerifier {
+    @Override
+    public boolean verify(ImmutableDb.StoredBlock block) {
+      return true;
+    }
+
+    @Override
+    public boolean linksHeaders() {
+      return true;
+    }
+
+    @Override
+    public byte[] parentHashOf(byte[] header) {
+      return header.length == 0 ? null : header;
+    }
+  }
+
+  private static void writeLinked(Path store, int brokenAt) {
+    try (ImmutableDb db = new ImmutableDb(store, new SealPolicy(40, 0, 0))) {
+      for (int i = 0; i < 4; i++) {
+        byte[] parent = i == 0 ? new byte[0] : i == brokenAt ? hash(99) : hash(i - 1);
+        db.append(i, 100 + i, hash(i), parent, body(i));
+      }
+    }
+  }
+
+  /** CN68 (+): a correctly linked chain opens through the scan with a linking verifier. */
+  @Test
+  void aLinkedChainOpensWithALinkingVerifier(@TempDir Path dir) throws Exception {
+    Path store = dir.resolve("immutable");
+    writeLinked(store, -1);
+    Files.deleteIfExists(store.resolve("index"));
+    try (ImmutableDb db = new ImmutableDb(store, new SealPolicy(40, 0, 0), new LinkingVerifier())) {
+      assertEquals(4, db.size());
+    }
+  }
+
+  /** CN68 (-, regression): a record naming a different parent refuses the scanning open. */
+  @Test
+  void aBrokenParentLinkRefusesTheScanningOpen(@TempDir Path dir) throws Exception {
+    Path store = dir.resolve("immutable");
+    writeLinked(store, 2);
+    Files.deleteIfExists(store.resolve("index"));
+    StorageException refused =
+        assertThrows(
+            StorageException.class,
+            () ->
+                new ImmutableDb(store, new SealPolicy(40, 0, 0), new LinkingVerifier()).close());
+    assertTrue(refused.getMessage().contains("chain linkage broken"), refused.getMessage());
+    // Without a linking verifier the open is unchanged (the check is opt-in wiring).
+    try (ImmutableDb db = new ImmutableDb(store, new SealPolicy(40, 0, 0))) {
+      assertEquals(4, db.size());
+    }
+  }
+
+  /** CN29 (-, regression): a regular block at the tip's slot is refused by append. */
+  @Test
+  void appendRefusesARegularBlockAtTheTipsSlot(@TempDir Path dir) {
+    try (ImmutableDb db = new ImmutableDb(dir.resolve("immutable"))) {
+      db.append(0, 7, hash(0), header(0), eraBody(1));
+      assertThrows(StorageException.class, () -> db.append(1, 7, hash(1), header(1), eraBody(1)));
+      assertThrows(StorageException.class, () -> db.append(1, 6, hash(1), header(1), eraBody(1)));
+      assertEquals(1, db.size(), "the refused appends left no trace");
+      db.append(1, 8, hash(1), header(1), eraBody(1)); // a strictly later slot still lands
+      assertEquals(2, db.size());
+    }
+  }
+
+  /** CN29 (+): the EBB then main block pair is admitted by append and survives a reopen. */
+  @Test
+  void appendAdmitsAnEbbThenAMainBlockAtOneSlotAndReopens(@TempDir Path dir) {
+    Path store = dir.resolve("immutable");
+    try (ImmutableDb db = new ImmutableDb(store)) {
+      db.append(0, 5, hash(0), header(0), eraBody(1));
+      db.append(1, 9, hash(1), header(1), eraBody(0)); // the EBB
+      db.append(2, 9, hash(2), header(2), eraBody(1)); // its successor shares the slot
+      assertThrows(StorageException.class, () -> db.append(3, 9, hash(3), header(3), eraBody(1)));
+    }
+    try (ImmutableDb reopened = new ImmutableDb(store)) {
+      assertEquals(3, reopened.size());
+      assertEquals(9, reopened.tip().orElseThrow().slotNo());
+    }
+  }
+
+  /** CN29 (-, regression): the reopen scan refuses regular+regular at one slot (EBB-blind before). */
+  @Test
+  void reopenScanRefusesTwoRegularBlocksAtOneSlot(@TempDir Path dir) throws Exception {
+    Path store = dir.resolve("regular-pair");
+    writeSegmentRecords(
+        store,
+        0,
+        new long[][] {{0, 6}, {1, 7}, {2, 7}},
+        new byte[][] {eraBody(1), eraBody(1), eraBody(1)});
+
+    StorageException readOnly =
+        assertThrows(StorageException.class, () -> ImmutableDb.openReadOnly(store, 10).close());
+    assertTrue(readOnly.getMessage().contains("repeated immutable slot"), readOnly.getMessage());
+    StorageException writable =
+        assertThrows(StorageException.class, () -> new ImmutableDb(store).close());
+    assertTrue(writable.getMessage().contains("repeated immutable slot"), writable.getMessage());
   }
 
   /**
