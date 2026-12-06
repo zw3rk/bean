@@ -217,19 +217,23 @@ Post-mortem: `lode/postmortem/2026-12-05-musashi-w49-respin.md`. The live chain 
 
 #### Topology (current)
 
-- darwin-2 is behind NAT with no IPv6. The Leios JVM listens on `:3003` and is reached through two
-  netcup hosts, P1 (`x.zw3rkpool.com`) and P2 (`y.zw3rkpool.com`), by reverse ssh tunnels to
-  `darwin-2:3003` (`~/bean/leios-netcup-tunnel.sh`). Fly is retired for Leios (the relay code
-  there is W42-only). The Hetzner relay-4 serves preview and preprod only.
+- darwin-2 is behind NAT with no IPv6 and has no public port. Since 2026-12-06 05:07Z it reaches the
+  network through two netcup hosts, P1 (`x.zw3rkpool.com`) and P2 (`y.zw3rkpool.com`), which run the
+  W49 bean light relay (`bean-relay-leios`, NixOS/colmena, bean-ops `cloud/relay-netcup/`, Leios
+  fan-out on `:3003`, P1<->P2 swarm on). The producer dials them over the authenticated backhaul:
+  the supervisor passes `--relay x.zw3rkpool.com:4003,y.zw3rkpool.com:4003` (ONE comma list; a
+  repeated `--relay` replaces the previous value) and sets `-Djava.net.preferIPv4Stack=true`.
+  Fly is gone (`bean-relays` destroyed 2026-12-06). The Hetzner relay-4 serves preview and preprod only.
+- The reverse ssh tunnels to `darwin-2:3003` (`~/bean/leios-netcup-tunnel.sh <ip>`) are retired.
+  The script stays on darwin-2 as the fallback: if the relays fail, stop `bean-relay-leios` on the
+  host (it owns `:3003`) and start the script for that host's IP.
 - Each pool registers a DISTINCT relay port, because ledger-peer promotion is about one per 3 h
   per address per node: BEAN1..BEAN10 on `3003..3012`, JAVA0..JAVA9 on `3013..3022`, host
   `x.zw3rkpool.com`/`y.zw3rkpool.com`. P1 and P2 redirect `tcp 3004-3022` to `:3003` through the
-  runtime nft table `inet zw3rk-relay-ports` (prerouting). It is NOT persistent: after a netcup
-  reboot, re-create it until it is in the NixOS config.
-- The supervisor passes NO `--relay` (the retired Fly address is dropped) and sets
-  `-Djava.net.preferIPv4Stack=true`. Do not re-add `--relay`: it is a comma list and not repeatable.
-- Verify reachability with `cardano-cli ping` from darwin-5 against both hosts (v4 and v6). A
-  successful V17 handshake proves the responder and tunnels; it does not prove anyone pulls from us.
+  nft table `inet zw3rk-relay-ports`, declared in the NixOS config.
+- Verify reachability with `cardano-cli ping` from darwin-5 against both hosts. A successful V17
+  handshake proves the relay; it does not prove anyone pulls from us. The producer's own `[relay]`
+  self-check (every ~10 min) lists all 40 pool/relay pairs and whether each carries our tip.
   The ping reports PeerSharing `Disabled` because that is the probe's own proposal.
 
 #### darwin-5 local-root probe (orphan storms)
@@ -513,6 +517,9 @@ matters.
 ---
 
 ## 5b. flyctl IS available — via nix
+
+> HISTORICAL: the Fly app `bean-relays` was destroyed on 2026-12-06; only the suspended
+> `bean-sentry-preview` remains. Keep this section for that app.
 
 `flyctl` is not on `PATH` on either host. That is **not** a dead end and must not be reported as
 "relay status unavailable": per the standing ground rules, one-off tools come from nix.
