@@ -256,11 +256,9 @@ final class Regression_genesis_resume_benign_lag_resumes {
     Predicate<LedgerPoint> onChain = p -> p.equals(chainStoreTip); // store holds the tip, not ahead
     assertEquals(
         GenesisOverlayResume.Action.REALIGN_TO_TIP,
-        GenesisOverlayResume.decide(Optional.of(overlayAhead), Optional.of(chainStoreTip), onChain),
+        // AD15: the realign needs PROOF of descent from the tip (here: the test asserts it).
+        GenesisOverlayResume.decide(
+            Optional.of(overlayAhead), Optional.of(chainStoreTip), onChain, false, true),
         "a checkpoint ahead of a non-empty tip on the same chain → realign to the tip, not reset");
-    assertFalse(
-        GenesisOverlayResume.mustResetToGenesis(
-            Optional.of(overlayAhead), Optional.of(chainStoreTip), onChain),
-        "an ahead-on-the-same-chain checkpoint realigns, so it does not reset to genesis");
   }
 }

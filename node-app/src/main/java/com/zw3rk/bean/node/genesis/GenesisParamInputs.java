@@ -162,17 +162,22 @@ public final class GenesisParamInputs {
     Map<?, ?> block = object(require(g, "maxBlockExUnits"), "maxBlockExUnits");
     Map<?, ?> models = object(require(g, "costModels"), "costModels");
     long[] v1 =
-        costModel(require(models, "PlutusV1"), CostModels.PLUTUS_V1, "costModels.PlutusV1", false);
+        costModel(
+            require(models, "PlutusV1"),
+            CostModels.PLUTUS_V1,
+            "costModels.PlutusV1",
+            false,
+            false);
     byte[] v1Map = new CostModels(Map.of(CostModels.PLUTUS_V1, v1)).encodeCbor();
     return new HardForkPParams.AlonzoGenesisParams(
         uint(require(g, "lovelacePerUTxOWord"), "lovelacePerUTxOWord"),
         v1Map,
         ratio(either(prices, "priceMemory", "prMem")),
         ratio(either(prices, "priceSteps", "prSteps")),
-        uint(either(tx, "memory", "exUnitsMem"), "maxTxExUnits.memory"),
-        uint(either(tx, "steps", "exUnitsSteps"), "maxTxExUnits.steps"),
-        uint(either(block, "memory", "exUnitsMem"), "maxBlockExUnits.memory"),
-        uint(either(block, "steps", "exUnitsSteps"), "maxBlockExUnits.steps"),
+        exUnit(either(tx, "memory", "exUnitsMem"), "maxTxExUnits.memory"),
+        exUnit(either(tx, "steps", "exUnitsSteps"), "maxTxExUnits.steps"),
+        exUnit(either(block, "memory", "exUnitsMem"), "maxBlockExUnits.memory"),
+        exUnit(either(block, "steps", "exUnitsSteps"), "maxBlockExUnits.steps"),
         uint(require(g, "maxValueSize"), "maxValueSize"),
         uint(require(g, "collateralPercentage"), "collateralPercentage"),
         uint(require(g, "maxCollateralInputs"), "maxCollateralInputs"));
@@ -191,13 +196,17 @@ public final class GenesisParamInputs {
               case "PlutusV2" -> CostModels.PLUTUS_V2;
               case "PlutusV3" -> CostModels.PLUTUS_V3;
               case "PlutusV4" -> CostModels.PLUTUS_V4;
-              default ->
-                  throw new IllegalArgumentException(
-                      "alonzo-genesis extraConfig.costModels: unknown language " + e.getKey());
+              // CN61: AlonzoExtraConfig is read leniently (parseCostModels True): only the known
+              // language keys are looked up, so an unknown one (the "Unknown" bucket, PlutusV5, any
+              // other key) is not an error. bean keeps no cost model for a language it cannot run.
+              default -> -1;
             };
+        if (language < 0) {
+          continue;
+        }
         out.put(
             language,
-            costModel(e.getValue(), language, "extraConfig.costModels." + e.getKey(), w49));
+            costModel(e.getValue(), language, "extraConfig.costModels." + e.getKey(), w49, true));
       }
     }
     return out;
@@ -221,11 +230,22 @@ public final class GenesisParamInputs {
         c.dRepActivity());
   }
 
+  /** {@code costModelInitParamCount PlutusV3}: the length of conway-genesis' V3 array. */
+  private static final int CONWAY_V3_ARRAY_COUNT = 251;
+
   static GenesisPParams.ConwayExtras conwayExtras(String json) {
     Map<?, ?> g = object(DiagnosticsJson.parse(json), "conway-genesis");
-    return new GenesisPParams.ConwayExtras(
-        ratio(require(g, "minFeeRefScriptCostPerByte")),
-        vector(require(g, "plutusV3CostModel"), "plutusV3CostModel"));
+    long[] v3 = vector(require(g, "plutusV3CostModel"), "plutusV3CostModel");
+    // CN27: parseCostModelAsArray False PlutusV3 -> guardNumberOfParameters: exactly
+    // costModelInitParamCount PlutusV3 = 251 values (Plutus/CostModels.hs:185-203).
+    if (v3.length != CONWAY_V3_ARRAY_COUNT) {
+      throw new IllegalArgumentException(
+          "conway-genesis plutusV3CostModel: Number of parameters supplied "
+              + v3.length
+              + " does not match the expected number of "
+              + CONWAY_V3_ARRAY_COUNT);
+    }
+    return new GenesisPParams.ConwayExtras(ratio(require(g, "minFeeRefScriptCostPerByte")), v3);
   }
 
   // ---------------------------------------------------------------------------------- dijkstra
@@ -293,17 +313,41 @@ public final class GenesisParamInputs {
     throw new IllegalArgumentException(what + " must be a non-negative integer, got " + o);
   }
 
-  private static long[] costModel(Object o, int language, String what, boolean w49) {
+  /**
+   * CN63: a genesis ExUnits field, a {@code Word64} upstream ({@code checkWord64Bounds}, {@code
+   * Plutus/ExUnits.hs:126-130}: 0 to 2^64-1). bean holds execution units in a signed {@code long}
+   * and compares them signed, so a limit above {@code 2^63-1} is held at {@link Long#MAX_VALUE}: no
+   * transaction can use more, and wrapping it to a negative would refuse every transaction. The
+   * JSON reader keeps an integer above {@code Long.MAX_VALUE} as a {@link Double}, so only the
+   * range is judged there (a value that is not whole or above 2^64 is refused); the exact digits
+   * cannot matter once the limit is held at the maximum.
+   */
+  private static long exUnit(Object o, String what) {
+    if (o instanceof Double d) {
+      if (d >= 9.223372036854775807E18 && d == Math.rint(d) && d <= 1.8446744073709552E19) {
+        return Long.MAX_VALUE;
+      }
+    } else if (o instanceof java.math.BigInteger b
+        && b.signum() >= 0
+        && b.bitLength() <= 64) {
+      return b.bitLength() <= 63 ? b.longValue() : Long.MAX_VALUE;
+    }
+    return uint(o, what);
+  }
+
+  private static long[] costModel(
+      Object o, int language, String what, boolean w49, boolean lenient) {
     if (o instanceof List<?>) {
       return vector(o, what);
     }
     if (o instanceof Map<?, ?> m) {
-      return namedCostModel(m, language, what, w49);
+      return namedCostModel(m, language, what, w49, lenient);
     }
     throw new IllegalArgumentException(what + " must be an array or object of integers, got " + o);
   }
 
-  private static long[] namedCostModel(Map<?, ?> m, int language, String what, boolean w49) {
+  private static long[] namedCostModel(
+      Map<?, ?> m, int language, String what, boolean w49, boolean lenient) {
     int expectedCount =
         switch (language) {
           case CostModels.PLUTUS_V1 -> 166;
@@ -348,6 +392,11 @@ public final class GenesisParamInputs {
       count = deployedCount;
     } else if (!generationOnly && m.size() == orderCount) {
       count = orderCount;
+    } else if (lenient && !generationOnly && m.size() > expectedCount) {
+      // CN62 (PlutusV4 stays exact: its count is the dijkstra-genesis generation's, a documented
+      // bean posture the surplus rule must not blur): extraConfig is read leniently (parseCostModels True skips guardNumberOfParameters):
+      // costModelFromMap looks up the expected names one by one and ignores any surplus key.
+      count = expectedCount;
     } else {
       throw new IllegalArgumentException(
           what

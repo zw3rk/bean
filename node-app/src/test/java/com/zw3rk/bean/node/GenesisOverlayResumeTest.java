@@ -84,13 +84,38 @@ final class GenesisOverlayResumeTest {
     assertEquals(
         Action.REALIGN_TO_TIP,
         GenesisOverlayResume.decide(
-            Optional.of(at(2_391_390L, 0xCD)), Optional.of(at(2_343_292L, 0x12)), p -> false),
-        "overlay ahead of a non-empty chain-store tip on the same chain → realign to the tip");
-    // The boolean projection: a realign is NOT a reset.
-    assertFalse(
-        GenesisOverlayResume.mustResetToGenesis(
-            Optional.of(at(2_391_390L, 0xCD)), Optional.of(at(2_343_292L, 0x12))),
-        "an ahead-on-the-same-chain checkpoint realigns, so it does not reset");
+            Optional.of(at(2_391_390L, 0xCD)),
+            Optional.of(at(2_343_292L, 0x12)),
+            p -> false,
+            false,
+            true), // AD15: the caller proved the descent from the tip
+        "overlay ahead of a non-empty chain-store tip, descent proven → realign to the tip");
+  }
+
+  // AD15 (+): a proven-ahead checkpoint still realigns; (-) an unproven one — which a fork that
+  // diverged below the tip also is — resets instead of preserving fork-built runs; (regression) the
+  // boolean projection and the three-argument form carry no proof, so they reset.
+  @Test
+  void ad15_aheadCheckpointWithoutProofOfDescentResets() {
+    Optional<LedgerPoint> overlay = Optional.of(at(2_391_390L, 0xCD));
+    Optional<LedgerPoint> tip = Optional.of(at(2_343_292L, 0x12));
+    assertEquals(
+        Action.RESET_TO_GENESIS,
+        GenesisOverlayResume.decide(overlay, tip, p -> false),
+        "ahead of the tip with no proof the checkpoint extends it → reset, never a realign");
+    assertEquals(
+        Action.RESET_TO_GENESIS,
+        GenesisOverlayResume.decide(overlay, tip, p -> false, false, false),
+        "the explicit no-proof form resets");
+    assertTrue(GenesisOverlayResume.mustResetToGenesis(overlay, tip));
+    assertEquals(
+        Action.REALIGN_TO_TIP,
+        GenesisOverlayResume.decide(overlay, tip, p -> false, false, true),
+        "(+) the proven ahead checkpoint still realigns");
+    assertEquals(
+        Action.RESUME,
+        GenesisOverlayResume.decide(overlay, tip, p -> true, false, false),
+        "(+) an on-chain checkpoint still resumes without any proof");
   }
 
   // --------------------------------------------------------------- MUST reset

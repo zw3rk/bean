@@ -54,7 +54,8 @@ import java.util.function.Predicate;
  *       resume picks up at the checkpoint and re-applies the small lag-gap {@code (checkpoint,
  *       chain-store-tip]} forward from the LOCAL chain store — a fast catch-up, not a rebuild.
  *   <li>The checkpoint is <b>ahead</b> of a <b>non-empty</b> chain-store tip ({@code
- *       checkpoint.slot &gt; tip.slot}) with <b>no conflicting block at any common slot</b> →
+ *       checkpoint.slot &gt; tip.slot}) <b>and its descent from that tip is proven</b> (AD15: slot
+ *       order alone is not proof — a fork diverging below the tip is also ahead) →
  *       {@link Action#REALIGN_TO_TIP}. This is the benign volatile-lost case: a non-clean restart
  *       drops the chain store's volatile (&lt;k) blocks, so its durable tip lags the overlay
  *       checkpoint that #83's periodic persist wrote at the live tip — yet both sit on the
@@ -109,7 +110,7 @@ public record GenesisOverlayResume() {
       Optional<LedgerPoint> overlayPoint,
       Optional<LedgerPoint> chainStoreTip,
       Predicate<LedgerPoint> onChain) {
-    return decide(overlayPoint, chainStoreTip, onChain, false);
+    return decide(overlayPoint, chainStoreTip, onChain, false, false);
   }
 
   /**
@@ -129,6 +130,30 @@ public record GenesisOverlayResume() {
       Optional<LedgerPoint> chainStoreTip,
       Predicate<LedgerPoint> onChain,
       boolean refoldRequired) {
+    return decide(overlayPoint, chainStoreTip, onChain, refoldRequired, false);
+  }
+
+  /**
+   * As above, with {@code aheadLineageProven}: whether the caller can PROVE that an overlay
+   * checkpoint ahead of the chain-store tip descends from that tip (the store's chain is the
+   * overlay's chain up to the tip).
+   *
+   * <p>AD15: an ahead checkpoint used to be granted {@link Action#REALIGN_TO_TIP} on slot order
+   * alone, after probing only the checkpoint point (which the store, having dropped its volatile
+   * blocks, cannot answer). A checkpoint on a fork that diverged <em>below</em> the tip is also
+   * "ahead" and shows no same-slot conflict, yet realigning keeps its runs {@code ≤ tip}, which
+   * were built on that fork: the node then serves an off-chain UTxO. A realign preserves state, so
+   * it needs proof; without it the safe path is the reset.
+   *
+   * @param aheadLineageProven {@code true} only when the overlay's descent from {@code
+   *     chainStoreTip} is established independently of slot order
+   */
+  public static Action decide(
+      Optional<LedgerPoint> overlayPoint,
+      Optional<LedgerPoint> chainStoreTip,
+      Predicate<LedgerPoint> onChain,
+      boolean refoldRequired,
+      boolean aheadLineageProven) {
     if (refoldRequired) {
       return Action.RESET_TO_GENESIS;
     }
@@ -165,7 +190,11 @@ public record GenesisOverlayResume() {
     //       this overlay, an ahead checkpoint over a non-empty store we durably persisted is on the
     //       same chain, so the realign is safe (the #74 rewind primitive). A same-slot/different-
     //       hash conflict is NOT "ahead" (equal slots) and falls through to the reset below.
-    if (chainStoreTip.filter(tip -> overlay.slot() > tip.slot()).isPresent()) {
+    //       AD15: that argument does not hold for a fork that diverged BELOW the tip (no same-slot
+    //       conflict shows), so the realign needs the caller's proof of descent.
+    // AD15: only with PROOF that the ahead checkpoint descends from the tip. Slot order alone also
+    // describes a fork that diverged below the tip, whose runs <= tip would be preserved.
+    if (aheadLineageProven && chainStoreTip.filter(tip -> overlay.slot() > tip.slot()).isPresent()) {
       return Action.REALIGN_TO_TIP;
     }
     // (b) A genuine divergence: a fork at a common slot (same slot, conflicting hash — the store

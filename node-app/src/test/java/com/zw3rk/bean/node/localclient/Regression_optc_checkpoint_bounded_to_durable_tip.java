@@ -217,8 +217,9 @@ final class Regression_optc_checkpoint_bounded_to_durable_tip {
       Predicate<LedgerPoint> onChain = p -> p.equals(chainStoreTip);
       assertEquals(
           GenesisOverlayResume.Action.REALIGN_TO_TIP,
+          // AD15: the realign needs PROOF of descent from the tip (here: the test built it).
           GenesisOverlayResume.decide(
-              Optional.of(utxo.currentPoint()), Optional.of(chainStoreTip), onChain),
+              Optional.of(utxo.currentPoint()), Optional.of(chainStoreTip), onChain, false, true),
           "the ahead live-tip checkpoint REALIGN_TO_TIPs over the whole (30, 50] window — the bug"
               + " Option C removes by bounding the checkpoint to the durable tip");
       assertTrue(

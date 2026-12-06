@@ -200,8 +200,9 @@ final class Regression_genesis_resume_ahead_realigns {
         // mustResetToGenesis boolean returned true → reset → from-genesis rebuild on every restart.
         assertEquals(
             GenesisOverlayResume.Action.REALIGN_TO_TIP,
+            // AD15: the realign needs PROOF of descent from the tip (here: the test built it).
             GenesisOverlayResume.decide(
-                Optional.of(resumed.currentPoint()), Optional.of(chainStoreTipY), onChain),
+                Optional.of(resumed.currentPoint()), Optional.of(chainStoreTipY), onChain, false, true),
             "an ahead checkpoint on the same chain realigns to the tip (magic-164, 2026-06-26)");
 
         // The fix: realign DOWN to the chain-store tip (NOT reset to genesis). The runs ≤ Y are

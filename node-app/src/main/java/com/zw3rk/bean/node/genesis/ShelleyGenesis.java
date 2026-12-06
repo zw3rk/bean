@@ -308,7 +308,19 @@ public record ShelleyGenesis(
    */
   public long slotCoeffInverse() {
     BigDecimal f = BigDecimal.valueOf(activeSlotsCoeff);
-    return BigInteger.TEN.pow(f.scale()).longValueExact() / f.unscaledValue().longValueExact();
+    BigInteger num = f.unscaledValue();
+    BigInteger den = BigInteger.TEN.pow(f.scale());
+    // CN45: the reward engine takes an integer 1/f, so only f = 1/n is representable. Truncating
+    // 1/f (0.03 -> 33) computed every pool's expected blocks, eta and rewards wrong without a word;
+    // the snapshot path (PraosParams#rewardSlotCoeffInverse) already refuses such an f.
+    BigInteger[] qr = den.divideAndRemainder(num);
+    if (num.signum() <= 0 || qr[1].signum() != 0) {
+      throw new IllegalStateException(
+          "the reward calculation needs f = 1/n, but the genesis declares activeSlotsCoeff = "
+              + f.toPlainString()
+              + " (CN45)");
+    }
+    return qr[0].longValueExact();
   }
 
   /**
