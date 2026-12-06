@@ -73,6 +73,27 @@ public final class HeaderValidator {
 
   private HeaderValidator() {}
 
+  /**
+   * CN77: why a header was refused, named after upstream's {@code PraosValidationErr} constructors
+   * ({@code Ouroboros/Consensus/Protocol/Praos.hs}); {@code MALFORMED} and {@code
+   * BAD_KES_PARAMETERS} are bean's own decode / configuration refusals.
+   */
+  public enum Refusal {
+    MALFORMED,
+    BAD_KES_PARAMETERS,
+    KES_BEFORE_START_OCERT,
+    KES_AFTER_END_OCERT,
+    INVALID_SIGNATURE_OCERT,
+    INVALID_KES_SIGNATURE_OCERT,
+    VRF_KEY_UNKNOWN,
+    VRF_KEY_WRONG_VRF_KEY,
+    VRF_KEY_BAD_PROOF,
+    VRF_LEADER_VALUE_TOO_BIG
+  }
+
+  /** CN77: the first failing check of {@link #check} and its numbers, for logs and counters. */
+  public record HeaderRefusal(Refusal reason, String detail) {}
+
   /** One header sub-check timed by {@link #verify} when a {@link Probe} is installed. */
   public enum HeaderPhase {
     /** The CBOR decode and structural accept. */
@@ -346,7 +367,37 @@ public final class HeaderValidator {
       }
       return false; // malformed header (a negative slot, a wrong-size ocert key, bad CBOR)
     }
-    return verify(
+    return check(
+            decoded.get(),
+            epochNonce,
+            sigma,
+            activeSlotCoeff,
+            slotsPerKesPeriod,
+            maxKesEvolutions,
+            checkLeadership,
+            registeredVrfKeyHash,
+            binding,
+            issuerAbsent)
+        .isEmpty();
+  }
+
+  /** CN77: the typed-reason form of the byte-level {@code verify}; empty means accepted. */
+  public static Optional<HeaderRefusal> check(
+      byte[] header,
+      byte[] epochNonce,
+      Ratio sigma,
+      Ratio activeSlotCoeff,
+      long slotsPerKesPeriod,
+      int maxKesEvolutions,
+      boolean checkLeadership,
+      byte[] registeredVrfKeyHash,
+      VrfKeyBinding binding,
+      boolean issuerAbsent) {
+    Optional<PraosHeaderCodec.Header> decoded = decodeHeader(header);
+    if (decoded.isEmpty()) {
+      return refused(Refusal.MALFORMED, "undecodable header");
+    }
+    return check(
         decoded.get(),
         epochNonce,
         sigma,
@@ -376,6 +427,38 @@ public final class HeaderValidator {
       byte[] registeredVrfKeyHash,
       VrfKeyBinding binding,
       boolean issuerAbsent) {
+    return check(
+            decodedHeader,
+            epochNonce,
+            sigma,
+            activeSlotCoeff,
+            slotsPerKesPeriod,
+            maxKesEvolutions,
+            checkLeadership,
+            registeredVrfKeyHash,
+            binding,
+            issuerAbsent)
+        .isEmpty();
+  }
+
+  /**
+   * CN77: {@link #verify(PraosHeaderCodec.Header, byte[], Ratio, Ratio, long, int, boolean, byte[],
+   * VrfKeyBinding, boolean)} with the typed reason. Empty means accepted; otherwise the first
+   * failing check, named as upstream's {@code PraosValidationErr} constructor ({@code
+   * ouroboros-consensus-protocol Ouroboros/Consensus/Protocol/Praos.hs}). The accept/reject set is
+   * exactly {@code verify}'s, which is {@code check(...).isEmpty()}.
+   */
+  public static Optional<HeaderRefusal> check(
+      PraosHeaderCodec.Header decodedHeader,
+      byte[] epochNonce,
+      Ratio sigma,
+      Ratio activeSlotCoeff,
+      long slotsPerKesPeriod,
+      int maxKesEvolutions,
+      boolean checkLeadership,
+      byte[] registeredVrfKeyHash,
+      VrfKeyBinding binding,
+      boolean issuerAbsent) {
     Probe probe = HeaderValidator.probe;
     VrfKeyBinding.Mode bindingMode = binding == null ? VrfKeyBinding.Mode.ENFORCE : binding.mode();
     long acceptStart = probe != null ? System.nanoTime() : 0;
@@ -387,7 +470,7 @@ public final class HeaderValidator {
       if (DIAG) {
         LOG.log(System.Logger.Level.WARNING, "[hdr-diag] REJECT MALFORMED (undecodable header)");
       }
-      return false;
+      return refused(Refusal.MALFORMED, "undecodable header");
     }
     PraosHeaderCodec.Header d = accepted.get();
 
@@ -399,7 +482,7 @@ public final class HeaderValidator {
     // /) to match ForgeLoop's period math — identical for slot >= 0, but consistent at the
     // boundary if a slot were negative.
     if (slotsPerKesPeriod <= 0 || maxKesEvolutions <= 0) {
-      return false;
+      return refused(Refusal.BAD_KES_PARAMETERS, "non-positive slotsPerKesPeriod or maxKesEvolutions");
     }
     long opcertStart = probe != null ? System.nanoTime() : 0;
     long blockKesPeriod = Math.floorDiv(d.slot(), slotsPerKesPeriod);
@@ -422,7 +505,19 @@ public final class HeaderValidator {
                 d.kesPeriod(),
                 Math.min(maxKesEvolutions, Sum6Kes.PERIODS)));
       }
-      return false;
+      // KESBeforeStartOCERT c0 kp / KESAfterEndOCERT kp c0 maxEvol
+      return blockKesPeriod < d.kesPeriod()
+          ? refused(
+              Refusal.KES_BEFORE_START_OCERT,
+              "ocert start " + d.kesPeriod() + ", block period " + blockKesPeriod)
+          : refused(
+              Refusal.KES_AFTER_END_OCERT,
+              "ocert start "
+                  + d.kesPeriod()
+                  + ", block period "
+                  + blockKesPeriod
+                  + ", maxEvolutions "
+                  + Math.min(maxKesEvolutions, Sum6Kes.PERIODS));
     }
     // 2. The cold key authorized the hot KES key.
     if (!ocertOk) {
@@ -433,7 +528,7 @@ public final class HeaderValidator {
                 "[hdr-diag] REJECT slot %d OCERT (cold key did not authorize the hot KES key)",
                 d.slot()));
       }
-      return false;
+      return refused(Refusal.INVALID_SIGNATURE_OCERT, "cold key did not authorize the hot key");
     }
     int keyPeriod = Math.toIntExact(blockKesPeriod - d.kesPeriod());
     long kesStart = probe != null ? System.nanoTime() : 0;
@@ -447,7 +542,7 @@ public final class HeaderValidator {
             System.Logger.Level.WARNING,
             String.format("[hdr-diag] REJECT slot %d KES-SIG (keyPeriod %d)", d.slot(), keyPeriod));
       }
-      return false;
+      return refused(Refusal.INVALID_KES_SIGNATURE_OCERT, "KES period " + keyPeriod);
     }
     // 3-pre. VRFKeyUnknown (C26): the caller's lookup found no entry for the issuer in the stake
     // distribution in force. Upstream refuses here, before the registered VRF key, the proof and
@@ -463,7 +558,7 @@ public final class HeaderValidator {
                     + " distribution in force) — VRFKeyUnknown",
                 d.slot(), HexFormat.of().formatHex(Blake2b.hash224(d.issuerVkey()), 0, 8)));
       }
-      return false;
+      return refused(Refusal.VRF_KEY_UNKNOWN, "issuer has no entry in the stake distribution");
     }
     // 3a. #202: the header's VRF verification key is the one the pool registered. Checked BEFORE
     // the proof so a ground-key header is refused on identity, not on arithmetic — and so the
@@ -503,7 +598,7 @@ public final class HeaderValidator {
                       .formatHex(
                           registeredVrfKeyHash, 0, Math.min(8, registeredVrfKeyHash.length))));
         }
-        return false;
+        return refused(Refusal.VRF_KEY_WRONG_VRF_KEY, "header VRF key is not the registered one");
       }
     }
     // 3. The VRF certificate is valid for this slot and yields the carried output.
@@ -525,13 +620,15 @@ public final class HeaderValidator {
                 output.isPresent() && Arrays.equals(output.get(), d.vrfOutput()),
                 HexFormat.of().formatHex(epochNonce, 0, Math.min(8, epochNonce.length))));
       }
-      return false;
+      return refused(
+          Refusal.VRF_KEY_BAD_PROOF,
+          output.isPresent() ? "VRF output does not match the header" : "VRF proof invalid");
     }
     // 4. The leader value clears the stake threshold (σ-dependent; skipped when not checking
     // leadership — e.g. past the snapshot epoch where the per-epoch stake distribution is not yet
     // maintained).
     if (!checkLeadership) {
-      return true;
+      return Optional.empty();
     }
     long leaderStart = probe != null ? System.nanoTime() : 0;
     java.math.BigInteger leaderValue = LeaderElection.leaderValue(d.vrfOutput());
@@ -556,7 +653,13 @@ public final class HeaderValidator {
               leaderValue.toString(16),
               HexFormat.of().formatHex(d.vrfOutput())));
     }
-    return led;
+    return led
+        ? Optional.empty()
+        : refused(Refusal.VRF_LEADER_VALUE_TOO_BIG, "leader value not below the stake threshold");
+  }
+
+  private static Optional<HeaderRefusal> refused(Refusal reason, String detail) {
+    return Optional.of(new HeaderRefusal(reason, detail));
   }
 
   /**

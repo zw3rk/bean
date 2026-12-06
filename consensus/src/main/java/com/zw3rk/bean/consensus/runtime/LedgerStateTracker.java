@@ -116,6 +116,13 @@ public final class LedgerStateTracker
    */
   private long randomnessWindow = -1;
 
+  /**
+   * CN71: the exact leadership-settlement window {@code ceiling (3k / f)} in slots, computed from
+   * the genesis rational {@code f} ({@link #exactStabilityWindow}), or negative (the default) when
+   * not wired, in which case the truncated-{@code 1/f} {@link #stabilityWindowSlots} applies.
+   */
+  private long stabilityWindow = -1;
+
   // Volatile: written only under this monitor (at commit / rollback), but read lock-free by
   // appliedPointLockFree() so a forge-thread pulse never waits for a fold.
   private volatile LedgerPoint currentPoint;
@@ -506,6 +513,31 @@ public final class LedgerStateTracker
    */
   public synchronized void setRandomnessStabilisationWindow(long slots) {
     this.randomnessWindow = slots > 0 ? slots : -1;
+  }
+
+  /**
+   * CN71: wire the exact leadership-settlement window {@code ceiling (3k / f)} (slots; see {@link
+   * #exactStabilityWindow}). A non-positive value clears it and restores the {@link
+   * #stabilityWindowSlots} fallback.
+   */
+  public synchronized void setStabilityWindow(long slots) {
+    this.stabilityWindow = slots > 0 ? slots : -1;
+  }
+
+  /**
+   * CN71: {@code ceiling (3k / f)} with {@code f = fNumerator / fDenominator} kept as the exact
+   * rational, as cardano-ledger {@code computeStabilityWindow} does. Truncating {@code 1/f} to an integer first is wrong for {@code f = 0.06} (16 vs 16.67).
+   */
+  public static long exactStabilityWindow(long k, long fNumerator, long fDenominator) {
+    if (k <= 0 || fNumerator <= 0 || fDenominator <= 0) {
+      return -1;
+    }
+    java.math.BigInteger num =
+        java.math.BigInteger.valueOf(k)
+            .multiply(java.math.BigInteger.valueOf(3))
+            .multiply(java.math.BigInteger.valueOf(fDenominator));
+    java.math.BigInteger[] qr = num.divideAndRemainder(java.math.BigInteger.valueOf(fNumerator));
+    return (qr[1].signum() == 0 ? qr[0] : qr[0].add(java.math.BigInteger.ONE)).longValueExact();
   }
 
   /**
@@ -2099,6 +2131,10 @@ public final class LedgerStateTracker
     if (c < 0 || epochs == null || currentPoint == null || epochLength <= 0) {
       return settledEpoch(c, -1, 0, 0); // not seeded / no fold position
     }
+    if (stabilityWindow > 0) {
+      return settledEpochWithWindow(
+          c, currentPoint.slot(), epochs.firstSlotOf(c), stabilityWindow);
+    }
     return settledEpoch(
         c,
         currentPoint.slot(),
@@ -2106,6 +2142,18 @@ public final class LedgerStateTracker
         epochLength,
         securityParamK,
         slotCoeffInverse);
+  }
+
+  /** CN71: the frontier for an exact, wired settlement window (slots). */
+  static long settledEpochWithWindow(
+      long currentEpoch, long foldedSlot, long firstSlotOfCurrent, long windowSlots) {
+    if (currentEpoch < 0) {
+      return Long.MIN_VALUE;
+    }
+    if (foldedSlot < firstSlotOfCurrent) {
+      return currentEpoch;
+    }
+    return (foldedSlot - firstSlotOfCurrent) >= windowSlots ? currentEpoch + 1 : currentEpoch;
   }
 
   /**
