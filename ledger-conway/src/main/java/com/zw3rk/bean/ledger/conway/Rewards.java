@@ -222,14 +222,16 @@ public final class Rewards {
     Ratio z0 = Ratio.of(1, nOpt);
     // L-PLEDGE: p' = min(z0, pledge/totalStake) over the UNSIGNED declared pledge. Read signed, a
     // 2^64−1 pledge is −1 and yields a small negative p' instead of saturating at z0.
-    Ratio cappedPledge = z0.min(new Ratio(pledgeExact(pledge), BigInteger.valueOf(totalStake)));
+    Ratio rawPledge = new Ratio(pledgeExact(pledge), BigInteger.valueOf(totalStake));
+    Ratio cappedPledge = z0.min(rawPledge);
     Ratio cappedStake = z0.min(Ratio.of(poolStake, totalStake));
-    // CIP-50 (Dijkstra key 38): sigma' = min(sigma, z0, maxPledgeLeverage * pR). The pR here is the
-    // already z0-capped pledge share, which coincides with the raw pledge share whenever the cap
-    // binds (a saturated pledge caps sigma' at z0 either way for every leverage >= 1).
+    // CIP-50 (Dijkstra key 38): sigma' = min(sigma, z0, maxPledgeLeverage * pR), with the RAW
+    // relative pledge pR (cardano-ledger 505fa722 SnapShots.hs:132-141 maxPool'); only the later
+    // p' = min pR z0 factor is z0-capped. CN8: using the capped pledge here under-paid a leverage
+    // below one whenever pR > z0 (sigma' = l*z0 instead of l*pR).
     Ratio sigmaPrime = cappedStake;
     if (maxPledgeLeverage != null) {
-      sigmaPrime = sigmaPrime.min(maxPledgeLeverage.multiply(cappedPledge));
+      sigmaPrime = sigmaPrime.min(maxPledgeLeverage.multiply(rawPledge));
     }
     Ratio left = Ratio.ofLong(availableRewards).divide(Ratio.ONE.add(a0));
     // z0Factor = (s' − p'·(z0 − s')/z0) / z0

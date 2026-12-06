@@ -254,26 +254,48 @@ final class Regression_indexer_dijkstra_levels {
     assertEquals(before, provider.state());
   }
 
-  /** - A phase-2-invalid hierarchy is refused (the invalid arm is not modelled). */
+  /**
+   * CN35: a phase-2-invalid hierarchy is folded (no refusal): the parent alone takes the collateral
+   * arm and the sub level is checked but unapplied (Dijkstra {@code SubUtxo.hs:264-265}), so its
+   * withdrawal is neither debited nor reported. Replaces the earlier test that pinned the refusal.
+   */
   @Test
-  @DisplayName("a phase-2-invalid hierarchy is refused")
-  void invalidHierarchyIsRefused() {
+  @DisplayName("CN35: a phase-2-invalid hierarchy folds the parent alone, sub levels unapplied")
+  void invalidHierarchyFoldsTheParentAlone() {
     LeiosPrototype.arm(LeiosPrototype.W42);
     Hierarchy h = hierarchy(false);
     TxLevelProjection.arm(h.stub());
     LedgerAccountingProvider provider = providerAtSeedEpoch();
-    LedgerAccountingProvider.StateView before = provider.state();
 
-    assertThrows(
-        IllegalArgumentException.class,
-        () ->
-            provider.apply(
-                dijkstraBlock(RETIRE_EPOCH, List.of()),
-                List.of(),
-                List.of(
-                    new LedgerAccountingProvider.BodyTransaction(
-                        h.marker(), false, LedgerStateEventProjection.BodyFormat.CONWAY))));
-    assertEquals(before, provider.state());
+    LedgerAccountingProvider.ApplyResult applied =
+        provider.apply(
+            dijkstraBlock(RETIRE_EPOCH, List.of()),
+            List.of(),
+            List.of(
+                new LedgerAccountingProvider.BodyTransaction(
+                    h.marker(), false, LedgerStateEventProjection.BodyFormat.CONWAY)));
+
+    assertTrue(applied.withdrawals().isEmpty(), "the unapplied sub level withdraws nothing");
+    assertEquals(
+        BALANCE + POOL_DEPOSIT,
+        rewards(provider, filled(28, 0x96)),
+        "the sub level's withdrawal of " + WITHDRAWN + " is not debited");
+  }
+
+  /** (+) The valid hierarchy still folds both levels (the CN35 change leaves it alone). */
+  @Test
+  @DisplayName("CN35: a valid hierarchy still folds every level")
+  void validHierarchyStillFoldsEveryLevel() {
+    LeiosPrototype.arm(LeiosPrototype.W42);
+    Hierarchy h = hierarchy(false);
+    TxLevelProjection.arm(h.stub());
+    LedgerAccountingProvider provider = providerAtSeedEpoch();
+
+    LedgerAccountingProvider.ApplyResult applied =
+        provider.apply(dijkstraBlock(RETIRE_EPOCH, List.of()), List.of(), List.of(blockTx(h)));
+
+    assertEquals(2, applied.transactions().size());
+    assertEquals(1, applied.withdrawals().size());
   }
 
   /** - A projection armed while the provider's generation is NONE is refused, not folded as Conway. */

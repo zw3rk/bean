@@ -5250,11 +5250,12 @@ public final class LedgerValidator implements AdmissionRules {
       // and false-rejects a block the network accepts.
       try {
         if (withdrawals.totalWithdrawal().signum() <= 0) {
-          // ConwayGovPredFailure.ZeroTreasuryWithdrawals (GOV Sum 15, GovAction arg dropped)
+          // ConwayGovPredFailure.ZeroTreasuryWithdrawals (GOV Sum 15 [15, govAction], CN33)
           // (#102).
           throw new ValidationException(
               "treasury withdrawal sums to zero (ZeroTreasuryWithdrawals) in tx " + id(tx),
-              new ConwayApplyTxErr.ZeroTreasuryWithdrawals());
+              new ConwayApplyTxErr.ZeroTreasuryWithdrawals(
+                  withdrawals.rewardAccounts(), withdrawals.guardrailScriptHash()));
         }
       } catch (ValidationException zeroSumFailure) {
         firstFailure = collectProposalFailure(firstFailure, extras, zeroSumFailure);

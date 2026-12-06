@@ -17,7 +17,9 @@
 package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.plutus.uplc.PlutusRules;
 import java.lang.foreign.MemorySegment;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -70,6 +72,7 @@ final class AuxiliaryDataRules {
       // CBOR6-2 (batch-2 half): the #6.259 auxiliary-data keys the ledger decodes. See
       // requireAuxiliaryDataKeys.
       requireAuxiliaryDataKeys(rawAuxiliaryData, protocolMajor);
+      requireAuxiliaryScriptsWellFormed(rawAuxiliaryData, protocolMajor);
     }
     if (protocolMajor >= MetadataLabels.DISTINCT_FROM_MAJOR) {
       // E8: from decoder version 9 the metadata map fails on a repeated label (decodeMap,
@@ -131,6 +134,50 @@ final class AuxiliaryDataRules {
         throw new ValidationException("duplicate auxiliary_data map key " + key);
       }
       reader.skipValue();
+    }
+  }
+
+  /**
+   * CN4: {@code validateTxAuxData} (cardano-ledger {@code a8202cd7f3}, {@code
+   * Alonzo/TxAuxData.hs:363-372}) runs {@code isValidScript} over every script the auxiliary data
+   * carries, and UTXOW turns a failure into {@code InvalidMetadata} ({@code
+   * Shelley/Rules/Utxow.hs:453}). For a Plutus script (keys {@code 2..5}) that is the same
+   * deserialisation the witness-set scripts get ({@link ScriptWellFormedness#isWellFormed}), at
+   * the ledger's protocol major. Native scripts (key {@code 1}) are forced to normal form upstream
+   * and are not judged here. Needs the key allowlist and shape to have passed already.
+   */
+  static void requireAuxiliaryScriptsWellFormed(byte[] rawAuxiliaryData, int protocolMajor) {
+    CborReader reader = new CborReader(MemorySegment.ofArray(rawAuxiliaryData));
+    if (reader.peekMajorType() != 6 || reader.readTag() != 259 || reader.peekMajorType() != 5) {
+      return;
+    }
+    PlutusRules rules = null;
+    int plutusMajor = 0;
+    long n = reader.readMapHeader();
+    for (long i = 0; n < 0 ? !reader.tryReadBreak() : i < n; i++) {
+      long key = reader.readInt();
+      if (key < 2 || key > 5) {
+        reader.skipValue();
+        continue;
+      }
+      WitnessSet.PlutusScript.Language language =
+          WitnessSet.PlutusScript.Language.values()[(int) key - 2];
+      long m = reader.readArrayHeader();
+      for (long j = 0; m < 0 ? !reader.tryReadBreak() : j < m; j++) {
+        byte[] binary = CborSegments.bytes(reader.readByteString());
+        if (rules == null) {
+          rules = Phase2Validator.plutusRules(LeiosPrototype.active());
+          plutusMajor = rules.protocolVersion(protocolMajor);
+        }
+        if (!ScriptWellFormedness.isWellFormed(
+            new WitnessSet.PlutusScript(language, binary), rules, plutusMajor, protocolMajor)) {
+          throw new ValidationException(
+              "auxiliary data carries a malformed Plutus script (plutus_v"
+                  + (key - 1)
+                  + "_scripts, InvalidMetadata)",
+              new ConwayApplyTxErr.InvalidMetadata());
+        }
+      }
     }
   }
 

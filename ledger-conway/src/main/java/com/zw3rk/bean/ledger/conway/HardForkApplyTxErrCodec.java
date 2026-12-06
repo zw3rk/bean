@@ -307,8 +307,8 @@ public final class HardForkApplyTxErrCodec {
           byte[] anchorHash = CborSegments.bytes(r.readByteString());
           return Optional.of(new ConwayApplyTxErr.InvalidPrevGovActionId(type, url, anchorHash));
         }
-        if (govTag == 15) { // ZeroTreasuryWithdrawals (GovAction arg unread — 3168 needs no data)
-          return Optional.of(new ConwayApplyTxErr.ZeroTreasuryWithdrawals());
+        if (govTag == 15) { // ZeroTreasuryWithdrawals [15, govAction]
+          return Optional.of(readZeroTreasuryWithdrawals(r, govLen));
         }
         if (govTag == 12) { // DisallowedProposalDuringBootstrap [12, proposal_procedure]
           return Optional.of(
@@ -819,10 +819,13 @@ public final class HardForkApplyTxErrCodec {
     return ConwayContextErrorProjection.conwayContextError(phase2Message, tx, rawBody);
   }
 
-  /** Write a 258-tagged set of TxIns in canonical {@code TxIn} order (definite or indefinite). */
-  static void writeTxInSet(CborWriter w, List<Transaction.Input> inputs) {
+  /**
+   * Write a bare list of TxIns in canonical {@code TxIn} order (definite or indefinite). CN36:
+   * upstream {@code EncCBOR (NonEmpty a) = encCBOR . toList} (cardano-ledger-binary {@code
+   * EncCBOR.hs:307}) carries no set tag 258.
+   */
+  static void writeTxInList(CborWriter w, List<Transaction.Input> inputs) {
     List<Transaction.Input> ordered = inputs.stream().sorted(TXIN_ORDER).toList();
-    w.writeTag(SET_TAG);
     boolean indef = beginColl(w, ordered.size());
     for (Transaction.Input in : ordered) {
       w.writeArrayHeader(2).writeBytes(in.txId()).writeUInt(in.index());
@@ -1177,9 +1180,13 @@ public final class HardForkApplyTxErrCodec {
         writePlaceholderGovAction(w, ip.govActionType()); // govAction
         w.writeArrayHeader(2).writeText(ip.anchorUrl()).writeBytes(ip.anchorHash()); // anchor
       }
-      case ConwayApplyTxErr.ZeroTreasuryWithdrawals() ->
-          // ConwayGovFailure(3) → ZeroTreasuryWithdrawals (GOV Sum 15); GovAction arg dropped.
-          w.writeArrayHeader(2).writeUInt(3).writeArrayHeader(1).writeUInt(15);
+      case ConwayApplyTxErr.ZeroTreasuryWithdrawals zt -> {
+        // ConwayGovFailure(3) → ZeroTreasuryWithdrawals (GOV Sum 15) [15, govAction] (Gov.hs:291);
+        // the GovAction is TreasuryWithdrawals [2, {account => coin}, guardrail/null]. The total
+        // is zero, so every coin is 0.
+        w.writeArrayHeader(2).writeUInt(3).writeArrayHeader(2).writeUInt(15);
+        writeZeroTreasuryWithdrawalsAction(w, zt);
+      }
       // NDC-3/4 (GOV): ConwayGovFailure(3) → TreasuryWithdrawalReturnAccountsDoNotExist (GOV
       // Sum 17) [17, NonEmpty AccountAddress]; a NonEmpty is a plain list, as GovActionsDoNotExist.
       case ConwayApplyTxErr.TreasuryWithdrawalReturnAccountsDoNotExist twr -> {
@@ -1647,6 +1654,82 @@ public final class HardForkApplyTxErrCodec {
         w.writeNull();
       }
       default -> w.writeArrayHeader(1).writeUInt(6); // InfoAction
+    }
+  }
+
+  /**
+   * CN33: the {@code TreasuryWithdrawals} GovAction of a {@code ZeroTreasuryWithdrawals} failure,
+   * {@code [2, {rewardAccount => 0}, guardrail/null]}. The map is a ledger {@code Map RewardAccount
+   * Coin}, so keys are in {@code Ord RewardAccount} order (network, then credential with {@code
+   * ScriptHashObj} before {@code KeyHashObj}) and a repeated account appears once.
+   */
+  private static void writeZeroTreasuryWithdrawalsAction(
+      CborWriter w, ConwayApplyTxErr.ZeroTreasuryWithdrawals zt) {
+    List<byte[]> accounts = new ArrayList<>();
+    for (byte[] account : zt.rewardAccounts()) {
+      if (accounts.stream().noneMatch(a -> Arrays.equals(a, account))) {
+        accounts.add(account);
+      }
+    }
+    accounts.sort(HardForkApplyTxErrCodec::compareRewardAccounts);
+    w.writeArrayHeader(3).writeUInt(2).writeMapHeader(accounts.size());
+    for (byte[] account : accounts) {
+      w.writeBytes(account).writeUInt(0);
+    }
+    if (zt.guardrailScriptHash().isPresent()) {
+      w.writeBytes(zt.guardrailScriptHash().get());
+    } else {
+      w.writeNull();
+    }
+  }
+
+  /** {@code Ord RewardAccount}: network id, then script credentials before key credentials. */
+  private static int compareRewardAccounts(byte[] a, byte[] b) {
+    int header = a.length == 0 || b.length == 0 ? 0 : 1;
+    if (header == 0) {
+      return Arrays.compareUnsigned(a, b);
+    }
+    int byNetwork = Integer.compare(a[0] & 0x0F, b[0] & 0x0F);
+    if (byNetwork != 0) {
+      return byNetwork;
+    }
+    boolean aScript = (a[0] & 0x10) != 0;
+    boolean bScript = (b[0] & 0x10) != 0;
+    if (aScript != bScript) {
+      return aScript ? -1 : 1;
+    }
+    return Arrays.compareUnsigned(a, 1, a.length, b, 1, b.length);
+  }
+
+  /**
+   * Read the {@code TreasuryWithdrawals} GovAction argument of a {@code ZeroTreasuryWithdrawals}
+   * ({@code [2, {account => coin}, guardrail/null]}). Anything else reads as the argument-less
+   * failure, as the decoder did before the argument was carried.
+   */
+  private static ConwayApplyTxErr.ZeroTreasuryWithdrawals readZeroTreasuryWithdrawals(
+      CborReader r, long govLen) {
+    if (govLen != 2) {
+      return new ConwayApplyTxErr.ZeroTreasuryWithdrawals();
+    }
+    try {
+      long actionLen = r.readArrayHeader();
+      long actionTag = r.readUInt();
+      if (actionLen != 3 || actionTag != 2) {
+        return new ConwayApplyTxErr.ZeroTreasuryWithdrawals();
+      }
+      List<byte[]> accounts = new ArrayList<>();
+      long n = r.readMapHeader();
+      for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
+        accounts.add(CborSegments.bytes(r.readByteString()));
+        r.skipValue(); // coin
+      }
+      Optional<byte[]> guardrail =
+          r.peekMajorType() == 2
+              ? Optional.of(CborSegments.bytes(r.readByteString()))
+              : Optional.empty();
+      return new ConwayApplyTxErr.ZeroTreasuryWithdrawals(accounts, guardrail);
+    } catch (RuntimeException unreadable) {
+      return new ConwayApplyTxErr.ZeroTreasuryWithdrawals();
     }
   }
 
@@ -2361,7 +2444,7 @@ public final class HardForkApplyTxErrCodec {
         return Optional.of(new ConwayApplyTxErr.InvalidPrevGovActionId(type, url, anchorHash));
       }
       if (govTag == 15) {
-        return Optional.of(new ConwayApplyTxErr.ZeroTreasuryWithdrawals());
+        return Optional.of(readZeroTreasuryWithdrawals(r, govLen));
       }
       if (govTag == 12) {
         return Optional.of(

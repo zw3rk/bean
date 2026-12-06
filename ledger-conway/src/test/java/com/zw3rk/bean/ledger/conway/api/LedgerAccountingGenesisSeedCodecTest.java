@@ -402,6 +402,76 @@ final class LedgerAccountingGenesisSeedCodecTest {
     assertEquals(continuedPoint, restored.state().tip().orElseThrow());
   }
 
+  /**
+   * CN34: Byron validation treats a transaction's inputs as a set (Validation.hs:227 {@code
+   * S.fromList}), so an input listed twice counts once in the fee and passes membership. The
+   * accounting fold used to throw and refuse the block.
+   */
+  @Test
+  void byronTransactionListingAnInputTwiceFoldsWithTheInputCountedOnce() {
+    LedgerAccountingProvider.GenesisInputs genesis =
+        new LedgerAccountingProvider.GenesisInputs(
+            BYRON,
+            SHELLEY,
+            ALONZO,
+            CONWAY,
+            new LedgerAccountingProvider.EpochSchedule(0L, 0L, 86_400L, 86_400L));
+    LedgerAccountingProvider.ChainIdentity identity =
+        LedgerAccountingProvider.ChainIdentity.fromGenesis("preview", 0, 2L, genesis);
+    LedgerAccountingProvider provider =
+        LedgerAccountingProvider.fromGenesis(identity, CONFIGURATION, genesis);
+    ByronGenesisUtxo.GenesisEntry avvm =
+        ByronGenesisUtxo.avvmEntry(
+            Base64.getUrlDecoder().decode("-0BJDi-gauylk4LptQTgjMeo7kY9lTCbZv12vwOSTZk="), 500L);
+    LedgerAccountingProvider.ByronTransaction twice =
+        new LedgerAccountingProvider.ByronTransaction(
+            filled(32, 0x51),
+            List.of(input(avvm), input(avvm)),
+            List.of(
+                new LedgerTransactionProjection.Output(
+                    avvm.output().address(),
+                    new LedgerTransactionProjection.Value(493L, List.of()))));
+    LedgerAccountingProvider.Point point = new LedgerAccountingProvider.Point(1L, filled(32, 0x61));
+    provider.apply(
+        new LedgerAccountingProvider.Block(
+            identity, 0L, Optional.empty(), point, 0L, 1, 0, null, List.of(twice)));
+    assertEquals(7L, provider.state().pots().orElseThrow().fees(), "500 counted once, minus 493");
+  }
+
+  /** (-) CN34 does not relax membership: an input that is not live still refuses the block. */
+  @Test
+  void byronTransactionSpendingAMissingInputIsStillRefused() {
+    LedgerAccountingProvider.GenesisInputs genesis =
+        new LedgerAccountingProvider.GenesisInputs(
+            BYRON,
+            SHELLEY,
+            ALONZO,
+            CONWAY,
+            new LedgerAccountingProvider.EpochSchedule(0L, 0L, 86_400L, 86_400L));
+    LedgerAccountingProvider.ChainIdentity identity =
+        LedgerAccountingProvider.ChainIdentity.fromGenesis("preview", 0, 2L, genesis);
+    LedgerAccountingProvider provider =
+        LedgerAccountingProvider.fromGenesis(identity, CONFIGURATION, genesis);
+    ByronGenesisUtxo.GenesisEntry avvm =
+        ByronGenesisUtxo.avvmEntry(
+            Base64.getUrlDecoder().decode("-0BJDi-gauylk4LptQTgjMeo7kY9lTCbZv12vwOSTZk="), 500L);
+    LedgerAccountingProvider.ByronTransaction missing =
+        new LedgerAccountingProvider.ByronTransaction(
+            filled(32, 0x52),
+            List.of(new LedgerDryRun.InputRef(filled(32, 0x77), 0L)),
+            List.of(
+                new LedgerTransactionProjection.Output(
+                    avvm.output().address(),
+                    new LedgerTransactionProjection.Value(1L, List.of()))));
+    LedgerAccountingProvider.Point point = new LedgerAccountingProvider.Point(1L, filled(32, 0x61));
+    org.junit.jupiter.api.Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            provider.apply(
+                new LedgerAccountingProvider.Block(
+                    identity, 0L, Optional.empty(), point, 0L, 1, 0, null, List.of(missing))));
+  }
+
   @Test
   void providerActivatesExactGenesisCommitteeOnlyAtConwayAndRollsItBack() throws IOException {
     LedgerAccountingProvider.GenesisInputs genesis =

@@ -2743,9 +2743,13 @@ public final class LedgerAccountingProvider {
                     update,
                     genesisDelegations)));
       } else if (input instanceof ByronTransaction byron) {
+        // CN34: Byron's UTxO validation takes the inputs as a SET (Validation.hs:227 `S.fromList`),
+        // so a repeated input counts once in the fee balance and each copy passes the membership
+        // check on its own. Dedupe, keeping first-seen order; never refuse the block for a repeat.
         List<Transaction.Input> inputs =
             byron.inputs().stream()
                 .map(value -> new Transaction.Input(value.transactionId(), value.index()))
+                .distinct()
                 .toList();
         List<Transaction.Output> outputs =
             byron.outputs().stream()
@@ -2757,9 +2761,7 @@ public final class LedgerAccountingProvider {
         long inputCoin = 0L;
         Set<Transaction.Input> unique = new LinkedHashSet<>();
         for (Transaction.Input ref : inputs) {
-          if (!unique.add(ref)) {
-            throw new IllegalArgumentException("Byron transaction contains duplicate input " + ref);
-          }
+          unique.add(ref);
           Long coin =
               byronSpent.contains(ref)
                   ? null
@@ -2819,9 +2821,9 @@ public final class LedgerAccountingProvider {
    * level's reach {@code withdrawals()}, once, in fold order), its own certificates and governance
    * (the state threads from level to level), its own projection. Only the parent carries the fee.
    *
-   * <p>A hierarchy marked phase-2 invalid is refused (the invalid arm applies no sub level, which
-   * this fold does not model); a single-level body marked invalid takes the ordinary collateral
-   * arm. Levels need the W42 generation.
+   * <p>A hierarchy marked phase-2 invalid folds its parent alone through the ordinary collateral
+   * arm (the invalid arm applies no sub level, CN35), as does a single-level body marked invalid.
+   * Levels need the W42 generation.
    */
   private List<DecodedEffects> decodeLevels(BodyTransaction body) {
     // The level rules (a sub level's withdrawal subtracts the declared amount, direct deposits) are
@@ -2834,10 +2836,15 @@ public final class LedgerAccountingProvider {
     }
     List<TxLevelProjection.TxLevel> projected = levels.levelsOf(body.bodyCbor());
     if (!body.phase2Valid() && projected.size() != 1) {
-      // The invalid arm consumes the collateral of the parent alone and applies no sub level,
-      // which this fold does not model; a silent partial fold would be worse than a refusal.
-      throw new IllegalArgumentException(
-          "a phase-2-invalid Dijkstra hierarchy is not supported by the accounting fold");
+      // CN35: the invalid arm consumes the collateral of the PARENT alone: upstream checks the sub
+      // levels but leaves them unapplied (Dijkstra SubUtxo.hs:264-265) and reaches
+      // updateUTxOState with the parent only (Dijkstra/Rules/Utxo.hs:457). Fold the fee-bearing
+      // parent through the ordinary single-level collateral arm and drop the sub levels.
+      projected = projected.stream().filter(TxLevelProjection.TxLevel::feeBearing).toList();
+      if (projected.size() != 1) {
+        throw new IllegalArgumentException(
+            "a phase-2-invalid Dijkstra hierarchy has " + projected.size() + " parent levels");
+      }
     }
     boolean valid = body.phase2Valid();
     List<DecodedEffects> decodedLevels = new ArrayList<>(projected.size());

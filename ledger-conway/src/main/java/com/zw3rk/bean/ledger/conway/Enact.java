@@ -289,6 +289,31 @@ public final class Enact {
   /** The {@code protocol_param_update} key of {@code committeeMinSize}, a {@code Word16}. */
   public static final int COMMITTEE_MIN_SIZE_UPDATE_KEY = 27;
 
+  /** The {@code protocol_param_update} key of {@code perasBootstrapRound} (W42+), a StrictMaybe. */
+  public static final int PERAS_BOOTSTRAP_ROUND_UPDATE_KEY = 53;
+
+  /**
+   * AD81: the update value of a {@code StrictMaybe} parameter ({@code nullable(UINT)} on the wire)
+   * as the served-array slot form: CBOR null becomes {@code []} ({@code SNothing}) and a uint
+   * {@code x} becomes {@code [x]} ({@code SJust x}), as {@code DijkstraW41Parameters} writes the
+   * slot. Installing the update verbatim left a slot neither bean's strictMaybe re-read nor
+   * upstream's {@code decodeMaybeVarLen} can decode.
+   */
+  private static byte[] strictMaybeSlot(byte[] update) {
+    CborReader r = new CborReader(MemorySegment.ofArray(update));
+    CborWriter w = new CborWriter();
+    if (r.peekMajorType() == 0) {
+      w.writeArrayHeader(1).writeUInt(r.readUInt());
+      return w.toByteArray();
+    }
+    if (update.length == 1 && (update[0] & 0xFF) == 0xF6) {
+      w.writeArrayHeader(0);
+      return w.toByteArray();
+    }
+    // Neither shape: the transaction gate's nullable(UINT) already refuses it; leave it untouched.
+    return update;
+  }
+
   /** Whether {@code item} is one CBOR unsigned integer of at most {@code 0xFFFF}. */
   private static boolean isWord16(byte[] item) {
     CborReader r = new CborReader(MemorySegment.ofArray(item));
@@ -393,7 +418,7 @@ public final class Enact {
             idx,
             key == COST_MODELS_UPDATE_KEY
                 ? CostModels.updateEncoded(fields.get(idx), value)
-                : value);
+                : key == PERAS_BOOTSTRAP_ROUND_UPDATE_KEY ? strictMaybeSlot(value) : value);
       } else {
         // Tolerated, but never SILENT: a valid key whose index exceeds a shorter array must not
         // reject the whole update, but the operator should see it once. The same enacted update is

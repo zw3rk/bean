@@ -294,18 +294,18 @@ final class ConwayContextErrorProjection {
 
   /**
    * Encode {@code ReferenceInputsNotDisjointFromInputs} (Conway {@code ContextError} tag 15) as
-   * {@code [15, nonEmptySet<TxIn>]}: the set carries the 258 tag and the inputs in canonical {@code
-   * TxIn} order.
+   * {@code [15, [TxIn, ...]]}: a bare list (no 258 tag, upstream {@code NonEmpty} encodes as a
+   * list) of the inputs in canonical {@code TxIn} order.
    */
   private static byte[] encodeReferenceInputsNotDisjoint(List<Transaction.Input> inputs) {
     CborWriter w = new CborWriter().writeArrayHeader(2).writeUInt(15);
-    HardForkApplyTxErrCodec.writeTxInSet(w, inputs);
+    HardForkApplyTxErrCodec.writeTxInList(w, inputs);
     return w.toByteArray();
   }
 
   /**
    * Read a 258-tagged set of TxIns — definite or indefinite — the inverse of {@link
-   * HardForkApplyTxErrCodec#writeTxInSet}. Upstream also produces the untagged {@code NonEmpty}
+   * HardForkApplyTxErrCodec#writeTxInList}. Upstream also produces the untagged {@code NonEmpty}
    * list form ({@code Cardano/Ledger/Conway/TxInfo.hs:197, 268-287}), so the set tag is consumed
    * only when one is present — never unconditionally.
    */

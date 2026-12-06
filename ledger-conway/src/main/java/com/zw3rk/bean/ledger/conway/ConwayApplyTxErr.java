@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.conway;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.OptionalLong;
 
 /**
@@ -801,12 +802,24 @@ public sealed interface ConwayApplyTxErr
   }
 
   /**
-   * {@code ConwayGovPredFailure.ZeroTreasuryWithdrawals} (GOV Sum 15) — a proposal with an empty
-   * treasury withdrawal. The ledger failure carries the offending {@code GovAction}, but Ogmios
-   * 3168 ({@code EmptyTreasuryWithdrawal}) needs <b>no</b> data, so bean models only the failure
-   * type; the decoder matches the tag without reading the (complex) {@code GovAction}.
+   * {@code ConwayGovPredFailure.ZeroTreasuryWithdrawals} (GOV Sum 15) — a proposal whose treasury
+   * withdrawals sum to zero. The wire form is {@code [15, govAction]} (cardano-ledger {@code
+   * Gov.hs:291}), the offending {@code TreasuryWithdrawals} action, so the record keeps its reward
+   * accounts and guardrail script hash (CN33). A zero total means every coin is zero, so no
+   * amounts are kept. Ogmios 3168 ({@code EmptyTreasuryWithdrawal}) needs no data. The no-argument
+   * form (no accounts) is for callers that only name the failure type.
    */
-  record ZeroTreasuryWithdrawals() implements ConwayApplyTxErr {}
+  record ZeroTreasuryWithdrawals(List<byte[]> rewardAccounts, Optional<byte[]> guardrailScriptHash)
+      implements ConwayApplyTxErr {
+    public ZeroTreasuryWithdrawals {
+      rewardAccounts = copyHashes(rewardAccounts);
+      guardrailScriptHash = guardrailScriptHash.map(byte[]::clone);
+    }
+
+    public ZeroTreasuryWithdrawals() {
+      this(List.of(), Optional.empty());
+    }
+  }
 
   /**
    * {@code ConwayGovPredFailure.TreasuryWithdrawalReturnAccountsDoNotExist} (GOV Sum 17) — a
