@@ -140,4 +140,12 @@ final class PraosParamsTest {
                         "\"maxKESEvolutions\": 62",
                         "\"maxKESEvolutions\": 0"))));
   }
+
+  @Test
+  void theConstructorStillRefusesAnActiveSlotCoeffAboveOne() {
+    // AD137 moved the genesis refusal to parse time; the constructor invariant stays as defence in
+    // depth for params built without a genesis.
+    assertThrows(
+        IllegalStateException.class, () -> new PraosParams(10, Ratio.of(3, 2), 129_600L, 62));
+  }
 }

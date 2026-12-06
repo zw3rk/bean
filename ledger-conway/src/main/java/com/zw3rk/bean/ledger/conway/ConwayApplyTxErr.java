@@ -1040,10 +1040,9 @@ public sealed interface ConwayApplyTxErr
 
   /**
    * {@code MissingRedeemers} (UTXOW Sum 10) — Plutus scripts whose redeemers are missing. Carries a
-   * {@code NonEmpty (PlutusPurpose AsItem, ScriptHash)}. bean models the common <b>spending</b>
-   * purpose (item = {@code TxIn}); the decoder falls back (returns empty) for the richer
-   * certifying/proposing purposes whose {@code AsItem} is a full TxCert/ProposalProcedure. Maps to
-   * 3109 {@code {missingRedeemers:[ScriptPurpose]}}.
+   * {@code NonEmpty (PlutusPurpose AsItem, ScriptHash)} for every purpose 0-5 (CN89/CN103): a
+   * spending entry keeps its {@code TxIn}, every other purpose its verbatim {@code AsItem} CBOR (see
+   * {@link SpendRedeemer}). Maps to 3109 {@code {missingRedeemers:[ScriptPurpose]}}.
    */
   record MissingRedeemers(List<SpendRedeemer> redeemers) implements ConwayApplyTxErr {
     public MissingRedeemers {
