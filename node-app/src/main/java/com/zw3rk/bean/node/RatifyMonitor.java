@@ -1527,6 +1527,63 @@ public final class RatifyMonitor implements BlockSink {
   private record PendingEnact(long epoch, byte[] pparams, int attempts) {}
 
   /**
+   * AD29: a boundary's proposal prune ({@code onOutcome}, then the stored freeze's prune) that has
+   * not both completed. {@code relation}/{@code guardrails} have already advanced for its epoch, so
+   * an action the chain counts as enacted must also leave the live proposal set and the stored
+   * freeze, or a parent-less TreasuryWithdrawals/InfoAction is tabled again and ratifies (and pays)
+   * a second time. The two halves are retried independently, each exactly once to completion, on
+   * the following blocks. {@code null} when nothing is pending.
+   */
+  private PendingPrune pendingPrune;
+
+  private static final class PendingPrune {
+    final LedgerPoint point;
+    final long epoch;
+    final RatifyLoop.Outcome outcome;
+    boolean outcomeDone;
+    boolean freezeDone;
+
+    PendingPrune(LedgerPoint point, long epoch, RatifyLoop.Outcome outcome) {
+      this.point = point;
+      this.epoch = epoch;
+      this.outcome = outcome;
+    }
+  }
+
+  /**
+   * AD29: run (or resume) a boundary's prune. Each half runs until it has succeeded once; a half
+   * that succeeded is never repeated (the freeze prune subtracts enacted treasury withdrawals).
+   *
+   * @return {@code true} once both halves are done; the pending record is cleared then
+   */
+  private boolean runPendingPrune() {
+    PendingPrune p = pendingPrune;
+    if (p == null) {
+      return true;
+    }
+    try {
+      if (!p.outcomeDone) {
+        onOutcome.accept(p.point, p.outcome);
+        p.outcomeDone = true;
+      }
+      if (!p.freezeDone) {
+        freezePrunedProposals(p.epoch, p.outcome);
+        p.freezeDone = true;
+      }
+    } catch (RuntimeException e) {
+      LOG.log(
+          System.Logger.Level.ERROR,
+          "RATIFY-monitor epoch "
+              + p.epoch
+              + ": the boundary's proposal prune is incomplete; retrying on the next block: "
+              + e);
+      return false;
+    }
+    pendingPrune = null;
+    return true;
+  }
+
+  /**
    * The enacted-action relation this monitor has threaded forward (the {@code ensPrevGovActionIds}
    * of its last boundary). Package-visible for the WS56 regression.
    */
@@ -2764,6 +2821,7 @@ public final class RatifyMonitor implements BlockSink {
       rememberBoundary(point);
     }
     retryPendingEnact();
+    runPendingPrune(); // AD29: finish an interrupted prune before anything tables again
     if (!boundary) {
       // Before the first monitored boundary, or this epoch was already handled. A block that is
       // not a new boundary must not arm, prune, or freeze.
@@ -2812,12 +2870,17 @@ public final class RatifyMonitor implements BlockSink {
       // L-GOVPRUNE: and remove from the live proposal set exactly what this outcome removes — in
       // step with `relation`, so an action the chain now counts as enacted cannot be ratified
       // again (a TreasuryWithdrawals or InfoAction has no prev-action chain to stop it).
-      onOutcome.accept(point, outcome);
+      // AD29: relation/guardrails have advanced above; a throw from onOutcome or from the freeze
+      // prune must not leave the enacted action tabled, so the prune is retried (see PendingPrune)
+      // and the epoch is skipped meanwhile, never half-applied.
       // Upstream setFreshDRepPulsingState runs AFTER proposalsApplyEnactment. The gov
       // remembered above is still the pre-prune snapshot; drop enacted, expired, and
       // removedDueToEnactment from it now, or the next boundary ratifies them again.
       // The crossing block is not in this snapshot.
-      freezePrunedProposals(epoch, outcome);
+      pendingPrune = new PendingPrune(point, epoch, outcome);
+      if (!runPendingPrune()) {
+        throw new IllegalStateException("boundary proposal prune incomplete (retrying)");
+      }
       var pv = Enact.protocolVersionOf(outcome.pparams());
       LOG.log(
           System.Logger.Level.INFO,
@@ -3141,6 +3204,9 @@ public final class RatifyMonitor implements BlockSink {
     // boundary is re-crossed, not re-delivered.
     if (pendingEnact != null && pendingEnact.epoch() > lastMonitoredEpoch) {
       pendingEnact = null;
+    }
+    if (pendingPrune != null && pendingPrune.epoch > lastMonitoredEpoch) {
+      pendingPrune = null; // AD29: the boundary it belongs to was rolled back
     }
   }
 }

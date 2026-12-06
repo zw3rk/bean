@@ -96,6 +96,53 @@ class DeployGateCheckTest {
     assertTrue(DeployGateCheck.isWordSwapped(HEX.parseHex(served), HEX.parseHex(koios)));
   }
 
+  // CN46: a script-less datum-hash output is served as the compact 3-list [addr, value, dataHash],
+  // which the Babbage TxOut decoder accepts; datumHashOf read only the map form and so reported
+  // "node has no datum hash" (AFFECTED) against a correct node.
+  @Test
+  void cn46_datumHashOfReadsTheCompactThreeListOutput() {
+    byte[] hash = new byte[32];
+    Arrays.fill(hash, (byte) 0x5A);
+    byte[] threeList =
+        new CborWriter()
+            .writeArrayHeader(3)
+            .writeBytes(new byte[] {0x60}) // address
+            .writeUInt(2_000_000) // value
+            .writeBytes(hash)
+            .toByteArray();
+    assertEquals(HEX.formatHex(hash), DeployGateCheckMain.datumHashOf(threeList));
+    // (+) the map form with an inline-hash key 2 is still read.
+    byte[] mapForm =
+        new CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0)
+            .writeBytes(new byte[] {0x60})
+            .writeUInt(1)
+            .writeUInt(1_000_000)
+            .writeUInt(2)
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeBytes(hash)
+            .toByteArray();
+    assertEquals(HEX.formatHex(hash), DeployGateCheckMain.datumHashOf(mapForm));
+    // (-) no datum: the 2-element legacy form, a map without key 2, a non-32-byte third element.
+    byte[] twoList =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeBytes(new byte[] {0x60})
+            .writeUInt(2_000_000)
+            .toByteArray();
+    assertEquals(null, DeployGateCheckMain.datumHashOf(twoList));
+    byte[] shortHash =
+        new CborWriter()
+            .writeArrayHeader(3)
+            .writeBytes(new byte[] {0x60})
+            .writeUInt(2_000_000)
+            .writeBytes(new byte[] {1, 2, 3})
+            .toByteArray();
+    assertEquals(null, DeployGateCheckMain.datumHashOf(shortHash));
+  }
+
   @Test
   @Timeout(30)
   void theLocalNodeServesTheStoreHashAndTheRewardBalance() throws Exception {

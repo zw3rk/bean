@@ -747,6 +747,31 @@ public final class LeiosParamsSchedule {
     }
   }
 
+  /**
+   * AD47: the quorum threshold as {@code [numerator, denominator]} longs. A valid enacted {@code
+   * UnitInterval} may carry {@code Word64} terms above {@code 2^63 - 1} (reduced terms kept as
+   * {@link java.math.BigInteger}); {@code longValueExact} threw there, which refused the whole
+   * boundary's Leios update and left the old τ in force while the chain followed the new one. When
+   * the terms do not fit, the ratio is re-expressed over {@code 2^62} with the numerator rounded UP,
+   * so the quorum test (a BigInteger-safe cross-multiplication) never accepts less than the exact
+   * threshold; the threshold moves by less than {@code 2^-62}, far below one lovelace of the total
+   * stake. A threshold outside (0, 1] is left to {@link LeiosParams}' fraction check, as before.
+   */
+  static long[] quorumTerms(Ratio q) {
+    java.math.BigInteger n = q.numerator();
+    java.math.BigInteger d = q.denominator();
+    if (n.bitLength() <= 63 && d.bitLength() <= 63) {
+      return new long[] {n.longValue(), d.longValue()};
+    }
+    if (n.signum() <= 0 || n.compareTo(d) > 0) {
+      throw new IllegalArgumentException("τ must be a fraction in (0,1], got " + n + "/" + d);
+    }
+    java.math.BigInteger den = java.math.BigInteger.ONE.shiftLeft(62);
+    java.math.BigInteger[] qr = n.multiply(den).divideAndRemainder(d);
+    java.math.BigInteger num = qr[1].signum() == 0 ? qr[0] : qr[0].add(java.math.BigInteger.ONE);
+    return new long[] {num.longValueExact(), den.longValueExact()};
+  }
+
   private LeiosParams derive(LeiosGenesisParams p) {
     return LeiosParams.fromDijkstraGenesis(
         generation,
@@ -754,8 +779,8 @@ public final class LeiosParamsSchedule {
         p.votePeriodMs(),
         p.diffusionPeriodMs(),
         p.committeeSize(),
-        p.quorumThreshold().numerator().longValueExact(),
-        p.quorumThreshold().denominator().longValueExact(),
+        quorumTerms(p.quorumThreshold())[0],
+        quorumTerms(p.quorumThreshold())[1],
         p.maxEndorserBlockReferencesSize(),
         p.maxEndorserBlockTxsSize(),
         sizeRb,

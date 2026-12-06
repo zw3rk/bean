@@ -251,6 +251,19 @@ public final class DeployGateCheckMain {
 
   public static String datumHashOf(byte[] txOut) {
     CborReader r = new CborReader(MemorySegment.ofArray(txOut));
+    if (r.peekMajorType() == 4) {
+      // CN46: the legacy (Shelley/Alonzo) TxOut, [addr, value] or [addr, value, datumHash]: the
+      // Babbage decoder accepts it (Babbage/TxOut.hs decodeBabbageTxOut, 2- and 3-element arrays)
+      // and a script-less datum-hash output is served in that compact form.
+      long len = r.readArrayHeader();
+      if (len != 3) {
+        return null; // [addr, value] carries no datum hash
+      }
+      r.skipValue(); // address
+      r.skipValue(); // value
+      byte[] hash = CborSegments.bytes(r.readByteString());
+      return hash.length == 32 ? HEX.formatHex(hash) : null;
+    }
     if (r.peekMajorType() != 5) {
       return null;
     }

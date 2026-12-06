@@ -164,4 +164,54 @@ final class RatifyMonitorTest {
     assertEquals(1, applied.size());
     assertArrayEquals(PPARAMS, applied.get(0), "candidate (unchanged) pparams applied each boundary");
   }
+
+  /**
+   * AD29: a throw from {@code onOutcome} at a tally boundary must not leave the boundary's proposal
+   * prune undone. {@code relation} has already advanced there, so an enacted parent-less action
+   * (TreasuryWithdrawals, InfoAction) still in the live set would be tabled and ratified again.
+   * The prune is retried on the following blocks, to completion exactly once.
+   */
+  @Test
+  void ad29_throwingOnOutcomeIsRetriedUntilTheBoundaryPruneCompletes() {
+    EpochSchedule epochs = EpochSchedule.forNetwork("preview");
+    AtomicInteger attempts = new AtomicInteger();
+    AtomicInteger completed = new AtomicInteger();
+    RatifyMonitor m =
+        RatifyMonitor.pointAware(
+            epochs,
+            1000,
+            GovRelation.ROOT,
+            () -> GovState.EMPTY,
+            () -> VoteDelegationState.EMPTY,
+            (Credential c) -> 0L,
+            Map::of,
+            () -> PPARAMS,
+            bestEffortInputs(),
+            (epoch, pparams) -> {},
+            (point, outcome) -> {
+              if (attempts.incrementAndGet() < 3) {
+                throw new IllegalStateException("onOutcome fails at the boundary (test)");
+              }
+              completed.incrementAndGet();
+            });
+    m.applyBlock(new LedgerPoint(epochs.firstSlotOf(1000), new byte[32]), new byte[0]);
+    assertEquals(0, attempts.get(), "before the first monitored boundary");
+
+    // The boundary block: onOutcome throws (attempt 1); the epoch is skipped, nothing completed.
+    m.applyBlock(new LedgerPoint(epochs.firstSlotOf(1001), new byte[32]), new byte[0]);
+    assertEquals(1, attempts.get());
+    assertEquals(0, completed.get(), "(-) the throw left the prune undone for now");
+
+    // The next blocks retry it (attempt 2 throws again, attempt 3 succeeds) ...
+    m.applyBlock(new LedgerPoint(epochs.firstSlotOf(1001) + 10, new byte[32]), new byte[0]);
+    assertEquals(2, attempts.get());
+    m.applyBlock(new LedgerPoint(epochs.firstSlotOf(1001) + 20, new byte[32]), new byte[0]);
+    assertEquals(3, attempts.get());
+    assertEquals(1, completed.get(), "(+) the prune completes once the sink succeeds");
+
+    // ... and a completed prune is never repeated (it would double-subtract treasury withdrawals).
+    m.applyBlock(new LedgerPoint(epochs.firstSlotOf(1001) + 30, new byte[32]), new byte[0]);
+    assertEquals(3, attempts.get(), "regression AD29: no re-run after success");
+    assertEquals(1, completed.get());
+  }
 }
