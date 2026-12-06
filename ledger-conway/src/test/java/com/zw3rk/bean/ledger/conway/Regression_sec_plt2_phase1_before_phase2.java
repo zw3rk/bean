@@ -80,7 +80,10 @@ final class Regression_sec_plt2_phase1_before_phase2 {
             plutusWits(script));
     Mempool.Rejected rejected = admit(m, tx);
     assertTrue(
-        rejected.reason().contains("not found in UTxO"),
+        // IL1 (CN78): every input spent is the MEMPOOL rule's "All inputs are spent" (a phase-1
+        // refusal, as before); a partly spent transaction still reads "not found in UTxO".
+        rejected.reason().contains("not found in UTxO")
+            || rejected.reason().contains("All inputs are spent"),
         () -> "a missing input must fail phase-1 first, got: " + rejected.reason());
   }
 

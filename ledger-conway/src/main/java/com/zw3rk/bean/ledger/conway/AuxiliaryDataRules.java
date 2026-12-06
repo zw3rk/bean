@@ -95,7 +95,10 @@ final class AuxiliaryDataRules {
       try {
         ConwayTx.requireValidMetadata(rawAuxiliaryData);
       } catch (RuntimeException badMetadata) {
-        throw new ValidationException(badMetadata.getMessage());
+        // AD77: UTXOW Sum 8 (InvalidMetadata, no argument), like every sibling aux-data refusal,
+        // so the N2C reject is the structured ApplyTxErr and not a text reason.
+        throw new ValidationException(
+            badMetadata.getMessage(), new ConwayApplyTxErr.InvalidMetadata());
       }
       // CBOR6-2 (batch-2 half): the #6.259 auxiliary-data keys the ledger decodes. See
       // requireAuxiliaryDataKeys.

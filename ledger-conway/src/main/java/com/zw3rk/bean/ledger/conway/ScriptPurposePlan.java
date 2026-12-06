@@ -630,6 +630,16 @@ public final class ScriptPurposePlan {
     allowedDatumHashes.addAll(extraSupplementalDatumHashes);
     List<Purpose> purposes = new ArrayList<>(needs.size());
     Set<Pointer> consumedRedeemers = new HashSet<>();
+    // CN102/CN103/CN105: Alonzo/Babbage UTXOW judges, in order, missingRequiredDatums
+    // (UnspendableUTxONoDatumHash, MissingRequiredDatums, NotAllowedSupplementalDatums) and then
+    // hasExactSetOfRedeemers, which reports ExtraRedeemers first and then MissingRedeemers
+    // (Babbage/Rules/Utxow.hs:372-376; Alonzo/Rules/Utxow.hs:216-253 and :271-274, sequenceA_).
+    // So each need is judged without aborting, and the failures are raised after the loop, each
+    // carrying its whole set (the reference collects every offender, not the first).
+    List<Transaction.Input> noDatumInputs = new ArrayList<>();
+    List<ConwayApplyTxErr.SpendRedeemer> missingRedeemers = new ArrayList<>();
+    String firstMissingRedeemerText = null;
+    ValidationException firstMissingDatum = null;
 
     for (Need need : needs) {
       String hash = HEX.formatHex(need.hash());
@@ -640,10 +650,16 @@ public final class ScriptPurposePlan {
       if (provider.isPlutus()) {
         redeemer = redeemers.get(need.pointer());
         if (redeemer == null) {
-          throw new ValidationException(
-              "missing redeemer " + need.pointer() + " for script " + hash + " in tx " + id(tx));
+          if (firstMissingRedeemerText == null) {
+            firstMissingRedeemerText =
+                "missing redeemer " + need.pointer() + " for script " + hash + " in tx " + id(tx);
+          }
+          missingRedeemers.add(
+              PlutusPurposeItems.missing(
+                  tx, need.pointer().tag(), need.pointer().index(), need.hash(), need.input()));
+        } else {
+          consumedRedeemers.add(need.pointer());
         }
-        consumedRedeemers.add(need.pointer());
         if (need.pointer().tag() == WitnessSet.Redeemer.Tag.SPEND) {
           UtxoEntry spent =
               need.input() == null || resolved == null ? null : resolved.get(need.input());
@@ -654,8 +670,7 @@ public final class ScriptPurposePlan {
             // getInputDataHashesTxBody -> UnspendableUTxONoDatumHash). V3 binds no datum here;
             // its ScriptInfo carries Nothing.
             if (provider.plutus().language().compareTo(WitnessSet.PlutusScript.Language.V3) < 0) {
-              throw new ValidationException(
-                  "missing spending datum for " + need.pointer() + " in tx " + id(tx));
+              noDatumInputs.add(need.input());
             }
           } else if (datum.inline() != null) {
             spendingDatum = datum.inline();
@@ -663,17 +678,22 @@ public final class ScriptPurposePlan {
             String required = HEX.formatHex(datum.hash());
             allowedDatumHashes.add(required);
             if (!datumHashes.contains(required)) {
-              throw new ValidationException(
-                  "missing required datum "
-                      + required
-                      + " for "
-                      + need.pointer()
-                      + " in tx "
-                      + id(tx),
-                  new ConwayApplyTxErr.MissingRequiredDatums(
-                      List.of(datum.hash()), datumHashes.stream().map(HEX::parseHex).toList()));
+              if (firstMissingDatum == null) {
+                firstMissingDatum =
+                    new ValidationException(
+                        "missing required datum "
+                            + required
+                            + " for "
+                            + need.pointer()
+                            + " in tx "
+                            + id(tx),
+                        new ConwayApplyTxErr.MissingRequiredDatums(
+                            List.of(datum.hash()),
+                            datumHashes.stream().map(HEX::parseHex).toList()));
+              }
+            } else {
+              spendingDatum = datumsByHash.get(required);
             }
-            spendingDatum = datumsByHash.get(required);
           }
         }
       }
@@ -687,20 +707,44 @@ public final class ScriptPurposePlan {
               spendingDatum));
     }
 
+    if (!noDatumInputs.isEmpty()) {
+      // CN102: UnspendableUTxONoDatumHash (UTXOW Sum 14, NonEmptySet TxIn) — every datum-less
+      // PlutusV1/V2 spending input, ahead of the other datum and redeemer failures.
+      throw new ValidationException(
+          "missing spending datum for " + noDatumInputs.get(0) + " in tx " + id(tx),
+          new ConwayApplyTxErr.UnspendableUtxoNoDatumHash(noDatumInputs));
+    }
+    if (firstMissingDatum != null) {
+      throw firstMissingDatum;
+    }
+
     List<Pointer> extraRedeemers =
         redeemers.keySet().stream()
             .filter(pointer -> !consumedRedeemers.contains(pointer))
             .toList();
     if (!extraRedeemers.isEmpty()) {
+      ValidationException extra =
+          new ValidationException(
+              "extraneous redeemer pointer(s) " + extraRedeemers + " in tx " + id(tx),
+              new ConwayApplyTxErr.ExtraneousRedeemers(
+                  extraRedeemers.stream()
+                      .map(
+                          p ->
+                              new ConwayApplyTxErr.RedeemerPointer(
+                                  p.tag().ordinal(), Integer.toUnsignedLong(p.index())))
+                      .toList()));
+      // CN105: sequenceA_ reports ExtraRedeemers (Sum 15) first and MissingRedeemers (Sum 10)
+      // second; the first failure stays the primary, the second is carried beside it.
+      throw missingRedeemers.isEmpty()
+          ? extra
+          : extra.withAdditionalStructuredErrors(
+              List.of(new ConwayApplyTxErr.MissingRedeemers(missingRedeemers)));
+    }
+    if (!missingRedeemers.isEmpty()) {
+      // CN89/CN103: MissingRedeemers (UTXOW Sum 10) carries (PlutusPurpose AsItem, ScriptHash) for
+      // every purpose, and the whole missing set.
       throw new ValidationException(
-          "extraneous redeemer pointer(s) " + extraRedeemers + " in tx " + id(tx),
-          new ConwayApplyTxErr.ExtraneousRedeemers(
-              extraRedeemers.stream()
-                  .map(
-                      p ->
-                          new ConwayApplyTxErr.RedeemerPointer(
-                              p.tag().ordinal(), Integer.toUnsignedLong(p.index())))
-                  .toList()));
+          firstMissingRedeemerText, new ConwayApplyTxErr.MissingRedeemers(missingRedeemers));
     }
 
     List<String> extraDatums =

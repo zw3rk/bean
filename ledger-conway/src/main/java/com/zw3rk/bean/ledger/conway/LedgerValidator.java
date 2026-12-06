@@ -2769,7 +2769,7 @@ public final class LedgerValidator implements AdmissionRules {
   private void requireScriptIntegrity(
       ConwayBlockBody.BlockTransaction blockTx, ScriptPurposePlan.Plan plan) {
     ScriptIntegrityJudgement judgement =
-        judgeScriptIntegrity(blockTx, utxo, pparams, effectiveMajor(), plan);
+        judgeScriptIntegrity(blockTx, utxo, pparams, effectiveMajor(), plan, protocolMajor);
     if (!judgement.judged()) {
       return;
     }
@@ -2815,6 +2815,21 @@ public final class LedgerValidator implements AdmissionRules {
       ProtocolParams pparams,
       int eraMajor,
       ScriptPurposePlan.Plan plan) {
+    return judgeScriptIntegrity(blockTx, utxo, pparams, eraMajor, plan, 0);
+  }
+
+  /**
+   * {@link #judgeScriptIntegrity(ConwayBlockBody.BlockTransaction, Map, ProtocolParams, int,
+   * ScriptPurposePlan.Plan)} naming the enacted protocol major, which selects the wire form of a
+   * mismatch ({@code ScriptIntegrityHashMismatch}, Sum 18, from major 11; CN104).
+   */
+  public static ScriptIntegrityJudgement judgeScriptIntegrity(
+      ConwayBlockBody.BlockTransaction blockTx,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      ProtocolParams pparams,
+      int eraMajor,
+      ScriptPurposePlan.Plan plan,
+      int enactedMajor) {
     WitnessSet ws = blockTx.witnessSet();
     Set<WitnessSet.PlutusScript.Language> languages =
         ws.redeemers().isEmpty()
@@ -2833,7 +2848,9 @@ public final class LedgerValidator implements AdmissionRules {
       return ScriptIntegrityJudgement.NOT_JUDGED;
     }
     return new ScriptIntegrityJudgement(
-        true, scriptIntegrityMismatch(bodyBytes, witnessBytes, languages, costModels, eraMajor));
+        true,
+        scriptIntegrityMismatch(
+            bodyBytes, witnessBytes, languages, costModels, eraMajor, enactedMajor));
   }
 
   /**
@@ -2866,6 +2883,22 @@ public final class LedgerValidator implements AdmissionRules {
       Set<WitnessSet.PlutusScript.Language> languages,
       CostModels costModels,
       int eraMajor) {
+    return scriptIntegrityMismatch(bodyBytes, rawWitnessSet, languages, costModels, eraMajor, 0);
+  }
+
+  /**
+   * {@link #scriptIntegrityMismatch(byte[], byte[], Set, CostModels, int)} naming the enacted
+   * protocol major: from major 11 the reference selects {@code ScriptIntegrityHashMismatch} (UTXOW
+   * Sum 18, carrying the computed integrity's {@code originalBytes}) over {@code
+   * PPViewHashesDontMatch} (Sum 13) (Alonzo {@code Utxow.hs:294-298}; CN104). Never the verdict.
+   */
+  public static Optional<ConwayApplyTxErr.ScriptIntegrityHashMismatch> scriptIntegrityMismatch(
+      byte[] bodyBytes,
+      byte[] rawWitnessSet,
+      Set<WitnessSet.PlutusScript.Language> languages,
+      CostModels costModels,
+      int eraMajor,
+      int enactedMajor) {
     if (bodyBytes == null
         || rawWitnessSet == null
         || !isKeyedMap(bodyBytes)
@@ -2884,11 +2917,27 @@ public final class LedgerValidator implements AdmissionRules {
         declared == null
             ? computed.isEmpty()
             : computed.isPresent() && Arrays.equals(declared, computed.get());
-    return match
-        ? Optional.empty()
-        : Optional.of(
-            new ConwayApplyTxErr.ScriptIntegrityHashMismatch(declared, computed.orElse(null)));
+    if (match) {
+      return Optional.empty();
+    }
+    if (enactedMajor >= SCRIPT_INTEGRITY_SUM18_MAJOR) {
+      byte[] original =
+          ScriptIntegrity.scriptDataPreimage(
+                  rawWitnessSet,
+                  languages,
+                  costModels == null ? CostModels.EMPTY : costModels,
+                  eraMajor)
+              .orElse(null);
+      return Optional.of(
+          new ConwayApplyTxErr.ScriptIntegrityHashMismatch(
+              declared, computed.orElse(null), true, original));
+    }
+    return Optional.of(
+        new ConwayApplyTxErr.ScriptIntegrityHashMismatch(declared, computed.orElse(null)));
   }
+
+  /** {@code pvMajor >= 11}: {@code checkScriptIntegrityHash} selects Sum 18 (Alonzo Utxow.hs:294). */
+  private static final int SCRIPT_INTEGRITY_SUM18_MAJOR = 11;
 
   /** The human-readable reason for a {@code script_data_hash} mismatch. */
   public static String scriptIntegrityMessage(ConwayApplyTxErr.ScriptIntegrityHashMismatch m) {
@@ -4610,7 +4659,15 @@ public final class LedgerValidator implements AdmissionRules {
               + pparams.maxValSize()
               + " (OutputTooBigUTxO) in tx "
               + id(tx),
-          new ConwayApplyTxErr.OutputTooBig(List.of(structuredOutput(output))));
+          // CN88: (serialised value size, pp maxValueSize, TxOut) (Alonzo/Rules/Utxo.hs:442-443).
+          new ConwayApplyTxErr.OutputTooBig(
+              List.of(
+                  new ConwayApplyTxErr.OutputTooBig.Output(
+                      output.addressReadOnly(),
+                      output.value().coin(),
+                      output.value().multiAsset(),
+                      canonical,
+                      pparams.maxValSize()))));
     }
   }
 
@@ -5026,15 +5083,21 @@ public final class LedgerValidator implements AdmissionRules {
       Optional<String> malformed =
           GovStateChecks.malformedParameterChange(proposal.action(), protocolMajor);
       if (malformed.isPresent()) {
-        // ConwayGovPredFailure.MalformedProposal (GOV Sum 1) carries the whole GovAction, which
-        // has no structured form here, so the reject carries the text reason.
+        // ConwayGovPredFailure.MalformedProposal (GOV Sum 1) carries the whole GovAction (CN82):
+        // for a parameter change its previous id, update and guardrail hash.
+        Governance.GovAction.ParameterChange change =
+            (Governance.GovAction.ParameterChange) proposal.action();
         throw new ValidationException(
             "parameter change sets "
                 + malformed.get()
                 + " at protocol major "
                 + protocolMajor
                 + " (MalformedProposal) in tx "
-                + id(tx));
+                + id(tx),
+            new ConwayApplyTxErr.MalformedProposal(
+                change.prevActionId().map(g -> new Transaction.Input(g.txId(), g.index())),
+                change.protocolParamUpdate(),
+                change.guardrailScriptHash()));
       }
     }
   }
@@ -5148,42 +5211,10 @@ public final class LedgerValidator implements AdmissionRules {
     List<ConwayApplyTxErr> extras = new ArrayList<>();
     // NDC-11: every per-proposal refusal folds into the running collection in program order, so
     // the first failure stays the primary and no later check masks it.
-    try {
-      if (pparams != null
-          && (pparams.govActionDeposit() > 0 || pparams.drepAndProposalDepositsPresent())
-          && proposal.deposit() != pparams.govActionDeposit()) {
-        // ConwayGovPredFailure.ProposalDepositIncorrect (GOV Sum 4): Mismatch Coin →
-        // [provided, required] (#102).
-        throw new ValidationException(
-            "proposal deposit "
-                + proposal.deposit()
-                + " != govActionDeposit "
-                + pparams.govActionDeposit()
-                + " (ProposalDepositIncorrect) in tx "
-                + id(tx),
-            new ConwayApplyTxErr.GovernanceProposalDepositMismatch(
-                proposal.deposit(), pparams.govActionDeposit()));
-      }
-    } catch (ValidationException depositFailure) {
-      firstFailure = collectProposalFailure(firstFailure, extras, depositFailure);
-    }
     byte[] account = proposal.rewardAccount();
-    try {
-      if (networkId >= 0 && account.length > 0 && (account[0] & 0x0F) != networkId) {
-        // ConwayGovPredFailure.ProposalProcedureNetworkIdMismatch (GOV Sum 2): the offending
-        // reward account + the expected network (#102).
-        throw new ValidationException(
-            "proposal reward account on wrong network ("
-                + (account[0] & 0x0F)
-                + " != "
-                + networkId
-                + ", ProposalProcedureNetworkIdMismatch) in tx "
-                + id(tx),
-            new ConwayApplyTxErr.ProposalNetworkMismatch(account, networkId));
-      }
-    } catch (ValidationException networkFailure) {
-      firstFailure = collectProposalFailure(firstFailure, extras, networkFailure);
-    }
+    // CN84: processProposal (Gov.hs:503-519) tests the return account (Sum 16) and the treasury
+    // accounts (Sum 17) BEFORE the deposit (Sum 4, :523-532) and the network id (Sum 2, :534-537),
+    // so a proposal wrong in both reports the unregistered return account first.
     // NDC-11 (00148, 00150): the enforced read-only checks run without aborting the
     // proposal on the first failure; the first refusal stays the primary.
     try {
@@ -5211,6 +5242,41 @@ public final class LedgerValidator implements AdmissionRules {
       } catch (ValidationException treasuryAccountsFailure) {
         firstFailure = collectProposalFailure(firstFailure, extras, treasuryAccountsFailure);
       }
+    }
+    try {
+      if (pparams != null
+          && (pparams.govActionDeposit() > 0 || pparams.drepAndProposalDepositsPresent())
+          && proposal.deposit() != pparams.govActionDeposit()) {
+        // ConwayGovPredFailure.ProposalDepositIncorrect (GOV Sum 4): Mismatch Coin →
+        // [provided, required] (#102).
+        throw new ValidationException(
+            "proposal deposit "
+                + proposal.deposit()
+                + " != govActionDeposit "
+                + pparams.govActionDeposit()
+                + " (ProposalDepositIncorrect) in tx "
+                + id(tx),
+            new ConwayApplyTxErr.GovernanceProposalDepositMismatch(
+                proposal.deposit(), pparams.govActionDeposit()));
+      }
+    } catch (ValidationException depositFailure) {
+      firstFailure = collectProposalFailure(firstFailure, extras, depositFailure);
+    }
+    try {
+      if (networkId >= 0 && account.length > 0 && (account[0] & 0x0F) != networkId) {
+        // ConwayGovPredFailure.ProposalProcedureNetworkIdMismatch (GOV Sum 2): the offending
+        // reward account + the expected network (#102).
+        throw new ValidationException(
+            "proposal reward account on wrong network ("
+                + (account[0] & 0x0F)
+                + " != "
+                + networkId
+                + ", ProposalProcedureNetworkIdMismatch) in tx "
+                + id(tx),
+            new ConwayApplyTxErr.ProposalNetworkMismatch(account, networkId));
+      }
+    } catch (ValidationException networkFailure) {
+      firstFailure = collectProposalFailure(firstFailure, extras, networkFailure);
     }
     if (proposal.action() instanceof Governance.GovAction.TreasuryWithdrawals withdrawals) {
       // TreasuryWithdrawalsNetworkIdMismatch: every withdrawal target must be on this network.
@@ -6262,6 +6328,7 @@ public final class LedgerValidator implements AdmissionRules {
           "transaction has no inputs (InputSetEmptyUTxO) in tx " + id(tx),
           new ConwayApplyTxErr.InputSetEmpty());
     }
+    requireNotAllInputsSpent(tx); // the MEMPOOL rule's duplicate guard (armed validators only)
     // TX / UTXO BadInputsUTxO: collect *all* inputs missing from the UTxO (the ledger reports them
     // as a Set, not just the first), so the LocalTxSubmission reject can carry the full structured
     // ConwayApplyTxErr.BadInputsUtxo (#42(B)) — not only a text reason.
@@ -6276,6 +6343,33 @@ public final class LedgerValidator implements AdmissionRules {
       throw new ValidationException(
           "input not found in UTxO: " + detail, new ConwayApplyTxErr.BadInputsUtxo(missing));
     }
+  }
+
+  /**
+   * CN78: the MEMPOOL rule's duplicate guard (cardano-ledger {@code a8202cd7f3} {@code
+   * Conway/Rules/Mempool.hs:116-123}): {@code notAllSpent = any (`Map.member` utxo) inputs}, and
+   * {@code notAllSpent ?! ConwayMempoolFailure "All inputs are spent. Transaction has probably
+   * already been included"}, after which {@code whenFailureFreeDefault} skips LEDGER. So a
+   * transaction none of whose spend inputs is in the UTxO (typically a resubmission of one a block
+   * has confirmed) is refused by the mempool with that text, not with {@code BadInputsUTxO}; one
+   * with at least one live input still reaches LEDGER and reports the missing ones as {@code
+   * BadInputsUTxO}. Admission policy only, like {@link #requireNotUnelectedBeforeEleven}: armed
+   * validators judge it, a followed block never does (LEDGER has no such test). Not judged for a
+   * transaction with no inputs ({@code InputSetEmptyUTxO} keeps that report) or from the Dijkstra
+   * major, whose mempool rule has its own constructor ({@code AllInputsAreSpent}).
+   */
+  private void requireNotAllInputsSpent(Transaction tx) {
+    if (!registrationRules || protocolMajor >= DIJKSTRA_FIRST_MAJOR || tx.inputs().isEmpty()) {
+      return;
+    }
+    for (Transaction.Input input : tx.inputs()) {
+      if (utxo.containsKey(input)) {
+        return;
+      }
+    }
+    throw new ValidationException(
+        ConwayApplyTxErr.MempoolFailure.ALL_INPUTS_SPENT + " in tx " + id(tx),
+        new ConwayApplyTxErr.MempoolFailure(ConwayApplyTxErr.MempoolFailure.ALL_INPUTS_SPENT));
   }
 
   /**
@@ -6620,16 +6714,30 @@ public final class LedgerValidator implements AdmissionRules {
       if (!(proposal.action() instanceof Governance.GovAction.UpdateCommittee updateCommittee)) {
         continue;
       }
+      // CN83: Gov.hs:555 reports the whole invalid-member map of the action
+      // (failOnNonEmptyMap invalidMembers), not just the first member.
+      List<ConwayApplyTxErr.ExpirationEpochTooSmall.Member> invalid = new ArrayList<>();
       for (Governance.CommitteeMember member : updateCommittee.added()) {
         if (Long.compareUnsigned(member.epoch(), currentEpoch) <= 0) {
-          throw new ValidationException(
-              "update_committee member expiration epoch "
-                  + Long.toUnsignedString(member.epoch())
-                  + " <= currentEpoch "
-                  + currentEpoch
-                  + " (ExpirationEpochTooSmall) in tx "
-                  + id(tx));
+          invalid.add(
+              new ConwayApplyTxErr.ExpirationEpochTooSmall.Member(
+                  wireCredential(member.coldCredential()), member.epoch()));
         }
+      }
+      if (!invalid.isEmpty()) {
+        Governance.CommitteeMember first =
+            updateCommittee.added().stream()
+                .filter(m -> Long.compareUnsigned(m.epoch(), currentEpoch) <= 0)
+                .findFirst()
+                .orElseThrow();
+        throw new ValidationException(
+            "update_committee member expiration epoch "
+                + Long.toUnsignedString(first.epoch())
+                + " <= currentEpoch "
+                + currentEpoch
+                + " (ExpirationEpochTooSmall) in tx "
+                + id(tx),
+            new ConwayApplyTxErr.ExpirationEpochTooSmall(invalid));
       }
     }
   }
@@ -7600,9 +7708,8 @@ public final class LedgerValidator implements AdmissionRules {
             long refund = u.refund().getAsLong();
             if (registeredHere) {
               if (keyDepositEnforced && refund != keyDeposit) {
-                // RefundIncorrectDELEG (DELEG Sum 8). bean models no structured form for that tag,
-                // so this surfaces as a text reason — the same posture
-                // ProposalReturnAccountDoesNotExist takes.
+                // RefundIncorrectDELEG (DELEG Sum 8) from protocol major 11, IncorrectDepositDELEG
+                // (Sum 1) below (CN81; Deleg.hs:243-256).
                 throw new ValidationException(
                     "deregistration refund "
                         + refund
@@ -7610,7 +7717,8 @@ public final class LedgerValidator implements AdmissionRules {
                         + keyDeposit
                         + " this transaction's own registration recorded (RefundIncorrectDELEG) in"
                         + " tx "
-                        + id(tx));
+                        + id(tx),
+                    refundIncorrect(refund, keyDeposit));
               }
             } else {
               // L-REFUND, cross-transaction: the credential was registered by an EARLIER
@@ -7633,7 +7741,8 @@ public final class LedgerValidator implements AdmissionRules {
                           + " != the "
                           + recorded.getAsLong()
                           + " this credential's registration recorded (RefundIncorrectDELEG) in tx "
-                          + id(tx));
+                          + id(tx),
+                      refundIncorrect(refund, recorded.getAsLong()));
                 }
               } else if (keyDepositEnforced && Long.compareUnsigned(refund, keyDeposit) > 0) {
                 // Compared UNSIGNED (C1): a coin is a Word64 (Coin.hs:108-113, decodeWord64) that
@@ -7665,7 +7774,8 @@ public final class LedgerValidator implements AdmissionRules {
                         + keyDeposit
                         + ", so it cannot be the deposit any registration recorded"
                         + " (RefundIncorrectDELEG) in tx "
-                        + id(tx));
+                        + id(tx),
+                    refundIncorrect(refund, keyDeposit));
               }
             }
           }
@@ -7717,7 +7827,8 @@ public final class LedgerValidator implements AdmissionRules {
                       + sameTx
                       + " this transaction's own reg_drep recorded (ConwayDRepIncorrectRefund) in"
                       + " tx "
-                      + id(tx));
+                      + id(tx),
+                  new ConwayApplyTxErr.DRepIncorrectRefund(u.refund(), sameTx)); // CN87
             }
           } else {
             // L-REFUND, the tag-17 twin of the UnRegStaking arm above. ConwayTx accumulates tags 8
@@ -7739,7 +7850,8 @@ public final class LedgerValidator implements AdmissionRules {
                         + " != the "
                         + recorded.getAsLong()
                         + " this DRep's registration recorded (ConwayDRepIncorrectRefund) in tx "
-                        + id(tx));
+                        + id(tx),
+                    new ConwayApplyTxErr.DRepIncorrectRefund(u.refund(), recorded.getAsLong()));
               }
             } else if (drepDeposit > 0 && Long.compareUnsigned(u.refund(), drepDeposit) > 0) {
               // Upstream records ppDRepDeposit at reg_drep time and refunds precisely that, and
@@ -7753,7 +7865,8 @@ public final class LedgerValidator implements AdmissionRules {
                       + drepDeposit
                       + ", so it cannot be the deposit any reg_drep recorded"
                       + " (ConwayDRepIncorrectRefund) in tx "
-                      + id(tx));
+                      + id(tx),
+                  new ConwayApplyTxErr.DRepIncorrectRefund(u.refund(), drepDeposit));
             }
           }
         }
@@ -9099,8 +9212,9 @@ public final class LedgerValidator implements AdmissionRules {
     if (declared == keyDeposit) {
       return;
     }
-    // ConwayDelegPredFailure.DepositIncorrectDELEG (DELEG Sum 7): Mismatch RelEQ Coin encoded
-    // ToGroup → wire [provided, expected].
+    // CN80: hardforkConwayDELEGIncorrectDepositsAndRefunds pv = pvMajor pv > 10 (Conway/Era.hs:
+    // 266-267). From major 11: DepositIncorrectDELEG (DELEG Sum 7), Mismatch [provided, expected];
+    // below: IncorrectDepositDELEG (Sum 1) carrying the supplied deposit (Deleg.hs:196-208).
     throw new ValidationException(
         "certificate deposit "
             + declared
@@ -9108,7 +9222,23 @@ public final class LedgerValidator implements AdmissionRules {
             + keyDeposit
             + " (DepositIncorrectDELEG) in tx "
             + id(tx),
-        new ConwayApplyTxErr.DelegDepositMismatch(declared, keyDeposit));
+        protocolMajor > DELEG_MISMATCH_FORMS_AFTER_MAJOR
+            ? new ConwayApplyTxErr.DelegDepositMismatch(declared, keyDeposit)
+            : new ConwayApplyTxErr.DelegIncorrectDeposit(declared));
+  }
+
+  /** {@code hardforkConwayDELEGIncorrectDepositsAndRefunds}: {@code pvMajor > 10}. */
+  private static final int DELEG_MISMATCH_FORMS_AFTER_MAJOR = 10;
+
+  /**
+   * CN81: the deregistration-refund failure the DELEG rule reports for {@code supplied != expected}
+   * (Deleg.hs:243-256): {@code RefundIncorrectDELEG Mismatch} (Sum 8) from protocol major 11,
+   * {@code IncorrectDepositDELEG supplied} (Sum 1) below.
+   */
+  private ConwayApplyTxErr refundIncorrect(long supplied, long expected) {
+    return protocolMajor > DELEG_MISMATCH_FORMS_AFTER_MAJOR
+        ? new ConwayApplyTxErr.DelegRefundMismatch(supplied, expected)
+        : new ConwayApplyTxErr.DelegIncorrectDeposit(supplied);
   }
 
   /**

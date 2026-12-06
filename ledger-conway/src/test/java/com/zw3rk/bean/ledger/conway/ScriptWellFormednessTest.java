@@ -383,6 +383,46 @@ final class ScriptWellFormednessTest {
         NdcWellFormedFixture.truncated(V3, 1).scriptHash(), err.scriptHashes().get(0));
   }
 
+  /**
+   * CN99: with both sets malformed, upstream's {@code sequenceA_} reports MalformedScriptWitnesses
+   * (Sum 16) and MalformedReferenceScripts (Sum 17), in that order: the witness failure is the
+   * primary and the reference failure rides beside it. A single set still yields a single failure.
+   */
+  @Test
+  void cn99BothMalformedSetsAreReportedSixteenThenSeventeen() {
+    WitnessSet.PlutusScript witnessBad = NdcWellFormedFixture.truncated(V3, 0);
+    WitnessSet.PlutusScript outputBad = NdcWellFormedFixture.truncated(V3, 1);
+    Transaction tx = txWithOutputReference(outputBad);
+    ValidationException both =
+        assertThrows(
+            ValidationException.class,
+            () -> ScriptWellFormedness.require(tx, witnesses(witnessBad), PV10, GENERATION));
+    assertInstanceOf(ConwayApplyTxErr.MalformedScripts.class, both.structuredError().orElseThrow());
+    List<ConwayApplyTxErr> all = both.allStructuredErrors();
+    assertEquals(2, all.size(), all.toString());
+    assertInstanceOf(ConwayApplyTxErr.MalformedScripts.class, all.get(0));
+    ConwayApplyTxErr.MalformedReferenceScripts reference =
+        assertInstanceOf(ConwayApplyTxErr.MalformedReferenceScripts.class, all.get(1));
+    assertArrayEquals(outputBad.scriptHash(), reference.scriptHashes().get(0));
+
+    // a single malformed set: exactly one failure, as before
+    ValidationException witnessOnly =
+        assertThrows(
+            ValidationException.class,
+            () ->
+                ScriptWellFormedness.require(
+                    txWithOutputReference(NdcWellFormedFixture.good(V3)),
+                    witnesses(witnessBad),
+                    PV10,
+                    GENERATION));
+    assertEquals(1, witnessOnly.allStructuredErrors().size());
+    ValidationException referenceOnly =
+        assertThrows(
+            ValidationException.class,
+            () -> ScriptWellFormedness.require(tx, witnesses(), PV10, GENERATION));
+    assertEquals(1, referenceOnly.allStructuredErrors().size());
+  }
+
   @Test
   void aWellFormedTransactionRaisesNothing() {
     Transaction tx = txWithOutputReference(NdcWellFormedFixture.good(V3));

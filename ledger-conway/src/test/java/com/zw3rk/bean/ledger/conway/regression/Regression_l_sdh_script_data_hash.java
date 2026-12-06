@@ -34,6 +34,7 @@ import com.zw3rk.bean.ledger.conway.ConwayApplyTxErr;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.CostModels;
+import com.zw3rk.bean.ledger.conway.HardForkApplyTxErrCodec;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.ScriptIntegrity;
@@ -268,6 +269,56 @@ final class Regression_l_sdh_script_data_hash {
             d.rawBody(), d.rawWitnessSet(), t.languages(), new CostModels(models), 11);
     assertTrue(m.isPresent(), "one cost-model parameter changes the hash");
     assertArrayEquals(ConwayTx.scriptDataHash(d.rawBody()), m.get().provided());
+  }
+
+  /**
+   * CN104: from enacted protocol major 11 the mismatch is {@code ScriptIntegrityHashMismatch} (UTXOW
+   * Sum 18) carrying the computed integrity's original bytes (Alonzo {@code Utxow.hs:294-298});
+   * below it, and through the 5-argument entry point, it is {@code PPViewHashesDontMatch} (Sum 13).
+   * The verdict (a mismatch) is the same in both.
+   */
+  @Test
+  void cn104TheMismatchWireFormFollowsTheEnactedMajor() throws IOException {
+    RealTx t = realTx(PLUTUS_V2_PV11);
+    ConwayTx.DecodedTransaction d = t.decoded();
+    long[] v2 = t.costModels().forLanguage(CostModels.PLUTUS_V2).orElseThrow();
+    v2[0]++;
+    Map<Integer, long[]> models = new HashMap<>(t.costModels().byLanguage());
+    models.put(CostModels.PLUTUS_V2, v2);
+    CostModels changed = new CostModels(models);
+    for (int enacted : new int[] {9, 10}) {
+      ConwayApplyTxErr.ScriptIntegrityHashMismatch below =
+          LedgerValidator.scriptIntegrityMismatch(
+                  d.rawBody(), d.rawWitnessSet(), t.languages(), changed, 11, enacted)
+              .orElseThrow();
+      assertFalse(below.sum18(), "major " + enacted);
+      assertTrue(below.expectedOriginalBytes() == null);
+    }
+    ConwayApplyTxErr.ScriptIntegrityHashMismatch from =
+        LedgerValidator.scriptIntegrityMismatch(
+                d.rawBody(), d.rawWitnessSet(), t.languages(), changed, 11, 11)
+            .orElseThrow();
+    assertTrue(from.sum18());
+    byte[] preimage =
+        ScriptIntegrity.scriptDataPreimage(d.rawWitnessSet(), t.languages(), changed, 11)
+            .orElseThrow();
+    assertArrayEquals(preimage, from.expectedOriginalBytes());
+    assertArrayEquals(
+        com.zw3rk.bean.crypto.Blake2b.hash256(preimage), from.computed(), "hash = H(originalBytes)");
+    assertArrayEquals(ConwayTx.scriptDataHash(d.rawBody()), from.provided());
+    // the 5-argument entry point keeps the Sum 13 form
+    assertFalse(
+        LedgerValidator.scriptIntegrityMismatch(
+                d.rawBody(), d.rawWitnessSet(), t.languages(), changed, 11)
+            .orElseThrow()
+            .sum18());
+    // and the Sum 18 form is on the wire and back
+    byte[] wire = HardForkApplyTxErrCodec.encode(from);
+    ConwayApplyTxErr.ScriptIntegrityHashMismatch back =
+        (ConwayApplyTxErr.ScriptIntegrityHashMismatch)
+            HardForkApplyTxErrCodec.decodeFirst(wire).orElseThrow();
+    assertTrue(back.sum18());
+    assertArrayEquals(preimage, back.expectedOriginalBytes());
   }
 
   @Test

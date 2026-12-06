@@ -16,7 +16,9 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -544,6 +546,109 @@ final class ScriptPurposePlanTest {
                 withDatums(new WitnessSet(List.of()), List.of(new byte[] {1})),
                 Map.of(input(21), UtxoEntry.ofCoin(10)),
                 true));
+  }
+
+  /**
+   * CN89/CN103: a missing redeemer of any purpose is the structured {@code MissingRedeemers} (UTXOW
+   * Sum 10) naming its purpose and item, not a text reason; it survives the wire round trip.
+   */
+  @ParameterizedTest
+  @MethodSource("everyPurpose")
+  void cn89MissingRedeemerIsStructuredForEveryPurpose(WitnessSet.Redeemer.Tag omitted) {
+    AllPurposes fixture = allPurposes();
+    WitnessSet missing =
+        withRedeemers(
+            fixture.witnesses(),
+            fixture.witnesses().redeemers().stream().filter(r -> r.tag() != omitted).toList());
+    ValidationException rejected =
+        assertThrows(
+            ValidationException.class,
+            () -> ScriptPurposePlan.enforce(fixture.tx(), missing, fixture.utxo(), true));
+    ConwayApplyTxErr.MissingRedeemers failure =
+        (ConwayApplyTxErr.MissingRedeemers) rejected.structuredError().orElseThrow();
+    assertTrue(rejected.getMessage().contains("missing redeemer"), "the text reason is kept");
+    assertTrue(rejected.additionalStructuredErrors().isEmpty());
+    assertEquals(1, failure.redeemers().size());
+    ConwayApplyTxErr.SpendRedeemer entry = failure.redeemers().get(0);
+    assertEquals(omitted.ordinal(), entry.purposeTag());
+    if (omitted == WitnessSet.Redeemer.Tag.SPEND) {
+      assertEquals(input(30), entry.input());
+    } else {
+      assertTrue(entry.rawItem() != null && entry.rawItem().length > 0, "the AsItem value");
+    }
+    byte[] wire = HardForkApplyTxErrCodec.encode(failure);
+    ConwayApplyTxErr.MissingRedeemers back =
+        (ConwayApplyTxErr.MissingRedeemers) HardForkApplyTxErrCodec.decodeFirst(wire).orElseThrow();
+    assertEquals(omitted.ordinal(), back.redeemers().get(0).purposeTag());
+    assertArrayEquals(wire, HardForkApplyTxErrCodec.encode(back), "byte-identical after decode");
+  }
+
+  /** CN103 (+): the whole missing set is reported, not the first need. */
+  @Test
+  void cn103EveryMissingRedeemerIsReported() {
+    AllPurposes fixture = allPurposes();
+    WitnessSet none = withRedeemers(fixture.witnesses(), List.of());
+    ValidationException rejected =
+        assertThrows(
+            ValidationException.class,
+            () -> ScriptPurposePlan.enforce(fixture.tx(), none, fixture.utxo(), true));
+    ConwayApplyTxErr.MissingRedeemers failure =
+        (ConwayApplyTxErr.MissingRedeemers) rejected.structuredError().orElseThrow();
+    assertEquals(CONWAY_PURPOSES.size(), failure.redeemers().size());
+    assertEquals(
+        List.of(0, 1, 2, 3, 4, 5).stream().sorted().toList(),
+        failure.redeemers().stream().map(ConwayApplyTxErr.SpendRedeemer::purposeTag).sorted().toList());
+  }
+
+  /**
+   * CN105: a transaction both missing a redeemer and carrying an extra one reports ExtraRedeemers
+   * (Sum 15) first and MissingRedeemers (Sum 10) beside it; each single defect is unchanged.
+   */
+  @Test
+  void cn105ExtraRedeemersAreReportedBeforeMissingOnes() {
+    AllPurposes fixture = allPurposes();
+    List<WitnessSet.Redeemer> withoutMint =
+        fixture.witnesses().redeemers().stream()
+            .filter(r -> r.tag() != WitnessSet.Redeemer.Tag.MINT)
+            .toList();
+    List<WitnessSet.Redeemer> both = new ArrayList<>(withoutMint);
+    both.add(redeemer(WitnessSet.Redeemer.Tag.MINT, 7)); // no mint policy at index 7
+    ValidationException rejected =
+        assertThrows(
+            ValidationException.class,
+            () ->
+                ScriptPurposePlan.enforce(
+                    fixture.tx(), withRedeemers(fixture.witnesses(), both), fixture.utxo(), true));
+    assertTrue(
+        rejected.structuredError().orElseThrow() instanceof ConwayApplyTxErr.ExtraneousRedeemers,
+        "the primary failure leads with ExtraRedeemers: " + rejected.structuredError());
+    assertEquals(1, rejected.additionalStructuredErrors().size());
+    assertTrue(
+        rejected.additionalStructuredErrors().get(0) instanceof ConwayApplyTxErr.MissingRedeemers);
+
+    // single defects unchanged
+    ValidationException onlyExtra =
+        assertThrows(
+            ValidationException.class,
+            () -> {
+              List<WitnessSet.Redeemer> all = new ArrayList<>(fixture.witnesses().redeemers());
+              all.add(redeemer(WitnessSet.Redeemer.Tag.MINT, 7));
+              ScriptPurposePlan.enforce(
+                  fixture.tx(), withRedeemers(fixture.witnesses(), all), fixture.utxo(), true);
+            });
+    assertTrue(onlyExtra.structuredError().orElseThrow() instanceof ConwayApplyTxErr.ExtraneousRedeemers);
+    assertTrue(onlyExtra.additionalStructuredErrors().isEmpty());
+    ValidationException onlyMissing =
+        assertThrows(
+            ValidationException.class,
+            () ->
+                ScriptPurposePlan.enforce(
+                    fixture.tx(),
+                    withRedeemers(fixture.witnesses(), withoutMint),
+                    fixture.utxo(),
+                    true));
+    assertTrue(onlyMissing.structuredError().orElseThrow() instanceof ConwayApplyTxErr.MissingRedeemers);
+    assertTrue(onlyMissing.additionalStructuredErrors().isEmpty());
   }
 
   private static WitnessSet withRedeemers(WitnessSet source, List<WitnessSet.Redeemer> redeemers) {

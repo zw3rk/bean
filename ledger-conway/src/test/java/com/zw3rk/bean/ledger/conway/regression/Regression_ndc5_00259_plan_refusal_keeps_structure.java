@@ -168,15 +168,18 @@ final class Regression_ndc5_00259_plan_refusal_keeps_structure {
   }
 
   @Test
-  @DisplayName("(-) a refusal of the plan with no structured form keeps the evaluation-error text")
+  @DisplayName("(-) a missing redeemer is structured (UTXOW Sum 10) and keeps its own message")
   void anUnstructuredPlanRefusalKeepsTheTextForm() {
     WitnessSet.PlutusScript script = script();
     // No reference script and no redeemer for the needed Plutus script: "missing redeemer ...".
+    // IL1 (CN89/CN103): MissingRedeemers (UTXOW Sum 10) is modelled for every purpose now, so the
+    // refusal carries its structured form beside the unchanged evaluation-error text.
     Mempool mempool = mempool(script, false);
     Mempool.Rejected rejected =
         assertInstanceOf(Mempool.Rejected.class, mempool.admit(tx(script, false)));
-    assertTrue(rejected.structured().isEmpty(), rejected.structured().toString());
-    assertTrue(rejected.reason().startsWith("phase-2 evaluation error: "), rejected.reason());
+    assertInstanceOf(ConwayApplyTxErr.MissingRedeemers.class, rejected.structured().orElse(null));
+    // a structured refusal carries the rule's own message, not the evaluation-error wrapper
+    assertTrue(rejected.reason().startsWith("missing redeemer "), rejected.reason());
     assertEquals(0, mempool.size());
   }
 

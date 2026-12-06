@@ -152,8 +152,10 @@ final class Regression_issue1_mempool_matches_historical_eras {
         assertInstanceOf(
             Mempool.Rejected.class, empty.admitFromEra(spender.era(), spender.tx(), true));
     assertTrue(bad.wrongEra().isEmpty(), "matched, so not WrongEra: " + bad);
+    // IL1 (CN78): every input spent, so the MEMPOOL rule's duplicate guard answers before LEDGER's
+    // BadInputsUTxO (Conway/Rules/Mempool.hs:116-123).
     assertInstanceOf(
-        ConwayApplyTxErr.BadInputsUtxo.class, bad.structured().orElseThrow(), bad.reason());
+        ConwayApplyTxErr.MempoolFailure.class, bad.structured().orElseThrow(), bad.reason());
   }
 
   @Test

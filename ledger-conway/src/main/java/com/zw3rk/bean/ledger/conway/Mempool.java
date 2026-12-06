@@ -9789,7 +9789,9 @@ public final class Mempool {
     try {
       ConwayTx.requireValidMetadata(tx.rawAuxiliaryData);
     } catch (RuntimeException badMetadata) {
-      return Optional.of(Reject.text(badMetadata.getMessage()));
+      // AD77: UTXOW Sum 8 (InvalidMetadata), the structured form, not a text reason.
+      return Optional.of(
+          new Reject(badMetadata.getMessage(), Optional.of(new ConwayApplyTxErr.InvalidMetadata())));
     }
     if (!fullValidation) {
       return Witnessing.vkeyWitnessesValid(tx.transaction(), tx.witnessSet())
@@ -10059,7 +10061,9 @@ public final class Mempool {
             pparams == null ? null : pparams.costModels(),
             // The empty-redeemer default is era-indexed (Conway is the map form at every
             // protocol version): judge at the decoder major, not the enacted major.
-            decodeMajor())
+            decodeMajor(),
+            // CN104: the enacted major selects the Sum 13 / Sum 18 wire form of a mismatch.
+            effectiveProtocolMajor())
         .map(
             mismatch ->
                 new Reject(

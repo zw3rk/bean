@@ -230,11 +230,23 @@ public final class ScriptWellFormedness {
             + hexes(verdict.malformedReferenceScripts())
             + ") in tx "
             + LedgerValidator.id(tx);
-    ConwayApplyTxErr structured =
-        verdict.malformedWitnesses().isEmpty()
-            ? new ConwayApplyTxErr.MalformedReferenceScripts(verdict.malformedReferenceScripts())
-            : new ConwayApplyTxErr.MalformedScripts(verdict.malformedWitnesses());
-    throw new ValidationException(message, structured);
+    // CN99: Babbage/Rules/Utxow.hs:280 (sequenceA_) reports MalformedScriptWitnesses (Sum 16) and
+    // MalformedReferenceScripts (Sum 17), in that order, when both sets hold a malformed script:
+    // the witness failure stays the primary and the reference failure rides beside it.
+    if (verdict.malformedWitnesses().isEmpty()) {
+      throw new ValidationException(
+          message,
+          new ConwayApplyTxErr.MalformedReferenceScripts(verdict.malformedReferenceScripts()));
+    }
+    ValidationException witnessFailure =
+        new ValidationException(
+            message, new ConwayApplyTxErr.MalformedScripts(verdict.malformedWitnesses()));
+    throw verdict.malformedReferenceScripts().isEmpty()
+        ? witnessFailure
+        : witnessFailure.withAdditionalStructuredErrors(
+            List.of(
+                new ConwayApplyTxErr.MalformedReferenceScripts(
+                    verdict.malformedReferenceScripts())));
   }
 
   /**

@@ -258,10 +258,12 @@ final class Regression_z_witdos_mempool_witness_dos {
             missingInput, addr, 2_000_000L, List.of(new WitnessSet.VkeyWitness(goodVkey, badSig2)));
     Mempool.Rejected rej2 =
         assertInstanceOf(Mempool.Rejected.class, mempool.admit(txCborMissingInputAndBadSig));
+    // IL1 (CN78): every input is spent, so the MEMPOOL rule's duplicate guard (MempoolFailure) is
+    // the first failure, ahead of both UTXO BadInputsUTxO and UTXOW InvalidWitnesses.
     assertInstanceOf(
-        ConwayApplyTxErr.BadInputsUtxo.class,
+        ConwayApplyTxErr.MempoolFailure.class,
         rej2.structured().orElseThrow(),
-        "UTXO BadInputsUTxO must take precedence over UTXOW InvalidWitnesses");
+        "the MEMPOOL all-inputs-spent guard must take precedence over UTXOW InvalidWitnesses");
     assertNull(
         Witnessing.currentPreverifiedForTest(),
         "Preverified ThreadLocal must be cleared after BadInputsUTxO rejection");

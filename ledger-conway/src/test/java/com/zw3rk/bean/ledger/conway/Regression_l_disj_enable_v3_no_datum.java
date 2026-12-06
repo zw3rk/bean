@@ -128,4 +128,29 @@ final class Regression_l_disj_enable_v3_no_datum {
                 ScriptPurposePlan.enforce(spending(), witnesses(script), datumless(script), true));
     assertTrue(rejected.getMessage().contains("missing spending datum"), rejected.getMessage());
   }
+
+  /**
+   * (regression CN102) the datum-less V1/V2 spend is UTXOW Sum 14 {@code UnspendableUTxONoDatumHash
+   * [txin]} (Alonzo {@code Utxow.hs:252}, Conway {@code Utxow.hs:252}), not a message-only reason,
+   * and the failure survives the wire.
+   */
+  @ParameterizedTest
+  @EnumSource(
+      value = WitnessSet.PlutusScript.Language.class,
+      names = {"V1", "V2"})
+  void cn102TheRefusalIsTheStructuredUnspendableInput(WitnessSet.PlutusScript.Language language) {
+    WitnessSet.PlutusScript script = script(language);
+    ValidationException rejected =
+        assertThrows(
+            ValidationException.class,
+            () ->
+                ScriptPurposePlan.enforce(spending(), witnesses(script), datumless(script), true));
+    ConwayApplyTxErr.UnspendableUtxoNoDatumHash failure =
+        (ConwayApplyTxErr.UnspendableUtxoNoDatumHash) rejected.structuredError().orElseThrow();
+    assertTrue(failure.inputs().equals(List.of(SPENT)), failure.toString());
+    assertTrue(
+        HardForkApplyTxErrCodec.decodeFirst(HardForkApplyTxErrCodec.encode(failure))
+            .orElseThrow()
+            instanceof ConwayApplyTxErr.UnspendableUtxoNoDatumHash);
+  }
 }
