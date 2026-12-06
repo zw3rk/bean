@@ -100,6 +100,11 @@ public final class TxStreamImportMain {
     if (items.size() > limit) {
       items = items.subList(0, (int) Math.min(limit, Integer.MAX_VALUE));
     }
+    // AD124: an empty selection (empty stream file or --limit 0) submitted nothing, so a "success"
+    // exit would be a vacuous pass of the load run.
+    if (items.isEmpty()) {
+      usage("no transactions selected: " + stream + " is empty or --limit is 0");
+    }
     List<byte[]> genTxs = new ArrayList<>(items.size());
     int preWrapped = 0;
     for (byte[] item : items) {

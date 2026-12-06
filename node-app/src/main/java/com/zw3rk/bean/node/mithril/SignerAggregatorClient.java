@@ -256,9 +256,23 @@ interface SignerAggregatorClient {
         if (!(json instanceof Map<?, ?> obj)) {
           throw new IllegalArgumentException("protocol-configuration has no " + field + " object");
         }
-        return new SigningConfig(
-            asLong(obj.get("security_parameter"), field + ".security_parameter"),
-            asLong(obj.get("step"), field + ".step"));
+        long securityParameter =
+            asLong(obj.get("security_parameter"), field + ".security_parameter");
+        long step = asLong(obj.get("step"), field + ".step");
+        // AD65: both are u64 upstream (BlockNumberOffset / BlockNumber), which serde refuses
+        // below zero; a negative would silently yield a beacon the aggregator never certifies.
+        // Zero is valid upstream (the step is clamped to the block-range length, as
+        // CtxMessageBuilder does), so only a negative value is refused.
+        if (securityParameter < 0 || step < 0) {
+          throw new IllegalArgumentException(
+              "protocol-configuration "
+                  + field
+                  + " must not be negative: security_parameter="
+                  + securityParameter
+                  + ", step="
+                  + step);
+        }
+        return new SigningConfig(securityParameter, step);
       }
     }
 

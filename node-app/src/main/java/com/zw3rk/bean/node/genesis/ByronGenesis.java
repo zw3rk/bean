@@ -50,7 +50,8 @@ import java.util.TreeSet;
  * @param txRules the protocol magic, the {@code blockVersionData} {@code maxTxSize} and {@code
  *     txFeePolicy} the Byron transaction rules start from, and the update system's genesis facts
  *     they follow adoptions with (HC12, {@link ByronTxRules}, {@link ByronUpdates}), or {@code
- *     null} when the document does not state the parameters readably (the rules then abstain)
+ *     null} when the document states no {@code blockVersionData} (the rules then abstain); an
+ *     unreadable one refuses the document (CN125)
  */
 public record ByronGenesis(
     long protocolMagic,
@@ -94,24 +95,36 @@ public record ByronGenesis(
    * txFeePolicy = {summand, multiplier}}, both in nano units; the summand is divided by 10^9 with
    * {@code div} and must be a lovelace, the multiplier is {@code multiplier % 10^9} (cardano-ledger
    * a8202cd7f3, {@code eras/byron/ledger/impl/src/Cardano/Chain/Common/TxFeePolicy.hs:109-126}).
-   * {@code null} when either is absent or not a whole number.
+   * {@code null} when {@code blockVersionData} is absent; a present one that does not read
+   * (CN125) throws {@link IllegalArgumentException}.
    */
   private static ByronTxRules.Genesis txRules(Map<?, ?> root, long protocolMagic) {
-    if (!(root.get("blockVersionData") instanceof Map<?, ?> bvd)
-        || !(bvd.get("txFeePolicy") instanceof Map<?, ?> fee)) {
-      return null;
+    Object bvdValue = root.get("blockVersionData");
+    if (bvdValue == null) {
+      return null; // a document without the parameters: the rules abstain (documented posture)
+    }
+    // CN125: a PRESENT but unreadable blockVersionData / txFeePolicy refuses the document, as
+    // the reference FromJSON TxFeePolicy does (TxFeePolicy.hs:111-130) — never a silent abstain.
+    if (!(bvdValue instanceof Map<?, ?> bvd)) {
+      throw new IllegalArgumentException("byron-genesis: blockVersionData is not an object");
+    }
+    if (!(bvd.get("txFeePolicy") instanceof Map<?, ?> fee)) {
+      throw new IllegalArgumentException("byron-genesis: blockVersionData.txFeePolicy is missing");
     }
     BigInteger maxTxSize = wholeOrNull(bvd.get("maxTxSize"));
     BigInteger summand = wholeOrNull(fee.get("summand"));
     BigInteger multiplier = wholeOrNull(fee.get("multiplier"));
     if (maxTxSize == null || summand == null || multiplier == null || maxTxSize.signum() < 0) {
-      return null;
+      throw new IllegalArgumentException(
+          "byron-genesis: maxTxSize/txFeePolicy summand/multiplier must be whole numbers"
+              + " (maxTxSize non-negative)");
     }
     BigInteger a = summand.divide(BigInteger.valueOf(1_000_000_000L)); // div; summand is a Word64
     if (summand.signum() < 0
         || summand.bitLength() > 64
         || a.compareTo(BigInteger.valueOf(ByronTx.MAX_LOVELACE)) > 0) {
-      return null;
+      throw new IllegalArgumentException(
+          "byron-genesis: txFeePolicy summand is not a lovelace amount: " + summand);
     }
     long maxTx = maxTxSize.bitLength() < 63 ? maxTxSize.longValueExact() : Long.MAX_VALUE;
     ByronTxRules.FeePolicy policy = new ByronTxRules.FeePolicy(a.longValueExact(), multiplier);
@@ -220,7 +233,7 @@ public record ByronGenesis(
     Map<String, Long> out = new LinkedHashMap<>();
     for (Map.Entry<?, ?> e : mm.entrySet()) {
       // Byron genesis encodes lovelace as JSON strings (values can exceed a safe integer).
-      out.put(String.valueOf(e.getKey()), longOf(e.getValue()));
+      out.put(String.valueOf(e.getKey()), lovelaceOf(e.getValue()));
     }
     return out;
   }
@@ -249,6 +262,25 @@ public record ByronGenesis(
    */
   public List<ByronAddress> fundedAddresses() {
     return nonAvvmBalances.keySet().stream().map(ByronAddress::fromBase58).toList();
+  }
+
+  /**
+   * A funding amount as the reference {@code Lovelace} JSON parse reads it (AD133): a whole number
+   * (a JSON number or a numeric string) in {@code [0, MAX_LOVELACE]}; a negative, fractional or
+   * oversized value refuses the document instead of truncating or seeding a negative coin.
+   */
+  private static long lovelaceOf(Object v) {
+    BigInteger whole = wholeOrNull(v);
+    if (whole == null
+        || whole.signum() < 0
+        || whole.compareTo(BigInteger.valueOf(ByronTx.MAX_LOVELACE)) > 0) {
+      throw new IllegalArgumentException(
+          "byron-genesis: a funding balance must be a whole lovelace amount in [0, "
+              + ByronTx.MAX_LOVELACE
+              + "], got "
+              + v);
+    }
+    return whole.longValueExact();
   }
 
   private static long longField(Map<?, ?> m, String key) {

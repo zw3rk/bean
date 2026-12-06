@@ -180,7 +180,9 @@ public record ConwayGenesis(
     if (root.get("committee") instanceof Map<?, ?> committee) {
       if (committee.get("members") instanceof Map<?, ?> rawMembers) {
         for (Map.Entry<?, ?> e : rawMembers.entrySet()) {
-          members.put(credential((String) e.getKey()), ((Number) e.getValue()).longValue());
+          // AD134: the expiry epoch is an exact non-negative whole number, as uint() reads one.
+          members.put(
+              credential((String) e.getKey()), expiryEpoch((String) e.getKey(), e.getValue()));
         }
       }
       threshold = unitInterval(committee.get("threshold"));
@@ -443,6 +445,25 @@ public record ConwayGenesis(
     } catch (ArithmeticException | NumberFormatException e) {
       throw new IllegalArgumentException(
           "conway-genesis: " + key + " is not a non-negative integer: " + v);
+    }
+  }
+
+  /** A committee member's expiry epoch: an exact non-negative whole JSON number (AD134). */
+  private static long expiryEpoch(String member, Object v) {
+    if (!(v instanceof Number n)) {
+      throw new IllegalArgumentException(
+          "conway-genesis: committee expiry of " + member + " is not a number: " + v);
+    }
+    try {
+      long out = new BigDecimal(n.toString()).toBigIntegerExact().longValueExact();
+      if (out < 0) {
+        throw new IllegalArgumentException(
+            "conway-genesis: committee expiry of " + member + " is negative: " + v);
+      }
+      return out;
+    } catch (ArithmeticException | NumberFormatException e) {
+      throw new IllegalArgumentException(
+          "conway-genesis: committee expiry of " + member + " is not a non-negative integer: " + v);
     }
   }
 

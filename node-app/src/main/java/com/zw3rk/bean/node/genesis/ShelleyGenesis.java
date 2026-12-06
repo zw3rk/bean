@@ -155,11 +155,11 @@ public record ShelleyGenesis(
           String.valueOf(e.getKey()), new GenDelegate(string(v, "delegate"), string(v, "vrf")));
     }
     BigDecimal slotLengthDecimal = slotLengthDecimal(m.get("slotLength"));
-    Ratio activeSlotCoeffRatio = ratioField(m, "activeSlotsCoeff", null);
-    Ratio decentralisationRatio = ratioField(pp, "decentralisationParam", null);
-    Ratio rho = ratioField(pp, "rho", null);
-    Ratio tau = ratioField(pp, "tau", null);
-    Ratio a0 = ratioField(pp, "a0", null);
+    Ratio activeSlotCoeffRatio = ratioField(m, "activeSlotsCoeff", null, RatioBound.POSITIVE_UNIT);
+    Ratio decentralisationRatio = ratioField(pp, "decentralisationParam", null, RatioBound.UNIT);
+    Ratio rho = ratioField(pp, "rho", null, RatioBound.UNIT);
+    Ratio tau = ratioField(pp, "tau", null, RatioBound.UNIT);
+    Ratio a0 = ratioField(pp, "a0", null, RatioBound.NON_NEGATIVE);
     return new ShelleyGenesis(
         longField(m, "networkMagic"),
         string(m, "networkId"),
@@ -346,7 +346,7 @@ public record ShelleyGenesis(
    * numerators/denominators must be integral with a strictly positive denominator (reduced by
    * {@link Ratio}'s constructor).
    */
-  private static Ratio ratioField(Map<?, ?> m, String key, Ratio fallback) {
+  private static Ratio ratioField(Map<?, ?> m, String key, Ratio fallback, RatioBound bound) {
     Object v = m.get(key);
     if (v == null) {
       if (fallback != null) {
@@ -354,6 +354,48 @@ public record ShelleyGenesis(
       }
       throw new IllegalArgumentException("shelley-genesis: missing '" + key + "'");
     }
+    Ratio r = rawRatio(key, v);
+    if (!bound.admits(r)) {
+      throw new IllegalArgumentException(
+          "shelley-genesis: '" + key + "' is outside of bounds " + bound.describe() + ": " + v);
+    }
+    return r;
+  }
+
+  /**
+   * The range upstream's bounded-ratio JSON parse admits (AD137, {@code BaseTypes.hs} {@code
+   * boundRational}): {@code UnitInterval} [0,1] (rho, tau, d), {@code PositiveUnitInterval} (0,1]
+   * (activeSlotsCoeff), {@code NonNegativeInterval} [0,∞) (a0).
+   */
+  private enum RatioBound {
+    UNIT("[0, 1]"),
+    POSITIVE_UNIT("(0, 1]"),
+    NON_NEGATIVE("[0, inf)");
+
+    private final String text;
+
+    RatioBound(String text) {
+      this.text = text;
+    }
+
+    String describe() {
+      return text;
+    }
+
+    boolean admits(Ratio r) {
+      if (r.numerator().signum() < 0) {
+        return false;
+      }
+      return switch (this) {
+        case UNIT -> r.numerator().compareTo(r.denominator()) <= 0;
+        case POSITIVE_UNIT ->
+            r.numerator().signum() > 0 && r.numerator().compareTo(r.denominator()) <= 0;
+        case NON_NEGATIVE -> true;
+      };
+    }
+  }
+
+  private static Ratio rawRatio(String key, Object v) {
     if (v instanceof Number n) {
       return exactRatio(n);
     }

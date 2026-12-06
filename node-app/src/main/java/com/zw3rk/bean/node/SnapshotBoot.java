@@ -142,6 +142,16 @@ final class SnapshotBoot {
   }
 
   /**
+   * The slot length of the CON-2 header wall-clock ceiling: the genesis {@code slotLength} when the
+   * genesis clock applies ({@code genesis != null}), else one second. AD136: taken from the
+   * millisecond view, which keeps a fractional genesis slotLength (0.2 s); the whole-seconds view
+   * truncates it to a zero-length slot.
+   */
+  static Duration headerClockSlotLength(ShelleyGenesis genesis) {
+    return genesis == null ? Duration.ofSeconds(1) : Duration.ofMillis(genesis.slotLengthMillis());
+  }
+
+  /**
    * The ordering lock for a boot replay: the coordinator's adoption lock (the one {@code
    * adoptLocal} and every reorg's sink phase take) or a no-op. Same downcast as {@link
    * DeepReanchorRederive}: the replay sinks the boot passes are per-call guards, not the
@@ -1052,9 +1062,10 @@ final class SnapshotBoot {
         // future chain is counted (and refused in enforce mode) before it can evolve η.
         // Networks without a system start keep the unwired fail-open ceiling, as before.
         if (systemStart.isPresent()) {
-          long clockSlotSeconds = genesisClock ? shelleyGenesis.get().slotLengthSeconds() : 1L;
           SlotClock headerClock =
-              new SlotClock(systemStart.get(), Duration.ofSeconds(clockSlotSeconds));
+              new SlotClock(
+                  systemStart.get(),
+                  headerClockSlotLength(genesisClock ? shelleyGenesis.get() : null));
           headerMonitor.setWallClockSlot(() -> headerClock.currentSlot(Clock.systemUTC()));
         }
         if (leiosParamsForEpoch != null) {

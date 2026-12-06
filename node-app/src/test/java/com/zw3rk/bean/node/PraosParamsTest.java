@@ -120,16 +120,15 @@ final class PraosParamsTest {
    */
   @Test
   void outOfRangeConstantsAreRefused() throws Exception {
+    // AD137: an f above 1 is now refused already when the genesis parses (PositiveUnitInterval,
+    // as upstream), before PraosParams.resolve ever sees it.
     assertThrows(
-        IllegalStateException.class,
+        IllegalArgumentException.class,
         () ->
-            PraosParams.resolve(
-                164L,
-                Optional.of(
-                    genesis(
-                        "/genesis/leios-164-shelley-genesis.json",
-                        "\"activeSlotsCoeff\": 0.050",
-                        "\"activeSlotsCoeff\": 1.5"))));
+            genesis(
+                "/genesis/leios-164-shelley-genesis.json",
+                "\"activeSlotsCoeff\": 0.050",
+                "\"activeSlotsCoeff\": 1.5"));
     assertThrows(
         IllegalStateException.class,
         () ->

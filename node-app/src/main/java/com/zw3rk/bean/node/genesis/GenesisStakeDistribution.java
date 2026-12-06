@@ -168,6 +168,15 @@ public final class GenesisStakeDistribution {
       RewardParams rewardParams,
       long poolDeposit) {
     long circulating = injection.totalInitialFunds();
+    // AD135: initialFunds above the max supply would seed negative reserves; refuse the genesis.
+    if (circulating < 0 || circulating > maxLovelaceSupply) {
+      throw new IllegalArgumentException(
+          "genesis initialFunds ("
+              + circulating
+              + " lovelace) exceed maxLovelaceSupply ("
+              + maxLovelaceSupply
+              + ")");
+    }
     ledgerState.seedRewardParams(rewardParams);
     ledgerState.seedPots(new Pots(0L, maxLovelaceSupply - circulating, 0L));
     // sigma-7f: the from-genesis path never seeded the poolDeposit pparam (the snapshot path does,

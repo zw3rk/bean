@@ -525,16 +525,16 @@ public record DijkstraGenesis(
     return new DijkstraGenesis(
         Optional.of(
             new LeiosGenesisParams(
-                nonNegative(m, "leiosAnnouncementPeriodLength"),
-                nonNegative(m, "leiosVotePeriodLength"),
-                nonNegative(m, "leiosDiffusionPeriodLength"),
-                nonNegative(m, SENTINEL),
+                wholeWord(m, "leiosAnnouncementPeriodLength", 0xFFFF_FFFFL),
+                wholeWord(m, "leiosVotePeriodLength", 0xFFFF_FFFFL),
+                wholeWord(m, "leiosDiffusionPeriodLength", 0xFFFF_FFFFL),
+                wholeWord(m, SENTINEL, 0xFFFFL),
                 exactRatio(m, "leiosQuorumStakeThreshold"),
-                nonNegative(m, "maxEndorserBlockReferencesSize"),
-                nonNegative(m, "maxEndorserBlockTxsSize"),
+                wholeWord(m, "maxEndorserBlockReferencesSize", 0xFFFF_FFFFL),
+                wholeWord(m, "maxEndorserBlockTxsSize", 0xFFFF_FFFFL),
                 nonNegative(exUnits, "memory"),
                 nonNegative(exUnits, "steps"),
-                nonNegative(m, "maxRefScriptSizePerEndorserBlock"))),
+                wholeWord(m, "maxRefScriptSizePerEndorserBlock", 0xFFFF_FFFFL))),
         perBlock,
         perTx,
         presentW41 == 0 ? Optional.empty() : Optional.of(w41Params(m)),
@@ -701,6 +701,32 @@ public record DijkstraGenesis(
     if (value < 0) {
       throw new IllegalArgumentException(
           "dijkstra-genesis: '" + key + "' must not be negative, got " + value);
+    }
+    return value;
+  }
+
+  /**
+   * CN131: a Leios integer bounded as upstream types it ({@code Word16} committee size, {@code
+   * Word32}/{@code Milliseconds32} periods and caps, {@code PParams.hs:345-352}). Aeson's bounded
+   * integral parsers accept a whole-valued {@code 1000.0} and refuse a fraction or an out-of-range
+   * value, so this does the same.
+   */
+  private static long wholeWord(Map<?, ?> m, String key, long max) {
+    Object v = m.get(key);
+    if (!(v instanceof Number n)) {
+      throw new IllegalArgumentException(
+          "dijkstra-genesis: expected a number for '" + key + "', got " + v);
+    }
+    long value;
+    try {
+      value = new BigDecimal(n.toString()).toBigIntegerExact().longValueExact();
+    } catch (ArithmeticException | NumberFormatException notWhole) {
+      throw new IllegalArgumentException(
+          "dijkstra-genesis: '" + key + "' must be a whole number in [0, " + max + "], got " + v);
+    }
+    if (value < 0 || value > max) {
+      throw new IllegalArgumentException(
+          "dijkstra-genesis: '" + key + "' must be in [0, " + max + "], got " + value);
     }
     return value;
   }
