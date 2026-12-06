@@ -230,7 +230,8 @@ final class LocalServicesStage {
         multiForkSinkRef,
         ledgerCheckpointerRef,
         running,
-        bootConfig.syncTimers());
+        bootConfig.syncTimers(),
+        n2cEpochSchedule);
     // WS57 L2d: empty until FollowStage/MultiPeerFollowBoot (stage 12) builds the multi-peer
     // branch ledger gate; ServeStage (stage 4, already running) reads it lazily per /metrics
     // scrape.

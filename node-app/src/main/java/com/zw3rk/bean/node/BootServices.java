@@ -242,9 +242,15 @@ final class BootServices {
       java.util.concurrent.atomic.AtomicReference<MultiForkUtxoSink> multiForkSinkRef,
       java.util.concurrent.atomic.AtomicReference<SettledLedgerCheckpointer> ledgerCheckpointerRef,
       AtomicBoolean running,
-      com.zw3rk.bean.node.sync.SyncTimers syncTimers) {
+      com.zw3rk.bean.node.sync.SyncTimers syncTimers,
+      EpochSchedule epochSchedule) {
     final LiveUtxo overlayForCheckpoint = snapshotUtxo;
     if (overlayForCheckpoint != null) {
+      final LedgerCheckpointThrottle ledgerThrottle =
+          new LedgerCheckpointThrottle(
+              LedgerCheckpointThrottle.configuredIntervalSec(),
+              epochSchedule == null ? null : epochSchedule::epochOf,
+              System::nanoTime);
       Thread.ofVirtual()
           .name("overlay-checkpoint")
           // WS78: node-wide (the checkpointer): a RuntimeException is retried next tick; anything
@@ -289,13 +295,16 @@ final class BootServices {
                     // resume there, and a fold past it (the store leads the overlay in a catch-up)
                     // left nothing the shutdown could align.
                     SettledLedgerCheckpointer ledgerCk = ledgerCheckpointerRef.get();
-                    if (ledgerCk != null) {
+                    // The full-state serialisation is throttled (default 30 min, or at once on an
+                    // epoch change); the UTxO persist above stays on the 60 s tick.
+                    if (ledgerCk != null && ledgerThrottle.due(durableSlot)) {
                       long frontier =
                           ShutdownCheckpointAlignment.overlayFrontierBlockNo(
                               overlayForCheckpoint, chainDb);
                       syncTimers.time(
                           com.zw3rk.bean.node.sync.SyncTimers.Phase.CHECKPOINT_LEDGER,
                           () -> ledgerCk.advanceTo(chainDb, frontier));
+                      ledgerThrottle.ran(durableSlot);
                     }
                   } catch (RuntimeException e) {
                     // Defensive: a transient flush failure must never kill the follow — log + retry

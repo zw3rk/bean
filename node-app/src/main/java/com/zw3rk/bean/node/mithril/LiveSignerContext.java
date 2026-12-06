@@ -92,6 +92,7 @@ final class LiveSignerContext implements MithrilSignerLoop.SignerContext {
   private final LongSupplier currentSlot;
   private final String signingPoolIdHex;
   private final SeedPartsProvider seedPartsProvider;
+  private final SigmaGate sigmaGate;
 
   /**
    * @param observer bean's σ + epoch + beacon source (S3).
@@ -116,6 +117,7 @@ final class LiveSignerContext implements MithrilSignerLoop.SignerContext {
     this.currentSlot = currentSlot;
     this.signingPoolIdHex = signingPoolIdHex;
     this.seedPartsProvider = new SeedPartsProvider(aggregator);
+    this.sigmaGate = new SigmaGate(signingPoolIdHex);
   }
 
   @Override
@@ -345,43 +347,10 @@ final class LiveSignerContext implements MithrilSignerLoop.SignerContext {
 
   @Override
   public Optional<String> registrationRejectionReason(long epoch) {
-    Map<String, Long> sigma;
-    try {
-      sigma = observer.stakeDistribution(epoch);
-    } catch (RuntimeException notReady) {
-      // The σ snapshot for the signing epoch is not available yet (pre-genesis / rolled back / too
-      // far ahead) — refuse for now, retry next cycle once the ledger folds it into view.
-      return Optional.of(
-          "σ for epoch " + epoch + " is not available yet: " + notReady.getMessage());
-    }
-    long ownStake = sigma.getOrDefault(signingPoolIdHex, 0L);
-    long totalStake = sigma.values().stream().mapToLong(Long::longValue).sum();
-    // Deliverable: log bean's per-pool σ for the signing epoch (the value the aggregator will
-    // check).
-    LOG.log(
-        Level.INFO,
-        () ->
-            "mithril: σ gate for epoch "
-                + epoch
-                + " — pool "
-                + signingPoolIdHex
-                + " stake="
-                + ownStake
-                + " of total="
-                + totalStake
-                + " across "
-                + sigma.size()
-                + " pools");
-    if (ownStake <= 0) {
-      return Optional.of(
-          "pool "
-              + signingPoolIdHex
-              + " has no stake in bean's σ for epoch "
-              + epoch
-              + " (the aggregator would reject the registration; the node may still be catching up"
-              + " — cross-check against `cardano-cli query stake-distribution`)");
-    }
-    return Optional.empty();
+    // Per-epoch verdict cache: a refused gate is re-asked every 30 s tick, and each σ sweep
+    // allocates ~800 MiB on mainnet (see SigmaGate).
+    return sigmaGate.check(
+        epoch, observer::currentEpoch, () -> observer.stakeDistribution(epoch));
   }
 
   private SignerAggregatorClient.EpochSettings epochSettings() {
