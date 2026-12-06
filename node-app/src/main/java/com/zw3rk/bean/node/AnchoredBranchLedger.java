@@ -21,7 +21,6 @@ import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.consensus.utxo.MultiForkUtxoSink;
 import com.zw3rk.bean.consensus.utxo.UtxoBlockDiff;
 import com.zw3rk.bean.ledger.conway.Addresses;
-import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.CertStateSource;
 import com.zw3rk.bean.ledger.conway.ConstitutionalCommitteeState;
@@ -737,16 +736,23 @@ public final class AnchoredBranchLedger {
               credentials.add(credential);
             }
           }
-          for (Cert cert : transaction.certificates().certs()) {
-            switch (cert) {
-              case Cert.RegStaking registration -> credentials.add(registration.stake());
-              case Cert.RegDeleg registration -> credentials.add(registration.stake());
-              case Cert.UnRegStaking deregistration -> credentials.add(deregistration.stake());
-              default -> {
-                // Other certificates do not change reward-account membership.
-              }
+          // The stake credentials the registration rules judge the certificates against — the
+          // same union the forward path resolves (LedgerValidator.openAccountsPass): a
+          // delegation reads its delegator's registration too (Cert.DelegStaking), so a
+          // standalone delegation with no withdrawal still needs its account at the anchor.
+          // Resolving fewer here than the fork's block path judges is a false divergence:
+          // requireStakeRegistrations refuses with "reward-account state does not cover".
+          LedgerValidator.collectStakeCredentials(transaction, credentials);
+          // A Dijkstra direct deposit is paid into its account after the certificates, and an
+          // account_balance_intervals level reads its accounts without changing them: both
+          // need their accounts resolved at the anchor, as on the forward path.
+          for (Transaction.DirectDeposit deposit : transaction.directDeposits()) {
+            Credential credential = Addresses.rewardAccountCredential(deposit.rewardAccount());
+            if (credential != null) {
+              credentials.add(credential);
             }
           }
+          credentials.addAll(transaction.accountReads());
           for (com.zw3rk.bean.ledger.conway.Governance.ProposalProcedure proposal :
               transaction.governanceProposals()) {
             Credential credential = Addresses.rewardAccountCredential(proposal.rewardAccount());
