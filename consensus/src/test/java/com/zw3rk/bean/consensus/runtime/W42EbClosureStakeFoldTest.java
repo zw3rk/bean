@@ -138,6 +138,37 @@ final class W42EbClosureStakeFoldTest {
     assertFalse(state.isRegistered(CERT));
   }
 
+  /** AD151 (-): a certified closure carrying a non-block_transaction entry is counted, not thrown. */
+  @Test
+  void aCertifiedThreeElementEntryIsCountedAndNeverRefusedUnderW42() {
+    LedgerState state = seeded();
+    Map<Transaction.Input, IncrementalStake.StakeRef> before =
+        new HashMap<>(state.incrementalStakeIndex());
+    LedgerStateTracker tracker = new LedgerStateTracker(state);
+    armed(
+        () ->
+            tracker.applyCertifiedBlock(
+                point(),
+                emptyRankingBlock(),
+                List.of(TxEnvelope.dijkstra(body(), DijkstraSubTxWire.emptyWitnessSet(), null))));
+    assertEquals(1L, state.sigmaFoldCensus().dropped(), "the unfoldable entry is in the census");
+    assertEquals(before, state.incrementalStakeIndex());
+    assertFalse(state.isRegistered(CERT));
+  }
+
+  /** AD151 (+): a well-formed certified closure still folds and leaves the census clean. */
+  @Test
+  void aCertifiedBlockTransactionStillFoldsUnderW42() {
+    LedgerState state = seeded();
+    LedgerStateTracker tracker = new LedgerStateTracker(state);
+    armed(
+        () ->
+            tracker.applyCertifiedBlock(
+                point(), emptyRankingBlock(), List.of(blockTx(true))));
+    assertEquals(0L, state.sigmaFoldCensus().dropped());
+    assertTrue(state.isRegistered(CERT));
+  }
+
   @Test
   void aThreeElementEntryStillFoldsBelowW42() {
     LedgerState state = seeded();

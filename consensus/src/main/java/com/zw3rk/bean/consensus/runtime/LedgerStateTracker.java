@@ -997,12 +997,31 @@ public final class LedgerStateTracker
   /**
    * One W42 closure entry. It is a 4-element {@code block_transaction}. {@code is_valid = false}
    * folds the parent's collateral, the same path a ranking block uses, and does not apply outputs,
-   * certificates, or withdrawals. A 3-element or bare entry throws, and the block frame rolls back:
-   * the closure is not applied in part. Below W42 {@link #applyTxBody} still opens the mempool
+   * certificates, or withdrawals. A 3-element or bare entry throws under {@link
+   * FoldAuthority#LOCAL} and the block frame rolls back: the closure is not applied in part. Under
+   * {@link FoldAuthority#CERTIFICATE} it is counted as a σ drop and skipped (AD151). Below W42 {@link #applyTxBody} still opens the mempool
    * envelope.
    */
   private void foldW42ClosureEntry(LedgerPoint point, byte[] entry, FoldAuthority authority) {
-    ConwayBlockBody.BlockTransaction bt = ConwayBlockBody.decodeBlockTransaction(entry, txLevels());
+    ConwayBlockBody.BlockTransaction bt;
+    try {
+      bt = ConwayBlockBody.decodeBlockTransaction(entry, txLevels());
+    } catch (RuntimeException notABlockTransaction) {
+      if (authority != FoldAuthority.CERTIFICATE) {
+        throw notABlockTransaction; // LOCAL: the block frame rolls back, as documented above
+      }
+      // AD151: a certified closure is never refused by a local verdict (see applyCertifiedBlock).
+      // Rethrowing here would unwind the CERTIFICATE-authority frame and crash/reconnect-loop the
+      // follow on the same CertRB. Count the entry as a σ drop, exactly as applyTxBody does for a
+      // body it cannot fold, and carry on with the rest of the closure.
+      recordFoldFailure(
+          "EB tx (W42 closure entry is not a block_transaction)",
+          ledgerState.undoMark(),
+          false,
+          notABlockTransaction,
+          authority);
+      return;
+    }
     if (bt.valid()) {
       applyTxBody(bt.bodyBytes(), bt.decoded() ? bt.tx() : null, "EB tx", authority);
     } else {
