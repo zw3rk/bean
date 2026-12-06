@@ -1391,6 +1391,34 @@ public final class FullNodeMain {
         && Arrays.equals(header.headerHash(), block.hash());
   }
 
+  /**
+   * The production settled-store verifier: block and header content binding plus (CN68) the
+   * chain-linkage check a scanning open runs through {@link SettledHeaderLinkage}.
+   */
+  static ImmutableDb.SettledContentVerifier settledContentVerifier() {
+    return new ImmutableDb.SettledContentVerifier() {
+      @Override
+      public boolean verify(ImmutableDb.StoredBlock block) {
+        return FullNodeMain.verifySettledBlockContent(block);
+      }
+
+      @Override
+      public boolean verifyHeader(ImmutableDb.StoredHeader header) {
+        return FullNodeMain.verifySettledHeaderContent(header);
+      }
+
+      @Override
+      public boolean linksHeaders() {
+        return true;
+      }
+
+      @Override
+      public byte[] parentHashOf(byte[] header) {
+        return SettledHeaderLinkage.parentHashOf(header);
+      }
+    };
+  }
+
   static boolean verifySettledBlockContent(ImmutableDb.StoredBlock block) {
     // A refusal by a decoder propagates: the store wraps it, so the operator reads the decoder's
     // reason, not only "refused" (WS77). An earlier build may have stored a block this build's
@@ -1463,17 +1491,7 @@ public final class FullNodeMain {
             new ImmutableDb(
                 dbDir.resolve("immutable"),
                 HistoryRetention.sealPolicy(immutableChunk, target, genesisEpochLength),
-                new ImmutableDb.SettledContentVerifier() {
-                  @Override
-                  public boolean verify(ImmutableDb.StoredBlock block) {
-                    return FullNodeMain.verifySettledBlockContent(block);
-                  }
-
-                  @Override
-                  public boolean verifyHeader(ImmutableDb.StoredHeader header) {
-                    return FullNodeMain.verifySettledHeaderContent(header);
-                  }
-                }),
+                settledContentVerifier()),
             securityParamK,
             dbDir.resolve("volatile-fragment"),
             FullNodeMain::validateRecoveredVolatileBlock,
