@@ -59,7 +59,8 @@ public final class IncrementalStake {
   /** An empty stake index. */
   public IncrementalStake() {
     this.byCredential = new HashMap<>();
-    this.index = new HashMap<>();
+    this.index = new CompactStakeIndex();
+    this.indexRefusal = null;
     this.byPointer = new HashMap<>();
     this.pointerIndex = new HashMap<>();
   }
@@ -71,7 +72,8 @@ public final class IncrementalStake {
   IncrementalStake(Map<Credential, Long> byCredential, Map<Addresses.StakePointer, Long> byPointer) {
     this.byCredential = byCredential;
     this.byPointer = byPointer;
-    this.index = JournalOverlay.unavailable("the per-output stake index");
+    this.index = new CompactStakeIndex();
+    this.indexRefusal = JournalOverlay.unavailable("the per-output stake index");
     this.pointerIndex = JournalOverlay.unavailable("the per-output pointer-stake index");
   }
 
@@ -82,7 +84,20 @@ public final class IncrementalStake {
   private Map<Credential, Long> byCredential;
 
   /** stake-bearing unspent outputs: output ref → (staking credential, coin), for consumption. */
-  private Map<Transaction.Input, StakeRef> index;
+  private final CompactStakeIndex index;
+
+  /**
+   * Non-null only for a past-point view (HC21): any access to {@link #index} first touches this
+   * refusing map, which throws {@link IllegalStateException}.
+   */
+  private final Map<Transaction.Input, StakeRef> indexRefusal;
+
+  /** Refuse (throw) when this is a past-point view that keeps no per-output index. */
+  private void requireIndex() {
+    if (indexRefusal != null) {
+      indexRefusal.size();
+    }
+  }
 
   /**
    * LED13-2: certificate pointer → total controlled lovelace of unspent pointer-address outputs.
@@ -129,8 +144,8 @@ public final class IncrementalStake {
     if (stakeCred == null) {
       return; // no inline staking credential: contributes no stake
     }
-    StakeRef entry = canonicalEntry(outRef, stakeCred, coin);
-    Credential key = entry.credential();
+    requireIndex();
+    Credential key = index.dict().canonical(stakeCred);
     if (canonical == null) {
       // L1: the hot path (no canonical tracker) keeps the cached non-capturing Long::sum —
       // identical to canonicalSum with no other side, which just returns the total.
@@ -138,26 +153,7 @@ public final class IncrementalStake {
     } else {
       byCredential.merge(key, coin, (prior, c) -> canonicalSum(key, prior + c));
     }
-    index.put(outRef, entry);
-  }
-
-  /**
-   * CKD: the {@link #canonical} tracker's entry for {@code outRef} when it is the same contribution,
-   * else a new one. Any lookup failure falls back to a new entry, so this never changes a value.
-   */
-  private StakeRef canonicalEntry(Transaction.Input outRef, Credential stakeCred, long coin) {
-    IncrementalStake other = canonical;
-    if (other != null) {
-      try {
-        StakeRef shared = other.index.get(outRef);
-        if (shared != null && shared.coin() == coin && shared.credential().equals(stakeCred)) {
-          return shared;
-        }
-      } catch (RuntimeException ignored) {
-        // A concurrent read that failed: fall through to an entry of our own.
-      }
-    }
-    return new StakeRef(stakeCred, coin);
+    index.put(outRef, key, coin);
   }
 
   /**
@@ -183,16 +179,14 @@ public final class IncrementalStake {
   }
 
   /**
-   * CKD: replace the per-output index and the per-credential aggregate with concurrent maps holding
-   * the same entries, so another tracker may read them ({@link #shareFrom}, {@link #internAgainst},
-   * {@link #canonicalSum}) while this one folds. Only the map implementations change; every key
+   * CKD: guard the per-output index with a read/write lock and replace the per-credential aggregate
+   * with a concurrent map holding the same entries, so another tracker may read them ({@link
+   * #shareFrom}, {@link #internAgainst}, {@link #canonicalSum}) while this one folds. Only the map implementations change; every key
    * and value is kept. Neither map ever stores a null value ({@link #setIndex} removes for null;
    * {@link #setByCredential} removes for zero).
    */
   public void makeIndexConcurrent() {
-    if (!(index instanceof java.util.concurrent.ConcurrentHashMap)) {
-      index = new java.util.concurrent.ConcurrentHashMap<>(index);
-    }
+    index.makeConcurrent();
     if (!(byCredential instanceof java.util.concurrent.ConcurrentHashMap)) {
       byCredential = new java.util.concurrent.ConcurrentHashMap<>(byCredential);
     }
@@ -205,11 +199,15 @@ public final class IncrementalStake {
    * settled checkpointer's tracker at boot, seeded from the same UTxO as the live one).
    */
   public void shareFrom(IncrementalStake other) {
-    restore(other.byCredential, other.index, other.byPointer, other.pointerIndex);
+    requireIndex();
+    other.requireIndex();
+    index.shareFrom(other.index); // copies the arrays and adopts the one credential dictionary
+    restoreAggregates(other.byCredential, other.byPointer, other.pointerIndex);
   }
 
   /** Whether this aggregate and its indexes hold nothing yet (an unseeded target). */
   public boolean isEmpty() {
+    requireIndex();
     return byCredential.isEmpty()
         && index.isEmpty()
         && byPointer.isEmpty()
@@ -222,8 +220,10 @@ public final class IncrementalStake {
    * ConcurrentHashMap}. O(n); {@link LedgerState#shareIncrementalStakeFrom} calls it once at boot.
    */
   public boolean contentEquals(IncrementalStake other) {
+    requireIndex();
+    other.requireIndex();
     return byCredential.equals(other.byCredential)
-        && index.equals(other.index)
+        && index.contentEquals(other.index)
         && byPointer.equals(other.byPointer)
         && pointerIndex.equals(other.pointerIndex);
   }
@@ -238,13 +238,9 @@ public final class IncrementalStake {
    * entry for that output. O(index size); diagnostics only.
    */
   public long sharedEntriesWith(IncrementalStake other) {
-    long shared = 0;
-    for (Map.Entry<Transaction.Input, StakeRef> e : index.entrySet()) {
-      if (other.index.get(e.getKey()) == e.getValue()) {
-        shared++;
-      }
-    }
-    return shared;
+    requireIndex();
+    other.requireIndex();
+    return index.sharedEntriesWith(other.index);
   }
 
   /**
@@ -268,6 +264,7 @@ public final class IncrementalStake {
    * silently ignored.
    */
   public void consume(Transaction.Input outRef) {
+    requireIndex();
     StakeRef ref = index.remove(outRef);
     if (ref != null) {
       long remaining = byCredential.getOrDefault(ref.credential(), 0L) - ref.coin();
@@ -290,6 +287,15 @@ public final class IncrementalStake {
     }
   }
 
+  /**
+   * The one canonical instance equal to {@code c} (registering {@code c} when new), so the seed
+   * paths of {@link LedgerState} share {@code Credential} objects with this index instead of each
+   * map holding its own copy. Scoped to this tracker's dictionary: nothing is held statically.
+   */
+  Credential canonicalCredential(Credential c) {
+    return index.dict().canonical(c);
+  }
+
   /** The lovelace controlled by {@code stakeCredential} via the UTxO (0 if none). */
   public long stakeOf(Credential stakeCredential) {
     return byCredential.getOrDefault(stakeCredential, 0L);
@@ -308,7 +314,7 @@ public final class IncrementalStake {
     byCredential.clear();
     for (Map.Entry<Credential, Long> e : credStake.entrySet()) {
       if (e.getValue() != 0L) {
-        byCredential.put(e.getKey(), e.getValue());
+        byCredential.put(index.dict().canonical(e.getKey()), e.getValue());
       }
     }
   }
@@ -324,7 +330,7 @@ public final class IncrementalStake {
    * against the off-heap UTxO's, naming the exact missing-produce / extra-consume.
    */
   public Map<Transaction.Input, StakeRef> indexView() {
-    return Collections.unmodifiableMap(index);
+    return indexRefusal != null ? indexRefusal : Collections.unmodifiableMap(index.view());
   }
 
   /** The number of distinct staking credentials currently controlling UTxO stake. */
@@ -334,6 +340,7 @@ public final class IncrementalStake {
 
   /** The number of stake-bearing unspent outputs currently indexed. */
   public int indexedOutputCount() {
+    requireIndex();
     return index.size();
   }
 
@@ -344,6 +351,7 @@ public final class IncrementalStake {
    * output.
    */
   public StakeRef peek(Transaction.Input outRef) {
+    requireIndex();
     return index.get(outRef);
   }
 
@@ -361,6 +369,7 @@ public final class IncrementalStake {
 
   /** Restore the index entry for {@code outRef} (raw setter for undo): {@code null} removes it. */
   public void setIndex(Transaction.Input outRef, StakeRef entry) {
+    requireIndex();
     if (entry == null) {
       index.remove(outRef);
     } else {
@@ -434,14 +443,25 @@ public final class IncrementalStake {
       Map<Transaction.Input, StakeRef> idx,
       Map<Addresses.StakePointer, Long> byPtr,
       Map<Transaction.Input, PointerStakeRef> ptrIdx) {
+    requireIndex();
+    index.clear();
+    for (Map.Entry<Transaction.Input, StakeRef> e : idx.entrySet()) {
+      index.put(e.getKey(), e.getValue());
+    }
+    restoreAggregates(byCred, byPtr, ptrIdx);
+  }
+
+  /** Replace the per-credential, per-pointer and pointer-index contents (not the stake index). */
+  private void restoreAggregates(
+      Map<Credential, Long> byCred,
+      Map<Addresses.StakePointer, Long> byPtr,
+      Map<Transaction.Input, PointerStakeRef> ptrIdx) {
     byCredential.clear();
     for (Map.Entry<Credential, Long> e : byCred.entrySet()) {
       if (e.getValue() != 0L) {
-        byCredential.put(e.getKey(), e.getValue());
+        byCredential.put(index.dict().canonical(e.getKey()), e.getValue());
       }
     }
-    index.clear();
-    index.putAll(idx);
     byPointer.clear();
     for (Map.Entry<Addresses.StakePointer, Long> e : byPtr.entrySet()) {
       if (e.getValue() != 0L) {

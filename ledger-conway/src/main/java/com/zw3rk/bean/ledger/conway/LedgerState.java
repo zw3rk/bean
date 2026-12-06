@@ -3950,7 +3950,9 @@ public final class LedgerState implements RewardAccountView {
    * SnapshotLoader#loadAccounts}) — the non-UTxO half of each credential's active stake.
    */
   public void seedRewards(Map<Credential, Long> balances) {
-    rewardBalances.putAll(balances);
+    for (Map.Entry<Credential, Long> e : balances.entrySet()) {
+      rewardBalances.put(stake.canonicalCredential(e.getKey()), e.getValue());
+    }
     bumpAccountsVersion();
   }
 
@@ -4176,8 +4178,11 @@ public final class LedgerState implements RewardAccountView {
    * registered staker.
    */
   public void seedDelegations(Map<Credential, byte[]> delegationsByCredential) {
-    delegations.putAll(delegationsByCredential);
-    registeredStake.addAll(delegationsByCredential.keySet());
+    for (Map.Entry<Credential, byte[]> e : delegationsByCredential.entrySet()) {
+      Credential c = stake.canonicalCredential(e.getKey()); // one instance across the maps
+      delegations.put(c, e.getValue());
+      registeredStake.add(c);
+    }
     bumpAccountsVersion();
   }
 
@@ -4194,7 +4199,9 @@ public final class LedgerState implements RewardAccountView {
    * precisely on a reorg.
    */
   public void seedStakeDeposits(Map<Credential, Long> depositsByCredential) {
-    bootstrapStakeDeposits.putAll(depositsByCredential);
+    for (Map.Entry<Credential, Long> e : depositsByCredential.entrySet()) {
+      bootstrapStakeDeposits.put(stake.canonicalCredential(e.getKey()), e.getValue());
+    }
   }
 
   /**
