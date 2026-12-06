@@ -86,11 +86,13 @@ public final class FreshestFirstFetchPolicy {
       return freshest;
     }
     long top = freshest.get().slot();
-    long stormFloor = top - stormSpan;
+    // CN38: slots are unsigned 64-bit wire words; compare them as such (a slot >= 2^63 is a
+    // negative Java long). A span longer than the top slot floors at 0, as the signed form did.
+    long stormFloor = Long.compareUnsigned(top, stormSpan) >= 0 ? top - stormSpan : 0L;
     int inStorm = 0;
     Offer bestBelow = null;
     for (Offer o : offers) {
-      if (o.slot() >= stormFloor) {
+      if (Long.compareUnsigned(o.slot(), stormFloor) >= 0) {
         inStorm++;
       } else if (bestBelow == null || isFresher(o, bestBelow)) {
         bestBelow = o;
@@ -104,7 +106,7 @@ public final class FreshestFirstFetchPolicy {
 
   private static boolean isFresher(Offer a, Offer b) {
     if (a.slot() != b.slot()) {
-      return a.slot() > b.slot();
+      return Long.compareUnsigned(a.slot(), b.slot()) > 0;
     }
     return Arrays.compareUnsigned(a.ebHash(), b.ebHash()) > 0;
   }

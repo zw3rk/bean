@@ -70,7 +70,15 @@ final class Regression_z_txsreqno_and_votecache_bounds {
       }
       TxSubmission2Client client =
           new TxSubmission2Client(clientMux.channel(MiniProtocolId.TX_SUBMISSION2), provider);
-      client.run();
+      try {
+        client.run();
+      } catch (ProtocolException violation) {
+        // CN13: the scripted trailing consumer Done is a StIdle violation (reference codec:
+        // "unexpected key") and is how these scripts end; any other violation propagates.
+        if (!violation.getMessage().contains("MsgDone in StIdle")) {
+          throw violation;
+        }
+      }
     }
   }
 

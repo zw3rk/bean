@@ -25,6 +25,7 @@ import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.StreamBearer;
+import com.zw3rk.bean.network.protocols.ProtocolException;
 import java.io.IOException;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
@@ -195,8 +196,11 @@ final class Regression_net29_1_truncated_reply_unannounces_tail {
 
     consumer.send(TxSubmission2.encode(new TxSubmission2Message.Done()));
     providerThread.join(5_000);
-    if (end.get() != null) {
-      throw new AssertionError("provider loop must end cleanly", end.get());
+    // CN13: a consumer Done in StIdle is a protocol violation (reference codec: "unexpected key"),
+    // so the scripted end of the conversation fails the loop with exactly that exception.
+    if (!(end.get() instanceof ProtocolException violation)
+        || !violation.getMessage().contains("MsgDone in StIdle")) {
+      throw new AssertionError("provider loop must end on the StIdle Done violation", end.get());
     }
   }
 }

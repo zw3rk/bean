@@ -66,7 +66,10 @@ final class TxSubmission2EraAndMarkServedTest {
       assertArrayEquals(TX, reply.txs().get(1));
       p.finish();
       assertEquals(2, p.marks.get());
-      assertNull(p.failure.get());
+      // CN13: the scripted consumer's Done in StIdle now ends the provider with a ProtocolException,
+      // the reference codec's "unexpected key"; nothing else may have failed it.
+      assertInstanceOf(ProtocolException.class, p.failure.get());
+      assertTrue(p.failure.get().getMessage().contains("MsgDone in StIdle"), p.failure.get().getMessage());
     }
   }
 

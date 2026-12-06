@@ -18,7 +18,6 @@ package com.zw3rk.bean.network.protocols.txsubmission2;
 
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.fail;
 
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
@@ -126,12 +125,17 @@ final class Regression_net9_txsubmission2_provider_agency {
     assertInstanceOf(ProtocolException.class, end, "consumer-agency Init is a protocol violation");
   }
 
+  /**
+   * CN13 (replaces {@code consumerDoneStillEndsTheLoopCleanly}, which pinned the defect): input
+   * {@code 81 04} in StIdle is a codec failure in the reference ({@code Codec.hs:437-438}), so the
+   * provider must fail the session, not return cleanly and keep the bearer up.
+   */
   @Test
   @Timeout(20)
-  void consumerDoneStillEndsTheLoopCleanly() throws Exception {
+  void consumerDoneInStIdleIsAProtocolViolation() throws Exception {
     byte[] done = TxSubmission2.encode(new TxSubmission2Message.Done());
-    if (runProviderAgainst(done) != null) {
-      fail("the consumer's Done must still end the provider loop cleanly");
-    }
+    Throwable end = runProviderAgainst(done);
+    assertNotNull(end, "MsgDone in StIdle must not end the provider loop cleanly");
+    assertInstanceOf(ProtocolException.class, end, "MsgDone in StIdle is a protocol violation");
   }
 }

@@ -227,7 +227,7 @@ public final class TxSubmission2Client {
           // ReplyTxs are client-agency answers the provider must never receive. A peer
           // sending them violates mini-protocol agency, so fail loudly with a
           // ProtocolException instead of silently dropping diffusion. Only the
-          // consumer Done is a clean end-of-conversation.
+          // MsgDone is not legal either in StIdle (CN13).
           case TxSubmission2Message.Init ignored -> {
             throw new ProtocolException("TxSubmission2 provider received Init (consumer agency)");
           }
@@ -240,7 +240,11 @@ public final class TxSubmission2Client {
                 "TxSubmission2 provider received ReplyTxs (consumer agency)");
           }
           case TxSubmission2Message.Done ignored -> {
-            return;
+            // CN13: MsgDone decodes only in StTxIds StBlocking (client agency) — the consumer
+            // cannot send it in StIdle, where the reference codec fails with "unexpected key"
+            // (TxSubmission2/Codec.hs:437-438) and the connection goes down.
+            throw new ProtocolException(
+                "TxSubmission2 provider received MsgDone in StIdle (consumer has no Done)");
           }
         }
       }

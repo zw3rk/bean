@@ -324,6 +324,42 @@ final class LeiosObservationSessionTest {
     assertEquals(OptionalInt.empty(), observations.get(1).fetchedTransactionCount());
   }
 
+  /**
+   * CN38: a slot is an unsigned 64-bit wire word (network.base.cddl:23). A slot of 2^63 or more is
+   * a negative Java long and was refused with an IllegalArgumentException that failed the session.
+   */
+  @Test
+  void slotsAtOrAbove2Pow63AreAcceptedAsUnsignedWords() {
+    for (long wireSlot : new long[] {Long.MIN_VALUE, -1L}) { // 2^63 and 2^64-1
+      LeiosObservationSession.OfferFetchPolicy policy =
+          new LeiosObservationSession.OfferFetchPolicy(4);
+      LeiosObservationSession.OfferFetch fetch =
+          policy.firstFetch(new LeiosBlockNotify.BlockOffer(wireSlot, filled(32, 4), 1)).orElseThrow();
+      assertEquals(OptionalLong.of(wireSlot), fetch.observedSlot());
+      assertEquals(wireSlot, fetch.fetchSlot());
+      LeiosObservationSession.Observation observation =
+          new LeiosObservationSession.Observation(
+              LeiosObservationSession.EXPERIMENTAL_VERSION,
+              LeiosObservationSession.Kind.OFFER,
+              OptionalLong.of(wireSlot),
+              filled(32, 4),
+              LeiosObservationSession.Encoding.CANONICAL_REENCODED,
+              OptionalInt.empty(),
+              new byte[] {1});
+      assertEquals(OptionalLong.of(wireSlot), observation.slot());
+    }
+  }
+
+  /** (+) An ordinary slot is unchanged by CN38. */
+  @Test
+  void ordinarySlotsStillWork() {
+    LeiosObservationSession.OfferFetchPolicy policy =
+        new LeiosObservationSession.OfferFetchPolicy(4);
+    assertEquals(
+        OptionalLong.of(7),
+        policy.firstFetch(new LeiosBlockNotify.BlockOffer(7, filled(32, 5), 1)).orElseThrow().observedSlot());
+  }
+
   private static byte[] filled(int size, int value) {
     byte[] bytes = new byte[size];
     java.util.Arrays.fill(bytes, (byte) value);

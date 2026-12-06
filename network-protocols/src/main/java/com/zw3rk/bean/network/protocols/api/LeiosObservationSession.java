@@ -180,9 +180,8 @@ public final class LeiosObservationSession implements AutoCloseable {
       }
       Objects.requireNonNull(kind, "kind");
       Objects.requireNonNull(slot, "slot");
-      if (slot.isPresent() && slot.getAsLong() < 0) {
-        throw new IllegalArgumentException("slot must be non-negative when present");
-      }
+      // CN38: the slot is an unsigned 64-bit wire word (network.base.cddl:23); a value of 2^63 or
+      // more is carried as its two's-complement long, so there is no sign to refuse.
       Objects.requireNonNull(objectId, "objectId");
       if (objectId.length != 32) {
         throw new IllegalArgumentException("objectId must be 32 bytes");
@@ -292,12 +291,7 @@ public final class LeiosObservationSession implements AutoCloseable {
   record OfferFetch(OptionalLong observedSlot, long fetchSlot, byte[] objectId) {
     OfferFetch {
       Objects.requireNonNull(observedSlot, "observedSlot");
-      if (observedSlot.isPresent() && observedSlot.getAsLong() < 0) {
-        throw new IllegalArgumentException("observedSlot must be non-negative when present");
-      }
-      if (fetchSlot < 0) {
-        throw new IllegalArgumentException("fetchSlot must be non-negative");
-      }
+      // CN38: both slots are unsigned 64-bit wire words held as their two's-complement long.
       Objects.requireNonNull(objectId, "objectId");
       if (objectId.length != 32) {
         throw new IllegalArgumentException("objectId must be 32 bytes");

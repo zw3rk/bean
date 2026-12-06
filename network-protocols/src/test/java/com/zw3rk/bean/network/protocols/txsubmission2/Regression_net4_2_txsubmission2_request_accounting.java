@@ -20,9 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
@@ -246,7 +244,7 @@ final class Regression_net4_2_txsubmission2_request_accounting {
 
   @Test
   @Timeout(20)
-  void announcedRequestIsServedOnceAndDoneEndsCleanly() throws Exception {
+  void announcedRequestIsServedOnceAndConsumerDoneIsAViolation() throws Exception {
     Peer peer = startProvider();
     byte[] announced = peer.announceOne();
 
@@ -258,10 +256,11 @@ final class Regression_net4_2_txsubmission2_request_accounting {
     assertEquals(1, served.txs().size());
     assertArrayEquals(TX_BODY, served.txs().get(0));
 
+    // CN13: the consumer has no Done in StIdle (reference codec: "unexpected key"), so the request
+    // above was served once and the Done then ends the loop with the protocol violation.
     peer.consumer.send(TxSubmission2.encode(new TxSubmission2Message.Done()));
-    if (peer.awaitProviderEnd() != null) {
-      fail("a served consumer Done must still end the provider loop cleanly");
-    }
-    assertNull(peer.end.get(), "no violation on the conformant path");
+    Throwable end = peer.awaitProviderEnd();
+    ProtocolException violation = assertInstanceOf(ProtocolException.class, end);
+    assertTrue(violation.getMessage().contains("MsgDone in StIdle"), violation.getMessage());
   }
 }

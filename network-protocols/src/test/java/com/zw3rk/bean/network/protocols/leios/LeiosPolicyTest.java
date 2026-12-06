@@ -39,6 +39,26 @@ final class LeiosPolicyTest {
 
   // ---- FreshestFirstFetchPolicy ---------------------------------------------
 
+  /** CN38: slots are unsigned words, so 2^63 and above are FRESHER than any small slot. */
+  @Test
+  void freshestFirstOrdersSlotsAbove2Pow63AsUnsigned() {
+    List<FreshestFirstFetchPolicy.Offer> offers =
+        List.of(
+            new FreshestFirstFetchPolicy.Offer(100, h(1), 1),
+            new FreshestFirstFetchPolicy.Offer(Long.MIN_VALUE, h(2), 1), // 2^63
+            new FreshestFirstFetchPolicy.Offer(-1L, h(3), 1)); // 2^64-1
+    assertEquals(-1L, FreshestFirstFetchPolicy.pickFreshest(offers).orElseThrow().slot());
+    // (+) ordinary slots keep their order
+    assertEquals(
+        200,
+        FreshestFirstFetchPolicy.pickFreshest(
+                List.of(
+                    new FreshestFirstFetchPolicy.Offer(100, h(1), 1),
+                    new FreshestFirstFetchPolicy.Offer(200, h(2), 1)))
+            .orElseThrow()
+            .slot());
+  }
+
   @Test
   void freshestFirstPicksHighestSlot() {
     var offers =
