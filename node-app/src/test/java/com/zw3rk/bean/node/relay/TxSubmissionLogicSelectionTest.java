@@ -185,4 +185,25 @@ final class TxSubmissionLogicSelectionTest {
       TxInboundLogic.install(TxInboundLogic.v1()); // other tests in this JVM expect bean's V1
     }
   }
+
+  /** CN42 (+): a negative config TxSubmissionInitDelay boots as a zero wait, like upstream. */
+  @Test
+  void cn42NegativeConfigInitDelayBootsAsZero() throws Exception {
+    Path c = config("{\"TxSubmissionInitDelay\": -5}");
+    assertEquals(
+        0.0, TxSubmissionLogicSelection.resolve(null, null, null, Optional.of(c)).initDelaySeconds());
+  }
+
+  /** CN42 (-): a non-finite config delay and a negative -D override are still refused. */
+  @Test
+  void cn42NonFiniteConfigDelayAndNegativeOverrideStayRefused() throws Exception {
+    Path c = config("{\"TxSubmissionInitDelay\": 1e999}");
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> TxSubmissionLogicSelection.resolve(null, null, null, Optional.of(c)));
+    Path ok = config("{\"TxSubmissionInitDelay\": 5}");
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> TxSubmissionLogicSelection.resolve(null, null, "-5", Optional.of(ok)));
+  }
 }

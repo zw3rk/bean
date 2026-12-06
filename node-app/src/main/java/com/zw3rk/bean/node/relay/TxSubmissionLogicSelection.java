@@ -171,6 +171,16 @@ public final class TxSubmissionLogicSelection {
     } else if (config.get(INIT_DELAY_KEY) instanceof Number n) {
       delay = n.doubleValue();
       delaySource = where + " " + INIT_DELAY_KEY;
+      // CN42: cardano-node's config parser accepts a negative TxSubmissionInitDelay (POM.hs:421,
+      // `TxSubmissionInitDelay (-5s)`), and a negative delay waits zero. Boot like upstream: clamp
+      // to 0 (NaN / infinity stay refused below). The -D override is a bean-only knob and keeps
+      // its strict range.
+      if (delay < 0 && !Double.isInfinite(delay)) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "TxSubmissionInitDelay " + delay + " s in " + where + " is negative: treated as 0 s");
+        delay = 0.0;
+      }
     }
     if (!(delay >= 0) || Double.isInfinite(delay)) {
       throw new IllegalArgumentException("TxSubmissionInitDelay must be >= 0 s, got " + delay);

@@ -145,23 +145,23 @@ public final class MithrilFetchPolicy {
     }
     byte[] bytes = addr.getAddress();
     if (bytes.length == 4) {
-      int b0 = bytes[0] & 0xFF;
-      int b1 = bytes[1] & 0xFF;
-      int b2 = bytes[2] & 0xFF;
-      // SEC-F-4: special-use IPv4 — 0.0.0.0/8, 100.64.0.0/10 (CGNAT), 192.0.0.0/24,
-      // 192.0.2.0/24 (TEST-NET-1), 198.18.0.0/15 (benchmarking), 198.51.100.0/24 (TEST-NET-2),
-      // 203.0.113.0/24 (TEST-NET-3), 240.0.0.0/4 (reserved).
-      return b0 != 0
-          && (b0 != 100 || (b1 & 0xC0) != 64)
-          && (b0 != 192 || b1 != 0 || b2 != 0)
-          && (b0 != 192 || b1 != 0 || b2 != 2)
-          && (b0 != 198 || (b1 & 0xFE) != 18)
-          && (b0 != 198 || b1 != 51 || b2 != 100)
-          && (b0 != 203 || b1 != 0 || b2 != 113)
-          && (b0 & 0xF0) != 0xF0;
+      return isPublicIpv4(bytes[0] & 0xFF, bytes[1] & 0xFF, bytes[2] & 0xFF);
     }
     // IPv6 unique-local addresses (fc00::/7) are not covered by isSiteLocalAddress in the JDK.
     if (bytes.length == 16) {
+      // AD64: an IPv4-mapped (::ffff:a.b.c.d) or IPv4-compatible (::a.b.c.d, ::/96) address is
+      // judged by its embedded IPv4 — the JDK predicates above test only the 16-byte form, so a
+      // raw Inet6Address holding ::ffff:127.0.0.1 would otherwise pass. This also refuses :: and
+      // ::1 (embedded 0.0.0.0 / 0.0.0.1, inside 0.0.0.0/8).
+      boolean zeroPrefix10 = true;
+      for (int i = 0; i < 10; i++) {
+        zeroPrefix10 &= bytes[i] == 0;
+      }
+      if (zeroPrefix10
+          && ((bytes[10] == (byte) 0xFF && bytes[11] == (byte) 0xFF)
+              || (bytes[10] == 0 && bytes[11] == 0))) {
+        return isPublicIpv4(bytes[12] & 0xFF, bytes[13] & 0xFF, bytes[14] & 0xFF);
+      }
       if ((bytes[0] & 0xFE) == 0xFC) {
         return false;
       }
@@ -195,5 +195,30 @@ public final class MithrilFetchPolicy {
       return true;
     }
     return true;
+  }
+
+  /**
+   * SEC-F-4: whether an IPv4 address (first three octets) is outside the special-use ranges —
+   * 0.0.0.0/8, 100.64.0.0/10 (CGNAT), 192.0.0.0/24, 192.0.2.0/24 (TEST-NET-1), 198.18.0.0/15
+   * (benchmarking), 198.51.100.0/24 (TEST-NET-2), 203.0.113.0/24 (TEST-NET-3), 240.0.0.0/4
+   * (reserved). Loopback, private, link-local and multicast IPv4 are refused by the caller's JDK
+   * predicates for a real {@code Inet4Address}; for an address embedded in IPv6 they are refused
+   * here too.
+   */
+  private static boolean isPublicIpv4(int b0, int b1, int b2) {
+    return b0 != 0
+        && b0 != 127
+        && b0 != 10
+        && (b0 != 172 || (b1 & 0xF0) != 16)
+        && (b0 != 192 || b1 != 168)
+        && (b0 != 169 || b1 != 254)
+        && (b0 & 0xF0) != 0xE0
+        && (b0 != 100 || (b1 & 0xC0) != 64)
+        && (b0 != 192 || b1 != 0 || b2 != 0)
+        && (b0 != 192 || b1 != 0 || b2 != 2)
+        && (b0 != 198 || (b1 & 0xFE) != 18)
+        && (b0 != 198 || b1 != 51 || b2 != 100)
+        && (b0 != 203 || b1 != 0 || b2 != 113)
+        && (b0 & 0xF0) != 0xF0;
   }
 }
