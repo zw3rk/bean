@@ -678,6 +678,9 @@ INSTANCE (mutable), (ii). CN12, GovActionsDoNotExist across the transactions of 
 \fBcardano.bean.foldInvalidBootstrapWitness.enforce\fR
 PROCESS, (ii). CN6, InvalidWitnessesUTXOW for a bootstrap witness whose signature does not verify when no consumed output needs it; off by default (owner 2026\-12\-06, count\-first): the import fold counts it always, =true refuses the transaction
 .TP
+\fBcardano.bean.auxScriptsWellFormed.blockEnforce\fR
+INSTANCE (mutable), (ii). CN4, InvalidMetadata for a Plutus script in #6.259 auxiliary data (keys 2\-5) that does not deserialise (validateTxAuxData, Alonzo/TxAuxData.hs:363\-372); off by default (owner 2026\-12\-06, count\-first): counted and logged on every path and admitted, =true refuses the transaction
+.TP
 \fBcardano.bean.govTreasuryAccounts.blockEnforce\fR
 INSTANCE (mutable), (ii). NDC\-3 GOV, TreasuryWithdrawalReturnAccountsDoNotExist (Sum 17, Conway/Rules/Gov.hs:504\-519); off by default, counted and logged on the block path; admission enforces where it has an analogue — enforcement rollout posture
 .TP

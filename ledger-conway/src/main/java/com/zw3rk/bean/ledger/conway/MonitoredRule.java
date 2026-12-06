@@ -342,7 +342,20 @@ public enum MonitoredRule {
    * #BLOCK_EX_UNITS} remains the block-body sum. {@code /metrics} publishes {@code
    * bean_leios_subtx_exunits_total}.
    */
-  LEIOS_SUBTX_EXUNITS("cardano.bean.leiosSubtxExunits.blockEnforce");
+  LEIOS_SUBTX_EXUNITS("cardano.bean.leiosSubtxExunits.blockEnforce"),
+
+  /**
+   * CN4, {@code validateTxAuxData} ({@code Alonzo/TxAuxData.hs:363-372} at cardano-ledger {@code
+   * a8202cd7f3}) runs {@code isValidScript} over every script the auxiliary data carries, and UTXOW
+   * turns a failure into {@code InvalidMetadata} ({@code Shelley/Rules/Utxow.hs:453}): a Plutus
+   * script under {@code #6.259} keys 2..5 that does not deserialise. A NEW rejection of
+   * block-carried data without a clean history scan, so default-off and count-first (OWNER
+   * 2026-12-06): a malformed auxiliary script is counted (see {@link
+   * LedgerValidator#auxScriptDisagreementCount()}) and ADMITTED on every path (block, mempool,
+   * forge, Dijkstra levels) until {@code -Dcardano.bean.auxScriptsWellFormed.blockEnforce=true}
+   * refuses it as {@code InvalidMetadata}. Not in {@link #DEFAULT_ENFORCED}.
+   */
+  AUX_SCRIPTS_WELL_FORMED("cardano.bean.auxScriptsWellFormed.blockEnforce");
 
   /**
    * WS65 (2026-10-01, owner decision): the rules flipped to enforcing-by-default on the block path.

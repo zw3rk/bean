@@ -2641,7 +2641,16 @@ public final class LedgerValidator implements AdmissionRules {
    *     transaction carries none
    */
   public void requireAuxiliaryData(byte[] bodyBytes, byte[] rawAuxiliaryData) {
-    requireAuxiliaryData(bodyBytes, rawAuxiliaryData, protocolMajor);
+    requireAuxiliaryData(
+        bodyBytes,
+        rawAuxiliaryData,
+        protocolMajor,
+        isRuleEnforced(MonitoredRule.AUX_SCRIPTS_WELL_FORMED));
+  }
+
+  /** CN4: malformed auxiliary-data Plutus scripts counted (and refused or admitted) so far. */
+  public static long auxScriptDisagreementCount() {
+    return AuxiliaryDataRules.auxScriptDisagreementCount();
   }
 
   /**
@@ -2656,6 +2665,15 @@ public final class LedgerValidator implements AdmissionRules {
    */
   public static void requireAuxiliaryData(
       byte[] bodyBytes, byte[] rawAuxiliaryData, int protocolMajor) {
+    requireAuxiliaryData(
+        bodyBytes,
+        rawAuxiliaryData,
+        protocolMajor,
+        MonitoredRule.AUX_SCRIPTS_WELL_FORMED.enforcementConfigured());
+  }
+
+  private static void requireAuxiliaryData(
+      byte[] bodyBytes, byte[] rawAuxiliaryData, int protocolMajor, boolean enforceScripts) {
     if (bodyBytes == null || !isKeyedMap(bodyBytes)) {
       // No readable transaction_body, so there is no declared hash to bind to. Unreachable on any
       // production path: these are the very bytes ConwayTx.decodeBody consumed, and a body it
@@ -2665,7 +2683,8 @@ public final class LedgerValidator implements AdmissionRules {
       // a non-hash32 there too, so propagating that refusal is the matching verdict.
       return;
     }
-    AuxiliaryDataRules.requireAuxiliaryData(bodyBytes, rawAuxiliaryData, protocolMajor);
+    AuxiliaryDataRules.requireAuxiliaryData(
+        bodyBytes, rawAuxiliaryData, protocolMajor, enforceScripts);
   }
 
   /**

@@ -25,6 +25,7 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.OptionalLong;
 import java.util.Set;
+import java.util.concurrent.atomic.LongAdder;
 
 /**
  * Stateless auxiliary-data validation core, extracted from {@link LedgerValidator}: the
@@ -35,6 +36,19 @@ final class AuxiliaryDataRules {
   private AuxiliaryDataRules() {}
 
   /**
+   * CN4 (count-first gate, {@link MonitoredRule#AUX_SCRIPTS_WELL_FORMED}): malformed Plutus scripts
+   * in auxiliary data seen so far, whether refused or admitted. Process-wide because the Dijkstra
+   * level judges are static and hold no instance. The gate flips only after this reads zero on
+   * real history (OWNER count-first rule).
+   */
+  private static final LongAdder AUX_SCRIPT_DISAGREEMENTS = new LongAdder();
+
+  /** CN4: malformed auxiliary-data Plutus scripts counted so far. */
+  static long auxScriptDisagreementCount() {
+    return AUX_SCRIPT_DISAGREEMENTS.sum();
+  }
+
+  /**
    * Enforce the auxiliary-data rules on a transaction whose body is known to be a readable keyed
    * map: the {@code auxiliary_data_hash} binding, the metadatum size bound (protocol major &gt; 2),
    * the {@code #6.259} auxiliary-map key allowlist (each Plutus script key {@code 2..5} only from
@@ -43,6 +57,20 @@ final class AuxiliaryDataRules {
    * MetadataLabels#DISTINCT_FROM_MAJOR}).
    */
   static void requireAuxiliaryData(byte[] bodyBytes, byte[] rawAuxiliaryData, int protocolMajor) {
+    requireAuxiliaryData(
+        bodyBytes,
+        rawAuxiliaryData,
+        protocolMajor,
+        MonitoredRule.AUX_SCRIPTS_WELL_FORMED.enforcementConfigured());
+  }
+
+  /**
+   * {@link #requireAuxiliaryData(byte[], byte[], int)} with the CN4 gate given explicitly:
+   * {@code enforceScripts} false counts and admits a malformed auxiliary Plutus script, true
+   * refuses it as {@code InvalidMetadata}.
+   */
+  static void requireAuxiliaryData(
+      byte[] bodyBytes, byte[] rawAuxiliaryData, int protocolMajor, boolean enforceScripts) {
     byte[] declared = ConwayTx.auxDataHash(bodyBytes);
     if (rawAuxiliaryData == null) {
       if (declared != null) {
@@ -72,7 +100,7 @@ final class AuxiliaryDataRules {
       // CBOR6-2 (batch-2 half): the #6.259 auxiliary-data keys the ledger decodes. See
       // requireAuxiliaryDataKeys.
       requireAuxiliaryDataKeys(rawAuxiliaryData, protocolMajor);
-      requireAuxiliaryScriptsWellFormed(rawAuxiliaryData, protocolMajor);
+      requireAuxiliaryScriptsWellFormed(rawAuxiliaryData, protocolMajor, enforceScripts);
     }
     if (protocolMajor >= MetadataLabels.DISTINCT_FROM_MAJOR) {
       // E8: from decoder version 9 the metadata map fails on a repeated label (decodeMap,
@@ -145,8 +173,12 @@ final class AuxiliaryDataRules {
    * deserialisation the witness-set scripts get ({@link ScriptWellFormedness#isWellFormed}), at
    * the ledger's protocol major. Native scripts (key {@code 1}) are forced to normal form upstream
    * and are not judged here. Needs the key allowlist and shape to have passed already.
+   *
+   * <p>Count-first (OWNER 2026-12-06, {@link MonitoredRule#AUX_SCRIPTS_WELL_FORMED}): a malformed
+   * script is always counted and logged; it is refused only when {@code enforce} is set.
    */
-  static void requireAuxiliaryScriptsWellFormed(byte[] rawAuxiliaryData, int protocolMajor) {
+  static void requireAuxiliaryScriptsWellFormed(
+      byte[] rawAuxiliaryData, int protocolMajor, boolean enforce) {
     CborReader reader = new CborReader(MemorySegment.ofArray(rawAuxiliaryData));
     if (reader.peekMajorType() != 6 || reader.readTag() != 259 || reader.peekMajorType() != 5) {
       return;
@@ -171,11 +203,21 @@ final class AuxiliaryDataRules {
         }
         if (!ScriptWellFormedness.isWellFormed(
             new WitnessSet.PlutusScript(language, binary), rules, plutusMajor, protocolMajor)) {
-          throw new ValidationException(
+          AUX_SCRIPT_DISAGREEMENTS.increment();
+          String message =
               "auxiliary data carries a malformed Plutus script (plutus_v"
                   + (key - 1)
-                  + "_scripts, InvalidMetadata)",
-              new ConwayApplyTxErr.InvalidMetadata());
+                  + "_scripts, InvalidMetadata)";
+          if (!enforce) {
+            System.getLogger(AuxiliaryDataRules.class.getName())
+                .log(
+                    System.Logger.Level.WARNING,
+                    "[ledger] CN4 {0}; count-only unless -D{1}=true",
+                    message,
+                    MonitoredRule.AUX_SCRIPTS_WELL_FORMED.property());
+            continue;
+          }
+          throw new ValidationException(message, new ConwayApplyTxErr.InvalidMetadata());
         }
       }
     }

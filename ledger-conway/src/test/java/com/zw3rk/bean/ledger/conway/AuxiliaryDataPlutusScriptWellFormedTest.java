@@ -20,6 +20,8 @@ import static com.zw3rk.bean.ledger.conway.NdcWellFormedFixture.V1;
 import static com.zw3rk.bean.ledger.conway.NdcWellFormedFixture.V2;
 import static com.zw3rk.bean.ledger.conway.NdcWellFormedFixture.V3;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -68,7 +70,7 @@ final class AuxiliaryDataPlutusScriptWellFormedTest {
     assertDoesNotThrow(() -> AuxiliaryDataRules.requireAuxiliaryData(body(v3), v3, 10));
   }
 
-  /** (-) {@code 259 {2: [h'00']}} is refused as InvalidMetadata (the audit's trigger). */
+  /** (-) with the CN4 gate on, {@code 259 {2: [h'00']}} is refused as InvalidMetadata. */
   @Test
   void aMalformedScriptIsInvalidMetadata() {
     for (int key : new int[] {2, 3, 4}) {
@@ -76,17 +78,80 @@ final class AuxiliaryDataPlutusScriptWellFormedTest {
       ValidationException e =
           assertThrows(
               ValidationException.class,
-              () -> AuxiliaryDataRules.requireAuxiliaryData(body(aux), aux, 10),
+              () -> AuxiliaryDataRules.requireAuxiliaryData(body(aux), aux, 10, true),
               "key " + key);
       assertInstanceOf(ConwayApplyTxErr.InvalidMetadata.class, e.structuredError().orElseThrow());
     }
   }
 
-  /** (regression CN4) the same refusal reaches the public validator entry point. */
+  /** (regression CN4) with the gate on, the refusal reaches the public validator entry point. */
   @Test
   void theValidatorEntryPointRefusesIt() {
+    String property = MonitoredRule.AUX_SCRIPTS_WELL_FORMED.property();
+    String saved = System.getProperty(property);
+    System.setProperty(property, "true");
+    try {
+      byte[] aux = aux(2, new byte[] {0x00});
+      assertThrows(
+          ValidationException.class,
+          () -> LedgerValidator.requireAuxiliaryData(body(aux), aux, 10));
+    } finally {
+      restore(property, saved);
+    }
+  }
+
+  /** (+, CN4 default-off) a well-formed script is admitted and counts nothing in either mode. */
+  @Test
+  void aWellFormedScriptIsAdmittedInBothModes() {
+    byte[] aux = aux(2, NdcWellFormedFixture.good(V1).cbor());
+    long before = LedgerValidator.auxScriptDisagreementCount();
+    assertDoesNotThrow(() -> AuxiliaryDataRules.requireAuxiliaryData(body(aux), aux, 10, false));
+    assertDoesNotThrow(() -> AuxiliaryDataRules.requireAuxiliaryData(body(aux), aux, 10, true));
+    assertEquals(before, LedgerValidator.auxScriptDisagreementCount());
+  }
+
+  /** (-, CN4 default-off) a malformed script is counted and ADMITTED; enabled it is refused. */
+  @Test
+  void aMalformedScriptIsCountedAndAdmittedWhenTheGateIsOff() {
     byte[] aux = aux(2, new byte[] {0x00});
+    long before = LedgerValidator.auxScriptDisagreementCount();
+    assertDoesNotThrow(() -> AuxiliaryDataRules.requireAuxiliaryData(body(aux), aux, 10, false));
+    assertEquals(before + 1, LedgerValidator.auxScriptDisagreementCount());
     assertThrows(
-        ValidationException.class, () -> LedgerValidator.requireAuxiliaryData(body(aux), aux, 10));
+        ValidationException.class,
+        () -> AuxiliaryDataRules.requireAuxiliaryData(body(aux), aux, 10, true));
+    assertEquals(before + 2, LedgerValidator.auxScriptDisagreementCount());
+  }
+
+  /** (regression CN4) the gate is off by default on every public entry point. */
+  @Test
+  void theGateIsOffByDefault() {
+    String property = MonitoredRule.AUX_SCRIPTS_WELL_FORMED.property();
+    String saved = System.getProperty(property);
+    System.clearProperty(property);
+    try {
+      assertFalse(MonitoredRule.AUX_SCRIPTS_WELL_FORMED.enforcementConfigured());
+      byte[] aux = aux(2, new byte[] {0x00});
+      long before = LedgerValidator.auxScriptDisagreementCount();
+      // static (Dijkstra levels, admission) and 3-arg package entry read the process property
+      assertDoesNotThrow(() -> LedgerValidator.requireAuxiliaryData(body(aux), aux, 10));
+      assertDoesNotThrow(() -> AuxiliaryDataRules.requireAuxiliaryData(body(aux), aux, 10));
+      // instance (block) path reads the validator's block-enforce set
+      LedgerValidator validator = new LedgerValidator(new java.util.HashMap<>());
+      assertDoesNotThrow(() -> validator.requireAuxiliaryData(body(aux), aux));
+      assertEquals(before + 3, LedgerValidator.auxScriptDisagreementCount());
+      validator.setBlockEnforce(MonitoredRule.AUX_SCRIPTS_WELL_FORMED, true);
+      assertThrows(ValidationException.class, () -> validator.requireAuxiliaryData(body(aux), aux));
+    } finally {
+      restore(property, saved);
+    }
+  }
+
+  private static void restore(String property, String saved) {
+    if (saved == null) {
+      System.clearProperty(property);
+    } else {
+      System.setProperty(property, saved);
+    }
   }
 }
