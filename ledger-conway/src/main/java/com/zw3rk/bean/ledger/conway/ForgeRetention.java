@@ -807,19 +807,13 @@ public final class ForgeRetention {
         return producer;
       }
     }
-    // No intra-hierarchy skip: a level's collateral is judged against the UTxO before the whole
+    // No intra-hierarchy skip: a level's inputs are judged against the UTxO before the whole
     // hierarchy too (E30).
-    for (TxLevelProjection.TxLevel level : tx.levels()) {
-      Transaction.Collateral collateral = level.conway().collateral();
-      if (collateral != null) {
-        for (Transaction.Input in : collateral.inputs()) {
-          String producer = HEX.formatHex(in.txId());
-          if (mempoolIds.contains(producer) && !keptIds.contains(producer)) {
-            return producer;
-          }
-        }
-      }
-    }
+    // CN98: only the TOP level's collateral is judged. Dijkstra SubUtxo never validates or consumes
+    // a sub-level's collateral (InsufficientCollateral / NoCollateralInputs /
+    // TooManyCollateralInputs / IncorrectTotalCollateralField are Impossible, SubUtxo.hs:320-328),
+    // so a sub-level collateral naming an un-packed mempool producer is not a reason to drop an
+    // otherwise chain-valid hierarchy.
     Transaction.Collateral collateral = tx.transaction().collateral();
     if (collateral != null) {
       for (Transaction.Input in : collateral.inputs()) {

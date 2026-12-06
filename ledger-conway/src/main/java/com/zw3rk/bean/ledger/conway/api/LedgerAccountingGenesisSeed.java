@@ -1690,7 +1690,11 @@ final class LedgerAccountingGenesisSeed {
    * more significant digits than a {@code double} holds as its rounding.
    */
   static Ratio ratioField(Map<String, Object> object, String key) {
-    Number number = number(object, key);
+    return ratioOfNumber(number(object, key), key);
+  }
+
+  /** The {@link #ratioField} decimal reading of an already-extracted JSON number. */
+  private static Ratio ratioOfNumber(Number number, String key) {
     BigDecimal decimal =
         number instanceof BigDecimal exact ? exact : BigDecimal.valueOf(number.longValue());
     BigDecimal normal = decimal.stripTrailingZeros();
@@ -1870,16 +1874,10 @@ final class LedgerAccountingGenesisSeed {
       return Ratio.of(integer, 1L);
     }
     if (encoded instanceof BigDecimal decimal) {
-      BigDecimal canonical = decimal.stripTrailingZeros();
-      BigInteger numerator = canonical.unscaledValue();
-      int scale = canonical.scale();
-      BigInteger denominator = BigInteger.ONE;
-      if (scale > 0) {
-        denominator = BigInteger.TEN.pow(scale);
-      } else if (scale < 0) {
-        numerator = numerator.multiply(BigInteger.TEN.pow(-scale));
-      }
-      return new Ratio(numerator, denominator);
+      // CN101: the reference reads this UnitInterval with fromScientificBoundedRatioWord64, which
+      // refuses a decimal more precise than 19 places ("Value is too precise"); share ratioField's
+      // exponent and Word64 checks rather than seeding an unbounded power of ten.
+      return ratioOfNumber(decimal, "committee threshold");
     }
     throw new IllegalArgumentException(
         "conway-genesis: committee threshold must be a rational object or exact JSON number");

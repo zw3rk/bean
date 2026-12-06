@@ -54,6 +54,26 @@ final class StrictBlockVectorCheckTest {
     assertDoesNotThrow(() -> StrictBlockVectorCheck.inspect(segments));
   }
 
+  // ────── CN97: invalid_transactions order is not checked (range membership only) ──────
+
+  @Test
+  void cn97_nonIncreasingInRangeInvalidIndicesAreAccepted() {
+    // The node's decode only checks `all inRange` (Alonzo/BlockBody/Internal.hs:239) and
+    // alignedValidFlags tolerates any order, so [1, 0] and [1, 1] decode.
+    List<byte[]> descending = List.of(bodies(2), witnesses(2), auxSet(new int[0]), invalidSet(1, 0));
+    assertDoesNotThrow(() -> StrictBlockVectorCheck.inspect(descending)); // regression
+    List<byte[]> duplicate = List.of(bodies(2), witnesses(2), auxSet(new int[0]), invalidSet(1, 1));
+    assertDoesNotThrow(() -> StrictBlockVectorCheck.inspect(duplicate));
+    List<byte[]> ascending = List.of(bodies(2), witnesses(2), auxSet(new int[0]), invalidSet(0, 1));
+    assertDoesNotThrow(() -> StrictBlockVectorCheck.inspect(ascending)); // +
+  }
+
+  @Test
+  void cn97_outOfRangeInvalidIndexIsStillRefusedWhateverTheOrder() {
+    List<byte[]> segments = List.of(bodies(2), witnesses(2), auxSet(new int[0]), invalidSet(1, 2));
+    assertThrows(CborException.class, () -> StrictBlockVectorCheck.inspect(segments)); // -
+  }
+
   // ────── proof (a1): witness vector SHORTER than body vector — the b == w guard ──────
 
   @Test

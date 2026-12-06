@@ -30,12 +30,14 @@ final class ExactCoinArithmetic {
     return BigInteger.valueOf(value);
   }
 
+  /**
+   * CN85: sums unsigned 64-bit coins exactly. A coin at or above 2^63 is held as a negative {@code
+   * long}; it is read as its unsigned magnitude and the sum is unbounded, like the reference's
+   * {@code Integer}-backed {@code Coin} ({@code Coin.hs:93}), so the caller judges it rather than
+   * failing the transaction here.
+   */
   static BigInteger add(BigInteger left, long right, String field) {
-    BigInteger result = left.add(coin(right, field));
-    if (result.compareTo(BigInteger.valueOf(Long.MAX_VALUE)) > 0) {
-      throw new ValidationException(field + " sum exceeds the modeled coin domain: " + result);
-    }
-    return result;
+    return left.add(ValueConservation.u64(right));
   }
 
   static BigInteger multiply(BigInteger left, long right, String field) {

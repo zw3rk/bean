@@ -258,9 +258,12 @@ public final class SnapshotLoader {
    * @throws IllegalArgumentException when index 24 is past the {@code Word16} range
    */
   public static long loadCommitteeMinSize(byte[] pparamsArray) {
-    CborReader r = new CborReader(MemorySegment.ofArray(pparamsArray));
-    long fieldCount = r.readArrayHeader();
-    if (fieldCount <= 24) {
+    // AD92: an indefinite PParams header (-1) carries no count; count it (ZD135 idiom) rather
+    // than reading it as a short array and returning 0 (which passes the health gate vacuously).
+    MemorySegment raw = new CborReader(MemorySegment.ofArray(pparamsArray)).readRawItem();
+    CborReader r = new CborReader(raw);
+    r.readArrayHeader();
+    if (pparamsElementCount(raw) <= 24) {
       return 0;
     }
     for (int i = 0; i < 24; i++) {
@@ -272,6 +275,21 @@ public final class SnapshotLoader {
           "committeeMinSize " + Long.toUnsignedString(minSize) + " is not a Word16");
     }
     return minSize;
+  }
+
+  /** AD92/AD93: element count of a PParams array item, definite or indefinite (ZD135 idiom). */
+  private static long pparamsElementCount(MemorySegment raw) {
+    CborReader c = new CborReader(raw);
+    long n = c.readArrayHeader();
+    if (n >= 0) {
+      return n;
+    }
+    n = 0;
+    while (!c.tryReadBreak()) {
+      c.skipValue();
+      n++;
+    }
+    return n;
   }
 
   /** The largest {@code Word16}. */
@@ -374,8 +392,11 @@ public final class SnapshotLoader {
    * minimal/test pparams), matching the genesis-replay loader.
    */
   public static long loadGovActionLifetime(byte[] pparamsArray) {
-    CborReader r = new CborReader(MemorySegment.ofArray(pparamsArray));
-    if (r.readArrayHeader() <= 26) {
+    // AD93: count an indefinite PParams header (ZD135 idiom) instead of defaulting to 30.
+    MemorySegment raw = new CborReader(MemorySegment.ofArray(pparamsArray)).readRawItem();
+    CborReader r = new CborReader(raw);
+    r.readArrayHeader();
+    if (pparamsElementCount(raw) <= 26) {
       return 30L;
     }
     for (int i = 0; i < 26; i++) {
@@ -1205,9 +1226,15 @@ public final class SnapshotLoader {
           case 3 -> new DelegationCerts.DRep.NoConfidence();
           default -> throw new IllegalStateException("unknown account drep tag " + tag);
         };
+    // CN95: upstream's decodeRecordSum enforces consumed == declared (matchSize), so a trailing
+    // item ([0, keyHash, 0]) is a decode failure, not skipped.
     long readSoFar = (tag == 0 || tag == 1) ? 2 : 1;
-    for (long i = readSoFar; i < n; i++) {
-      r.skipValue();
+    if (n >= 0 && n != readSoFar) {
+      throw new CborException(
+          "account DRep tag " + tag + " declares " + n + " items, expected " + readSoFar);
+    }
+    if (n < 0 && !r.tryReadBreak()) {
+      throw new CborException("account DRep tag " + tag + " has trailing items");
     }
     return drep;
   }

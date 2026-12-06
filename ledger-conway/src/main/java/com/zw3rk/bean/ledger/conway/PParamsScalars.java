@@ -56,6 +56,28 @@ public record PParamsScalars(Map<String, Long> scalars, long protocolMajor, long
           Map.entry(28, "dRepDeposit"),
           Map.entry(29, "dRepActivity"));
 
+  private static final long WORD32_MAX = 0xFFFF_FFFFL;
+  private static final long WORD16_MAX = 0xFFFFL;
+
+  /**
+   * CN106: positional index to the widest value its ledger type holds. The reference decodes these
+   * parameters with {@code decodeWord32}/{@code decodeWord16} ({@code Decoder.hs:1664-1672}), which
+   * fail on a larger value. Indexes absent here are {@code Word64}/{@code Coin} (the signed-range
+   * check applies).
+   */
+  private static final Map<Integer, Long> SCALAR_MAX =
+      Map.ofEntries(
+          Map.entry(2, WORD32_MAX), // maxBlockBodySize
+          Map.entry(3, WORD32_MAX), // maxTxSize
+          Map.entry(4, WORD16_MAX), // maxBlockHeaderSize
+          Map.entry(19, WORD32_MAX), // maxValueSize
+          Map.entry(20, WORD16_MAX), // collateralPercentage
+          Map.entry(21, WORD16_MAX), // maxCollateralInputs
+          Map.entry(24, WORD16_MAX), // committeeMinSize
+          Map.entry(25, WORD32_MAX), // committeeMaxTermLength (EpochInterval)
+          Map.entry(26, WORD32_MAX), // govActionLifetime (EpochInterval)
+          Map.entry(29, WORD32_MAX)); // dRepActivity (EpochInterval)
+
   private static final Set<String> REQUIRED_SCALAR_KEYS = Set.copyOf(SCALAR_KEYS.values());
 
   public PParamsScalars {
@@ -101,7 +123,12 @@ public record PParamsScalars(Map<String, Long> scalars, long protocolMajor, long
     for (int index = 0; index < fieldCount; index++) {
       String key = SCALAR_KEYS.get(index);
       if (key != null) {
-        scalars.put(key, readLongUInt(reader, "scalar " + key));
+        long value = readLongUInt(reader, "scalar " + key);
+        Long max = SCALAR_MAX.get(index);
+        if (max != null && value > max) {
+          throw new CborException("scalar " + key + " exceeds its type's range: " + value);
+        }
+        scalars.put(key, value);
       } else if (index == PROTOCOL_VERSION_INDEX) {
         long protocolVersionArity = reader.readArrayHeader();
         if (protocolVersionArity != 2) {

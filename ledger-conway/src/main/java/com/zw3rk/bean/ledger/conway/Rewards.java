@@ -285,7 +285,9 @@ public final class Rewards {
     // L-PLEDGE: the pledge is a wire uint held as raw bits, so the test is unsigned. Signed, a
     // 2^64−1 pledge reads as −1, is "met" by every owner stake, and the pool is paid its full pot
     // where upstream (mkPoolRewardInfo, pledge as an Integer Coin) pays it mempty.
-    if (pledgeExact(pledge).compareTo(BigInteger.valueOf(ownerStake)) > 0) {
+    // CN100: the owner stake is a uint64 held as raw bits too; read it unsigned (a stake at or
+    // above 2^63 is a positive Integer Coin upstream, Shelley/Rewards.hs:360).
+    if (pledgeExact(pledge).compareTo(ValueConservation.u64(ownerStake)) > 0) {
       return BigInteger.ZERO; // pledge not met: the pool earns nothing
     }
     return apparentPerformance.multiply(new Ratio(optimalReward, BigInteger.ONE)).floor();
@@ -329,8 +331,10 @@ public final class Rewards {
     if (poolStake == 0 || totalStake <= 0) {
       return 0;
     }
-    Ratio sigma = Ratio.of(poolStake, totalStake);
-    Ratio ownerRelative = Ratio.of(ownerStake, totalStake);
+    // CN100: pool and owner stake are uint64 held as raw bits; read them unsigned.
+    BigInteger total = BigInteger.valueOf(totalStake);
+    Ratio sigma = new Ratio(ValueConservation.u64(poolStake), total);
+    Ratio ownerRelative = new Ratio(ValueConservation.u64(ownerStake), total);
     Ratio marginFactor =
         margin.add(Ratio.ONE.subtract(margin).multiply(ownerRelative).divide(sigma));
     return costBig
@@ -362,13 +366,14 @@ public final class Rewards {
   static Ratio memberRewardRateExact(
       BigInteger poolPot, long cost, Ratio margin, long poolStake, long totalStake) {
     BigInteger costBig = costExact(cost);
-    if (poolPot.compareTo(costBig) <= 0 || poolStake <= 0 || totalStake <= 0) {
+    // CN100: poolStake is a uint64 held as raw bits (>= 2^63 reads negative); only zero is "none".
+    if (poolPot.compareTo(costBig) <= 0 || poolStake == 0 || totalStake <= 0) {
       return Ratio.ZERO;
     }
     BigInteger avail = poolPot.subtract(costBig);
     return new Ratio(
         margin.denominator().subtract(margin.numerator()).multiply(avail),
-        margin.denominator().multiply(BigInteger.valueOf(poolStake)));
+        margin.denominator().multiply(ValueConservation.u64(poolStake)));
   }
 
   /**
@@ -376,11 +381,12 @@ public final class Rewards {
    * 0 for no stake or a non-positive rate.
    */
   static long memberRewardFromRate(Ratio rate, long memberStake) {
-    if (memberStake <= 0 || rate.numerator().signum() <= 0) {
+    // CN100: memberStake is a uint64 held as raw bits; only zero is "no stake".
+    if (memberStake == 0 || rate.numerator().signum() <= 0) {
       return 0;
     }
     return rate.numerator()
-        .multiply(BigInteger.valueOf(memberStake))
+        .multiply(ValueConservation.u64(memberStake))
         .divide(rate.denominator())
         .longValueExact();
   }
