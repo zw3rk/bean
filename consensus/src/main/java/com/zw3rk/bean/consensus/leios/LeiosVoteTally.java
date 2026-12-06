@@ -243,7 +243,7 @@ public final class LeiosVoteTally {
   }
 
   /**
-   * The message votes and certificates are signed over. Under {@link LeiosPrototype#W49} it is
+   * The message votes and certificates are signed over. Under {@code LeiosPrototype#W49} it is
    * the raw 32-byte announcing-RB hash, exactly as upstream signs it ({@code
    * SignableRepresentation RankingBlockHash = hashToBytes . unRankingBlockHash}, {@code
    * Voting.hs:661-667}; the vote wire carries that same hash, {@code Type.hs:260-284}). On every

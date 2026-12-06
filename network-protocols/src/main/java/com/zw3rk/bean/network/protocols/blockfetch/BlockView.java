@@ -447,8 +447,10 @@ public record BlockView(
 
   /**
    * The block's identity: Blake2b-256 of the header CBOR — under {@link
-   * chainsync.PraosHeaderCodec.Rules#W49} the body-and-signature hash for a Dijkstra header (see
-   * {@link chainsync.BlockHeader#headerHash}). Equals the chain-sync Point hash the relay uses to
+   * com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec.Rules#W49} the body-and-signature
+   * hash for a Dijkstra header (see {@link
+   * com.zw3rk.bean.network.protocols.chainsync.BlockHeader#headerHash}). Equals the chain-sync
+   * Point hash the relay uses to
    * name this block.
    */
   public byte[] headerHash() {

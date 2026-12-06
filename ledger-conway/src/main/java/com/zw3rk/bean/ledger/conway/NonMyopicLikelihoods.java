@@ -123,7 +123,7 @@ public final class NonMyopicLikelihoods {
   public record Decoded(Map<byte[], List<Float>> likelihoods, long rewardPot) {}
 
   /**
-   * Decodes a {@code NonMyopic = [likelihoods, rewardPot]} item (the {@link
+   * Decodes a {@code NonMyopic = [likelihoods, rewardPot]} item (the {@code
    * com.zw3rk.bean.node.localclient.DebugEpochStateEncoder#encodeNonMyopic} shape): the seed the
    * fold's histories start from. Float32 words parse manually ({@code 0xFA} + 4 big-endian
    * bytes); any other float width refuses.

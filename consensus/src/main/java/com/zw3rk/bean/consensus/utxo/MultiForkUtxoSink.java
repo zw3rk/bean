@@ -36,13 +36,13 @@ import java.util.function.LongSupplier;
  * MultiForkUtxo} (one {@link LedgerHandle} per candidate chain over the shared settled backing) and
  * publishes the selected fork to the live N2C query view via {@link SnapshotUtxoLsm#adoptHandle}.
  *
- * <p><b>Why a sink, not bespoke follow-loop wiring.</b> The {@link ReorgCoordinator} already drives
+ * <p><b>Why a sink, not bespoke follow-loop wiring.</b> The {@code ReorgCoordinator} already drives
  * the whole consistent reorg sequence — {@code switchToFork} → {@code sink.rollbackTo(ancestor)} →
  * per-block {@code sink.applyBlock(...)}, with the σ-drift-#35 mid-branch failure rollback that
  * rolls <em>both</em> the chain and every sink back. Wrapping the multi-fork ledger in a sink means
  * that exact orchestration drives the volatile UTxO window for free, preserving the #35 invariant
  * mechanically rather than re-implementing the reorg mirror in the 1206-line, concurrency-critical
- * {@link MultiPeerFollower}. On the selected (winning) chain this is byte-identical to the prior
+ * {@code MultiPeerFollower}. On the selected (winning) chain this is byte-identical to the prior
  * {@link SnapshotUtxoLsm}-in-the-composite-sink behaviour: a forward block prepends one layer to
  * the selected fork; a rollback drops layers (no value-undo); both publish the selected fork as the
  * live view.
@@ -69,13 +69,13 @@ import java.util.function.LongSupplier;
  * window is about k layers, so the bound never triggers there.
  *
  * <p><b>Single-chain mode (A1).</b> The sink tracks one fork — {@code mainId} — exactly mirroring
- * the chain the {@link ReorgCoordinator} commits. The eager all-candidate fork set (A2/A3) lives in
+ * the chain the {@code ReorgCoordinator} commits. The eager all-candidate fork set (A2/A3) lives in
  * the follower, which owns the same {@link MultiForkUtxo} and adopts the winner with an O(1)
  * switch; this sink only ever extends/rolls-back/publishes the <em>selected</em> fork, so the two
  * layers do not race for the fork set (the follower's selection runs under its own monitor).
  *
- * <p><b>Threading.</b> {@link ReorgCoordinator#reorg} is {@code synchronized}, and the single-peer
- * {@link NodeFollower} applies serially, so the sink's mutations (apply/rollback) are externally
+ * <p><b>Threading.</b> {@code ReorgCoordinator#reorg} is {@code synchronized}, and the single-peer
+ * {@code NodeFollower} applies serially, so the sink's mutations (apply/rollback) are externally
  * serialized exactly as {@link SnapshotUtxoLsm}'s {@code synchronized} apply/rollback were. Each
  * {@code adoptHandle} publishes an <em>immutable</em> {@link LedgerHandle}, so N2C query threads
  * read a consistent snapshot with no extra lock. The sink itself adds no shared mutable state

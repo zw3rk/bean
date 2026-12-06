@@ -126,7 +126,8 @@ public final class PraosHeaderCodec {
      * identity differs — a Dijkstra header hashes as Blake2b-256 over the original {@code
      * header_body} bytes followed by the raw KES signature (cardano-ledger {@code 40ab7c15} {@code
      * Hash only header body and signature}, for the Leios header at protocol version 12+), not over
-     * the whole header. {@link BlockHeader#headerHash} and {@link blockfetch.BlockView#headerHash}
+     * the whole header. {@link BlockHeader#headerHash} and {@link
+     * com.zw3rk.bean.network.protocols.blockfetch.BlockView#headerHash}
      * apply that hash exactly under these rules.
      */
     W49
