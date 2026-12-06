@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.atomic.LongAdder;
 
 /**
  * The one authoritative Conway script-purpose plan.
@@ -77,6 +78,20 @@ public final class ScriptPurposePlan {
   public static final String COUNT_PROPERTY = "cardano.bean.script-plan.count";
 
   private static final HexFormat HEX = HexFormat.of();
+
+  private static final System.Logger LOG = System.getLogger(ScriptPurposePlan.class.getName());
+
+  /**
+   * CN11 (count-first gate): transactions whose spending and reference inputs overlap inside the
+   * {@code disjointRefInputs} window (pv 9-10), i.e. where upstream rejects {@code
+   * BabbageNonDisjointRefInputs}. Counted on every path that sees such a transaction, whether or
+   * not {@link #ENFORCE_UNRAISED_PROPERTY} enforces it: the un-raised plan ({@code enforce=false}),
+   * the dry-run PHASE_ONE verdict, and a plan build that refuses. Process-wide because a dry run
+   * builds a fresh validator per call and so has no instance to hold it. The gate flips only after
+   * this reads zero on real data (OWNER count-first rule).
+   */
+  private static final LongAdder DISJOINT_DISAGREEMENTS = new LongAdder();
+
 
   private ScriptPurposePlan() {}
 
@@ -126,6 +141,33 @@ public final class ScriptPurposePlan {
     public List<Purpose> plutusPurposes() {
       return purposes.stream().filter(Purpose::isPlutus).toList();
     }
+  }
+
+  /** CN11: transactions seen so far that would fail the disjoint-inputs rule (see the field). */
+  public static long disjointInputsDisagreementCount() {
+    return DISJOINT_DISAGREEMENTS.sum();
+  }
+
+  /**
+   * CN11: record (count and log) that {@code tx} would fail the disjoint-inputs rule at {@code
+   * protocolMajor}, without refusing it. Returns whether it would fail. Cheap on the common path:
+   * outside the pv 9-10 window or with no reference inputs it returns before building any set.
+   */
+  public static boolean countDisjointDisagreement(Transaction tx, int protocolMajor) {
+    Set<Transaction.Input> overlap = disjointOverlap(tx, protocolMajor);
+    if (overlap.isEmpty()) {
+      return false;
+    }
+    DISJOINT_DISAGREEMENTS.increment();
+    LOG.log(
+        System.Logger.Level.WARNING,
+        "[ledger] ⚠ disjoint-inputs disagreement (BabbageNonDisjointRefInputs, count-only unless -D"
+            + ENFORCE_UNRAISED_PROPERTY
+            + "=true): "
+            + overlap
+            + " in tx "
+            + id(tx));
+    return true;
   }
 
   /**
@@ -330,6 +372,10 @@ public final class ScriptPurposePlan {
       Collection<WitnessSet.PlutusScript> plutusV4WitnessScripts,
       Map<String, NativeScript> hierarchyNativeScripts,
       int eraMajor) {
+    if (!enforce) {
+      // CN11: the un-raised path builds no plan, but the disjointness disagreement is still counted.
+      countDisjointDisagreement(tx, protocolMajor);
+    }
     return enforce
         ? build(
             tx,
@@ -800,17 +846,28 @@ public final class ScriptPurposePlan {
    * input that is also spent or referenced, so this check must not invent one. That would be a
    * false reject once the owner gate is on. A negative {@code protocolMajor} (unknown) binds.
    */
+  public static void requireDisjointInputsFor(Transaction tx, int protocolMajor) {
+    requireDisjointInputs(tx, protocolMajor);
+  }
+
   private static void requireDisjointInputs(Transaction tx, int protocolMajor) {
-    if (!disjointRefInputsBinds(protocolMajor)) {
-      return;
-    }
-    Set<Transaction.Input> overlap = new LinkedHashSet<>(tx.inputs());
-    overlap.retainAll(new HashSet<>(tx.referenceInputs()));
+    Set<Transaction.Input> overlap = disjointOverlap(tx, protocolMajor);
     if (!overlap.isEmpty()) {
+      DISJOINT_DISAGREEMENTS.increment(); // CN11: counted whether the plan is enforced or not
       throw new ValidationException(
           "input sets overlap (spending/reference): " + overlap + " in tx " + id(tx),
           new ConwayApplyTxErr.BabbageNonDisjointRefInputs(List.copyOf(overlap)));
     }
+  }
+
+  /** The spending/reference overlap that {@code disjointRefInputs} rejects; empty if none binds. */
+  private static Set<Transaction.Input> disjointOverlap(Transaction tx, int protocolMajor) {
+    if (!disjointRefInputsBinds(protocolMajor) || tx.referenceInputs().isEmpty()) {
+      return Set.of();
+    }
+    Set<Transaction.Input> overlap = new LinkedHashSet<>(tx.inputs());
+    overlap.retainAll(new HashSet<>(tx.referenceInputs()));
+    return overlap;
   }
 
   /** The {@code disjointRefInputs} window, {@code 8 < pv < 11}; an unknown (negative) pv binds. */

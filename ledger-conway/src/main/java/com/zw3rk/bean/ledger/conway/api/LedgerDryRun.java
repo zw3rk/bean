@@ -410,6 +410,26 @@ public final class LedgerDryRun {
             wireMajor);
       }
 
+      if (request.mode == ValidationMode.PHASE_ONE) {
+        // CN11: PHASE_ONE builds no script-purpose plan, so the disjoint-inputs rule (pv 9-10
+        // BabbageNonDisjointRefInputs) was never judged here. Count a disagreement always; refuse
+        // only behind the default-off un-raised gate (the PHASE_ONE_AND_SCRIPTS path reaches the
+        // same rule, and the same count, through Phase2Validator -> ScriptPurposePlan).
+        if (ScriptPurposePlan.enforcementConfigured()) {
+          try {
+            ScriptPurposePlan.requireDisjointInputsFor(transaction, major);
+          } catch (ValidationException disjoint) {
+            return rejected(
+                transactionId,
+                Rejection.PHASE_ONE,
+                messageOf(disjoint),
+                disjoint.structuredError(),
+                wireMajor);
+          }
+        } else {
+          ScriptPurposePlan.countDisjointDisagreement(transaction, major);
+        }
+      }
       if (request.mode == ValidationMode.PHASE_ONE_AND_SCRIPTS) {
         Phase2Validator.Result phaseTwo;
         try {
