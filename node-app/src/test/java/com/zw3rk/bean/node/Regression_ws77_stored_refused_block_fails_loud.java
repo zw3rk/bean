@@ -260,7 +260,7 @@ final class Regression_ws77_stored_refused_block_fails_loud {
   }
 
   @Test
-  void aVolatileReloadDiscardsTheFragmentLoggingTheBlockAndTheReason(@TempDir Path dir) {
+  void aVolatileReloadKeepsTheValidPrefixLoggingTheBlockAndTheReason(@TempDir Path dir) {
     // k = 2: blocks 0 and 1 settle, blocks 2 and 3 stay volatile and go to the sidecar at close.
     List<ChainDb.Block> chain = chain(4, 3);
     Supplier<ChainDb> open =
@@ -278,8 +278,10 @@ final class Regression_ws77_stored_refused_block_fails_loud {
     ChainDb[] resumed = {null};
     try {
       log[0] = stderrOf(() -> resumed[0] = open.get());
+      // CN70: the validated block before the refused one (block 2) is kept; the refused block and
+      // anything after it are dropped and re-followed from the network.
       assertEquals(
-          1L, resumed[0].tip().orElseThrow().blockNo(), "the whole volatile suffix is discarded");
+          2L, resumed[0].tip().orElseThrow().blockNo(), "the valid volatile prefix is kept");
     } finally {
       if (resumed[0] != null) {
         resumed[0].close();

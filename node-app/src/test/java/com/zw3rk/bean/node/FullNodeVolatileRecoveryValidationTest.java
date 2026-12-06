@@ -128,7 +128,7 @@ final class FullNodeVolatileRecoveryValidationTest {
   }
 
   @Test
-  void oneBodyCommitmentFailureDiscardsTheWholeSuffix(@TempDir Path dir) {
+  void oneBodyCommitmentFailureKeepsOnlyTheValidPrefix(@TempDir Path dir) {
     List<ChainDb.Block> chain = linkedChain(4);
     ChainDb.Block last = chain.get(3);
     byte[] corruptedBody = last.body();
@@ -151,8 +151,11 @@ final class FullNodeVolatileRecoveryValidationTest {
     }
 
     try (ChainDb resumed = open(dir)) {
-      assertEquals(1L, resumed.tip().orElseThrow().blockNo(), "only the settled prefix survives");
-      assertTrue(resumed.atNumber(2).isEmpty(), "no valid prefix of a bad suffix is published");
+      // CN70: like the upstream VolatileDB parser, the reload keeps the validated blocks before the
+      // first bad one (block 2) and drops the bad block and everything after it.
+      assertEquals(2L, resumed.tip().orElseThrow().blockNo(), "the valid prefix survives");
+      assertTrue(resumed.atNumber(2).isPresent(), "the validated block before the bad one is kept");
+      assertTrue(resumed.atNumber(3).isEmpty(), "the block failing its body commitment is dropped");
     }
   }
 
