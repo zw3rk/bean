@@ -24,6 +24,21 @@ import java.time.Duration;
  */
 public record NetworkTarget(String host, int port, long magic) {
 
+  /** Largest network magic: a {@code Word32} (cardano-diffusion {@code Version.hs:212-214}). */
+  private static final long MAX_NETWORK_MAGIC = 0xFFFF_FFFFL;
+
+  /**
+   * CN67: the network magic travels in the handshake version data as a {@code Word32}; upstream
+   * fails the decode of anything outside {@code 0..4294967295} ("networkMagic out of bound"), so a
+   * {@code host:port:magic} spec outside that range is refused here instead of being proposed.
+   */
+  public NetworkTarget {
+    if (magic < 0 || magic > MAX_NETWORK_MAGIC) {
+      throw new IllegalArgumentException(
+          "network magic out of bound (expected 0.." + MAX_NETWORK_MAGIC + "): " + magic);
+    }
+  }
+
   /** Network magic of the Leios testnet. */
   private static final long LEIOS_TESTNET_MAGIC = 164L;
 
