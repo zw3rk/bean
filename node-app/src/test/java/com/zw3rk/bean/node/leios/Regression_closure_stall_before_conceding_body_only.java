@@ -81,6 +81,16 @@ final class Regression_closure_stall_before_conceding_body_only {
     return new LedgerPoint(slot, hash);
   }
 
+  /**
+   * CN26 (OWNER 2026-12-06): drive an announcer then a CertRB whose closure stays unobtainable. The
+   * CertRB is HELD (refused, not applied body-only), whatever the stall.
+   */
+  private static void driveAnnounceThenHold(EbFoldingBlockSink sink, byte[] announcedEb) {
+    org.junit.jupiter.api.Assertions.assertThrows(
+        com.zw3rk.bean.node.leios.LeiosClosureNotHeldException.class,
+        () -> driveAnnounceThenCertify(sink, announcedEb));
+  }
+
   /** Drive an announcer then its CertRB through {@code sink}. */
   private static void driveAnnounceThenCertify(EbFoldingBlockSink sink, byte[] announcedEb) {
     SyntheticLeiosBlocks.Built announcer =
@@ -107,7 +117,7 @@ final class Regression_closure_stall_before_conceding_body_only {
 
   @Test
   @Timeout(60)
-  @DisplayName("(-) stall disabled (the default): a miss concedes body-only exactly as before")
+  @DisplayName("(-) stall disabled (the default): a miss holds the CertRB (CN26), nothing applied")
   void withoutAStallAMissStillConcedesImmediately() {
     Recording rec = new Recording();
     AtomicInteger fetches = new AtomicInteger();
@@ -125,10 +135,10 @@ final class Regression_closure_stall_before_conceding_body_only {
     sink.setClosureDivergence(divergence);
 
     long start = System.nanoTime();
-    driveAnnounceThenCertify(sink, filled(32, 0x0E));
+    driveAnnounceThenHold(sink, filled(32, 0x0E));
     long elapsedMillis = (System.nanoTime() - start) / 1_000_000L;
 
-    assertEquals(ANNOUNCER_BODY_ONLY + 1, rec.bodyOnly, "conceded body-only, unchanged");
+    assertEquals(ANNOUNCER_BODY_ONLY, rec.bodyOnly, "held, nothing applied for the CertRB");
     assertEquals(
         EbFoldingBlockSink.CLOSURE_FETCH_ATTEMPTS,
         fetches.get(),
@@ -182,7 +192,7 @@ final class Regression_closure_stall_before_conceding_body_only {
 
   @Test
   @Timeout(60)
-  @DisplayName("(+) the stall is bounded — a closure that never arrives still concedes")
+  @DisplayName("(+) the stall is bounded — a closure that never arrives still holds the CertRB")
   void aStallThatNeverRecoversStillConcedesAndDoesNotWedge() {
     Recording rec = new Recording();
     AtomicInteger fetches = new AtomicInteger();
@@ -201,13 +211,13 @@ final class Regression_closure_stall_before_conceding_body_only {
     sink.setClosureStallMillis(2_000);
 
     long start = System.nanoTime();
-    driveAnnounceThenCertify(sink, filled(32, 0x0E));
+    driveAnnounceThenHold(sink, filled(32, 0x0E));
     long elapsedMillis = (System.nanoTime() - start) / 1_000_000L;
 
     assertEquals(
-        ANNOUNCER_BODY_ONLY + 1,
+        ANNOUNCER_BODY_ONLY,
         rec.bodyOnly,
-        "still concedes — a stall must never wedge the fold");
+        "still held after the bounded stall: nothing applied for the CertRB (CN26)");
     assertEquals(1, divergence.count(LeiosClosureDivergence.Kind.UNOBTAINABLE));
     assertTrue(
         elapsedMillis >= 2_000, "it actually stalled for the window (was " + elapsedMillis + "ms)");
@@ -227,9 +237,9 @@ final class Regression_closure_stall_before_conceding_body_only {
     sink.setClosureRepairQueue(
         (announceSlot, ebHash, certifyingPoint) -> queued.add(new long[] {announceSlot}));
 
-    driveAnnounceThenCertify(sink, filled(32, 0x0E));
+    driveAnnounceThenHold(sink, filled(32, 0x0E));
 
-    assertEquals(ANNOUNCER_BODY_ONLY + 1, rec.bodyOnly);
+    assertEquals(ANNOUNCER_BODY_ONLY, rec.bodyOnly);
     assertEquals(1, queued.size(), "the taint must be recoverable later, not silently permanent");
     assertEquals(100L, queued.get(0)[0], "queued at the parent's announce slot");
   }

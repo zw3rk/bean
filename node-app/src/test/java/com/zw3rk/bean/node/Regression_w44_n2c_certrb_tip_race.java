@@ -312,37 +312,52 @@ final class Regression_w44_n2c_certrb_tip_race {
     }
   }
 
+  /**
+   * CN26 (OWNER 2026-12-06, supersedes the body-only concession this test used to pin): a CertRB
+   * whose closure no source has is HELD. The fold throws, {@code persistFollowedBlock} rolls the
+   * chain store back to the parent, and the fold never reports the block as finished, so the N2C
+   * server is never told the block was folded and the block is not on the chain it serves.
+   */
   @Test
   @Timeout(60)
-  void aConcededClosureEndsTheConnectionOnceTheFoldIsDoneNotAtTheCap() throws Exception {
+  void anUnobtainableClosureHoldsTheCertRbAndTheChainStoreRollsBack() throws Exception {
     Setup s = setup();
-    Path socket = Path.of("/tmp", "cb-w44-race-" + System.nanoTime() + ".sock");
     CertRbFoldProgress progress = new CertRbFoldProgress();
-    N2cCertRbStats stats = new N2cCertRbStats(false);
-    try (EbTxStore store = new EbTxStore(dir.resolve("eb-txs"));
-        NodeToClientServer server = server(socket, s, store, progress, stats, 60_000)) {
-      server.start();
-      Mux mux = parkedAtTheTip(socket, s);
-      // No source has the closure: the fold concedes body-only after its (short) budget.
+    try (EbTxStore store = new EbTxStore(dir.resolve("eb-txs"))) {
+      // No source has the closure: the fold holds the block after its (short) budget.
       EbFoldingBlockSink fold = fold(s.db(), store, (slot, hash) -> false);
       fold.setFoldObserver(progress);
-      long start = System.nanoTime();
-      Thread adopting = adopt(s, fold);
-
-      assertThrows(MuxException.class, () -> mux.channel(5).receive(ChainSync::decode));
-      long millis = (System.nanoTime() - start) / 1_000_000;
+      java.util.concurrent.atomic.AtomicReference<RuntimeException> held =
+          new java.util.concurrent.atomic.AtomicReference<>();
+      Thread adopting =
+          Thread.ofVirtual()
+              .start(
+                  () -> {
+                    try {
+                      NodeFollower.persistFollowedBlock(
+                          s.db(),
+                          fold,
+                          new LedgerPoint(110, s.certRb().hash()),
+                          new ChainDb.Block(
+                              1,
+                              110,
+                              s.certRb().hash(),
+                              s.parent().hash(),
+                              ns8(s.certRb()),
+                              s.certRb().block()),
+                          s.certRb().block());
+                    } catch (RuntimeException e) {
+                      held.set(e);
+                    }
+                  });
       adopting.join();
-      assertTrue(millis < 30_000, "decided when the fold conceded, not at the 60 s cap: " + millis);
-      assertTrue(progress.foldedThrough(110));
-      assertEquals(1, stats.endedCount(CertRbWithoutEbTxs.Reason.EB_TXS_UNAVAILABLE));
+
       assertTrue(
-          stats
-              .prometheus()
-              .contains("bean_n2c_certrb_without_eb_txs_total{reason=\"eb_txs_unavailable\"} 1"));
-      assertFalse(stats.prometheus().contains("_micros"), "timers off by default");
-      mux.close();
-    } finally {
-      Files.deleteIfExists(socket);
+          held.get() instanceof com.zw3rk.bean.node.leios.LeiosClosureNotHeldException,
+          String.valueOf(held.get()));
+      assertFalse(progress.foldedThrough(110), "a held block is not a finished fold");
+      assertTrue(
+          s.db().get(s.certRb().hash()).isEmpty(), "the chain store rolled the held block back");
     }
   }
 

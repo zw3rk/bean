@@ -89,8 +89,9 @@ import org.junit.jupiter.api.io.TempDir;
  *       sticky — reported, never acted on.
  *   <li>the ENFORCE park fallback degrades toward CONVERGENCE (fold on the certificate), never
  *       toward the same silent divergence two minutes later.
- *   <li>an UNOBTAINABLE closure keeps its behaviour exactly (there is nothing to fold — a genuine
- *       data-availability failure, not a disagreement) but is counted in its OWN class.
+ *   <li>an UNOBTAINABLE closure folds nothing (a genuine data-availability failure, not a
+ *       disagreement) and is counted in its OWN class; since CN26 (OWNER 2026-12-06) the cert block
+ *       is HELD instead of applied body-only.
  *   <li>the agreement path is byte-for-byte unchanged.
  * </ul>
  *
@@ -302,11 +303,11 @@ final class Regression_certified_eb_closure_wins_over_local_verdict {
   // ---- (+) the two untouched classes ---------------------------------------------------------
 
   @Test
-  @DisplayName("(+) an UNOBTAINABLE closure keeps its behaviour: nothing to fold, body-only")
+  @DisplayName("(+) an UNOBTAINABLE closure: nothing to fold, the cert block is HELD (CN26)")
   void anUnobtainableClosureIsUnchanged(@TempDir Path dir) throws Exception {
     // A genuine data-availability failure, NOT a disagreement: the closure was never obtained, so
-    // there is nothing to fold on the certificate's authority. Retry/halt/taint policy is separate
-    // work; this pins that this commit did not change the fold.
+    // there is nothing to fold on the certificate's authority. CN26 (OWNER 2026-12-06): the cert
+    // block is HELD (not applied body-only); it is still counted in its own class.
     try (LsmUtxoStore store = seededBase(dir)) {
       LiveFold fold = new LiveFold(LedgerHandle.base(store));
       EbFoldingBlockSink sink =
@@ -318,10 +319,11 @@ final class Regression_certified_eb_closure_wins_over_local_verdict {
               EbFoldingBlockSink.ClosureFetcher.NONE,
               new LeiosEbValidatingGate(fold::live, LeiosEbValidatingGate.Mode.MONITOR));
 
-      applyEbK(sink);
+      org.junit.jupiter.api.Assertions.assertThrows(
+          com.zw3rk.bean.node.leios.LeiosClosureNotHeldException.class, () -> applyEbK(sink));
 
       assertEquals(0, fold.folds.size(), "nothing to fold for an unobtainable closure");
-      assertEquals(2, fold.bodyOnly, "announcer + BODY-ONLY cert block, exactly as before");
+      assertEquals(1, fold.bodyOnly, "announcer only: the cert block is held, not body-only");
 
       LeiosClosureDivergence div = sink.closureDivergence();
       assertEquals(

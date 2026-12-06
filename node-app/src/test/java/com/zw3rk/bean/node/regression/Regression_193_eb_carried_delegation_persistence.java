@@ -303,7 +303,11 @@ final class Regression_193_eb_carried_delegation_persistence {
 
       // --- The bug: the 2-arg RB-only boot re-fold DROPS the EB-carried delegation ---------------
       LedgerStateTracker rbOnly = new LedgerStateTracker();
-      FromGenesisCertStateReplay.rebuild(db, rbOnly);
+      // CN26 (OWNER 2026-12-06): the RB-only replay resolves no closure, so the cert block is HELD
+      // (the replay stops there) rather than applied body-only; the state is what the RB left.
+      org.junit.jupiter.api.Assertions.assertThrows(
+          com.zw3rk.bean.node.leios.LeiosClosureNotHeldException.class,
+          () -> FromGenesisCertStateReplay.rebuild(db, rbOnly));
       assertTrue(rbOnly.isPoolRegistered(poolHex), "the RB-carried pool registration is folded");
       assertEquals(
           0,

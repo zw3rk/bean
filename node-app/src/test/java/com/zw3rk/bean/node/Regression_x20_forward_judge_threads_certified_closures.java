@@ -19,6 +19,7 @@ package com.zw3rk.bean.node;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
@@ -334,15 +335,16 @@ final class Regression_x20_forward_judge_threads_certified_closures {
   // ── A closure that is not held: judge up to the certifying block, the rest next round ────────
 
   /**
-   * Owner ruling of 2026-10-14: no hold of the live fold. The enforcing executor adopts the chunk
-   * up to and including the block that certifies a closure bean does not hold; the adopting fold
-   * obtains the closure; the next round judges the rest on the state that fold left. A fetch of
-   * exactly that Endorser Block is started for the fold's head start. Was REJECTED_INVALID on every
-   * attempt: the block after the certifying one was judged on a state without the closure.
+   * CN55 (OWNER ruling 2026-12-06, supersedes the 2026-10-14 "no hold" ruling, which adopted the
+   * chunk up to and including the certifying block and let the adopting fold apply it body-only): a
+   * block that certifies a closure bean does not hold is HELD, as upstream never applies a
+   * certifying block without its closure ({@code Forker.hs:507-555}). The enforcing executor does
+   * not adopt it, and a fetch of exactly that Endorser Block is started; once the closure is held
+   * the same chunk is judged on the state the closure leaves and adopted whole.
    */
   @Test
-  void anEnforcingExecutorAdoptsUpToABlockWhoseClosureIsNotHeldAndTheRestNextRound(
-      @TempDir Path dir) {
+  void anEnforcingExecutorHoldsABlockWhoseClosureIsNotHeldAndAdoptsItOnceItIs(@TempDir Path dir) {
+    List<byte[]> closureHeld = held.get();
     held.set(null);
     Built c4 = leios(5, 360, c3.hash(), null, false, spend(closureOutput(), 0, -1, 1_000));
     try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 8)) {
@@ -368,24 +370,53 @@ final class Regression_x20_forward_judge_threads_certified_closures {
 
       ChainDbReorgExecutor.ExecReport first = executor.executeReport(c2.hash(), candidate);
 
-      assertEquals(ChainSelection.Outcome.SWITCHED, first.outcome(), first.toString());
-      assertEquals(1, first.chunkBlocks(), "the chunk ends at the certifying block");
-      assertArrayEquals(c3.hash(), db.tip().orElseThrow().hash());
+      assertNotEquals(ChainSelection.Outcome.SWITCHED, first.outcome(), first.toString());
+      assertArrayEquals(c2.hash(), db.tip().orElseThrow().hash(), "the certifying block is held");
       assertFalse(fetched.isEmpty(), "a fetch of the closure was started");
       assertTrue(
           fetched.stream().allMatch(fetchOfEb()::equals),
           "only of the Endorser Block the chunk certifies (the pool runs one sweep per EB): "
               + fetched);
 
-      // What the adopting fold of c3 left: its closure applied (EbFoldingBlockSink obtained it).
-      live.remove(new Transaction.Input(SETTLED, 0));
-      live.put(
-          new Transaction.Input(closureOutput(), 0), ConwayTx.decodeTxOutEntry(keyTxOut(1_000)));
+      // The fetch landed the closure: the chunk is judged with it and adopted.
+      held.set(closureHeld);
       ChainDbReorgExecutor.ExecReport second = executor.executeReport(c2.hash(), candidate);
 
       assertEquals(ChainSelection.Outcome.SWITCHED, second.outcome(), second.toString());
-      assertArrayEquals(c4.hash(), db.tip().orElseThrow().hash(), "the rest, next round");
+      assertArrayEquals(c4.hash(), db.tip().orElseThrow().hash(), "the whole chunk, once held");
     }
+  }
+
+  /**
+   * CN55 regression: a chunk whose only block certifies a closure bean does not hold is not judged
+   * at all. ENFORCE refuses it as unavailable (counted as held back, not as divergent), MONITOR
+   * judges nothing and never refuses. Was VALID: the chunk was judged "up to and including" the
+   * certifying block, on a state the adopting fold then left without the closure.
+   */
+  @Test
+  void aChunkOfOneCertifyingBlockWithoutItsClosureIsHeldNotJudged() {
+    held.set(null);
+    MultiPeerBranchLedgerGate enforcing = gate(MultiPeerBranchLedgerGate.Mode.ENFORCE, closures());
+
+    var verdict = enforcing.validate(c2.point(), true, forkBlocks(c3));
+
+    assertEquals(UNAVAILABLE, verdict.decision(), verdict.toString());
+    assertTrue(verdict.refuse(), "ENFORCE does not adopt a certifying block without its closure");
+    assertEquals(1, enforcing.closureHeldBackBranches());
+    assertEquals(0, enforcing.divergentBranches(), "not judged is not divergent");
+    assertFalse(fetched.isEmpty(), "and the closure fetch was started");
+
+    MultiPeerBranchLedgerGate monitor = gate(MultiPeerBranchLedgerGate.Mode.MONITOR, closures());
+    assertFalse(monitor.validate(c2.point(), true, forkBlocks(c3)).refuse(), "MONITOR never holds");
+  }
+
+  /** CN55 (+): the same one-block chunk, closure held, is judged and valid. */
+  @Test
+  void aChunkOfOneCertifyingBlockWithItsClosureIsJudged() {
+    var verdict = enforce(c3);
+
+    assertEquals(VALID, verdict.decision(), verdict.toString());
+    assertFalse(verdict.refuse());
   }
 
   /**
@@ -409,9 +440,10 @@ final class Regression_x20_forward_judge_threads_certified_closures {
   }
 
   /**
-   * The cut the executor and the settled stage ask the gate for, on the fetched chunk: up to and
-   * including the certifying block when its closure is not held, the whole chunk when it is, and
-   * the slot cut alone on a node that folds no closures.
+   * The cut the executor and the settled stage ask the gate for, on the fetched chunk: up to the
+   * certifying block (a leg of at least one block, CN55: the held block itself is then refused by
+   * the judge) when its closure is not held, the whole chunk when it is, and the slot cut alone on
+   * a node that folds no closures.
    */
   @Test
   void theCutOfAFetchedForwardChunkEndsAtABlockWhoseClosureIsNotHeld() {
@@ -432,7 +464,7 @@ final class Regression_x20_forward_judge_threads_certified_closures {
     assertTrue(fetched.isEmpty(), "a held closure is not fetched");
 
     held.set(null);
-    assertEquals(1, enforcing.judgeablePrefix(chunk), "not held: up to the certifying block");
+    assertEquals(1, enforcing.judgeablePrefix(chunk), "not held: a leg of one, the held block");
     assertEquals(List.of(fetchOfEb()), fetched, "and a fetch of exactly that Endorser Block");
     assertEquals(
         1,
@@ -447,7 +479,7 @@ final class Regression_x20_forward_judge_threads_certified_closures {
 
   /**
    * MONITOR never refuses. A direct monitoring call judges the chunk up to the block whose closure
-   * is not held, counts the rest as not judged, and adopts.
+   * is not held (CN55: excluding it), counts the rest as not judged, and adopts.
    */
   @Test
   void aDirectMonitoringCallJudgesUpToTheBlockWhoseClosureIsNotHeld() {

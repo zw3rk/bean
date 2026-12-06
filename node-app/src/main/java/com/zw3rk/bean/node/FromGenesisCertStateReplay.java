@@ -220,9 +220,10 @@ public final class FromGenesisCertStateReplay {
     // uses — an EB's txs apply ONLY at the direct-child CertRB (closure then the empty cert
     // block); an announced-but-never-certified EB never touches the state. Historical cert blocks
     // whose closure is missing from the sidecar first try the WP9 targeted network fetch; a
-    // genuine miss banners the divergence and applies body-only —
-    // the operator must refold with a complete sidecar to converge (the pre-WP7 slot-keyed fold
-    // silently applied UNCERTIFIED EBs here, the actual divergence).
+    // genuine miss HOLDS the cert block (CN26, OWNER 2026-12-06: a certifying block is never
+    // applied without its closure), so the replay stops with LeiosClosureNotHeldException until
+    // the closure is obtainable (the pre-WP7 slot-keyed fold silently applied UNCERTIFIED EBs
+    // here, the actual divergence).
     EbFoldingBlockSink certGated =
         new EbFoldingBlockSink(
             tracker,
@@ -231,7 +232,7 @@ public final class FromGenesisCertStateReplay {
             // every announcer passes through the registry before its child
             /* closureWaitMillis= */ 0,
             // WP9: a sidecar miss triggers the targeted network fetch mid-replay; a genuine miss
-            // banners + continues body-only (never wedges the boot).
+            // holds the cert block (CN26) and the replay stops there.
             closureFetcher);
     // L-CERT: state the certificate posture for this path EXPLICITLY rather than inheriting a
     // default. Before, this sink was constructed and `setCertVerifier` was never called, so it ran

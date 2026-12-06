@@ -318,7 +318,12 @@ final class FromGenesisCertStateReplayTest {
 
       // RB-only (2-arg): the delegation is invisible — the #189 drop.
       LedgerStateTracker rbOnly = new LedgerStateTracker();
-      FromGenesisCertStateReplay.rebuild(db, rbOnly);
+      // CN26 (OWNER 2026-12-06): the cert block certifies an EB this replay cannot resolve, so it
+      // is HELD, not applied body-only: the replay stops there (state is what the RB before it
+      // left).
+      org.junit.jupiter.api.Assertions.assertThrows(
+          com.zw3rk.bean.node.leios.LeiosClosureNotHeldException.class,
+          () -> FromGenesisCertStateReplay.rebuild(db, rbOnly));
       assertTrue(rbOnly.isPoolRegistered(poolHex), "the RB-carried pool-reg is folded either way");
       assertEquals(
           0L, rbOnly.liveDelegatedStake(poolHex), "RB-only replay drops the EB-carried delegation");

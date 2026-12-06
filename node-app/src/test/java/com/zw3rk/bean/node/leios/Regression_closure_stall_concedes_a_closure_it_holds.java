@@ -156,9 +156,11 @@ final class Regression_closure_stall_concedes_a_closure_it_holds {
             List.of());
 
     fold.applyBlock(new LedgerPoint(100, announcer.headerHash()), announcer.block());
-    fold.applyBlock(new LedgerPoint(111, certRb.headerHash()), certRb.block());
+    org.junit.jupiter.api.Assertions.assertThrows(
+        LeiosClosureNotHeldException.class,
+        () -> fold.applyBlock(new LedgerPoint(111, certRb.headerHash()), certRb.block()));
 
     assertEquals(0, sink.folded, "nothing to fold");
-    assertEquals(2, sink.bodyOnly, "announcer + the conceded CertRB: bounded, never a wedge");
+    assertEquals(1, sink.bodyOnly, "announcer only: the CertRB is held (CN26), the stall bounded");
   }
 }

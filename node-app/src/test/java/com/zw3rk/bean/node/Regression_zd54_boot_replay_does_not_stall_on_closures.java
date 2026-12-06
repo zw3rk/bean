@@ -123,7 +123,10 @@ final class Regression_zd54_boot_replay_does_not_stall_on_closures {
             true,
             SyntheticLeiosBlocks.wellFormedCertificate(),
             List.of());
-    sink.applyBlock(new LedgerPoint(111, certRb.headerHash()), certRb.block());
+    // CN26: the unobtainable closure HOLDS the CertRB (it used to be applied body-only).
+    org.junit.jupiter.api.Assertions.assertThrows(
+        com.zw3rk.bean.node.leios.LeiosClosureNotHeldException.class,
+        () -> sink.applyBlock(new LedgerPoint(111, certRb.headerHash()), certRb.block()));
     return dials[0];
   }
 

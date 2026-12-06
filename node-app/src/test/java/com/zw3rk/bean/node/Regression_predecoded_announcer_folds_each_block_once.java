@@ -275,18 +275,20 @@ final class Regression_predecoded_announcer_folds_each_block_once {
     foldsEachBlockOnce(dir, PARALLEL_REPLAY);
   }
 
-  /** (-) An unobtainable closure folds nothing: the CertRB applies body-only, once. */
+  /** (-) An unobtainable closure folds nothing: the CertRB is HELD, not applied (CN26). */
   @Test
   void anUnobtainableClosureIsNeverFolded(@TempDir Path dir) throws Exception {
     Chain c = chain();
     Stack s = stack(dir, (slot, eb) -> Optional.empty());
     LIVE.apply(s.sink(), c.announceAt(), c.announcer());
-    LIVE.apply(s.sink(), c.certAt(), c.cert());
+    org.junit.jupiter.api.Assertions.assertThrows(
+        com.zw3rk.bean.node.leios.LeiosClosureNotHeldException.class,
+        () -> LIVE.apply(s.sink(), c.certAt(), c.cert()));
 
     assertEquals(
-        List.of("decoded@" + ANNOUNCE_SLOT + " eb=0", "bodyOnly@" + CERT_SLOT),
+        List.of("decoded@" + ANNOUNCE_SLOT + " eb=0"),
         s.log().entries,
-        "one UTxO entry per block, and none of them carries a closure");
+        "only the announcer reached the UTxO: the held CertRB was not applied body-only");
     assertEquals(0, present(s.lsm(), INPUT_A));
     assertEquals(1, present(s.lsm(), INPUT_B), "B is untouched: nothing folded the closure");
     assertEquals(0, present(s.lsm(), ConwayTx.txId(BODY_B)));

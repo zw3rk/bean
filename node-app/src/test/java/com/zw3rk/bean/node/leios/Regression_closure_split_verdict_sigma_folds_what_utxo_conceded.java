@@ -167,9 +167,13 @@ final class Regression_closure_split_verdict_sigma_folds_what_utxo_conceded {
     CompositeBlockSink follow = new CompositeBlockSink(List.of(utxoSink, between, sigmaSink));
     Chain c = chain();
     follow.applyBlock(new LedgerPoint(100, c.announcer().headerHash()), c.announcer().block());
-    follow.applyBlock(c.certAt(), c.certRb().block());
+    // CN26: the UTxO half HOLDS the CertRB (throws), so the composite stops there: σ never runs
+    // and the split verdict cannot arise.
+    org.junit.jupiter.api.Assertions.assertThrows(
+        LeiosClosureNotHeldException.class,
+        () -> follow.applyBlock(c.certAt(), c.certRb().block()));
 
-    assertEquals(0, utxo.folded, "the UTxO half conceded — the closure never arrived in its window");
+    assertEquals(0, utxo.folded, "the UTxO half held — the closure never arrived in its window");
     assertEquals(
         utxo.folded,
         sigma.folded,

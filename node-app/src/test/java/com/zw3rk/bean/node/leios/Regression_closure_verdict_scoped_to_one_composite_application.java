@@ -174,13 +174,17 @@ final class Regression_closure_verdict_scoped_to_one_composite_application {
 
     Chain c = chain();
     follow.applyBlock(new LedgerPoint(100, c.announcer().headerHash()), c.announcer().block());
-    follow.applyBlock(c.certAt(), c.certRb().block());
+    // CN26: the first (UTxO) fold sink HOLDS the unobtainable CertRB; the composite stops there.
+    org.junit.jupiter.api.Assertions.assertThrows(
+        LeiosClosureNotHeldException.class,
+        () -> follow.applyBlock(c.certAt(), c.certRb().block()));
 
     assertEquals(
         EbFoldingBlockSink.CLOSURE_FETCH_ATTEMPTS,
         dials.get(),
         "one certifying block spends ONE fetch budget, however many fold sinks it passes through");
-    assertEquals(2, governance.applied, "the intervening sinks did run between the two folds");
+    assertEquals(
+        1, governance.applied, "the intervening sink ran for the announcer only: the CertRB is held");
     assertEquals(
         utxo.folded,
         sigma.folded,
@@ -243,11 +247,15 @@ final class Regression_closure_verdict_scoped_to_one_composite_application {
     Chain c = chain();
     LedgerPoint announceAt = new LedgerPoint(100, c.announcer().headerHash());
     follow.applyBlock(announceAt, c.announcer().block());
-    follow.applyBlock(c.certAt(), c.certRb().block());
+    org.junit.jupiter.api.Assertions.assertThrows(
+        LeiosClosureNotHeldException.class,
+        () -> follow.applyBlock(c.certAt(), c.certRb().block()));
     assertEquals(EbFoldingBlockSink.CLOSURE_FETCH_ATTEMPTS, dials.get());
 
     follow.rollbackTo(announceAt);
-    follow.applyBlock(c.certAt(), c.certRb().block());
+    org.junit.jupiter.api.Assertions.assertThrows(
+        LeiosClosureNotHeldException.class,
+        () -> follow.applyBlock(c.certAt(), c.certRb().block()));
     assertEquals(
         2 * EbFoldingBlockSink.CLOSURE_FETCH_ATTEMPTS,
         dials.get(),

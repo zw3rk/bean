@@ -28,6 +28,7 @@ import com.zw3rk.bean.node.leios.LeiosCertJournal;
 import com.zw3rk.bean.node.leios.LeiosCertObservation;
 import com.zw3rk.bean.node.leios.LeiosCertRbParkedException;
 import com.zw3rk.bean.node.leios.LeiosCertValidationException;
+import com.zw3rk.bean.node.leios.LeiosClosureNotHeldException;
 import com.zw3rk.bean.node.leios.LeiosClosureDivergence;
 import com.zw3rk.bean.node.leios.LeiosEbReuseSet;
 import com.zw3rk.bean.node.leios.LeiosParkFallbackTracker;
@@ -67,11 +68,14 @@ import java.util.function.LongSupplier;
  *       local verdict at this seam is a different ledger protocol, not a stricter one (see {@link
  *       #foldOnCertificate}). Gate B's disagreement is COUNTED and made sticky ({@link
  *       LeiosClosureDivergence}), never acted on. When the closure genuinely cannot be OBTAINED — a
- *       different fault, with nothing to fold — the cert block applies <b>body-only</b> and the gap
- *       is counted in its own class; a missing historical closure taints UTxO exactness but must
- *       NEVER wedge chain adoption. (WP9: the previous park-by-throw looped forever — throw → reorg
- *       → peer reconnect → the same cert block → throw — permanently sticking a from-genesis fold
- *       at the first historical CertRB, live at block ~28,358 / slot 571249.)
+ *       different fault, with nothing to fold — the cert block is <b>held, not applied</b> (CN26,
+ *       OWNER ruling 2026-12-06, fail-closed like upstream: {@code Forker.hs:507-555} never applies
+ *       a certifying block without the closure it certifies): the apply throws {@link
+ *       LeiosClosureNotHeldException}, the follow path rolls back to the parent and fetches the
+ *       block again, and the repair queue keeps working on the closure, so the block folds normally
+ *       once it has arrived. The gap is counted in its own class. This supersedes the 2026-10-14
+ *       body-only ruling and the WP9 body-only fallback; WP9's wedge-freedom is traded for ledger
+ *       exactness, so a closure no peer serves holds the follower at that block.
  *   <li>anything else (plain RB, Conway, undecodable): plain body-only apply.
  * </ul>
  *
@@ -327,8 +331,7 @@ public final class EbFoldingBlockSink implements BlockSink {
   /**
    * <b>Gate B (M9.2 P2 §6.3)</b> — the authoritative phase-1 validation of a certified EB's tx
    * closure, consulted <b>after</b> the closure has been obtained (a missing/unobtainable closure
-   * never reaches here — that is the WP9 availability fallback above, always body-only, never a
-   * park).
+   * never reaches here — the cert block is held, CN26).
    *
    * <p>It <b>measures</b>; it does not route. Every obtained closure is folded — a rejection is
    * counted and made sticky, not acted on, because the closure is quorum-certified (see {@link
@@ -891,7 +894,8 @@ public final class EbFoldingBlockSink implements BlockSink {
 
   /**
    * How long the fold <b>stalls</b>, still dialing every closure source, before it gives up and
-   * applies a CertRB body-only. {@code 0} (the default) is the pre-2026-08-26 behaviour.
+   * holds a CertRB (CN26; it used to apply it body-only). {@code 0} (the default) is the
+   * pre-2026-08-26 behaviour.
    *
    * <p><b>Why stalling is the right trade.</b> On 2026-08-25 the closure for EB {@code
    * 9db9c96f625f} missed the ordinary ~30 s budget and the CertRB at slot 1581015 folded body-only.
@@ -950,8 +954,8 @@ public final class EbFoldingBlockSink implements BlockSink {
   }
 
   /**
-   * Where a conceded closure is reported so it can be re-fetched and refolded later. Without one, a
-   * body-only fold is a permanent, silent taint that only an operator-driven rebuild clears.
+   * Where an unobtainable closure is reported so it keeps being fetched. Without one, the held
+   * certifying block waits only on the fold's own bounded fetch rounds (CN26).
    */
   public void setClosureRepairQueue(ClosureRepairQueue queue) {
     if (queue != null) {
@@ -1212,22 +1216,22 @@ public final class EbFoldingBlockSink implements BlockSink {
       Announced parent = resolveParentAnnouncement(facts.prevHash());
       if (parent == null) {
         // UNOBTAINABLE, not a disagreement: the announced EB was never even identified, so there is
-        // nothing to fold on the certificate's authority. Behaviour is deliberately unchanged here
-        // (retry / halt / taint policy is separate work) — but it is counted in its OWN class,
-        // because conflating it with a Gate-B disagreement is how the live defect stayed invisible.
-        applyBodyOnlyUnobtainable(
-            point, rawBlock, null, "has no known announcing parent " + shortHex(facts.prevHash()));
+        // nothing to fold on the certificate's authority. Unchanged by CN26 (it names no closure to
+        // hold for): body-only, counted in its OWN class, because conflating it with a Gate-B
+        // disagreement is how the live defect stayed invisible.
+        applyBodyOnlyUnidentified(
+            point, rawBlock, "has no known announcing parent " + shortHex(facts.prevHash()));
         return;
       }
       List<byte[]> closure = obtainClosure(parent, point);
       if (closure == null) {
         // Also UNOBTAINABLE: a genuine data-availability failure. bean does not hold the
-        // transactions, so it cannot apply them however authoritative the certificate is.
-        // Unchanged fold, own counter class (see the parent == null branch above).
+        // transactions, so it cannot apply them however authoritative the certificate is. CN26:
+        // HELD (nothing applied), own counter class; the repair queue keeps fetching the closure so
+        // the re-presented block folds normally (see the parent == null branch above).
         repairQueue.conceded(parent.announceSlot(), parent.ebHash(), point);
-        applyBodyOnlyUnobtainable(
+        holdUnobtainable(
             point,
-            rawBlock,
             parent.ebHash(),
             "closure for EB "
                 + shortHex(parent.ebHash())
@@ -1580,8 +1584,8 @@ public final class EbFoldingBlockSink implements BlockSink {
 
   /**
    * Obtain the closure: already held → done; else bounded rounds of (targeted fetch → bounded
-   * wait). Returns {@code null} only when every attempt failed — the caller banners and continues
-   * body-only, NEVER wedging the fold (WP9).
+   * wait). Returns {@code null} only when every attempt failed — the caller HOLDS the certifying
+   * block (CN26: {@link LeiosClosureNotHeldException}); it is never applied body-only.
    */
   private List<byte[]> obtainClosure(Announced parent, LedgerPoint certifyingPoint) {
     if (closureFetcher.concededBodyOnly(parent.announceSlot(), parent.ebHash(), certifyingPoint)) {
@@ -1617,20 +1621,19 @@ public final class EbFoldingBlockSink implements BlockSink {
         return held;
       }
     }
-    List<byte[]> stalled = stallForClosure(parent, certifyingPoint);
-    if (stalled == null) {
-      // Bind the sibling to this concession BEFORE the caller applies body-only.
-      closureFetcher.concedeBodyOnly(parent.announceSlot(), parent.ebHash(), certifyingPoint);
-    }
-    return stalled;
+    // CN26: no sibling concession is recorded. Nothing is applied on a miss (the caller holds the
+    // block), so there is no half-folded verdict to keep in step, and a stale "conceded" memo would
+    // make the retry of the same block hold even after its closure arrived.
+    return stallForClosure(parent, certifyingPoint);
   }
 
   /**
-   * The last chance before a body-only concession: keep dialing every closure source for {@link
-   * #setClosureStallMillis} before giving up. Returns the closure if it lands, else {@code null}.
+   * The last chance before the certifying block is held: keep dialing every closure source for
+   * {@link #setClosureStallMillis} before giving up. Returns the closure if it lands, else {@code
+   * null}.
    *
-   * <p>Bounded on purpose — a stall must never become a wedge. When it expires the caller concedes
-   * exactly as it always did, and the fold continues.
+   * <p>Bounded on purpose — the stall itself is not the hold. When it expires the caller holds the
+   * block (CN26) and the follow path fetches it again.
    */
   private List<byte[]> stallForClosure(Announced parent, LedgerPoint certifyingPoint) {
     long stallMillis = closureStallMillis;
@@ -1711,7 +1714,8 @@ public final class EbFoldingBlockSink implements BlockSink {
         System.Logger.Level.WARNING,
         String.format(
             "🌿 Leios closure STALL EXPIRED after %d ms / %d round(s): EB %s is still unobtainable"
-                + " — conceding body-only and queuing it for repair.",
+                + " — holding the certifying block (not applied) and queuing the closure for"
+                + " repair.",
             stallMillis, rounds, shortHex(parent.ebHash())));
     return null;
   }
@@ -1765,35 +1769,54 @@ public final class EbFoldingBlockSink implements BlockSink {
   }
 
   /**
-   * WP9 — the loud, never-wedging fallback for an <b>UNOBTAINABLE</b> closure: record the gap, then
-   * apply the cert block BODY-ONLY so chain adoption continues. This is the only remaining
-   * body-only route for a certifying RB, and it is <em>not</em> a disagreement: bean does not hold
-   * the transactions, so there is nothing to fold however authoritative the certificate is. The
-   * taint is UTxO/CertState exactness for exactly this EB's txs; wedging the whole fold on it (the
-   * previous park-by-throw → reorg → reconnect → the same block → throw loop) froze the node at the
-   * first historical CertRB it met during catch-up.
-   *
-   * <p>Fold behaviour is deliberately UNCHANGED by the certificate-wins fix — a retry / halt /
-   * taint policy for genuine data unavailability is separate work. What changed is that the gap now
-   * has its own counter and its own sticky record, so it can never again be read as (or hidden
-   * behind) a Gate-B disagreement.
-   *
-   * @param ebHash the certified EB's hash, or {@code null} when the announcing parent — and so the
-   *     EB's identity — could not be resolved at all
+   * A certifying RB whose announcing parent is unknown, so the certified EB cannot even be named,
+   * applies body-only (unchanged by CN26: there is no closure to hold the block for). Counted in
+   * the {@link LeiosClosureDivergence.Kind#UNOBTAINABLE} class.
    */
-  private void applyBodyOnlyUnobtainable(
-      LedgerPoint point, byte[] rawBlock, byte[] ebHash, String what) {
-    long n = divergence.record(LeiosClosureDivergence.Kind.UNOBTAINABLE, point, ebHash, what);
+  private void applyBodyOnlyUnidentified(LedgerPoint point, byte[] rawBlock, String what) {
+    long n = divergence.record(LeiosClosureDivergence.Kind.UNOBTAINABLE, point, null, what);
     if (n == 1 || (n > 0 && n % DIVERGENCE_LOG_EVERY == 0)) {
       LOG.log(
           System.Logger.Level.WARNING,
           String.format(
               "⚠️ LEIOS CLOSURE UNOBTAINABLE (#%d): cert block %s (slot %d) %s — applying BODY-ONLY"
-                  + " and CONTINUING the fold; the local state does NOT match the canonical ledger"
-                  + " for this EB. A refold with the closure available is required to converge.",
+                  + " and CONTINUING the fold; the certified EB cannot be named.",
               n, shortHex(point.hash()), point.slot(), what));
     }
     delegate.applyBlock(point, rawBlock);
+  }
+
+  /**
+   * CN26 / CN55 (OWNER ruling 2026-12-06, supersedes WP9's body-only fallback of 2026-10-14): a
+   * certifying RB whose closure is <b>UNOBTAINABLE</b> is HELD — recorded, then refused with {@link
+   * LeiosClosureNotHeldException} — and is NOT applied body-only. Upstream never applies a
+   * certifying block without the Endorser Block it certifies ({@code Forker.hs:507-555}, {@code
+   * applyEndorserBlockIfCertified}), and a body-only apply here leaves the UTxO/CertState without
+   * that EB's transactions (every later spend of its outputs then fails). The gap is not a
+   * disagreement; it is counted in its own class ({@link LeiosClosureDivergence.Kind#UNOBTAINABLE})
+   * and the repair queue keeps fetching, so the follower re-presents the block (the failed apply
+   * rolls the chain store and the sinks back to the parent) and folds it with its closure once it
+   * has landed.
+   *
+   * <p><b>Liveness trade.</b> The WP9 body-only fallback existed because the previous park-by-throw
+   * looped (throw, reorg, reconnect, the same block, throw) at a historical CertRB whose closure no
+   * peer serves. The owner chose ledger exactness over that wedge-freedom.
+   *
+   * @param ebHash the certified EB's hash
+   */
+  private void holdUnobtainable(LedgerPoint point, byte[] ebHash, String what) {
+    long n = divergence.record(LeiosClosureDivergence.Kind.UNOBTAINABLE, point, ebHash, what);
+    String message =
+        String.format(
+            "cert block %s (slot %d) %s — HELD, not applied; a certifying block is never applied"
+                + " without its closure (the repair queue keeps fetching it)",
+            shortHex(point.hash()), point.slot(), what);
+    if (n == 1 || (n > 0 && n % DIVERGENCE_LOG_EVERY == 0)) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format("⚠️ LEIOS CLOSURE UNOBTAINABLE (#%d): %s", n, message));
+    }
+    throw new LeiosClosureNotHeldException(message);
   }
 
   /**

@@ -19,10 +19,12 @@ package com.zw3rk.bean.node;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.node.leios.LeiosClosureNotHeldException;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
@@ -200,11 +202,11 @@ final class EbFoldingBlockSinkTest {
   }
 
   @Test
-  void fetchFailureFallsBackToLoudBodyOnlyAndTheFoldContinues() {
-    // WP9 (the live wedge): the closure genuinely cannot be obtained — the fold must banner,
-    // apply the cert block BODY-ONLY, and CONTINUE past it. The previous park-by-throw looped
-    // forever (throw → reorg → reconnect → same block → throw), sticking the fold at the first
-    // historical CertRB (live: block ~28,358 / slot 571249).
+  void fetchFailureHoldsTheCertBlockAndNothingIsApplied() {
+    // CN26 / CN55 (OWNER 2026-12-06, supersedes the WP9 body-only fallback): the closure
+    // genuinely cannot be obtained — the cert block is HELD (LeiosClosureNotHeldException, nothing
+    // applied for it), as upstream never applies a certifying block without its closure
+    // (Forker.hs:507-555). Liveness trade: WP9's park-by-throw looped at a historical CertRB.
     Recording rec = new Recording();
     java.util.concurrent.atomic.AtomicInteger fetches =
         new java.util.concurrent.atomic.AtomicInteger();
@@ -237,18 +239,16 @@ final class EbFoldingBlockSinkTest {
             true,
             SyntheticLeiosBlocks.wellFormedCertificate(),
             List.of());
-    SyntheticLeiosBlocks.Built next =
-        SyntheticLeiosBlocks.v2Block(3, 120, certRb.headerHash(), null, false, null, List.of());
 
     sink.applyBlock(at(100, announcer.headerHash()), announcer.block());
-    org.junit.jupiter.api.Assertions.assertDoesNotThrow(
+    assertThrows(
+        LeiosClosureNotHeldException.class,
         () -> sink.applyBlock(at(111, certRb.headerHash()), certRb.block()),
-        "a missing closure must NEVER throw out of the adoption path (the wedge)");
-    sink.applyBlock(at(120, next.headerHash()), next.block());
+        "an unobtainable closure holds the certifying block");
 
     assertTrue(fetches.get() >= 1 && fetches.get() <= 3, "bounded fetch attempts: " + fetches);
     assertEquals(0, rec.calls3, "nothing folded for the unobtainable closure");
-    assertEquals(3, rec.calls2, "announcer + BODY-ONLY cert block + the NEXT block all applied");
+    assertEquals(1, rec.calls2, "only the announcer applied: the cert block is NOT applied body-only");
   }
 
   @Test
@@ -289,7 +289,10 @@ final class EbFoldingBlockSinkTest {
             SyntheticLeiosBlocks.wellFormedCertificate(),
             List.of());
     sink.applyBlock(at(100, announcer.headerHash()), announcer.block());
-    sink.applyBlock(at(111, certRb.headerHash()), certRb.block());
+    // CN26 (OWNER 2026-12-06): the unobtainable closure HOLDS the cert block; it is not applied.
+    assertThrows(
+        LeiosClosureNotHeldException.class,
+        () -> sink.applyBlock(at(111, certRb.headerHash()), certRb.block()));
 
     String reason =
         sink.closureDivergence()
@@ -336,7 +339,10 @@ final class EbFoldingBlockSinkTest {
             SyntheticLeiosBlocks.wellFormedCertificate(),
             List.of());
     sink.applyBlock(at(100, announcer.headerHash()), announcer.block());
-    sink.applyBlock(at(111, certRb.headerHash()), certRb.block());
+    // CN26 (OWNER 2026-12-06): the unobtainable closure HOLDS the cert block; it is not applied.
+    assertThrows(
+        LeiosClosureNotHeldException.class,
+        () -> sink.applyBlock(at(111, certRb.headerHash()), certRb.block()));
 
     String reason =
         sink.closureDivergence()
@@ -381,7 +387,9 @@ final class EbFoldingBlockSinkTest {
             SyntheticLeiosBlocks.wellFormedCertificate(),
             List.of());
     sink.applyBlock(at(100, announcer.headerHash()), announcer.block());
-    org.junit.jupiter.api.Assertions.assertDoesNotThrow(
+    // CN26: a diagnostics bug must not change the verdict: still the hold, never another throw.
+    assertThrows(
+        LeiosClosureNotHeldException.class,
         () -> sink.applyBlock(at(111, certRb.headerHash()), certRb.block()));
 
     String reason =
@@ -390,7 +398,7 @@ final class EbFoldingBlockSinkTest {
             .orElseThrow()
             .reason();
     assertTrue(reason.contains("targeted fetch attempts"), "degraded to the bare count: " + reason);
-    assertEquals(2, rec.calls2, "announcer + BODY-ONLY cert block still applied");
+    assertEquals(1, rec.calls2, "only the announcer applied; the cert block is held (CN26)");
   }
 
   @Test
@@ -448,5 +456,62 @@ final class EbFoldingBlockSinkTest {
     assertEquals(
         42, sink.appliedPoint().orElseThrow().slot(), "appliedPoint forwards the resume point");
     assertTrue(sink.appliedPoint().isPresent());
+  }
+
+  /**
+   * CN26 regression (OWNER 2026-12-06): a certifying RB whose closure is not available is HELD
+   * (nothing applied, the repair queue told), and the SAME block folds with its closure once that
+   * has landed (re-tryable, as upstream applies a certifying block only with its closure). (-) the
+   * hold applies nothing; (+) the retry folds closure then block.
+   */
+  @Test
+  void cn26HeldCertRbFoldsOnceItsClosureHasLanded() {
+    Recording rec = new Recording();
+    List<byte[]> closure = List.of(new byte[] {7});
+    AtomicReference<List<byte[]>> held = new AtomicReference<>(null);
+    List<Long> queued = new java.util.ArrayList<>();
+    EbFoldingBlockSink sink =
+        new EbFoldingBlockSink(
+            rec,
+            (slot, ebHash) -> Optional.ofNullable(held.get()),
+            null,
+            0,
+            (announceSlot, ebHash) -> false);
+    sink.setClosureRepairQueue((announceSlot, ebHash, point) -> queued.add(announceSlot));
+
+    SyntheticLeiosBlocks.Built announcer =
+        SyntheticLeiosBlocks.v2Block(
+            1,
+            100,
+            filled(32, 1),
+            SyntheticLeiosBlocks.announcement(filled(32, 0x0E), 1082),
+            false,
+            null,
+            List.of());
+    SyntheticLeiosBlocks.Built certRb =
+        SyntheticLeiosBlocks.v2Block(
+            2,
+            111,
+            announcer.headerHash(),
+            null,
+            true,
+            SyntheticLeiosBlocks.wellFormedCertificate(),
+            List.of());
+    sink.applyBlock(at(100, announcer.headerHash()), announcer.block());
+
+    // (-) the closure is not available: held, nothing applied, repair queue told.
+    assertThrows(
+        LeiosClosureNotHeldException.class,
+        () -> sink.applyBlock(at(111, certRb.headerHash()), certRb.block()));
+    assertEquals(1, rec.calls2, "only the announcer: the cert block is not applied body-only");
+    assertEquals(0, rec.calls3, "and nothing folded");
+    assertEquals(List.of(100L), queued, "the closure stays on the repair queue");
+
+    // (+) the closure lands (the repair queue / fetch obtained it): the same block now folds.
+    held.set(closure);
+    sink.applyBlock(at(111, certRb.headerHash()), certRb.block());
+    assertEquals(1, rec.calls3, "closure THEN the cert block, through the 3-arg apply");
+    assertSame(closure, rec.ebSeen);
+    assertEquals(1, rec.calls2, "no body-only apply for the cert block");
   }
 }

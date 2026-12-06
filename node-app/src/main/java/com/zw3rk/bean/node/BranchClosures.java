@@ -147,8 +147,8 @@ final class BranchClosures {
    * The closures of a forward chunk (X20).
    *
    * @param judgeable how many leading blocks of the chunk the judge can build the state of: all of
-   *     them, or up to and including the first block whose effect on the state depends on what its
-   *     adoption obtains (see {@link #forward})
+   *     them, or those before the first block that certifies an Endorser Block whose closure is not
+   *     held (CN55; see {@link #forward})
    * @param byBlock one entry per judgeable block, null where the block's closure is not folded by
    *     the judge; null as a whole when no judgeable block has a closure to fold
    */
@@ -279,13 +279,15 @@ final class BranchClosures {
    * a fork; each held closure is reduced by our chain's work-reuse set, then marked along the
    * chunk, as the adopting fold does.
    *
-   * <p>Unlike a fork, a forward chunk is never held back (owner ruling of 2026-10-14). Where the
-   * judge cannot know the state after a block, the chunk is judgeable up to and including that
-   * block, and the rest is judged next round on the state its adoption leaves. That is a block that
-   * certifies an Endorser Block whose closure is not held (the adopting fold fetches it and folds
-   * it or, failing that, applies the block body-only), one that certifies an Endorser Block bean
-   * cannot name, and a Dijkstra block whose Leios header fields cannot be read. A closure that is
-   * not held is handed to the fetch, so the adopting fold has a head start. Reads the store once
+   * <p>CN55 (OWNER ruling 2026-12-06, supersedes the 2026-10-14 "never held back" ruling): a block
+   * that certifies an Endorser Block whose closure bean does not hold is HELD, never judged or
+   * applied without it, as upstream does ({@code Forker.hs:507-555}: a certifying block is applied
+   * only after the Endorser Block it certifies). The chunk is judgeable up to, EXCLUDING, that
+   * block. The adopting fold likewise holds it ({@link EbFoldingBlockSink}), and the block is judged
+   * on a later round once the closure has landed. A closure that is not held is handed to the
+   * fetch, so that round comes. Unchanged: a block that certifies an Endorser Block bean cannot
+   * name, or whose Leios header fields cannot be read, names no closure to wait for; the chunk is
+   * judgeable up to and including it (the adopting fold applies it body-only). Reads the store once
    * per certifying block and never waits.
    */
   Forward forward(LedgerPoint anchor, List<BlockValidator.BranchBlock> chunk) {
@@ -300,10 +302,15 @@ final class BranchClosures {
       }
       EbFoldingBlockSink.Announced eb = certifiedEb(anchor, chunk, i);
       List<byte[]> closure = eb == null ? null : heldClosure(eb);
-      if (closure == null) {
-        notFolded(eb, block.slot(), i + 1 < chunk.size());
+      if (eb == null) {
+        // No EB to name, so no closure to hold the block for (the fold applies it body-only).
+        notFolded(null, block.slot());
         byBlock.add(null);
         return new Forward(i + 1, any ? byBlock : null);
+      }
+      if (closure == null) {
+        notFolded(eb, block.slot());
+        return new Forward(i, any ? byBlock : null);
       }
       if (reuse == null) {
         reuse = reuseAsOf.apply(anchor.slot());
@@ -333,9 +340,13 @@ final class BranchClosures {
         continue;
       }
       EbFoldingBlockSink.Announced eb = certifiedEb(anchor, chunk, i);
-      if (eb == null || heldClosure(eb) == null) {
-        notFolded(eb, block.slot(), i + 1 < chunk.size());
-        return i + 1;
+      if (eb == null) {
+        notFolded(null, block.slot());
+        return i + 1; // no EB to name: judged through it, as before
+      }
+      if (heldClosure(eb) == null) {
+        notFolded(eb, block.slot());
+        return i; // CN55: the certifying block itself is held, not judged
       }
       if (i == 0 && announcedInEpochBefore(eb.announceSlot(), block.slot(), epochOfSlot)) {
         return 1;
@@ -377,16 +388,13 @@ final class BranchClosures {
   }
 
   /**
-   * Start the fetch of a closure the forward judge cannot fold. Say so, once per Endorser Block,
-   * only when it {@code cuts} the chunk: a last block that certifies one is the common case of a
-   * chunk of one block, and nothing is left for a next round there.
+   * Start the fetch of a closure the forward judge cannot fold, and say so once per Endorser Block:
+   * a certifying block is held (CN55) until the closure lands; one that names no Endorser Block cuts
+   * the chunk after it.
    */
-  private void notFolded(EbFoldingBlockSink.Announced eb, long slot, boolean cuts) {
+  private void notFolded(EbFoldingBlockSink.Announced eb, long slot) {
     if (eb != null) {
       startFetch(eb);
-    }
-    if (!cuts) {
-      return;
     }
     String name = eb == null ? "slot " + slot : HexFormat.of().formatHex(eb.ebHash());
     if (name.equals(lastCutReported)) {
@@ -404,8 +412,10 @@ final class BranchClosures {
                     " certifies Endorser Block %s (announce slot %d), whose closure bean does not"
                         + " hold (a bounded background fetch was started)",
                     name.substring(0, Math.min(12, name.length())), eb.announceSlot()))
-            + ". The chunk is judged up to and including that block; its adoption decides the"
-            + " state after it, and the blocks after it are judged on that state next round.");
+            + (eb == null
+                ? ". The chunk is judged up to and including that block."
+                : ". HELD (CN55): that block is neither judged nor applied without its closure; the"
+                    + " chunk is judged up to it, and from it once the closure has landed."));
   }
 
   /**

@@ -128,9 +128,11 @@ final class Regression_closure_stall_ends_early_on_millisecond_truncation {
             true,
             SyntheticLeiosBlocks.wellFormedCertificate(),
             List.of());
-    sink.applyBlock(new LedgerPoint(111, certRb.headerHash()), certRb.block());
+    org.junit.jupiter.api.Assertions.assertThrows(
+        com.zw3rk.bean.node.leios.LeiosClosureNotHeldException.class,
+        () -> sink.applyBlock(new LedgerPoint(111, certRb.headerHash()), certRb.block()));
 
-    assertEquals(2, bodyOnly[0], "announcer + conceded CertRB");
+    assertEquals(1, bodyOnly[0], "announcer only: the CertRB is held (CN26), not applied");
     long stalledNanos = concededAt[0] - T0;
     assertTrue(
         stalledNanos >= STALL_MILLIS * 1_000_000L,

@@ -607,12 +607,12 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
   /**
    * X20: the leading blocks of a fetched forward chunk this gate can judge in one piece: those of
    * {@link #judgeablePrefix(boolean, long[])}, and on a node that folds certified Endorser Block
-   * closures, at most up to and including the first block whose effect on the state depends on what
-   * its adoption obtains, chiefly one that certifies a closure bean does not hold ({@link
-   * BranchClosures#forward}). Owner ruling of 2026-10-14: the executor and the settled catch-up
-   * stage adopt that leg, the adopting fold obtains the closure, and the rest is judged next round
-   * on the state it leaves; the live fold is never held. A first block that certifies a held
-   * closure announced in the epoch before it is such a leg too (see {@link
+   * closures, at most up to the first block that certifies a closure bean does not hold, which is
+   * HELD, never judged or adopted without it ({@link BranchClosures#forward}; CN55, OWNER ruling
+   * 2026-12-06, superseding the 2026-10-14 ruling that adopted that block and let the fold apply it
+   * body-only). The cut is a leg of at least one block, so a held block alone is refused by the
+   * judge, and judged with its closure once the closure has landed. A first block that certifies a
+   * held closure announced in the epoch before it is a leg of its own (see {@link
    * BlockValidator#firstClosureAlone}). Without closures this is the slot cut.
    */
   @Override

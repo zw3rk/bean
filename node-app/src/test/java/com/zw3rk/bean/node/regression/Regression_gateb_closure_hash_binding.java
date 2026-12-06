@@ -173,14 +173,15 @@ final class Regression_gateb_closure_hash_binding {
     store.putEb(pFirst, ebFirst);
     store.putTxs(pFirst, FIRST);
 
-    // A CertRB certifying an EB we hold NO closure for must fall back to the loud body-only
-    // apply — never to some other EB's transactions that happen to share the announce slot.
+    // A CertRB certifying an EB we hold NO closure for is HELD (CN26, OWNER 2026-12-06) — never
+    // resolved to some other EB's transactions that happen to share the announce slot.
     Recording rec = new Recording();
-    List<byte[]> folded =
-        foldThrough(new EbFoldingBlockSink(rec, store::txsFor), rec, filled(32, 0x5E));
+    org.junit.jupiter.api.Assertions.assertThrows(
+        com.zw3rk.bean.node.leios.LeiosClosureNotHeldException.class,
+        () -> foldThrough(new EbFoldingBlockSink(rec, store::txsFor), rec, filled(32, 0x5E)));
     org.junit.jupiter.api.Assertions.assertNull(
-        folded, "an unheld EB hash must not resolve to another EB's closure at the same slot");
-    assertEquals(2, rec.bodyOnly, "announcer + CertRB both apply body-only");
+        rec.folded, "an unheld EB hash must not resolve to another EB's closure at the same slot");
+    assertEquals(1, rec.bodyOnly, "only the announcer applied; the CertRB is held");
   }
 
   @Test

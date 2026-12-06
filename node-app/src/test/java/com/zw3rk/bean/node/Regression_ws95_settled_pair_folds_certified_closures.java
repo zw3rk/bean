@@ -274,9 +274,10 @@ final class Regression_ws95_settled_pair_folds_certified_closures {
   }
 
   /**
-   * (−) The live pair conceded EB2's closure body-only (not held then) and the store holds it now.
-   * The settled pair must not fold what the live pair did not: it writes no checkpoint at or past
-   * that CertRB, rather than one that disagrees with the live UTxO and σ.
+   * (−) The live pair did not hold EB2's closure at b4, so (CN26, OWNER 2026-12-06) it HELD b4
+   * instead of applying it body-only, and the store holds the closure now. The settled pair must
+   * not fold what the live pair did not: it writes no checkpoint at or past that CertRB, rather
+   * than one that disagrees with the live UTxO and σ.
    */
   @Test
   void aClosureTheLivePairDidNotFoldStopsTheCheckpoint(@TempDir Path dir) {
@@ -286,10 +287,12 @@ final class Regression_ws95_settled_pair_folds_certified_closures {
         (slot, hash) -> slot == eb2Announce ? Optional.empty() : chain.eb().resolve(slot, hash);
     try (ChainDb db = chain.db()) {
       Live live = live(dir, chain, liveMissedEb2);
-      Ws39SettledFixtures.follow(db, live.sink(), at -> {});
+      org.junit.jupiter.api.Assertions.assertThrows(
+          com.zw3rk.bean.node.leios.LeiosClosureNotHeldException.class,
+          () -> Ws39SettledFixtures.follow(db, live.sink(), at -> {}));
       Governance.GovActionId b = new Governance.GovActionId(ConwayTx.txId(PROPOSAL_B), 0);
       assertTrue(
-          live.gov().govState().proposalMeta(b).isEmpty(), "fixture: live folded b4 body-only");
+          live.gov().govState().proposalMeta(b).isEmpty(), "fixture: live held b4, folded no b");
 
       Ws39SettledFixtures.writeEtaCheckpoint(dir, chain.points().get(4));
       assertTrue(live.arm().checkpointer().advance(db).isEmpty(), "no checkpoint at b4");
