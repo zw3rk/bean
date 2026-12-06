@@ -70,11 +70,18 @@ public final class PeerSharing {
 
   // ---- server (responder) outbound: StBusy -----------------------------------------------
 
-  /** Encode MsgSharePeers (tag 1) replying with {@code peers} (a definite array). */
+  /** Encode MsgSharePeers (tag 1) replying with {@code peers} (indefinite when non-empty, as the reference). */
   public static byte[] sharePeers(List<PeerAddress> peers) {
-    CborWriter w = new CborWriter().writeArrayHeader(2).writeUInt(1).writeArrayHeader(peers.size());
-    for (PeerAddress p : peers) {
-      encodePeerAddress(w, p);
+    CborWriter w = new CborWriter().writeArrayHeader(2).writeUInt(1);
+    // CN118: the reference's encodeListWith is indefinite (9f .. ff) when non-empty, 0x80 empty.
+    if (peers.isEmpty()) {
+      w.writeArrayHeader(0);
+    } else {
+      w.beginIndefiniteArray();
+      for (PeerAddress p : peers) {
+        encodePeerAddress(w, p);
+      }
+      w.writeBreak();
     }
     return w.toByteArray();
   }

@@ -56,8 +56,9 @@ final class ChainSyncCodecTest {
   void encodesRequestAndIntersectAndDone() {
     assertArrayEquals(hex("8100"), ChainSync.requestNext());
     assertArrayEquals(hex("8107"), ChainSync.done());
-    // findIntersect([origin]) = [4, [ [] ]]
-    assertArrayEquals(hex("82048180"), ChainSync.findIntersect(List.of(Point.ORIGIN)));
+    // findIntersect([origin]) = [4, [_ [] ]] — CN109: indefinite list when non-empty, as the
+    // reference's encodeList (was the definite 82048180).
+    assertArrayEquals(hex("82049f80ff"), ChainSync.findIntersect(List.of(Point.ORIGIN)));
   }
 
   @Test

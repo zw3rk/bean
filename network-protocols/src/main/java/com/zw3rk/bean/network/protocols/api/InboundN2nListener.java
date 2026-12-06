@@ -1148,6 +1148,7 @@ public final class InboundN2nListener {
    * (task #26) actually reaches the caller's underlying subscription.
    */
   private static final class DecodingSource implements DemoLeiosNotifyServer.Source, AutoCloseable {
+    private static final System.Logger LOG = System.getLogger(DecodingSource.class.getName());
     private final LeiosVoteSource.RawSource raw;
 
     private DecodingSource(LeiosVoteSource.RawSource raw) {
@@ -1156,7 +1157,20 @@ public final class InboundN2nListener {
 
     @Override
     public DemoLeiosNotify next() throws InterruptedException {
-      return DemoLeiosNotify.decode(raw.next());
+      // AD99: the bytes come from the OWNER, not the peer. A message that does not decode is an
+      // owner fault: skip it (a miss, as sourceServable does everywhere else) instead of letting
+      // serve()'s violation handler charge every subscriber peer with a protocol violation.
+      while (true) {
+        byte[] bytes = raw.next();
+        try {
+          return DemoLeiosNotify.decode(bytes);
+        } catch (RuntimeException ownerFault) {
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "leios vote source supplied an undecodable notification; skipped (owner fault): {0}",
+              String.valueOf(ownerFault.getMessage()));
+        }
+      }
     }
 
     @Override
@@ -1207,6 +1221,10 @@ public final class InboundN2nListener {
 
       @Override
       public Optional<ServedHeader> nextHeader(com.zw3rk.bean.network.protocols.Point cursor) {
+        // AD184: a peer-supplied 1..31-byte hash names no block of any chain.
+        if (!ApiPoints.representable(cursor)) {
+          return Optional.empty();
+        }
         return chain
             .nextHeader(ApiPoints.fromInternal(cursor))
             .map(
@@ -1215,27 +1233,46 @@ public final class InboundN2nListener {
 
       @Override
       public Optional<byte[]> block(com.zw3rk.bean.network.protocols.Point point) {
+        // AD184: a peer-supplied 1..31-byte hash names no block of any chain.
+        if (!ApiPoints.representable(point)) {
+          return Optional.empty();
+        }
         return chain.block(ApiPoints.fromInternal(point)).map(byte[]::clone);
       }
 
       @Override
       public Optional<byte[]> peekBlock(com.zw3rk.bean.network.protocols.Point point) {
+        // AD184: a peer-supplied 1..31-byte hash names no block of any chain.
+        if (!ApiPoints.representable(point)) {
+          return Optional.empty();
+        }
         return chain.peekBlock(ApiPoints.fromInternal(point)).map(byte[]::clone);
       }
 
       @Override
       public Optional<com.zw3rk.bean.network.protocols.Point> rollbackPoint(
           com.zw3rk.bean.network.protocols.Point cursor) {
+        // AD184: a peer-supplied 1..31-byte hash names no block of any chain.
+        if (!ApiPoints.representable(cursor)) {
+          return Optional.empty();
+        }
         return chain.rollbackPoint(ApiPoints.fromInternal(cursor)).map(ApiPoints::toInternal);
       }
 
       @Override
       public boolean servesCursor(com.zw3rk.bean.network.protocols.Point cursor) {
+        // AD184: a peer-supplied 1..31-byte hash names no block of any chain.
+        if (!ApiPoints.representable(cursor)) {
+          return false;
+        }
         return chain.servesCursor(ApiPoints.fromInternal(cursor));
       }
 
       @Override
       public void onUnserveableCursor(com.zw3rk.bean.network.protocols.Point cursor) {
+        if (!ApiPoints.representable(cursor)) {
+          return;
+        }
         chain.onUnserveableCursor(ApiPoints.fromInternal(cursor));
       }
 
@@ -1270,6 +1307,10 @@ public final class InboundN2nListener {
       @Override
       public Optional<ServedHeader> awaitNextHeader(
           com.zw3rk.bean.network.protocols.Point cursor, Duration timeout) {
+        // AD184: a peer-supplied 1..31-byte hash names no block of any chain.
+        if (!ApiPoints.representable(cursor)) {
+          return Optional.empty();
+        }
         return chain
             .awaitNextHeader(ApiPoints.fromInternal(cursor), timeout)
             .map(

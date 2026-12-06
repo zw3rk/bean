@@ -70,7 +70,9 @@ public final class LeiosAnnounceServer {
           return; // ZD150: the consumer's MsgDone is the pinned StIdle -> StDone transition
         }
         if (msg instanceof LeiosAnnounce.RequestNext rn) {
-          for (int served = 0; served < rn.credit(); served++) {
+          // AD106: the credit is peer-declared (up to Integer.MAX_VALUE); re-check liveness every
+          // iteration so a window outliving its connection ends instead of serving a dead link.
+          for (int served = 0; served < rn.credit() && channel.isOpen(); served++) {
             Optional<LeiosAnnounce.BlockAnnouncement> next = source.awaitNext();
             if (next.isEmpty()) {
               channel.send(new LeiosAnnounce.Done().encode());

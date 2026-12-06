@@ -1187,6 +1187,7 @@ public final class OutboundN2nCaptureTransport
           throw new ProtocolException("peer refused tip intersection twice");
         }
       }
+      final com.zw3rk.bean.network.protocols.Point intersect = start;
       boolean positioned = false;
       int unparseable = 0;
       while (alive.get()) {
@@ -1206,6 +1207,16 @@ public final class OutboundN2nCaptureTransport
               continue;
             }
             unparseable = 0;
+            if (!ApiPoints.representable(forward.tip().point())) {
+              // AD184: same guard as RollBackward — a short-hash tip is peer corruption.
+              events.emit(
+                  new Event.Violation(
+                      peer,
+                      FailureKind.CORRUPTION,
+                      "ChainSync RollForward with a non-32-byte hash tip",
+                      Instant.now()));
+              continue;
+            }
             BlockHeader header = decoded.get();
             events.emit(
                 new Event.RollForward(
@@ -1216,7 +1227,23 @@ public final class OutboundN2nCaptureTransport
                     Instant.now()));
           }
           case ChainSyncMessage.RollBackward rollback -> {
-            if (positioned) {
+            if (!ApiPoints.representable(rollback.point())
+                || !ApiPoints.representable(rollback.tip().point())) {
+              // AD184: a legal 1..31-byte wire hash is not a facade point; surface it as peer
+              // corruption instead of letting the record constructor's IAE escape.
+              events.emit(
+                  new Event.Violation(
+                      peer,
+                      FailureKind.CORRUPTION,
+                      "ChainSync RollBackward with a non-32-byte hash point",
+                      Instant.now()));
+              continue;
+            }
+            // AD100: only a rollback TO the intersect point is the protocol's initial echo. A
+            // rollback to any other point (the peer reorged away from our intersect, or sent a
+            // RollBackward first) is a genuine rollback and must reach the consumer.
+            if (positioned || !rollback.point().equals(intersect)) {
+              positioned = true;
               events.emit(
                   new Event.Rollback(
                       peer,

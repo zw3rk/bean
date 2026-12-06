@@ -64,11 +64,11 @@ final class PeerSharingCodecTest {
   @Test
   void encodesEmptyAndNonEmptySharePeers() {
     assertArrayEquals(hex("820180"), PeerSharing.sharePeers(List.of())); // [1, []]
-    // [1, [ [0, addrWord, 3001] ]] — IPv4 127.0.0.1:3001, definite array. The wire word is the
+    // [1, [ [0, addrWord, 3001] ]] — IPv4 127.0.0.1:3001, indefinite array (CN118; was the definite 8201 81...). The wire word is the
     // byte-swapped 0100007f (cardano's network-order HostAddress), not the canonical 7f000001 —
     // see Regression_peersharing_ipv4_octet_order.
     assertArrayEquals(
-        hex("82018183001a0100007f190bb9"),
+        hex("82019f83001a0100007f190bb9ff"),
         PeerSharing.sharePeers(List.of(new PeerAddress.Ipv4(0x7F000001L, 3001))));
   }
 

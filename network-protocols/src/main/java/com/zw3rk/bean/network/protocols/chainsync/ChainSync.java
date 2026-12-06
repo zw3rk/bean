@@ -82,9 +82,16 @@ public final class ChainSync {
 
   public static byte[] findIntersect(List<Point> points) {
     CborWriter w = new CborWriter();
-    w.writeArrayHeader(2).writeUInt(MSG_FIND_INTERSECT).writeArrayHeader(points.size());
-    for (Point p : points) {
-      writePoint(w, p);
+    w.writeArrayHeader(2).writeUInt(MSG_FIND_INTERSECT);
+    // CN109: the reference's encodeList is indefinite (9f .. ff) when non-empty, 0x80 when empty.
+    if (points.isEmpty()) {
+      w.writeArrayHeader(0);
+    } else {
+      w.beginIndefiniteArray();
+      for (Point p : points) {
+        writePoint(w, p);
+      }
+      w.writeBreak();
     }
     return w.toByteArray();
   }

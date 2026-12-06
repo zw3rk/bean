@@ -229,17 +229,24 @@ public final class LocalTxMonitor {
         if (len != 3) throw new ProtocolException("ReplyGetMeasures expected arity 3, got " + len);
         long txCount = readWord32(r, "ReplyGetMeasures.txCount");
         long n = r.readMapHeader();
-        boolean indef = n < 0;
-        List<LocalTxMonitorMessage.Measure> measures = new ArrayList<>();
-        for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
+        if (n < 0) {
+          // CN115: the reference decodes with CBOR.decodeMapLen, which is definite-only.
+          throw new ProtocolException("ReplyGetMeasures: measures map must be definite-length");
+        }
+        // CN116: the reference builds a Map (Map.fromList): a repeated key keeps the LAST value.
+        // LinkedHashMap.put keeps the first key's position and replaces the value — same content.
+        java.util.Map<String, LocalTxMonitorMessage.Measure> byName =
+            new java.util.LinkedHashMap<>();
+        for (long i = 0; i < n; i++) {
           String name = r.readTextString();
           long pairLen = r.readArrayHeader(); // [size, capacity]
           if (pairLen != 2) {
             throw new ProtocolException(
                 "ReplyGetMeasures expected 2-element sizeAndCapacity tuple, got " + pairLen);
           }
-          measures.add(new LocalTxMonitorMessage.Measure(name, r.readUInt(), r.readUInt()));
+          byName.put(name, new LocalTxMonitorMessage.Measure(name, r.readUInt(), r.readUInt()));
         }
+        List<LocalTxMonitorMessage.Measure> measures = new ArrayList<>(byName.values());
         yield new LocalTxMonitorMessage.ReplyGetMeasures(txCount, measures);
       }
       default -> throw new ProtocolException("unknown LocalTxMonitor message tag " + tag);

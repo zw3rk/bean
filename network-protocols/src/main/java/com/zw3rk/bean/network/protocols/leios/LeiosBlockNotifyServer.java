@@ -74,7 +74,9 @@ public final class LeiosBlockNotifyServer {
         }
         if (msg instanceof LeiosBlockNotify.RequestNext rn) {
           // Serve up to `credit` offers this window, blocking-awaiting each one.
-          for (int served = 0; served < rn.credit(); served++) {
+          // AD106: the credit is peer-declared (up to Integer.MAX_VALUE); re-check liveness every
+          // iteration so a window outliving its connection ends instead of serving a dead link.
+          for (int served = 0; served < rn.credit() && channel.isOpen(); served++) {
             Optional<LeiosBlockNotify> next = source.awaitNext();
             if (next.isEmpty()) {
               channel.send(new LeiosBlockNotify.Done().encode());

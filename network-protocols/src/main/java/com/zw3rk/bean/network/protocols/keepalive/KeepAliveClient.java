@@ -164,7 +164,7 @@ public final class KeepAliveClient {
     }
     long elapsedNanos = nanoClock.getAsLong() - startNanos;
     if (echoed != (cookie & 0xFFFF)) {
-      throw new ProtocolException("keep-alive cookie mismatch: sent " + cookie + ", got " + echoed);
+      throw new KeepAliveCookieMismatchException(cookie, echoed);
     }
     if (late) {
       LOG.log(
@@ -220,7 +220,7 @@ public final class KeepAliveClient {
     int echoed = channel.receive(KeepAlive::decodeResponse, responseTimeout.toNanos());
     long elapsedNanos = nanoClock.getAsLong() - startNanos;
     if (echoed != (cookie & 0xFFFF)) {
-      throw new ProtocolException("keep-alive cookie mismatch: sent " + cookie + ", got " + echoed);
+      throw new KeepAliveCookieMismatchException(cookie, echoed);
     }
     return new Probe(echoed, Duration.ofNanos(elapsedNanos));
   }

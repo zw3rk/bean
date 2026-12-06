@@ -42,6 +42,18 @@ public final class BlockFetchClient {
   private static final long MAX_BATCH_BYTES = 256L * 1024 * 1024;
 
   /**
+   * AD101: a whole-batch throughput floor. The per-message deadline alone lets a slow-drip server
+   * (one block every under 60 s) hold its growing share of the shared {@link
+   * FetchInflightBudget#GLOBAL} for an unbounded time. After {@link #RATE_GRACE_NANOS} a batch
+   * whose average rate is below {@link #MIN_BATCH_BYTES_PER_SECOND} is aborted (the finally
+   * releases the reservation). The floor is far below any honest link yet cuts a drip's hold to a
+   * few minutes. Bean-specific hardening; the reference has per-state timeouts only.
+   */
+  static final long RATE_GRACE_NANOS = 120_000_000_000L;
+
+  static final long MIN_BATCH_BYTES_PER_SECOND = 8L * 1024;
+
+  /**
    * BEAN-AR-20260818-16 — how long the server may take to send a message it already owes.
    *
    * <p>Unlike chain-sync, every message in a fetch batch is owed promptly: after {@code
@@ -195,6 +207,15 @@ public final class BlockFetchClient {
    */
   static CollectedBatch collectDetailed(
       Supplier<BlockFetchMessage> source, long maxBlocks, FetchInflightBudget budget) {
+    return collectDetailed(source, maxBlocks, budget, System::nanoTime);
+  }
+
+  /** As above with an injectable monotonic clock (AD101 test seam). */
+  static CollectedBatch collectDetailed(
+      Supplier<BlockFetchMessage> source,
+      long maxBlocks,
+      FetchInflightBudget budget,
+      java.util.function.LongSupplier nanoClock) {
     BlockFetchMessage first = source.get();
     if (first instanceof BlockFetchMessage.NoBlocks) {
       return new CollectedBatch(List.of(), true);
@@ -205,6 +226,7 @@ public final class BlockFetchClient {
     List<FetchedBlock> blocks = new ArrayList<>();
     long bytes = 0;
     long reserved = 0;
+    long startedNanos = nanoClock.getAsLong();
     try {
       while (true) {
         BlockFetchMessage message = source.get();
@@ -218,6 +240,13 @@ public final class BlockFetchClient {
             bytes += len;
             if (bytes > MAX_BATCH_BYTES) {
               throw new ProtocolException("block-fetch batch exceeds the byte budget");
+            }
+            long elapsed = nanoClock.getAsLong() - startedNanos;
+            if (elapsed > RATE_GRACE_NANOS
+                && bytes * 1_000_000_000L / elapsed < MIN_BATCH_BYTES_PER_SECOND) {
+              throw new ProtocolException(
+                  "block-fetch batch below the minimum throughput (" + bytes + " bytes in "
+                      + elapsed / 1_000_000_000L + " s)");
             }
             // AR4-09a: reserve against the cross-session budget before buffering. A rejected
             // reservation is rolled back inside tryReserve itself, so `reserved` only ever

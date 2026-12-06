@@ -1619,6 +1619,22 @@ public final class LeiosEbFollower {
         "🌿 LeiosFetch: no maxEndorserBlockTxsSize known for offered " + point + " — not fetched");
   }
 
+  /** AD109 gate property: reject a closure reply whose tx count differs from its index count. */
+  static final String CLOSURE_COUNT_ENFORCE_PROPERTY = "cardano.bean.leios.closure-count.enforce";
+
+  private static final java.util.concurrent.atomic.LongAdder CLOSURE_COUNT_DISAGREEMENTS =
+      new java.util.concurrent.atomic.LongAdder();
+
+  /** AD109: how many closure replies had a tx count different from the selected-index count. */
+  public static long closureCountDisagreements() {
+    return CLOSURE_COUNT_DISAGREEMENTS.sum();
+  }
+
+  /** Read per call (not cached) so a test can flip it; default off. */
+  private static boolean closureCountEnforce() {
+    return Boolean.getBoolean(CLOSURE_COUNT_ENFORCE_PROPERTY);
+  }
+
   private static EbBodyRejected w41BodyRejected(DemoPoint point, String reason) {
     return new EbBodyRejected(
         "Leios EB-layer body check failed at " + point + ": " + reason,
@@ -2836,7 +2852,8 @@ public final class LeiosEbFollower {
           // by hash; anything mispaired/corrupt fails the check and stays missing for the retry.
           int[] replyIndices =
               checkBody(point, () -> DemoLeiosFetch.selectedIndicesArray(reply.bitmaps()));
-          if (wire.atLeast(WireGeneration.W41) && replyIndices.length == reply.txs().size()) {
+          if (wire.atLeast(WireGeneration.W41)) {
+            // AD109: no equality guard here; verifyBatchByteSize counts/gates a count mismatch.
             verifyBatchByteSize(point, replyIndices, reply.txs(), eb.references());
           }
           int pairs = Math.min(replyIndices.length, reply.txs().size());
@@ -2906,6 +2923,20 @@ public final class LeiosEbFollower {
       java.util.List<byte[]> txs,
       java.util.List<DemoLeiosFetch.TxRef> refs) {
     if (txs.size() != indices.length) {
+      // AD109 (COUNT_FIRST): upstream convicts on a closure reply whose tx count differs from the
+      // selected-index count (LeiosDemoLogic.hs:847-848). Counted always; rejected only when
+      // -Dcardano.bean.leios.closure-count.enforce is set. Default-off: the reply is admitted
+      // exactly as before (the byte check is skipped and the accept pairs the common prefix).
+      CLOSURE_COUNT_DISAGREEMENTS.increment();
+      if (closureCountEnforce()) {
+        throw w41BodyRejected(
+            point,
+            "MsgLeiosBlockTxs length mismatch: "
+                + txs.size()
+                + " txs for "
+                + indices.length
+                + " selected indices");
+      }
       return;
     }
     long actualBytes = 0;

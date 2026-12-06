@@ -413,9 +413,31 @@ public final class TxSubmission2 {
     return v;
   }
 
-  /** Read a CBOR list (definite or indefinite) applying {@code item} per element. */
+  /**
+   * CN113 gate: reject a definite-length ReplyTxIds/RequestTxs/ReplyTxs list as the reference does
+   * ({@code CBOR.decodeListLenIndef}, tx-submission2.cddl). Default-off (COUNT_FIRST: no history
+   * scan of third-party peers yet); read per call so a test can flip it.
+   */
+  static final String INDEFINITE_ONLY_ENFORCE_PROPERTY =
+      "cardano.bean.txsubmission2.indefinite-lists.enforce";
+
+  private static final java.util.concurrent.atomic.LongAdder DEFINITE_LIST_DISAGREEMENTS =
+      new java.util.concurrent.atomic.LongAdder();
+
+  /** CN113: how many definite-length lists were decoded (rejected only when the gate is on). */
+  public static long definiteListDisagreements() {
+    return DEFINITE_LIST_DISAGREEMENTS.sum();
+  }
+
+  /** Read a CBOR list (indefinite; definite only while the CN113 gate is off). */
   private static <T> List<T> readList(CborReader r, int maxItems, Function<CborReader, T> item) {
     long n = r.readArrayHeader();
+    if (n >= 0) {
+      DEFINITE_LIST_DISAGREEMENTS.increment();
+      if (Boolean.getBoolean(INDEFINITE_ONLY_ENFORCE_PROPERTY)) {
+        throw new ProtocolException("TxSubmission2 list must be indefinite-length");
+      }
+    }
     if (n > maxItems) {
       throw new ProtocolException(
           "TxSubmission2 list item limit exceeded: " + n + " > " + maxItems);

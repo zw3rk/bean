@@ -63,9 +63,11 @@ public final class LeiosFetchServer {
           case LeiosFetch.Done ignored -> {
             return;
           }
-          default -> {
-            // Block / BlockTxs / NoMoreBlocks are producer→consumer; ignore if echoed back.
-          }
+          default ->
+              // AD108: Block / BlockTxs / NoMoreBlocks are producer→consumer; the pinned codec
+              // fails the decode of a server-only message in StIdle, so end the session.
+              throw new com.zw3rk.bean.network.protocols.ProtocolException(
+                  "LeiosFetch server received a server-only message: " + msg);
         }
       }
     } catch (MuxException closed) {

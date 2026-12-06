@@ -555,16 +555,38 @@ public final class TxSubmission2Server implements Responders.Restartable {
    * <p>Both cases are peer faults, so both are {@link ProtocolException}: logged with the peer's
    * identity and counted, exactly as the over-window case already was.
    */
+  /**
+   * CN120: the V1 inbound's typed faults, mirroring the reference's {@code
+   * ProtocolErrorTxIdsNotRequested} (Inbound/V1.hs:309). Still {@link ProtocolException}s, so every
+   * existing catch and message is unchanged.
+   */
+  public static final class TxIdsNotRequestedException extends ProtocolException {
+    private static final long serialVersionUID = 1L;
+
+    TxIdsNotRequestedException(String message) {
+      super(message);
+    }
+  }
+
+  /** CN120: mirrors the reference's {@code ProtocolErrorTxNotRequested} (Inbound/V1.hs:339). */
+  public static final class TxNotRequestedException extends ProtocolException {
+    private static final long serialVersionUID = 1L;
+
+    TxNotRequestedException(String message) {
+      super(message);
+    }
+  }
+
   static void checkOfferedTxIds(boolean blocking, int txIdCount) {
     if (txIdCount > MAX_UNACKED) {
-      throw new ProtocolException(
+      throw new TxIdsNotRequestedException(
           "provider replied with "
               + txIdCount
               + " txids, exceeding the requested window "
               + MAX_UNACKED);
     }
     if (blocking && txIdCount == 0) {
-      throw new ProtocolException(
+      throw new TxIdsNotRequestedException(
           "provider answered a blocking MsgRequestTxIds with an empty MsgReplyTxIds; a blocking"
               + " request must be answered with at least one txid, or MsgDone");
     }
@@ -804,7 +826,7 @@ public final class TxSubmission2Server implements Responders.Restartable {
           }
         }
         if (match == null) {
-          throw new ProtocolException("provider returned a tx body we did not request");
+          throw new TxNotRequestedException("provider returned a tx body we did not request");
         }
         verifyReturnedTx(match, returnedId);
       }
@@ -973,7 +995,7 @@ public final class TxSubmission2Server implements Responders.Restartable {
   private static void verifyReturnedTx(
       TxSubmission2Message.TxIdAndSize requested, byte[] returnedId) {
     if (!Arrays.equals(returnedId, requested.txId())) {
-      throw new ProtocolException("provider returned a tx body with the wrong txid");
+      throw new TxNotRequestedException("provider returned a tx body with the wrong txid");
     }
   }
 
