@@ -110,6 +110,11 @@ public final class ShardedCoinUtxoMap {
     return shards[shardOf(txId)].remove(txId, index, credentialOut, offset);
   }
 
+  /** Whether {@code (txId, index)} is present, without removing it (routes by key). */
+  public boolean contains(byte[] txId, long index) {
+    return shards[shardOf(txId)].contains(txId, index);
+  }
+
   /** Remove {@code (txId, index)} and return its coin, or {@link #NOT_FOUND} (routes by key). */
   public long remove(byte[] txId, long index) {
     return shards[shardOf(txId)].remove(txId, index);

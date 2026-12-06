@@ -803,14 +803,41 @@ public final class ChainStore implements SyncStore {
     if (arm < 2) {
       // Byron (0 EBB / 1 main): the proven full-block decode gives slot/hash/prev_hash.
       ByronBlock b = ByronBlock.decode(eraTaggedBlock);
+      byte[] inner = r.readRawItem().toArray(ValueLayout.JAVA_BYTE); // [header, body, extra]
+      CborReader ir = new CborReader(MemorySegment.ofArray(inner));
+      ir.readArrayHeader();
+      byte[] byronHeader = ir.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+      if (!b.ebb()) {
+        // AD75: a main block's body must match the header's body proof (tx / delegation / update),
+        // as upstream's validateHeaderMatchesBody; the header hash does not cover the body, so an
+        // unbound body could be swapped under a genuine header by one peer.
+        byte[] byronBody = ir.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+        boolean bound;
+        try {
+          bound = ByronBodyProof.matches(byronHeader, byronBody);
+        } catch (RuntimeException e) {
+          throw new ProtocolException(
+              "[BODY] from-genesis Byron block "
+                  + shortHex(b.hash())
+                  + " has a body or header that cannot be read for the body-proof check: "
+                  + e.getMessage());
+        }
+        if (!bound) {
+          throw new ProtocolException(
+              "[BODY] from-genesis Byron block "
+                  + shortHex(b.hash())
+                  + ": the body does not match the header's body proof — refusing the batch"
+                  + " rather than appending it to the permanent store");
+        }
+      }
       return new Meta(
           arm,
           b.epoch(),
           b.absoluteSlot(byronSlotsPerEpoch),
           b.hash(),
           b.prevHash(),
-          byronHeaderBytes(r),
-          null); // Byron carries no block_body_hash commitment
+          byronHeader,
+          null); // Byron carries no block_body_hash commitment; the body proof is checked above
     }
     long blockFields =
         r.readArrayHeader(); // eraBlock = [header, bodies, witnessSets, aux, invalid?]
@@ -925,17 +952,6 @@ public final class ChainStore implements SyncStore {
   // computeSegwitBodyHash): the body hash is verified while the segments are still under the
   // reader, and only the CIP-176 non-segregated Dijkstra accept-either rule still needs the
   // full BlockView decode.
-
-  /**
-   * The verbatim Byron header bytes (element 0 of the block's {@code [header, body, extra]} inner
-   * array) — for re-serving. {@code r} is positioned just past the {@code [tag, …]} arm.
-   */
-  private static byte[] byronHeaderBytes(CborReader r) {
-    byte[] inner = r.readRawItem().toArray(ValueLayout.JAVA_BYTE); // [header, body, extra]
-    CborReader ir = new CborReader(MemorySegment.ofArray(inner));
-    ir.readArrayHeader();
-    return ir.readRawItem().toArray(ValueLayout.JAVA_BYTE);
-  }
 
   /** Blocks appended to the store this run + over its lifetime. */
   public long storedBlocks() {

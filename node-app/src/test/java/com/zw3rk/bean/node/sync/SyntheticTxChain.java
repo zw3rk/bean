@@ -229,32 +229,49 @@ public final class SyntheticTxChain {
    */
   public static byte[] byronMain(
       long epoch, long slotInEpoch, byte[] prevHash, byte[]... byronTxs) {
-    CborWriter w =
-        new CborWriter()
-            .writeArrayHeader(2)
-            .writeUInt(1)
-            .writeArrayHeader(3)
-            .writeArrayHeader(5) // header
-            .writeUInt(SyntheticByronChain.MAGIC)
-            .writeBytes(prevHash)
-            .writeBytes(SyntheticConwayChain.filled(32, 0x0B)) // body proof
-            .writeArrayHeader(4) // consensus data
-            .writeArrayHeader(2)
-            .writeUInt(epoch)
-            .writeUInt(slotInEpoch)
-            .writeBytes(SyntheticConwayChain.filled(64, 0x0C)) // issuer public key
-            .writeArrayHeader(1)
-            .writeUInt(1) // difficulty
-            .writeBytes(SyntheticConwayChain.filled(64, 0x0D)) // signature
-            .writeEncoded(SyntheticByronChain.mainExtraData()) // extra header data (ZD121)
-            .writeArrayHeader(4) // body
-            .writeArrayHeader(byronTxs.length); // transaction payload
+    // The body first: its proof is what the header commits to (AD75). Each transaction pairs with
+    // an empty witness list, 0x80.
+    CborWriter body = new CborWriter().writeArrayHeader(4).writeArrayHeader(byronTxs.length);
+    java.util.List<java.lang.foreign.MemorySegment> txItems = new java.util.ArrayList<>();
+    java.io.ByteArrayOutputStream witnesses = new java.io.ByteArrayOutputStream();
+    witnesses.write(0x9f);
     for (byte[] tx : byronTxs) {
-      w.writeArrayHeader(2).writeEncoded(tx).writeArrayHeader(0);
+      body.writeArrayHeader(2).writeEncoded(tx).writeArrayHeader(0);
+      txItems.add(java.lang.foreign.MemorySegment.ofArray(tx));
+      witnesses.write(0x80);
     }
-    return w.writeUInt(0)
-        .writeUInt(0)
-        .writeUInt(0)
+    witnesses.write(0xff);
+    byte[] zero = new CborWriter().writeUInt(0).toByteArray();
+    body.writeUInt(0).writeUInt(0).writeUInt(0);
+    byte[] proof =
+        new CborWriter()
+            .writeArrayHeader(4)
+            .writeArrayHeader(3)
+            .writeUInt(byronTxs.length)
+            .writeBytes(ByronBodyProof.merkleRoot(txItems))
+            .writeBytes(Blake2b.hash256(witnesses.toByteArray()))
+            .writeBytes(SyntheticConwayChain.filled(32, 0x0B)) // ssc proof: never compared
+            .writeBytes(Blake2b.hash256(zero))
+            .writeBytes(Blake2b.hash256(zero))
+            .toByteArray();
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeUInt(1)
+        .writeArrayHeader(3)
+        .writeArrayHeader(5) // header
+        .writeUInt(SyntheticByronChain.MAGIC)
+        .writeBytes(prevHash)
+        .writeEncoded(proof) // body proof
+        .writeArrayHeader(4) // consensus data
+        .writeArrayHeader(2)
+        .writeUInt(epoch)
+        .writeUInt(slotInEpoch)
+        .writeBytes(SyntheticConwayChain.filled(64, 0x0C)) // issuer public key
+        .writeArrayHeader(1)
+        .writeUInt(1) // difficulty
+        .writeBytes(SyntheticConwayChain.filled(64, 0x0D)) // signature
+        .writeEncoded(SyntheticByronChain.mainExtraData()) // extra header data (ZD121)
+        .writeEncoded(body.toByteArray())
         .writeArrayHeader(1)
         .writeMapHeader(0) // extra
         .toByteArray();

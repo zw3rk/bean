@@ -1005,7 +1005,23 @@ public final class MultiEraReplay {
    * reports into ({@code null} when the witness rule is off).
    */
   private record ShardOp(
-      Transaction tx, int vi, Transaction.Input in, byte[] txId, byte[] spent, int credOffset) {}
+      Transaction tx,
+      int vi,
+      Transaction.Input in,
+      byte[] txId,
+      byte[] spent,
+      int credOffset,
+      boolean probe) {
+    ShardOp(
+        Transaction tx, int vi, Transaction.Input in, byte[] txId, byte[] spent, int credOffset) {
+      this(tx, vi, in, txId, spent, credOffset, false);
+    }
+
+    /** CN17: a presence check of the input the ledger does not consume; it changes nothing. */
+    static ShardOp probe(Transaction tx, Transaction.Input in, byte[] txId) {
+      return new ShardOp(tx, -1, in, txId, null, 0, true);
+    }
+  }
 
   private List<ConsCheck> shardParallelFold(List<Object> decoded, List<SpentBy> consumers) {
     int total = 0;
@@ -1039,6 +1055,12 @@ public final class MultiEraReplay {
           consumers.add(new SpentBy(tx, s.witnessSets().get(i), spent));
         }
         if (invalidTx) {
+          // CN17: validateBadInputsUTxO runs over inputs ∪ collateral, so a failed transaction's
+          // regular inputs must be present although they are not consumed.
+          for (Transaction.Input in : tx.inputs()) {
+            byte[] inId = in.txIdReadOnly();
+            shardOps[ShardedCoinUtxoMap.shardOf(inId)].add(ShardOp.probe(tx, in, inId));
+          }
           List<Transaction.Input> collateral = tx.collateral().inputs();
           for (int k = 0; k < collateral.size(); k++) {
             Transaction.Input in = collateral.get(k);
@@ -1054,6 +1076,11 @@ public final class MultiEraReplay {
         } else {
           int vi = validTxs.size();
           validTxs.add(tx);
+          // CN17: and a valid one's collateral inputs, which are not consumed either.
+          for (Transaction.Input in : tx.collateral().inputs()) {
+            byte[] inId = in.txIdReadOnly();
+            shardOps[ShardedCoinUtxoMap.shardOf(inId)].add(ShardOp.probe(tx, in, inId));
+          }
           List<Transaction.Input> inputs = tx.inputs();
           for (int k = 0; k < inputs.size(); k++) {
             Transaction.Input in = inputs.get(k);
@@ -1094,7 +1121,12 @@ public final class MultiEraReplay {
               // resolved/unresolved marks, dangling counts and collateral sums as the full
               // in-order pass, without re-testing every input's shard.
               for (ShardOp op : shardOps[shardIdx]) {
-                if (op.vi() < 0) {
+                if (op.probe()) {
+                  if (!shard.contains(op.txId(), op.in().index())) {
+                    dangling.incrementAndGet(); // CN17: the non-consumed side is not in the UTxO
+                    noteDangling(op.tx(), op.in());
+                  }
+                } else if (op.vi() < 0) {
                   // Phase-2 failure: collateral consumed, collateral return produced at TxIx =
                   // number of outputs.
                   if (op.in() != null) {
@@ -1186,6 +1218,14 @@ public final class MultiEraReplay {
     txApplied++;
     long resolvedInputCoin = 0;
     boolean allResolved = true;
+    // CN17: collateral inputs are not consumed by a valid transaction but must be present
+    // (validateBadInputsUTxO over inputs ∪ collateral). Probed before any removal.
+    for (Transaction.Input in : tx.collateral().inputs()) {
+      if (!utxo.contains(in.txIdReadOnly(), in.index())) {
+        danglingInputs++;
+        noteDangling(tx, in);
+      }
+    }
     List<Transaction.Input> inputs = tx.inputs();
     for (int k = 0; k < inputs.size(); k++) {
       Transaction.Input in = inputs.get(k);
@@ -1347,6 +1387,13 @@ public final class MultiEraReplay {
   private void applyInvalid(Transaction tx, byte[] spentCredentials) {
     // Phase-2 failure: collateral consumed, collateral return produced at TxIx = number of outputs.
     long taken = 0;
+    // CN17: a failed transaction's regular inputs are not consumed but must be present too.
+    for (Transaction.Input in : tx.inputs()) {
+      if (!utxo.contains(in.txIdReadOnly(), in.index())) {
+        danglingInputs++;
+        noteDangling(tx, in);
+      }
+    }
     List<Transaction.Input> collateral = tx.collateral().inputs();
     for (int k = 0; k < collateral.size(); k++) {
       Transaction.Input in = collateral.get(k);

@@ -225,7 +225,8 @@ final class Regression_hc12c_import_gate_follows_byron_adoption {
     for (byte[] v : votes) {
       w.writeEncoded(v);
     }
-    return w.writeArrayHeader(1).writeMapHeader(0).toByteArray();
+    // AD75: the header's body proof must be that of the body just written.
+    return SyntheticByronChain.rebindBody(w.writeArrayHeader(1).writeMapHeader(0).toByteArray());
   }
 
   private static byte[] funded() {

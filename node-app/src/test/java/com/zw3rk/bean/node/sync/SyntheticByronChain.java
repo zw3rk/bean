@@ -16,8 +16,15 @@
  */
 package com.zw3rk.bean.node.sync;
 
+import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.byron.ByronBlock;
+import java.io.ByteArrayOutputStream;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Test-only builder for hand-built <b>Byron</b> blocks in their on-disk {@code [tag, block]} form:
@@ -69,7 +76,7 @@ final class SyntheticByronChain {
         .writeArrayHeader(5) // header
         .writeUInt(MAGIC)
         .writeBytes(prevHash)
-        .writeBytes(SyntheticConwayChain.filled(32, 0x0B)) // body proof
+        .writeEncoded(mainBodyProof(0)) // body proof of the body below (AD75: the store checks it)
         .writeArrayHeader(4) // consensus data
         .writeArrayHeader(2)
         .writeUInt(epoch)
@@ -86,6 +93,91 @@ final class SyntheticByronChain {
         .writeUInt(0)
         .writeArrayHeader(1)
         .writeMapHeader(0) // extra
+        .toByteArray();
+  }
+
+  /**
+   * The body proof {@code [txProof, sscProof, dlgProof, updProof]} of {@link #main}'s body, whose
+   * update payload is the unsigned integer {@code updPayload} (the body is {@code [[], 0, 0,
+   * updPayload]}): no transactions, so the Merkle root is the empty tree's {@code H("")} and the
+   * witnesses hash is {@code H(0x9f ‖ 0xff)}; the delegation and update proofs hash the payloads'
+   * raw bytes (cardano-ledger Byron {@code validateHeaderMatchesBody}).
+   */
+  static byte[] mainBodyProof(long updPayload) {
+    byte[] zero = new CborWriter().writeUInt(0).toByteArray();
+    return new CborWriter()
+        .writeArrayHeader(4)
+        .writeArrayHeader(3)
+        .writeUInt(0)
+        .writeBytes(com.zw3rk.bean.crypto.Blake2b.hash256(new byte[0]))
+        .writeBytes(com.zw3rk.bean.crypto.Blake2b.hash256(new byte[] {(byte) 0x9f, (byte) 0xff}))
+        .writeBytes(SyntheticConwayChain.filled(32, 0x0B)) // ssc proof: never compared
+        .writeBytes(com.zw3rk.bean.crypto.Blake2b.hash256(zero))
+        .writeBytes(
+            com.zw3rk.bean.crypto.Blake2b.hash256(new CborWriter().writeUInt(updPayload).toByteArray()))
+        .toByteArray();
+  }
+
+  /**
+   * {@code mainBlock} (a Byron main block {@code [1, [header, body, extra]]}) with its header's
+   * body proof recomputed from its own body, as the chain store checks it (AD75): for a hand-built
+   * block whose body carries real payloads. Everything else, the body included, is kept verbatim.
+   */
+  static byte[] rebindBody(byte[] mainBlock) {
+    CborReader r = new CborReader(MemorySegment.ofArray(mainBlock));
+    r.readArrayHeader();
+    long tag = r.readUInt();
+    CborReader ir = new CborReader(r.readRawItem());
+    ir.readArrayHeader();
+    CborReader hr = new CborReader(ir.readRawItem());
+    byte[] body = ir.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+    byte[] extra = ir.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+    hr.readArrayHeader();
+    byte[] magic = hr.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+    byte[] prev = hr.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+    hr.skipValue(); // the old body proof
+    byte[] consensus = hr.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+    byte[] headerExtra = hr.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+
+    CborReader br = new CborReader(MemorySegment.ofArray(body));
+    br.readArrayHeader();
+    CborReader xr = new CborReader(br.readRawItem());
+    br.skipValue(); // ssc
+    byte[] dlg = br.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+    byte[] upd = br.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+    long n = xr.readArrayHeader();
+    List<MemorySegment> txs = new ArrayList<>();
+    ByteArrayOutputStream witnesses = new ByteArrayOutputStream();
+    witnesses.write(0x9f);
+    for (long k = 0; k < n; k++) {
+      xr.readArrayHeader();
+      txs.add(xr.readRawItem());
+      witnesses.writeBytes(xr.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+    }
+    witnesses.write(0xff);
+    byte[] proof =
+        new CborWriter()
+            .writeArrayHeader(4)
+            .writeArrayHeader(3)
+            .writeUInt(n)
+            .writeBytes(ByronBodyProof.merkleRoot(txs))
+            .writeBytes(Blake2b.hash256(witnesses.toByteArray()))
+            .writeBytes(SyntheticConwayChain.filled(32, 0x0B)) // ssc proof: never compared
+            .writeBytes(Blake2b.hash256(dlg))
+            .writeBytes(Blake2b.hash256(upd))
+            .toByteArray();
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeUInt(tag)
+        .writeArrayHeader(3)
+        .writeArrayHeader(5)
+        .writeEncoded(magic)
+        .writeEncoded(prev)
+        .writeEncoded(proof)
+        .writeEncoded(consensus)
+        .writeEncoded(headerExtra)
+        .writeEncoded(body)
+        .writeEncoded(extra)
         .toByteArray();
   }
 

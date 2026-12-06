@@ -20,8 +20,10 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.ledger.byron.ByronTx;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.network.protocols.chainsync.EraHeaderPoint;
+import com.zw3rk.bean.network.protocols.leios.LeiosSpecPin;
 import com.zw3rk.bean.node.mithril.BlockSource;
 import com.zw3rk.bean.node.mithril.ImmutableBlock;
 import com.zw3rk.bean.node.mithril.ImmutableChunkInfo;
@@ -131,11 +133,39 @@ public record DecodedBlock(
     r.readArrayHeader(); // [eraIdx, eraBlock]
     r.readUInt(); // eraIdx (already known)
     int decoderVersion = TxPartGrammar.decoderVersionOfBlockArm(eraTag);
-    r.readArrayHeader(); // eraBlock = [header, bodies, witnessSets, aux, invalid?]
+    // eraBlock = [header, bodies, witnessSets, aux, invalid?] (or [header, block_body], CN23)
+    long blockFields = r.readArrayHeader();
 
     long headerStart = r.position();
     r.skipValue(); // header = [header_body, body_signature]
     byte[] headerBytes = r.copyBytes(headerStart, r.position());
+
+    if (eraTag >= 8 && (blockFields < 0 || blockFields == 2)) {
+      // CN23: a CIP-176 non-segregated Dijkstra block, [header, block_body] (the same test as
+      // ChainStore.computeSegwitBodyHash / BlockView.isNonSegregatedDijkstra). Its single body
+      // element is the whole block_body, not an array of transaction_body items: hashing its
+      // top-level fields as transactions gave a wrong leaf for every Dijkstra block (and so wrong
+      // CTx / master-MMR roots). Read the transactions with the one reader the follow path uses.
+      byte[] blockBody = r.readRawItem().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
+      EraHeaderPoint dijkstraPoint = EraHeaderPoint.fromSegwitHeader(eraTag, headerBytes);
+      List<ConwayBlockBody.BlockTransaction> txs =
+          ConwayBlockBody.decodeNonSegregated(blockBody, LeiosSpecPin.ERA_PROTOCOL_MAJOR)
+              .transactions();
+      List<byte[]> txHashes = new ArrayList<>(txs.size());
+      for (ConwayBlockBody.BlockTransaction t : txs) {
+        txHashes.add(ConwayTx.txId(t.bodyBytes()));
+      }
+      return new DecodedBlock(
+          eraTag,
+          false,
+          0,
+          dijkstraPoint.blockNo(),
+          dijkstraPoint.slot(),
+          dijkstraPoint.headerHash(),
+          dijkstraPoint.prevHash(),
+          txHashes,
+          rawItem);
+    }
 
     long bodiesStart = r.position();
     TxPartGrammar.skipBodySegment(r, 0, decoderVersion); // transaction_bodies

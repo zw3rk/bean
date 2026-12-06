@@ -201,6 +201,32 @@ public final class CoinUtxoMap {
   }
 
   /**
+   * Whether {@code (txId, index)} is present, without removing it (CN17: the input-presence probe
+   * of the side of a transaction the ledger does not consume).
+   *
+   * @throws IllegalArgumentException if {@code txId} is not 32 bytes (see {@link #requireTxId})
+   */
+  public boolean contains(byte[] txId, long index) {
+    requireTxId(txId);
+    long k0 = k(txId, 0), k1 = k(txId, 8), k2 = k(txId, 16), k3 = k(txId, 24);
+    int slot = hash(k0, index) & mask;
+    while (true) {
+      long b = (long) slot * longsPerSlot;
+      if (slots.getAtIndex(L, b + 5) == EMPTY) {
+        return false;
+      }
+      if (slots.getAtIndex(L, b) == k0
+          && slots.getAtIndex(L, b + 1) == k1
+          && slots.getAtIndex(L, b + 2) == k2
+          && slots.getAtIndex(L, b + 3) == k3
+          && slots.getAtIndex(L, b + 4) == index) {
+        return true;
+      }
+      slot = (slot + 1) & mask;
+    }
+  }
+
+  /**
    * Remove {@code (txId, index)} and return its coin, or {@link #NOT_FOUND} if absent.
    *
    * @throws IllegalArgumentException if {@code txId} is not 32 bytes (see {@link #requireTxId})

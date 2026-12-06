@@ -84,7 +84,7 @@ final class Regression_x30_peer_tool_refuses_a_byron_body_swapped_under_its_head
         .writeArrayHeader(5) // header, as SyntheticByronChain.main writes it
         .writeUInt(SyntheticByronChain.MAGIC)
         .writeBytes(prevHash)
-        .writeBytes(SyntheticConwayChain.filled(32, 0x0B))
+        .writeEncoded(SyntheticByronChain.mainBodyProof(0)) // the genuine block's proof
         .writeArrayHeader(4)
         .writeArrayHeader(2)
         .writeUInt(epoch)

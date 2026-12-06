@@ -296,4 +296,81 @@ final class Regression_c7_import_store_refuses_an_input_outside_the_utxo {
       assertFalse(holds(replay, failed.id(), 0), "its outputs are not produced");
     }
   }
+
+  // ---------------------------------------------------------------- CN17: inputs ∪ collateral
+
+  /** A valid transaction spending {@code fund(FUND_OWNER)} with the given collateral input. */
+  private static Tx validWithCollateral(In collateral) {
+    byte[] body =
+        SyntheticTxChain.body(
+            List.of(new In(fund(FUND_OWNER), 0)),
+            List.of(new Out(K2.address(), FUND - FEE)),
+            FEE,
+            Map.of(13, SyntheticTxChain.inputList(collateral)));
+    return SyntheticTxChain.signed(body, FUND_OWNER);
+  }
+
+  // CN17 (-): validateBadInputsUTxO runs over inputs ∪ collateral (Alonzo Utxo.hs:526-549), so a
+  // VALID transaction whose collateral input is absent is refused, although the collateral is not
+  // consumed. The fold probed only the consumed side and stored the block.
+  @Test
+  void cn17_aValidTransactionWhoseCollateralDoesNotExistIsNotStored(@TempDir Path dir)
+      throws IOException {
+    byte[] block =
+        SyntheticTxChain.block(
+            7, 0, 10, SyntheticTxChain.GENESIS_MARKER, validWithCollateral(new In(NO_SUCH_TX, 0)));
+    try (ImmutableDb db = new ImmutableDb(dir.resolve("chain.db"))) {
+      ProtocolException halted = refused(toolStore(db, dir), List.of(block), "absent collateral");
+      assertTrue(
+          halted.getMessage().contains(HexFormat.of().formatHex(NO_SUCH_TX) + "#0"),
+          "and the collateral input: " + halted.getMessage());
+      assertEquals(0, db.size(), "nothing was appended");
+    }
+  }
+
+  // CN17 (-): and a FAILED transaction whose regular input is absent (its collateral is present).
+  @Test
+  void cn17_aFailedTransactionWhoseRegularInputDoesNotExistIsNotStored(@TempDir Path dir)
+      throws IOException {
+    byte[] body =
+        SyntheticTxChain.body(
+            List.of(new In(NO_SUCH_TX, 0)),
+            List.of(new Out(K2.address(), FUND - FEE)),
+            FEE,
+            Map.of(13, SyntheticTxChain.inputList(new In(fund(SECOND_OWNER), 0))));
+    byte[] block =
+        SyntheticTxChain.block(
+            7,
+            0,
+            10,
+            SyntheticTxChain.GENESIS_MARKER,
+            List.of(0),
+            SyntheticTxChain.signed(body, FUND_OWNER, SECOND_OWNER));
+    try (ImmutableDb db = new ImmutableDb(dir.resolve("chain.db"))) {
+      refused(toolStore(db, dir), List.of(block), "absent regular input of a failed transaction");
+      assertEquals(0, db.size(), "nothing was appended");
+    }
+  }
+
+  // CN17 (+): a valid transaction whose collateral exists is stored, and its collateral is NOT
+  // consumed; a collateral that is also one of its inputs is present before the inputs are spent.
+  @Test
+  void cn17_aValidTransactionWithItsCollateralInTheUtxoKeepsTheCollateral(@TempDir Path dir)
+      throws IOException {
+    Tx tx = validWithCollateral(new In(fund(SECOND_OWNER), 0));
+    Tx sameAsInput = validWithCollateral(new In(fund(FUND_OWNER), 0));
+    try (ImmutableDb db = new ImmutableDb(dir.resolve("chain.db"))) {
+      ChainStore store = toolStore(db, dir);
+      store.applyAndStore(List.of(first(tx)));
+      assertEquals(1, db.size());
+      assertEquals(0, store.replay().danglingInputs());
+      assertTrue(holds(store.replay(), fund(SECOND_OWNER), 0), "collateral is not consumed");
+      assertFalse(holds(store.replay(), fund(FUND_OWNER), 0), "the input is");
+    }
+    try (ImmutableDb db = new ImmutableDb(dir.resolve("chain2.db"))) {
+      ChainStore store = toolStore(db, dir);
+      store.applyAndStore(List.of(first(sameAsInput)));
+      assertEquals(0, store.replay().danglingInputs(), "same outRef as input and collateral");
+    }
+  }
 }
