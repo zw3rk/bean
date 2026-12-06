@@ -1557,24 +1557,9 @@ public final class BlockValidator {
       return decided;
     }
     PulserQuery pulser = queryPulser(epoch);
-    Integer historical = null;
+    Integer historical;
     synchronized (this) {
-      boolean covered = recordedCovers(epoch);
-      if (pulser.applies && pulser.params != null) {
-        historical = pulser.major; // X26: also over a rollback's restore entry, see queryPulser
-      } else if (!pulser.applies || covered) {
-        Scheduled ahead = covered ? null : scheduledExact(epoch);
-        if (ahead != null && enactedProtocolMajor != null) {
-          // L-A4r-AHEAD: only beside a wired live major; unwired, the whole path stays on the
-          // compiled-in default.
-          historical = ahead.major();
-        } else if (enactedMajorByEpoch.higherKey(epoch) != null) {
-          Map.Entry<Long, Integer> inForce = enactedMajorByEpoch.floorEntry(epoch);
-          historical = inForce == null ? null : inForce.getValue();
-        } else if (enactedProtocolMajor != null) {
-          historical = enactedMajorByEpoch.get(epoch); // X26: the exact entry, else the live major
-        }
-      }
+      historical = majorLocked(epoch, pulser);
     }
     return historical != null ? historical : enactedProtocolMajorOrDefault();
   }
@@ -1606,11 +1591,28 @@ public final class BlockValidator {
    * path never refuses a block for lack of a forecast.
    */
   Rules rulesForEpoch(long epoch) {
-    Optional<ProtocolParams> params = protocolParamsForEpoch(epoch);
+    // AD2: resolve the parameters and the major from ONE pulser answer under ONE hold of the
+    // monitor, so a writer recording an enactment cannot land between the two reads (every writer
+    // updates both maps under this monitor). The external sources (decidedMajor, queryPulser) stay
+    // outside the monitor, as before.
+    Integer decided = decidedMajor(epoch);
+    PulserQuery pulser = queryPulser(epoch);
+    Optional<ProtocolParams> params;
+    Integer historical = null;
+    synchronized (this) {
+      params = paramsLocked(epoch, pulser);
+      if (params.isPresent() && decided == null) {
+        historical = majorLocked(epoch, pulser);
+      }
+    }
     if (params.isEmpty()) {
       return liveRules();
     }
-    return new Rules(params.orElseThrow(), enactedProtocolMajorForEpoch(epoch));
+    int major =
+        decided != null
+            ? decided
+            : historical != null ? historical : enactedProtocolMajorOrDefault();
+    return new Rules(params.orElseThrow(), major);
   }
 
   /**
@@ -1866,23 +1868,50 @@ public final class BlockValidator {
   Optional<ProtocolParams> protocolParamsForEpoch(long epoch) {
     PulserQuery pulser = queryPulser(epoch);
     synchronized (this) {
-      if (pulser.applies && pulser.params != null) {
-        return Optional.of(pulser.params); // X26: also over a rollback's restore entry
-      }
-      if (recordedCovers(epoch)) {
-        Map.Entry<Long, ProtocolParams> effective = protocolParamsByEpoch.floorEntry(epoch);
-        return effective == null ? Optional.empty() : Optional.of(effective.getValue());
-      }
-      if (pulser.applies) {
-        return Optional.empty(); // the pulser has no answer for an epoch ahead of the tip
-      }
-      Scheduled ahead = scheduledExact(epoch);
-      if (ahead != null) {
-        return Optional.of(ahead.params());
-      }
+      return paramsLocked(epoch, pulser);
+    }
+  }
+
+  /** AD2: the parameters for {@code epoch} from one pulser answer; caller holds this monitor. */
+  private Optional<ProtocolParams> paramsLocked(long epoch, PulserQuery pulser) {
+    if (pulser.applies && pulser.params != null) {
+      return Optional.of(pulser.params); // X26: also over a rollback's restore entry
+    }
+    if (recordedCovers(epoch)) {
       Map.Entry<Long, ProtocolParams> effective = protocolParamsByEpoch.floorEntry(epoch);
       return effective == null ? Optional.empty() : Optional.of(effective.getValue());
     }
+    if (pulser.applies) {
+      return Optional.empty(); // the pulser has no answer for an epoch ahead of the tip
+    }
+    Scheduled ahead = scheduledExact(epoch);
+    if (ahead != null) {
+      return Optional.of(ahead.params());
+    }
+    Map.Entry<Long, ProtocolParams> effective = protocolParamsByEpoch.floorEntry(epoch);
+    return effective == null ? Optional.empty() : Optional.of(effective.getValue());
+  }
+
+  /** AD2: the recorded/scheduled/pulser major for {@code epoch}; caller holds this monitor. */
+  private Integer majorLocked(long epoch, PulserQuery pulser) {
+    Integer historical = null;
+    boolean covered = recordedCovers(epoch);
+    if (pulser.applies && pulser.params != null) {
+      historical = pulser.major; // X26: also over a rollback's restore entry, see queryPulser
+    } else if (!pulser.applies || covered) {
+      Scheduled ahead = covered ? null : scheduledExact(epoch);
+      if (ahead != null && enactedProtocolMajor != null) {
+        // L-A4r-AHEAD: only beside a wired live major; unwired, the whole path stays on the
+        // compiled-in default.
+        historical = ahead.major();
+      } else if (enactedMajorByEpoch.higherKey(epoch) != null) {
+        Map.Entry<Long, Integer> inForce = enactedMajorByEpoch.floorEntry(epoch);
+        historical = inForce == null ? null : inForce.getValue();
+      } else if (enactedProtocolMajor != null) {
+        historical = enactedMajorByEpoch.get(epoch); // X26: the exact entry, else the live major
+      }
+    }
+    return historical;
   }
 
   /**
@@ -3739,6 +3768,7 @@ public final class BlockValidator {
                 // FS-J2: no verdict can be formed for this leg. Nothing of it counts as judged,
                 // the phase-2 result of its first block included.
                 unjudgeable = leg.unjudgeable();
+                phase1.clear(); // AD4: alone-closure steps may have added to it
                 phase2.clear();
                 break walk;
               }
@@ -3774,8 +3804,7 @@ public final class BlockValidator {
       }
     }
     if (unjudgeable != null) {
-      return new StaleAwareJudgement(
-          new BranchJudgement(phase1, phase2, branch.size(), 0, unjudgeable), 0);
+      return unjudgeableJudgement(phase1, phase2, branch.size(), unjudgeable);
     }
     // C5-PP: a divergence that would refuse, found under parameters that may not be the chain's,
     // is not a verdict on the block: the leg is unjudged (the gate holds it), never refused as
@@ -3799,6 +3828,20 @@ public final class BlockValidator {
     return new StaleAwareJudgement(
         new BranchJudgement(phase1, phase2, branch.size() - legLength, abstained, null),
         judgedCount);
+  }
+
+  /**
+   * AD4: the judgement of a leg no verdict can be formed for. The {@link BranchJudgement} contract
+   * is that the lists are then empty: divergences collected before the leg opened (an alone-closure
+   * step) are not a verdict, and carrying them beside {@code unjudgeable} would flip the gate from
+   * hold to refused-with-divergences. Clears the caller's lists too.
+   */
+  static StaleAwareJudgement unjudgeableJudgement(
+      List<String> phase1, List<String> phase2, int branchSize, String unjudgeable) {
+    phase1.clear();
+    phase2.clear();
+    return new StaleAwareJudgement(
+        new BranchJudgement(phase1, phase2, branchSize, 0, unjudgeable), 0);
   }
 
   /**
@@ -4001,6 +4044,7 @@ public final class BlockValidator {
     }
     validator.setVkeyWitnessesPreVerified(Witnessing.allVkeyWitnessesValid(witnessBatch));
     List<String> out = new ArrayList<>();
+    String deferredBlockExUnits = null; // CN146: the enforced block ExUnits line, appended last
     if (!closure) {
       // ISVALID-GAPS item 4: the BBODY reference-script cap, over the parent UTxO the validator
       // still holds (no transaction applied yet). Monitor-only unless its rule is enforced.
@@ -4026,13 +4070,15 @@ public final class BlockValidator {
                 ? MonitoredRule.BLOCK_EX_UNITS.enforcementConfigured()
                 : (this.enforce && (this.ratifyEnact || Enact.ratifyEnactConfigured()));
         if (enforceBlockExUnits) {
-          out.add(blockExUnits);
-          lastMonitoredEnforcedCause = MonitoredRule.BLOCK_EX_UNITS.name();
-          validator.endBlock();
-          return out;
+          // CN146: upstream runs LEDGERS before validateExUnits (Alonzo Bbody.hs), so a bad tx
+          // reports its LedgersFailure first and TooManyExUnits is reached only when every tx
+          // passes. The verdict is unchanged (still rejected); only the order/attribution moves:
+          // the per-tx loop runs, then the block-level line is appended.
+          deferredBlockExUnits = blockExUnits;
         }
       }
     }
+    final int blockLevelLines = out.size(); // CN146: lines before the per-tx loop
     List<ConwayBlockBody.BlockTransaction> transactions = body.transactions();
     for (int txIndex = 0; txIndex < transactions.size(); txIndex++) {
       ConwayBlockBody.BlockTransaction bt = transactions.get(txIndex);
@@ -4075,6 +4121,13 @@ public final class BlockValidator {
         out.add(HEX.formatHex(bt.tx().txId()) + ": " + rejected.getMessage());
       } finally {
         validator.setGuards(Set.of());
+      }
+    }
+    if (deferredBlockExUnits != null) {
+      boolean ledgersFirst = out.size() > blockLevelLines;
+      out.add(deferredBlockExUnits);
+      if (!ledgersFirst) {
+        lastMonitoredEnforcedCause = MonitoredRule.BLOCK_EX_UNITS.name();
       }
     }
     validator.endBlock();
@@ -5018,6 +5071,19 @@ public final class BlockValidator {
         + era;
   }
 
+  /** CN147: the phase-1 text of {@code BadInputsUTxO} (LedgerValidator#requireInputs). */
+  private static final String BAD_INPUTS_MARKER = "input not found in UTxO";
+
+  /** CN147: whether every phase-2 line is the "input state is incomplete" NOT JUDGED line. */
+  private static boolean allIncompleteInputState(List<String> phase2) {
+    for (String line : phase2) {
+      if (!line.contains("phase-2 NOT JUDGED: input state is incomplete")) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   /**
    * Check an adopted block: in monitor mode, log any divergences and return {@code true} (allow
    * adoption); in enforce mode, throw {@link ValidationException} on the first divergence so the
@@ -5074,7 +5140,19 @@ public final class BlockValidator {
     // HE-C6: in phase-2 enforce mode, a recomputed-validity disagreement with the chain's is_valid
     // flag rejects the block (stop trusting the flag). Default-off (gated on HE-C5); the mempool
     // enforces phase-2 independently.
-    if (phase2Enforce && !phase2.isEmpty()) {
+    // CN147: a transaction with a missing input is judged BadInputsUTxO in UTXO, before UTXOS is
+    // reachable (Babbage Utxow.hs:381-404, Conway Utxo.hs:253). Phase 2 can only say "NOT JUDGED:
+    // input state is incomplete" for it. The block is rejected either way (the PHASE2 refusal
+    // below stays the verdict); when phase 1 itself refuses on the missing input, attribute the
+    // rejection to phase 1 instead — judged first, as upstream. Same verdict, different cause.
+    List<String> divergences = null;
+    boolean phase1Leads = false;
+    if (phase2Enforce && !phase2.isEmpty() && allIncompleteInputState(phase2)) {
+      divergences = divergences(slot, body, preDecodedHierarchies, closureOnly, prevalidated);
+      phase1Leads =
+          enforce && divergences.stream().anyMatch(d -> d.contains(BAD_INPUTS_MARKER));
+    }
+    if (phase2Enforce && !phase2.isEmpty() && !phase1Leads) {
       holdIfParamsUnknown(slot, blockHash, phase2); // C5-PP B2: not a verdict, never "invalid"
       countPhase2BlockRefusal(body, phase2);
       lastRejectionCause = PHASE2_CAUSE; // WS64 — read by the follow loop's catch
@@ -5090,8 +5168,9 @@ public final class BlockValidator {
               + ") (is_valid disagrees with bean's recomputed verdict): "
               + String.join("; ", phase2));
     }
-    List<String> divergences =
-        divergences(slot, body, preDecodedHierarchies, closureOnly, prevalidated);
+    if (divergences == null) {
+      divergences = divergences(slot, body, preDecodedHierarchies, closureOnly, prevalidated);
+    }
     // GOV observability: governance txs are rare, so positively confirm bean's GOV rules actually
     // exercised real on-chain data and agreed — otherwise "no divergence" could merely mean no gov
     // tx flowed. This is the early-warning signal for the live verification of the GOV checks.

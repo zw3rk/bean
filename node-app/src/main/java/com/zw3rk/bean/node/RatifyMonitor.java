@@ -1410,6 +1410,8 @@ public final class RatifyMonitor implements BlockSink {
       // The freeze's parameter array is this monitor's enacted chain at that epoch, so its
       // dRepActivity is the one in force at the resume point; the boot seeded the snapshot's.
       dRepActivityOf(pp).ifPresent(activity -> currentDRepActivity = activity);
+      // AD28: likewise the govActionLifetime, which new proposals' expiries are computed from.
+      lifetimeOf(pp).ifPresent(lifetime -> currentGovActionLifetime = lifetime);
     }
     if (capturedThroughEpoch < epoch) {
       capturedThroughEpoch = epoch;

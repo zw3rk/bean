@@ -187,4 +187,41 @@ final class LeiosClosureRepairTest {
     assertEquals(0, calls.get());
     assertEquals(List.of(), refolds.slots);
   }
+
+  @Test
+  @DisplayName("AD41 (-) a rollback past the certifying block discards the fault: no refold")
+  void ad41RollbackDiscardsFaultSoNoRefold() {
+    Refolds refolds = new Refolds();
+    LeiosClosureRepair repair = new LeiosClosureRepair((announceSlot, ebHash) -> true, refolds);
+    repair.conceded(1000L, hash(0x01), at(1015L, 0x31));
+    repair.conceded(500L, hash(0x02), at(515L, 0x32));
+    repair.discardAbove(900L); // rolled back to slot 900: only the slot-1015 fold was unwound
+    assertEquals(1, repair.pending());
+    repair.runOnce();
+    assertEquals(List.of(500L), refolds.slots, "only the surviving fault drives the refold");
+  }
+
+  @Test
+  @DisplayName("AD41 (+) a rollback at or past the certifying block keeps the fault")
+  void ad41RollbackAtCertPointKeepsFault() {
+    Refolds refolds = new Refolds();
+    LeiosClosureRepair repair = new LeiosClosureRepair((announceSlot, ebHash) -> true, refolds);
+    repair.conceded(1000L, hash(0x01), at(1015L, 0x31));
+    repair.discardAbove(1015L); // the cert block itself is retained
+    assertEquals(1, repair.pending());
+    repair.runOnce();
+    assertEquals(List.of(1000L), refolds.slots);
+  }
+
+  @Test
+  @DisplayName("AD41 regression: a rolled-back-then-recovered fault latches no refold marker")
+  void ad41RegressionNoRefoldAfterRollback() {
+    Refolds refolds = new Refolds();
+    LeiosClosureRepair repair = new LeiosClosureRepair((announceSlot, ebHash) -> true, refolds);
+    repair.conceded(1000L, hash(0x01), at(1015L, 0x31));
+    repair.discardAbove(0L);
+    repair.runOnce();
+    assertEquals(List.of(), refolds.slots);
+    assertEquals(0, repair.pending());
+  }
 }

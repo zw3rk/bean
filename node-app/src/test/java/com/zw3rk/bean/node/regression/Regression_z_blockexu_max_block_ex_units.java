@@ -191,7 +191,7 @@ final class Regression_z_blockexu_max_block_ex_units {
     // When ratifyEnact is enabled on an enforcing validator, BLOCK_EX_UNITS rejects with
     // cause=BLOCK_EX_UNITS, names -Dcardano.bean.blockExUnits.blockEnforce=false as the
     // kill-switch,
-    // and returns early before per-tx phase-1 validation (IF-BLOCKEXU-2, 5, W4-C302-5).
+    // (IF-BLOCKEXU-2, 5, W4-C302-5; CN146: per-tx failures, if any, are reported before it).
     BlockValidator ratifyEnforcing = new BlockValidator(baseView(), PPARAMS, -1, true);
     ratifyEnforcing.setRatifyEnact(true);
     ValidationException rejected =
@@ -216,19 +216,20 @@ final class Regression_z_blockexu_max_block_ex_units {
     System.setProperty("cardano.bean.ratify.enact", "false");
 
     // Explicit -Dcardano.bean.blockExUnits.blockEnforce=true also enforces even when ratifyEnact is
-    // false, and returns early before per-tx phase-1 failures.
+    // false. CN146: upstream runs LEDGERS before validateExUnits, so the per-tx failure (tx2's
+    // BadInputsUTxO) is reported FIRST and TooManyExUnits follows (the verdict is still a reject).
     System.setProperty(MonitoredRule.BLOCK_EX_UNITS.property(), "true");
     assertTrue(MonitoredRule.BLOCK_EX_UNITS.isEnforced());
     Map<Transaction.Input, UtxoEntry> missingInputView = baseView();
-    missingInputView.remove(INPUT_2); // tx2 would fail BadInputsUTxO if per-tx loop ran
+    missingInputView.remove(INPUT_2); // tx2 fails BadInputsUTxO in the per-tx loop
     BlockValidator propEnforcing = new BlockValidator(missingInputView, PPARAMS, -1, true);
     List<String> propDivergences = propEnforcing.divergences(10L, body);
     assertEquals(
-        1,
+        2,
         propDivergences.size(),
-        "Expected early return after TooManyExUnits without per-tx BadInputsUTxO: "
-            + propDivergences);
-    assertTrue(propDivergences.getFirst().contains("TooManyExUnits"));
+        "CN146: per-tx BadInputsUTxO first, then TooManyExUnits: " + propDivergences);
+    assertTrue(propDivergences.getFirst().contains("input not found in UTxO"));
+    assertTrue(propDivergences.getLast().contains("TooManyExUnits"));
 
     // Explicit kill-switch =false reverts to count-only both when ratifyEnact is false and when
     // ratifyEnact=true / -Dcardano.bean.ratify.enact=true is active (B302-R2, W4-C302-5).

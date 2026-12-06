@@ -1225,8 +1225,13 @@ public final class ProducerWiring {
       boolean expired = false;
       for (TxLevelProjection.TxLevel level : tx.levels()) {
         Transaction.ValidityInterval interval = level.conway().validityInterval();
-        boolean levelTooEarly = interval.start().isPresent() && slot < interval.start().getAsLong();
-        boolean levelExpired = interval.end().isPresent() && slot >= interval.end().getAsLong();
+        // AD24 (PLT2-1): SlotNo is a Word64; the ledger and the mempool compare unsigned.
+        boolean levelTooEarly =
+            interval.start().isPresent()
+                && Long.compareUnsigned(slot, interval.start().getAsLong()) < 0;
+        boolean levelExpired =
+            interval.end().isPresent()
+                && Long.compareUnsigned(slot, interval.end().getAsLong()) >= 0;
         if (levelTooEarly || levelExpired) {
           violated = interval;
           expired = levelExpired;

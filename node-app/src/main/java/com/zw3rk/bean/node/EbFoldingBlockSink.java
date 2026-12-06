@@ -168,6 +168,12 @@ public final class EbFoldingBlockSink implements BlockSink {
   public interface ClosureRepairQueue {
     void conceded(long announceSlot, byte[] ebHash, LedgerPoint certifyingPoint);
 
+    /**
+     * AD41: a rollback to {@code slot} unwound every fold certified above it, so a fault conceded
+     * by one of them no longer taints the applied chain; drop it. Default: keep (terminal queues).
+     */
+    default void discardAbove(long slot) {}
+
     /** Discard the report — the pre-2026-08-26 behaviour, where a concession was terminal. */
     ClosureRepairQueue NONE = (announceSlot, ebHash, certifyingPoint) -> {};
   }
@@ -1477,6 +1483,8 @@ public final class EbFoldingBlockSink implements BlockSink {
   }
 
   private void unwind(LedgerPoint point) {
+    // AD41: faults conceded by the folds being unwound must not latch a refold when swept later.
+    repairQueue.discardAbove(point.slot());
     // P2a: the reuse set is a property of the APPLIED chain, so it unwinds with it. Everything
     // folded above the rollback point is no longer applied and must be re-applied if a later
     // branch references it — a global set would poison the winning fork here.

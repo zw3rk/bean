@@ -107,6 +107,12 @@ public final class LeiosClosureRepair
     }
   }
 
+  @Override
+  public void discardAbove(long slot) {
+    // AD41: a rollback unwound the body-only fold of every fault certified above {@code slot}.
+    pending.values().removeIf(f -> f.certPoint() != null && f.certPoint().slot() > slot);
+  }
+
   /**
    * Start the background sweep. Idempotent; stops with {@link #close()} or when {@code running}.
    */

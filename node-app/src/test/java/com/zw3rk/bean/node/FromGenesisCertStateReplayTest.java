@@ -376,4 +376,71 @@ final class FromGenesisCertStateReplayTest {
           "a certless chain registers no pool");
     }
   }
+
+  /** A sink folding into {@code tracker}, throwing at {@code failSlot} (-1: never). */
+  private static com.zw3rk.bean.consensus.runtime.BlockSink failingAt(
+      LedgerStateTracker tracker, long failSlot) {
+    return new com.zw3rk.bean.consensus.runtime.BlockSink() {
+      @Override
+      public void applyBlock(
+          com.zw3rk.bean.ledger.conway.LedgerPoint point, byte[] rawBlock) {
+        if (point.slot() == failSlot) {
+          throw new IllegalStateException("AD13: un-foldable historical record");
+        }
+        tracker.applyBlock(point, rawBlock);
+      }
+
+      @Override
+      public void rollbackTo(com.zw3rk.bean.ledger.conway.LedgerPoint point) {
+        tracker.rollbackTo(point);
+      }
+    };
+  }
+
+  /**
+   * AD13 (-): one un-foldable record must not escape {@code rebuildThrough} (it used to wedge the
+   * whole boot); the walk stops at the last good block, counts the stop, and returns the folded
+   * count so the caller can see the walk is partial.
+   */
+  @Test
+  void ad13AFailingRecordStopsTheWalkInsteadOfThrowing(@TempDir Path dir) {
+    byte[] poolId = filled(28, 0xAA);
+    try (ChainDb db = open(dir)) {
+      addStored(
+          db, 0, dijkstraBlock(100L, filled(32, 0xC0), poolRegBody(poolId, filled(32, 0x01))));
+      addStored(db, 1, dijkstraBlock(200L, filled(32, 0xC0), plainBody()));
+      addStored(db, 2, dijkstraBlock(300L, filled(32, 0xC0), plainBody()));
+      LedgerStateTracker tracker = new LedgerStateTracker();
+      long before = FromGenesisCertStateReplay.replayStoppedCount();
+
+      long folded =
+          FromGenesisCertStateReplay.rebuildThrough(
+              db,
+              failingAt(tracker, 200L),
+              com.zw3rk.bean.node.EbFoldingBlockSink.ClosureResolver.NONE,
+              com.zw3rk.bean.node.EbFoldingBlockSink.ClosureFetcher.NONE);
+
+      assertEquals(1L, folded, "stopped at the last good block");
+      assertTrue(tracker.isPoolRegistered(HEX.formatHex(poolId)), "state up to the stop is kept");
+      assertEquals(before + 1, FromGenesisCertStateReplay.replayStoppedCount(), "counted");
+    }
+  }
+
+  /** AD13 (+): without a failing record the walk is complete and counts no stop. */
+  @Test
+  void ad13AHealthyWalkIsCompleteAndCountsNoStop(@TempDir Path dir) {
+    try (ChainDb db = open(dir)) {
+      addStored(db, 0, dijkstraBlock(100L, filled(32, 0xC0), plainBody()));
+      addStored(db, 1, dijkstraBlock(200L, filled(32, 0xC0), plainBody()));
+      long before = FromGenesisCertStateReplay.replayStoppedCount();
+      long folded =
+          FromGenesisCertStateReplay.rebuildThrough(
+              db,
+              failingAt(new LedgerStateTracker(), -1L),
+              com.zw3rk.bean.node.EbFoldingBlockSink.ClosureResolver.NONE,
+              com.zw3rk.bean.node.EbFoldingBlockSink.ClosureFetcher.NONE);
+      assertEquals(2L, folded);
+      assertEquals(before, FromGenesisCertStateReplay.replayStoppedCount());
+    }
+  }
 }

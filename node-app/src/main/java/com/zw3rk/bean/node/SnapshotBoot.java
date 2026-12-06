@@ -710,7 +710,10 @@ final class SnapshotBoot {
     } else {
       folded = FromGenesisCertStateReplay.rebuildThrough(chainDb, fold, bootEbTxs, bootFetcher);
     }
-    markCertifiedSetAfterReplay(chainDb, ebTxStore);
+    // AD13: a replay that stopped early did not see every block; its certified set is incomplete.
+    if (folded >= chainDb.size()) {
+      markCertifiedSetAfterReplay(chainDb, ebTxStore);
+    }
     return folded;
   }
 
@@ -795,7 +798,7 @@ final class SnapshotBoot {
     // would consume the one-time backfill for good. Complete only if the chain really starts at
     // genesis (an empty chain is complete by construction, as at the cold-boot call site).
     boolean fromGenesis = FromGenesisCertStateReplay.holdsFromGenesis(chainDb);
-    boolean complete = intact && fromGenesis;
+    boolean complete = intact && fromGenesis && folded >= chainDb.size(); // AD13: not partial
     if (complete) {
       collateralFees.markCompleteFromGenesis();
     }

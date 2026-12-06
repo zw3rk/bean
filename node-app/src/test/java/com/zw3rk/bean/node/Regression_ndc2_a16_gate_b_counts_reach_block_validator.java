@@ -249,4 +249,36 @@ final class Regression_ndc2_a16_gate_b_counts_reach_block_validator {
       System.clearProperty(property);
     }
   }
+
+  /**
+   * AD44: a rollback that unwound the fold makes the re-presented EB count again on the new fork
+   * (-); a rollback below the EB's slot keeps it counted once (+, nothing unwound).
+   */
+  @Test
+  void ad44RollbackLetsAReJudgedClosureCountAgain(@TempDir Path dir) throws Exception {
+    String property = MonitoredRule.SCRIPT_WELL_FORMED.property();
+    System.setProperty(property, "false");
+    try {
+      Closure c = closureWith(wellFormedV3());
+      try (LsmUtxoStore s = settled(dir, c)) {
+        BlockValidator validator = new BlockValidator(new HashMap<>(), null, 0, false);
+        LeiosEbValidatingGate gate = gateOver(LedgerHandle.base(s), validator);
+        byte[] eb = filled(32, 0x06);
+
+        gate.validate(SLOT, SLOT, eb, List.of(c.tx()));
+        long once = gate.monitoredJudged(RULE);
+        assertEquals(1, once);
+
+        gate.rollbackTo(SLOT + 50); // (+) the fold at SLOT is below the rollback point: kept
+        gate.validate(SLOT, SLOT, eb, List.of(c.tx()));
+        assertEquals(once, gate.monitoredJudged(RULE), "nothing unwound: still counted once");
+
+        gate.rollbackTo(SLOT); // (-) unwound: the re-presented EB is re-judged and re-counted
+        gate.validate(SLOT, SLOT, eb, List.of(c.tx()));
+        assertEquals(2 * once, gate.monitoredJudged(RULE), "AD44: counted again after rollback");
+      }
+    } finally {
+      System.clearProperty(property);
+    }
+  }
 }

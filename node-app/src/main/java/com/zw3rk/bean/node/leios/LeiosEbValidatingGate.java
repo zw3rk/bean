@@ -316,8 +316,8 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
    * {@link MonitoredSink}. Vote-time validation never calls this (it would count the same closure
    * again at certification).
    */
-  private void absorbMonitored(String ebKey, long announceSlot, LedgerHandleTxApplier applier) {
-    if (countedClosures.putIfAbsent(ebKey, announceSlot) != null) {
+  private void absorbMonitored(String ebKey, long countedAtSlot, LedgerHandleTxApplier applier) {
+    if (countedClosures.putIfAbsent(ebKey, countedAtSlot) != null) {
       return;
     }
     for (MonitoredRule rule : MonitoredRule.values()) {
@@ -802,7 +802,9 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
       applier.endAccountsPass();
       if (countMonitored) {
         // NDC-A16: the count-first rules judged on this closure (the applier runs block-path).
-        absorbMonitored(HexFormat.of().formatHex(ebHash), announceSlot, applier);
+        // AD44: keyed by the certify slot (as foldMemo), so rollbackTo can forget it.
+        absorbMonitored(
+            HexFormat.of().formatHex(ebHash), Math.max(announceSlot, certifySlot), applier);
       }
     }
   }
@@ -1117,6 +1119,8 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
   @Override
   public void rollbackTo(long slot) {
     foldMemo.values().removeIf(announceSlot -> announceSlot >= slot);
+    // AD44: a re-presented EB is re-judged on the new fork; its totals must be counted again.
+    countedClosures.values().removeIf(at -> at >= slot);
     unjudgedMemo.values().removeIf(memo -> memo.certifySlot() >= slot);
   }
 

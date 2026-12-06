@@ -82,6 +82,40 @@ final class Regression_j4_w41_held_tx_levels_mempool_forge {
         "slot 99 precedes sub-level invalid_before=100; hierarchy must be dropped before packing");
   }
 
+  /** AD24: SlotNo bounds are unsigned; an invalid_hereafter in [2^63, 2^64-1] is far in the future. */
+  @Test
+  void ad24RetainValidAtForgeSlotComparesBoundsUnsigned() {
+    Transaction.ValidityInterval huge =
+        new Transaction.ValidityInterval(OptionalLong.empty(), OptionalLong.of(-1L)); // 2^64-1
+    Mempool.Tx farFuture = singleLevelTx(txWithInterval(filled(32, 0x31), huge));
+    // (+) valid per upstream: retained
+    assertEquals(
+        1,
+        ProducerWiring.retainValidAtForgeSlot(
+                List.of(farFuture), FORGE_SLOT, ForgeTelemetrySink.DIRECT)
+            .size());
+    // (-) a bound at or below the slot still drops
+    Mempool.Tx expired =
+        singleLevelTx(
+            txWithInterval(
+                filled(32, 0x32),
+                new Transaction.ValidityInterval(OptionalLong.empty(), OptionalLong.of(FORGE_SLOT))));
+    assertTrue(
+        ProducerWiring.retainValidAtForgeSlot(
+                List.of(expired), FORGE_SLOT, ForgeTelemetrySink.DIRECT)
+            .isEmpty());
+    // invalid_before in [2^63, 2^64-1] is in the future: dropped (unsigned), not retained
+    Mempool.Tx notYet =
+        singleLevelTx(
+            txWithInterval(
+                filled(32, 0x33),
+                new Transaction.ValidityInterval(OptionalLong.of(-1L), OptionalLong.empty())));
+    assertTrue(
+        ProducerWiring.retainValidAtForgeSlot(
+                List.of(notYet), FORGE_SLOT, ForgeTelemetrySink.DIRECT)
+            .isEmpty());
+  }
+
   @Test
   void withholdDescendantsOfWithheldTracksSubLevelOutputsAndLevelInputsAndCollateral() {
     byte[] subId = filled(32, 0x10);

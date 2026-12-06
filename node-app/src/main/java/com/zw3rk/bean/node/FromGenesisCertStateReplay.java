@@ -26,6 +26,7 @@ import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.LongAdder;
 
 /**
  * Boot-time rebuild of the from-genesis cert / stake / pool state (#117).
@@ -80,6 +81,14 @@ import java.util.Optional;
  * path stays RB-only.
  */
 public final class FromGenesisCertStateReplay {
+
+  /** AD13: replays that stopped early on a refused read or an un-foldable record (never wedge). */
+  private static final LongAdder REPLAY_STOPPED = new LongAdder();
+
+  /** AD13: how many rebuilds stopped early since start (monotonic counter). */
+  static long replayStoppedCount() {
+    return REPLAY_STOPPED.sum();
+  }
 
   private static final System.Logger LOG =
       System.getLogger(FromGenesisCertStateReplay.class.getName());
@@ -271,7 +280,7 @@ public final class FromGenesisCertStateReplay {
             });
     // next(null) yields the oldest block we hold (settled store first, else the volatile fragment);
     // then walk forward by contiguous block number.
-    Optional<StoredBlock> cursor = chainDb.next(null);
+    Optional<StoredBlock> cursor = SettledSinkReplay.readOrStop(() -> chainDb.next(null), -1L);
     // STO25-1: refuse to fold a front-pruned suffix onto the genesis seed. When history retention
     // (or a snapshot bootstrap) has removed the genesis prefix, the oldest block we hold has
     // blockNo > 0 and holdsGenesis() is false; folding the surviving tail onto the empty genesis
@@ -292,7 +301,23 @@ public final class FromGenesisCertStateReplay {
       LedgerPoint point = new LedgerPoint(b.slotNo(), b.hash());
       // b.body() is the bare cardanoBlock arm — the same bytes the follow feeds applyBlock, which
       // decodes it, skips eras it does not parse (isParsed), and folds Conway + Dijkstra blocks.
-      certGated.applyBlock(point, b.body());
+      try {
+        certGated.applyBlock(point, b.body());
+      } catch (com.zw3rk.bean.node.leios.LeiosClosureNotHeldException held) {
+        throw held; // CN26: a certifying block without its closure is held, fail-closed by design
+      } catch (RuntimeException applyFailed) {
+        // AD13: one un-foldable historical record must not wedge the whole boot (as
+        // SettledSinkReplay's applyFailed). Stop at the last good point, count it and say so; the
+        // caller sees folded < chainDb.size() and does not mark the walk complete.
+        REPLAY_STOPPED.increment();
+        LOG.log(
+            System.Logger.Level.ERROR,
+            String.format(
+                "⚠ from-genesis: CertState replay stopped at slot %d (block %d) after %d block(s):"
+                    + " the state is incomplete from here and is NOT marked complete: %s",
+                b.slotNo(), b.blockNo(), folded, applyFailed));
+        return folded;
+      }
       folded++;
       if (folded % PROGRESS_EVERY == 0) {
         LOG.log(
@@ -301,7 +326,13 @@ public final class FromGenesisCertStateReplay {
                 "↻ from-genesis: rebuilding CertState from the local chain: %d/%d block(s)…",
                 folded, total));
       }
-      cursor = chainDb.atNumber(b.blockNo() + 1);
+      final long next = b.blockNo() + 1;
+      cursor = SettledSinkReplay.readOrStop(() -> chainDb.atNumber(next), next);
+    }
+    if (folded < total) {
+      // AD13: the store ended (or refused a read, readOrStop logged it) before every block was
+      // folded: an incomplete rebuild, counted so it is never mistaken for a full one.
+      REPLAY_STOPPED.increment();
     }
     LOG.log(
         System.Logger.Level.INFO,
