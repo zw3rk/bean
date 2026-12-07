@@ -32,6 +32,13 @@ import java.time.Instant;
  */
 public record SlotClock(Instant systemStart, Duration slotLength) {
 
+  /** AD149: a zero or negative slot length would divide by zero / run time backwards in slotAt. */
+  public SlotClock {
+    if (slotLength == null || slotLength.isZero() || slotLength.isNegative()) {
+      throw new IllegalArgumentException("slotLength must be positive, was " + slotLength);
+    }
+  }
+
   /**
    * The slot containing {@code time} (floored). C-HIGH-04: a {@code time} before {@code
    * systemStart} (clock skew, a misconfigured genesis) would yield a NEGATIVE slot, which

@@ -135,6 +135,32 @@ final class EbCertifierTest {
     assertFalse(certifier.addVote(vote(c, sks, 0, ebHash)));
   }
 
+  /**
+   * AD150: the certifier keeps its own copy of a voter's sigma_m, so mutating the vote's live
+   * signature array after addVote cannot corrupt the later aggregate. (+) the same flow without a
+   * mutation certifies; (-) with the mutation the certificate still verifies.
+   */
+  @Test
+  void ad150_mutatingTheVoteAfterAddVoteDoesNotCorruptTheAggregate() {
+    LeiosCommittee c = committee();
+    List<BigInteger> sks = secretKeys(c);
+    List<byte[]> pks = publicKeys(sks);
+    byte[] ebHash = new byte[32];
+    EbCertifier certifier = new EbCertifier(c, pks, EID, ebHash, TAU_NUM, TAU_DEN);
+    List<LeiosVote.Persistent> votes = new ArrayList<>();
+    for (int id : new int[] {4, 3, 2}) {
+      LeiosVote.Persistent p = (LeiosVote.Persistent) vote(c, sks, id, ebHash);
+      votes.add(p);
+      assertTrue(certifier.addVote(p));
+    }
+    for (LeiosVote.Persistent p : votes) {
+      p.voteSignature()[0] ^= (byte) 0xFF; // a post-offer write through the live accessor array
+    }
+    Optional<LeiosCertificate> cert = certifier.certificate();
+    assertTrue(cert.isPresent());
+    assertTrue(EbCertVerifier.verify(c, pks, cert.get(), ebHash, EID, TAU_NUM, TAU_DEN).valid());
+  }
+
   private static LeiosVote vote(
       LeiosCommittee c, List<BigInteger> sks, int voterId, byte[] ebHash) {
     return LeiosVoter.vote(

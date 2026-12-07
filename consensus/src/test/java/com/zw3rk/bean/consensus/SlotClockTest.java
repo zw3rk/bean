@@ -76,4 +76,14 @@ final class SlotClockTest {
     assertEquals(5, twentySecond.slotAt(START.plusSeconds(100)));
     assertEquals(START.plusSeconds(40), twentySecond.startOf(2));
   }
+
+  /** AD149: a zero/negative/null slot length is refused at construction; positive still works. */
+  @Test
+  void ad149_nonPositiveSlotLengthIsRefused() {
+    for (Duration bad : new Duration[] {Duration.ZERO, Duration.ofSeconds(-1), null}) {
+      org.junit.jupiter.api.Assertions.assertThrows(
+          IllegalArgumentException.class, () -> new SlotClock(START, bad));
+    }
+    assertEquals(3, new SlotClock(START, Duration.ofMillis(500)).slotAt(START.plusMillis(1_600)));
+  }
 }

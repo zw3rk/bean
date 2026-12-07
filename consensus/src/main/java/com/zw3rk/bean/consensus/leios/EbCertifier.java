@@ -104,7 +104,7 @@ public final class EbCertifier {
         committeePublicKeys.get(id), electionId, ebHash, p.voteSignature())) {
       return false; // bad signature
     }
-    sigmaMByVoter.put(id, p.voteSignature());
+    sigmaMByVoter.put(id, p.voteSignature().clone()); // AD150: own copy, as LeiosVoteTally does
     return true;
   }
 
