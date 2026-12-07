@@ -913,9 +913,11 @@ public final class GovernanceTracker implements BlockSink {
     if (skipFolded(point, atTick)) {
       return;
     }
+    wrongEra.check(point, block); // CN2: before any mutation
     ConwayBlockBody body = ConwayShapedBody.of(block);
     try {
       foldChecked(point, body, endorserBlockTxBodies, atTick);
+      wrongEra.recordFolded(point, block);
     } catch (Throwable t) {
       // CON5-1: a fold that dies before commitCheckpoint must not leave its uncommitted
       // mutations behind — unwind the open window and rethrow, so the compensating
@@ -944,8 +946,10 @@ public final class GovernanceTracker implements BlockSink {
     if (skipFolded(point, atTick)) {
       return;
     }
+    wrongEra.check(point, block); // CN2: before any mutation
     try {
       foldChecked(point, body, endorserBlockTxBodies, atTick);
+      wrongEra.recordFolded(point, block);
     } catch (Throwable t) {
       unwindPendingChanges();
       throw t;
@@ -2111,6 +2115,7 @@ public final class GovernanceTracker implements BlockSink {
     if (currentPoint != null && point.slot() >= currentPoint.slot()) {
       return;
     }
+    wrongEra.rollbackTo(point); // CN2: the era floor follows the chain back
     // Merge every checkpoint above the target (#28: newest→oldest) into one set of overrides. Later
     // puts in this loop (older checkpoints) overwrite earlier ones, so the surviving value per
     // touched id/staker/DRep is from the OLDEST undone checkpoint — the value immediately before
@@ -2604,6 +2609,19 @@ public final class GovernanceTracker implements BlockSink {
    * is not migrated again.
    */
   private int protocolMajor = VoteDelegationState.CONWAY_GENESIS_MAJOR;
+
+  /** CN2: refuses (gated) or counts a block whose era is older than the chain's era floor. */
+  private WrongEraGuard wrongEra = new WrongEraGuard();
+
+  /** CN2: replace the wrong-era guard (tests, and a boot that wires the gate explicitly). */
+  public synchronized void setWrongEraGuard(WrongEraGuard guard) {
+    this.wrongEra = java.util.Objects.requireNonNull(guard, "guard");
+  }
+
+  /** CN2: the wrong-era guard, for the counter. */
+  public WrongEraGuard wrongEraGuard() {
+    return wrongEra;
+  }
 
   /** Told the enacted major after this tracker has applied it, so the σ index can follow. */
   private java.util.function.IntConsumer protocolMajorListener = major -> {};

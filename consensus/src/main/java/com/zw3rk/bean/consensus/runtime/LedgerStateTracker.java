@@ -345,6 +345,19 @@ public final class LedgerStateTracker
     this.decisionLog = log;
   }
 
+  /** CN2: refuses (gated) or counts a block whose era is older than the chain's era floor. */
+  private WrongEraGuard wrongEra = new WrongEraGuard();
+
+  /** CN2: replace the wrong-era guard (tests, and a boot that wires the gate explicitly). */
+  public synchronized void setWrongEraGuard(WrongEraGuard guard) {
+    this.wrongEra = java.util.Objects.requireNonNull(guard, "guard");
+  }
+
+  /** CN2: the wrong-era guard, for the counter. */
+  public WrongEraGuard wrongEraGuard() {
+    return wrongEra;
+  }
+
   /**
    * The σ-fold failure posture (see {@link #recordFoldFailure} / {@link #setFoldFailureEnforce}):
    * MONITOR by default — count + banner + keep folding, because wedging the follow on one payload
@@ -866,6 +879,7 @@ public final class LedgerStateTracker
     // decode/mutation failure leaves the state bit-for-bit at the parent and currentPoint
     // untouched.
     final LedgerPoint priorPoint = currentPoint;
+    wrongEra.check(point, block); // CN2: before the undo frame opens, so a refusal mutates nothing
     // Open this block's undo frame, fold a certified EB's closure onto the UNTICKED parent state,
     // then cross any epoch boundary the block passes BEFORE folding its own transactions (the new
     // mark is frozen from the prior epoch's final state, matching the ledger's TICK) — all recorded
@@ -950,6 +964,7 @@ public final class LedgerStateTracker
       // P2-A: the live block-adoption path re-arms the background reward precomputation once this
       // epoch's pulser has started (a no-op before the randomness window or on identical inputs).
       maybeStartRewardPrecompute(point.slot());
+      wrongEra.recordFolded(point, block); // CN2: last, so a throw above leaves no floor entry
     } catch (RuntimeException | Error e) {
       // A1/STATE-01: a decode/mutation throw after beginBlock (e.g. a malformed body reaching
       // ConwayShapedBody.of AFTER recordBlock mutated) must leave NO partial state. Undo this
@@ -1792,6 +1807,7 @@ public final class LedgerStateTracker
     // Precise undo: reverse every block newer than the point (plan item 4), then track the point so
     // a re-apply of the rolled-back range is not skipped by the idempotency guard.
     ledgerState.rollbackTo(point);
+    wrongEra.rollbackTo(point); // CN2: the era floor follows the chain back
     if (currentPoint == null || point.slot() < currentPoint.slot()) {
       currentPoint = point;
     }
