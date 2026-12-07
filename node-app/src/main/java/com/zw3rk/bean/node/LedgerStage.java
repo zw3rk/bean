@@ -1400,7 +1400,9 @@ final class LedgerStage {
    * decides: a Dijkstra birth (or a legacy Dijkstra-major genesis) builds the 54-entry Dijkstra
    * state, a Conway birth (scheduled, or a legacy Conway-major genesis) the 31-entry Conway state,
    * and anything unbootable — or unreadable — stays unbuilt. The boot's located node config travels
-   * in (not a re-located sibling) so B1 judges the schedule the forge judges. Never throws.
+   * in (not a re-located sibling) so B1 judges the schedule the forge judges. Never throws, except
+   * for a declared {@code *GenesisHash} mismatch, which refuses the boot fail-closed instead of
+   * degrading to the frozen scalars.
    */
   static FromGenesisParamFollower.Built genesisParamState(
       BootConfigStage.BootConfig bootConfig) {

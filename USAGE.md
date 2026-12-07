@@ -1156,6 +1156,15 @@ dropped. A boundary that changes no mempool parameter does not touch the mempool
   frozen posture (the shelley-genesis scalars plus the reference-script caps). Then, and on any
   from-genesis boot whose network parameters cannot be built, the boot logs `⚠️ PPARAMS-SOURCE
   from-genesis mempool: source=genesis-scalars (frozen ...) because <reason>`.
+- From-genesis block validation: beside the mempool the boot arms a phase-1 `BlockValidator`
+  over the same live view. It is MONITOR by default (boot line `🌿 from-genesis block validator
+  ARMED in MONITOR mode ...`; divergences are logged, `bean_block_rejections_total` does not
+  move, adoption never blocks). `--enforce-from-genesis` arms ENFORCE instead (boot line `...
+  ARMED in ENFORCE mode ...`): the first followed block bean's phase-1 rejects is refused, the
+  `bean_block_rejections_total` counter increments, and the single-peer follow halts. For
+  testing an invalid block (or a modified `minFeeA`) from genesis. The `--monitor` kill-switch
+  still disarms it, and the enforcement-posture banner reports the wired mode (`phase-1: follow
+  monitor` vs `enforce (halts)`).
 
 ## From-genesis parameter shadow (B1)
 

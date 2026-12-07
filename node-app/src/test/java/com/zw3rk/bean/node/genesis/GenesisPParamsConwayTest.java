@@ -119,4 +119,39 @@ final class GenesisPParamsConwayTest {
     assertEquals(0, pp.govActionDeposit());
     assertEquals(0, pp.drepDeposit());
   }
+
+  /**
+   * Item 6: a Conway-at-genesis devnet on {@code cardano-node 11.1.3} carries {@code
+   * protocolVersion.major = 11} (PV11, the Conway intra-era hard fork) in
+   * {@code shelley-genesis.json}. {@link GenesisPParams#buildConway} must preserve that version —
+   * {@code query protocol-parameters} serves {@code [11, 0]} — with all Alonzo/Conway cost models
+   * and governance params intact. The fixture is the major-8 workbench set with only the version
+   * bumped, so any hard-coded {@code [10, 0]} (or a dropped version) fails here.
+   */
+  @Test
+  void conwayBirthPreservesProtocolVersionEleven() throws Exception {
+    String shelleyPv11 = text("genesis.shelley.json").replace("\"major\": 8", "\"major\": 11");
+    ShelleyGenesis shelley = ShelleyGenesis.parse(shelleyPv11);
+    assertEquals(11, shelley.protocolMajor());
+    GenesisPParams.Inputs inputs =
+        GenesisParamInputs.parseConway(
+            shelley, text("genesis.alonzo.json"), text("genesis.conway.json"));
+    byte[] array = GenesisPParams.toArray(GenesisPParams.buildConway(inputs));
+    com.zw3rk.bean.ledger.conway.Governance.ProtocolVersion version =
+        Enact.protocolVersionOf(array);
+    assertEquals(11, version.major());
+    assertEquals(java.math.BigInteger.ZERO, version.exactMinor());
+    ProtocolParams pp = SnapshotLoader.protocolParamsFromArray(array);
+    assertEquals(90112, pp.maxBlockBodySize());
+    assertEquals(14000000, pp.maxTxExUnitsMem());
+    assertEquals(10000000000L, pp.maxTxExUnitsSteps());
+    List<Long> served =
+        pp.costModels()
+            .forLanguage(CostModels.PLUTUS_V1)
+            .map(l -> java.util.Arrays.stream(l).boxed().toList())
+            .orElseThrow(() -> new AssertionError("no PlutusV1 model served"));
+    assertEquals(166, served.size(), "the alonzo cost model survives the PV11 build");
+    assertEquals(0, pp.govActionDeposit(), "the conway governance seed survives the PV11 build");
+    assertEquals(0, pp.drepDeposit());
+  }
 }

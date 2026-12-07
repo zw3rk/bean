@@ -19,6 +19,7 @@ package com.zw3rk.bean.node.genesis;
 import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
 import com.zw3rk.bean.ledger.conway.CostModels;
 import com.zw3rk.bean.ledger.conway.GenesisPParams;
+import com.zw3rk.bean.node.NodeConfigFile;
 import com.zw3rk.bean.ledger.conway.HardForkPParams;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Ratio;
@@ -61,11 +62,41 @@ public final class GenesisParamInputs {
    */
   public static GenesisPParams.Inputs readSiblings(Path shelleyGenesisFile, ShelleyGenesis shelley)
       throws IOException {
+    return readSiblings(shelleyGenesisFile, shelley, null);
+  }
+
+  /**
+   * As {@link #readSiblings(Path, ShelleyGenesis)}, resolving each sibling through the located
+   * node config first (Item 4: a {@code config.json} {@code *GenesisFile} wins over the fixed
+   * sibling name) and failing closed on a declared {@code *GenesisHash} mismatch (Item 5). A null
+   * config keeps the legacy sibling-only read byte for byte.
+   *
+   * @throws IOException when a file is missing or unreadable
+   * @throws IllegalArgumentException when a file does not hold what a W42 chain needs
+   */
+  public static GenesisPParams.Inputs readSiblings(
+      Path shelleyGenesisFile, ShelleyGenesis shelley, NodeConfigFile nodeConfig)
+      throws IOException {
     return parse(
         shelley,
-        read(shelleyGenesisFile, ALONZO_FILE),
-        read(shelleyGenesisFile, ConwayGenesis.FILE_NAME),
-        read(shelleyGenesisFile, DijkstraGenesis.FILE_NAME));
+        read(
+            shelleyGenesisFile,
+            NodeConfigFile.ALONZO_GENESIS_FILE,
+            ALONZO_FILE,
+            NodeConfigFile.ALONZO_GENESIS_HASH,
+            nodeConfig),
+        read(
+            shelleyGenesisFile,
+            NodeConfigFile.CONWAY_GENESIS_FILE,
+            ConwayGenesis.FILE_NAME,
+            NodeConfigFile.CONWAY_GENESIS_HASH,
+            nodeConfig),
+        read(
+            shelleyGenesisFile,
+            NodeConfigFile.DIJKSTRA_GENESIS_FILE,
+            DijkstraGenesis.FILE_NAME,
+            NodeConfigFile.DIJKSTRA_GENESIS_HASH,
+            nodeConfig));
   }
 
   private static String read(Path shelleyGenesisFile, String name) throws IOException {
@@ -74,6 +105,21 @@ public final class GenesisParamInputs {
       throw new IOException(name + " is missing beside the shelley genesis");
     }
     return Files.readString(file);
+  }
+
+  private static String read(
+      Path shelleyGenesisFile,
+      String fileKey,
+      String defaultName,
+      String hashKey,
+      NodeConfigFile nodeConfig)
+      throws IOException {
+    if (nodeConfig == null) {
+      return read(shelleyGenesisFile, defaultName);
+    }
+    return new String(
+        nodeConfig.readGenesisBytes(fileKey, defaultName, shelleyGenesisFile, hashKey),
+        java.nio.charset.StandardCharsets.UTF_8);
   }
 
   /**
@@ -85,10 +131,34 @@ public final class GenesisParamInputs {
    */
   public static GenesisPParams.Inputs readConwaySiblings(
       Path shelleyGenesisFile, ShelleyGenesis shelley) throws IOException {
+    return readConwaySiblings(shelleyGenesisFile, shelley, null);
+  }
+
+  /**
+   * As {@link #readConwaySiblings(Path, ShelleyGenesis)}, resolving through the located node
+   * config first and failing closed on a declared hash mismatch (see {@link
+   * #readSiblings(Path, ShelleyGenesis, NodeConfigFile)}).
+   *
+   * @throws IOException when a file is missing or unreadable
+   * @throws IllegalArgumentException when a file does not hold what a Conway chain needs
+   */
+  public static GenesisPParams.Inputs readConwaySiblings(
+      Path shelleyGenesisFile, ShelleyGenesis shelley, NodeConfigFile nodeConfig)
+      throws IOException {
     return parseConway(
         shelley,
-        read(shelleyGenesisFile, ALONZO_FILE),
-        read(shelleyGenesisFile, ConwayGenesis.FILE_NAME));
+        read(
+            shelleyGenesisFile,
+            NodeConfigFile.ALONZO_GENESIS_FILE,
+            ALONZO_FILE,
+            NodeConfigFile.ALONZO_GENESIS_HASH,
+            nodeConfig),
+        read(
+            shelleyGenesisFile,
+            NodeConfigFile.CONWAY_GENESIS_FILE,
+            ConwayGenesis.FILE_NAME,
+            NodeConfigFile.CONWAY_GENESIS_HASH,
+            nodeConfig));
   }
 
   /** As {@link #readSiblings}, from the text of the files. */

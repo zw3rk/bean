@@ -32,6 +32,7 @@ import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraTxLevels;
 import com.zw3rk.bean.node.genesis.ConwayGenesis;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -165,16 +166,41 @@ final class BootConfigStage {
     Path socket = cfg.socket();
     Path snapshotState = cfg.snapshotState();
     Path shelleyGenesisFile = cfg.shelleyGenesis();
+    // rc-2026w44: the network's published node config (--node-config, else
+    // -Dcardano.bean.nodeConfig, else the config.json beside the shelley genesis), found and parsed
+    // ONCE here — BEFORE any genesis file is read, because genesis resolution (Item 4) and hash
+    // verification (Item 5) read this document.
+    final NodeConfigFile nodeConfig =
+        NodeConfigFile.locate(cfg.nodeConfigFile(), System::getProperty, shelleyGenesisFile);
+    LOG.log(System.Logger.Level.INFO, nodeConfig.describe());
+    // Item 4: no --shelley-genesis, but the node config names ShelleyGenesisFile — adopt it when
+    // it resolves cleanly (readable). Absent/unreadable keeps the historical null, so every boot
+    // and test that relies on a missing --shelley-genesis failing behaves exactly as before.
+    final Path resolvedShelleyGenesisFile =
+        shelleyGenesisFile != null ? shelleyGenesisFile : shelleyGenesisFromConfig(nodeConfig);
     // T1.5 (#51): parse the shelley-genesis once when given, so the producer can seed its consensus
     // state from it on a snapshot-less net (system-start, epoch schedule, and the per-pool σ from
     // staking) — the four blockers that previously disabled production on the magic-164 devnet. The
     // raw JSON is kept too: the staking block (pools/stake) is dropped by ShelleyGenesis (a clock/
     // consensus record), and GenesisStakeDistribution re-parses it from the JSON to derive σ.
-    String shelleyGenesisJson =
-        shelleyGenesisFile == null
+    // Item 5: the bytes are kept (not just the string) so a declared ShelleyGenesisHash is
+    // verified against the raw file, exactly as hashed.
+    byte[] shelleyGenesisBytes =
+        resolvedShelleyGenesisFile == null
             ? null
             : BootTimers.global()
-                .phase("boot.genesis-read", () -> Files.readString(shelleyGenesisFile));
+                .phase("boot.genesis-read", () -> Files.readAllBytes(resolvedShelleyGenesisFile));
+    if (shelleyGenesisBytes != null) {
+      NodeConfigFile.verifyGenesisHash(
+          nodeConfig,
+          NodeConfigFile.SHELLEY_GENESIS_HASH,
+          shelleyGenesisBytes,
+          resolvedShelleyGenesisFile.toString());
+    }
+    String shelleyGenesisJson =
+        shelleyGenesisBytes == null
+            ? null
+            : new String(shelleyGenesisBytes, StandardCharsets.UTF_8);
     // sigma-8b: govActionLifetime lives in the CONWAY genesis, which bean's CLI never took. Without
     // it the from-genesis path never tracks tabled proposal deposits (LedgerState gates tracking on
     // a seeded lifetime), so NO deposit is ever returned -- neither at expiry (sigma-4) nor at
@@ -190,15 +216,8 @@ final class BootConfigStage {
     // (committee, voting thresholds, the governance scalars): from genesis this file is the only
     // source of everything RATIFY needs that is not folded off the chain, and without it the
     // recurring monitor -- and with it the ENACTMENT deposit return -- could never be armed.
-    Optional<ConwayGenesis> conwayGenesis = loadConwayGenesis(shelleyGenesisFile);
-    // rc-2026w44: the network's published node config (--node-config, else
-    // -Dcardano.bean.nodeConfig, else the config.json beside the shelley genesis), found and parsed
-    // ONCE here. Every node setting bean honours from it reads this document, each with its own
-    // refusal rule: LeiosAdaptiveEndorsements (EB sizing, off with a WARNING on an unusable file),
-    // TxSubmissionLogicVersion / TxSubmissionInitDelay and EgressBudgetMbps (refuse boot).
-    final NodeConfigFile nodeConfig =
-        NodeConfigFile.locate(cfg.nodeConfigFile(), System::getProperty, shelleyGenesisFile);
-    LOG.log(System.Logger.Level.INFO, nodeConfig.describe());
+    Optional<ConwayGenesis> conwayGenesis =
+        loadConwayGenesis(resolvedShelleyGenesisFile, nodeConfig);
     java.util.OptionalLong genesisGovActionLifetime =
         conwayGenesis
             .map(ConwayGenesis::govActionLifetimeIfPresent)
@@ -219,7 +238,9 @@ final class BootConfigStage {
     GenesisInjectionHolder genesisInjection =
         GenesisInjectionHolder.forBoot(
             shelleyGenesisJson,
-            shelleyGenesisFile == null ? null : shelleyGenesisFile.toAbsolutePath().getParent());
+            resolvedShelleyGenesisFile == null
+                ? null
+                : resolvedShelleyGenesisFile.toAbsolutePath().getParent());
     // Fail-closed typo guard, once, up front: an unrecognised label on a public Cardano magic is
     // a mistyped public network name, and later seams (target resolution, schedule derivation,
     // snapshot overlay) each assume a previous stage already refused it. Running the guard here —
@@ -248,7 +269,8 @@ final class BootConfigStage {
     // genesis's update keys 34 and 35.
     Optional<com.zw3rk.bean.node.genesis.DijkstraGenesis> dijkstraGenesis =
         cfg.leios()
-            ? com.zw3rk.bean.node.genesis.DijkstraGenesis.readSibling(shelleyGenesisFile)
+            ? com.zw3rk.bean.node.genesis.DijkstraGenesis.readSibling(
+                resolvedShelleyGenesisFile, nodeConfig)
             : Optional.empty();
     // LF2 (step 5, gate G4): the generation, the BLS round trip and the Dijkstra level projection
     // are armed only in a process that runs the Dijkstra era (--leios). Without it nothing is
@@ -547,7 +569,7 @@ final class BootConfigStage {
         producerProtocolMajor,
         securityParamK,
         shelleyGenesis,
-        shelleyGenesisFile,
+        resolvedShelleyGenesisFile,
         snapshotState,
         socket,
         target,
@@ -555,6 +577,39 @@ final class BootConfigStage {
         vrfKeyBinding,
         com.zw3rk.bean.node.sync.SyncTimers.fromSystemProperty(),
         nodeConfig);
+  }
+
+  /**
+   * Item 4: the shelley genesis from {@code config.json}'s {@code ShelleyGenesisFile} when no
+   * {@code --shelley-genesis} was passed. Adopted only when it resolves cleanly to a readable
+   * file (relative to the config's directory unless absolute); anything else keeps the
+   * historical null so boots and tests that rely on a missing shelley genesis failing behave
+   * exactly as before.
+   */
+  private static Path shelleyGenesisFromConfig(NodeConfigFile nodeConfig) {
+    if (nodeConfig == null || !nodeConfig.loaded()) {
+      return null;
+    }
+    Path file;
+    try {
+      file =
+          nodeConfig.resolveGenesisFile(
+              NodeConfigFile.SHELLEY_GENESIS_FILE, "shelley-genesis.json", null);
+    } catch (RuntimeException e) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "🌿 --node-config ShelleyGenesisFile is not a valid path (" + e + ") — ignoring");
+      return null;
+    }
+    if (file != null && Files.isReadable(file)) {
+      LOG.log(
+          System.Logger.Level.INFO,
+          "🌿 shelley genesis from --node-config ShelleyGenesisFile: "
++              file
+              + " (no --shelley-genesis given)");
+      return file;
+    }
+    return null;
   }
 
   /**

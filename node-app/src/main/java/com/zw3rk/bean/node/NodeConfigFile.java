@@ -16,12 +16,15 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.util.HexFormat;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.Function;
 
 /**
@@ -53,6 +56,30 @@ public record NodeConfigFile(State state, String source, Map<?, ?> keys, String 
 
   /** The sibling of the shelley genesis read when nothing names a file. */
   public static final String FILE_NAME = "config.json";
+
+  /** {@code config.json} key naming the shelley genesis file (Item 4). */
+  public static final String SHELLEY_GENESIS_FILE = "ShelleyGenesisFile";
+
+  /** {@code config.json} key naming the alonzo genesis file (Item 4). */
+  public static final String ALONZO_GENESIS_FILE = "AlonzoGenesisFile";
+
+  /** {@code config.json} key naming the conway genesis file (Item 4). */
+  public static final String CONWAY_GENESIS_FILE = "ConwayGenesisFile";
+
+  /** {@code config.json} key naming the dijkstra genesis file (Item 4). */
+  public static final String DIJKSTRA_GENESIS_FILE = "DijkstraGenesisFile";
+
+  /** {@code config.json} key pinning the shelley genesis Blake2b-256 (Item 5). */
+  public static final String SHELLEY_GENESIS_HASH = "ShelleyGenesisHash";
+
+  /** {@code config.json} key pinning the alonzo genesis Blake2b-256 (Item 5). */
+  public static final String ALONZO_GENESIS_HASH = "AlonzoGenesisHash";
+
+  /** {@code config.json} key pinning the conway genesis Blake2b-256 (Item 5). */
+  public static final String CONWAY_GENESIS_HASH = "ConwayGenesisHash";
+
+  /** {@code config.json} key pinning the dijkstra genesis Blake2b-256 (Item 5). */
+  public static final String DIJKSTRA_GENESIS_HASH = "DijkstraGenesisHash";
 
   /** What was found. */
   public enum State {
@@ -112,6 +139,150 @@ public record NodeConfigFile(State state, String source, Map<?, ?> keys, String 
     }
     Path dir = shelleyGenesis.toAbsolutePath().getParent();
     return dir == null ? null : dir.resolve(FILE_NAME);
+  }
+
+  /**
+   * A declared {@code *GenesisHash} mismatch: the operator pinned a genesis file this process did
+   * not load. An unchecked {@link IllegalArgumentException} so callers whose contract degrades on
+   * {@link IOException} / ordinary parse failures ({@link FromGenesisParamFollower}, {@link
+   * GovernanceBoot#loadConwayGenesis}) still refuse the boot instead of silently following a
+   * different genesis: every one of them rethrows this past its lenient catch.
+   */
+  public static final class GenesisHashMismatchException extends IllegalArgumentException {
+    GenesisHashMismatchException(String message) {
+      super(message);
+    }
+  }
+
+  /**
+   * The trimmed non-blank string value of {@code key}, or empty when the key is absent, null,
+   * blank, or not a string.
+   */
+  public Optional<String> textValue(String key) {
+    Object v = keys.get(key);
+    if (!(v instanceof String s) || s.isBlank()) {
+      return Optional.empty();
+    }
+    return Optional.of(s.trim());
+  }
+
+  /**
+   * The directory holding this config document (the parent of {@link #source}), or null when the
+   * document was never read from a file. Custom {@code *GenesisFile} names resolve against this
+   * directory unless absolute.
+   */
+  public Path configDir() {
+    if (!loaded()) {
+      return null;
+    }
+    try {
+      Path dir = Path.of(source).toAbsolutePath().getParent();
+      return dir;
+    } catch (RuntimeException e) {
+      return null;
+    }
+  }
+
+  /**
+   * Resolve a genesis file (Item 4): the {@code config.json} {@code fileKey} first — relative to
+   * this document's directory unless absolute — falling back to {@code defaultName} beside {@code
+   * shelleyGenesisFile} when the key is absent or blank. Null only when the key is absent and
+   * there is no shelley genesis to resolve a sibling from.
+   */
+  public Path resolveGenesisFile(
+      String fileKey, String defaultName, Path shelleyGenesisFile) {
+    Optional<String> configured = textValue(fileKey);
+    if (configured.isPresent()) {
+      Path named = Path.of(configured.get());
+      if (named.isAbsolute()) {
+        return named;
+      }
+      Path dir = configDir();
+      if (dir != null) {
+        return dir.resolve(named);
+      }
+      if (shelleyGenesisFile != null) {
+        Path base = shelleyGenesisFile.toAbsolutePath().getParent();
+        if (base != null) {
+          return base.resolve(named);
+        }
+      }
+      return named;
+    }
+    if (shelleyGenesisFile == null) {
+      return null;
+    }
+    return shelleyGenesisFile.resolveSibling(defaultName);
+  }
+
+  /**
+   * Read a genesis file's raw bytes (Item 4 + 5): resolve via {@link #resolveGenesisFile}, read,
+   * and fail closed when the declared {@code hashKey} mismatches.
+   *
+   * @throws IOException when no source resolves or the file cannot be read; an explicitly named
+   *     but unreadable file is named, while an absent default sibling keeps the historical
+   *     "missing beside the shelley genesis" wording
+   * @throws GenesisHashMismatchException when the declared hash mismatches the raw bytes
+   */
+  public byte[] readGenesisBytes(
+      String fileKey, String defaultName, Path shelleyGenesisFile, String hashKey)
+      throws IOException {
+    boolean configured = textValue(fileKey).isPresent();
+    Path file;
+    try {
+      file = resolveGenesisFile(fileKey, defaultName, shelleyGenesisFile);
+    } catch (RuntimeException e) {
+      throw new IOException(fileKey + " is not a valid path: " + e.getMessage(), e);
+    }
+    if (file == null || !Files.isReadable(file)) {
+      if (!configured) {
+        throw new IOException(defaultName + " is missing beside the shelley genesis");
+      }
+      throw new IOException(fileKey + " names " + file + " which is not readable");
+    }
+    byte[] bytes = Files.readAllBytes(file);
+    verifyGenesisHash(this, hashKey, bytes, file.toString());
+    return bytes;
+  }
+
+  /**
+   * Fail closed when {@code config.json} declares {@code hashKey} and it is not the Blake2b-256
+   * of the loaded file's raw bytes (Item 5): the operator pinned a different genesis than the
+   * process loaded. Absent/blank keys (or an unloaded config) pass silently, so existing
+   * synthetic configs without hashes behave exactly as before. {@code ByronGenesisHash} is
+   * deliberately never verified here: upstream hashes the canonical JSON, not the raw bytes, and
+   * bean loads no Byron genesis on this path.
+   *
+   * @param config the located node config, or null
+   * @param hashKey the {@code *GenesisHash} key, e.g. {@link #SHELLEY_GENESIS_HASH}
+   * @param rawBytes the genesis file's raw bytes as read from disk
+   * @param fileLabel the file for the refusal message (a path)
+   * @throws GenesisHashMismatchException on mismatch (compared case-insensitively: an uppercase
+   *     declaration matches the lowercase digest)
+   */
+  public static void verifyGenesisHash(
+      NodeConfigFile config, String hashKey, byte[] rawBytes, String fileLabel) {
+    if (config == null || !config.loaded() || rawBytes == null) {
+      return;
+    }
+    Optional<String> declared = config.textValue(hashKey);
+    if (declared.isEmpty()) {
+      return;
+    }
+    String expected = declared.get();
+    String actual = HexFormat.of().formatHex(Blake2b.hash256(rawBytes));
+    if (!expected.equalsIgnoreCase(actual)) {
+      throw new GenesisHashMismatchException(
+          "genesis hash mismatch for "
+              + fileLabel
+              + ": config.json declares "
+              + hashKey
+              + " "
+              + expected
+              + " but the file's Blake2b-256 is "
+              + actual
+              + " — refusing to follow a different genesis than the operator pinned");
+    }
   }
 
   /**

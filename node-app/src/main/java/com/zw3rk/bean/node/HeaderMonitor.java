@@ -620,6 +620,14 @@ public final class HeaderMonitor {
   }
 
   /**
+   * Whether this monitor rejects a diverging header (see {@link #setEnforce}). Package-visible so
+   * the enforcement-posture banner reports the wired fact, never the flag alone (A-HIGH-14).
+   */
+  boolean enforcing() {
+    return enforce;
+  }
+
+  /**
    * HC11: whether this monitor's op-cert counters are upstream's complete map — the snapshot's own
    * {@code PraosState} map, advanced by EVERY header since the snapshot point. Only then is a
    * first-seen issuer bounded to upstream's baseline 0 ({@code n ∈ {0, 1}}). A warm restart

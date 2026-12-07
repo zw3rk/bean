@@ -37,6 +37,12 @@ public record NodeConfig(
     Path shelleyGenesis,
     Path leadershipIcal,
     boolean enforceValidation,
+    // --enforce-from-genesis: arm the from-genesis (snapshot-less) BlockValidator in ENFORCE
+    // phase-1 instead of the default MONITOR, so a followed block bean's phase-1 rejects is
+    // refused (and counted + halts the single-peer follow) rather than logged. Off by default:
+    // an operator testing an invalid block (or a modified minFeeA) opts in explicitly. The
+    // global --monitor kill-switch still disarms it. See SnapshotBoot#buildFromGenesisValidator.
+    boolean enforceFromGenesis,
     List<String> peers,
     int ledgerPeerTarget,
     boolean insecureSnapshot,
@@ -441,11 +447,16 @@ public record NodeConfig(
     // lode/runbooks/enforcement-flips.md. KILL-SWITCH: BEAN_ENFORCE_VALIDATION=0 (or --monitor)
     // reverts to monitor mode.
     boolean enforceValidation = !isEnvFalse(env.get("BEAN_ENFORCE_VALIDATION"));
+    // --enforce-from-genesis: opt-in ENFORCE for the from-genesis phase-1 block validator
+    // (default MONITOR; see the record field). No env default: an explicit flag only.
+    boolean enforceFromGenesis = false;
     // --peers host:port,host:port (experimental): follow MULTIPLE peers and run bean's own Praos
     // fork choice across their candidate chains (MultiPeerFollower) instead of trusting one peer
-    // (NodeFollower). OFF by default — gate it on the fork-choice soak. Requires --snapshot (the
-    // per-peer header validators are seeded from the snapshot). Stage 1: each peer connection also
-    // diffuses (serves our chain so forged blocks propagate + push/pull the shared mempool).
+    // (NodeFollower). OFF by default — gate it on the fork-choice soak. Requires --snapshot or
+    // --shelley-genesis (the per-peer header validators are seeded from the snapshot, or from
+    // the from-genesis nonce fold + live distribution on a snapshot-less net). Stage 1: each peer
+    // connection also diffuses (serves our chain so forged blocks propagate + push/pull the
+    // shared mempool).
     List<String> peers = List.of();
     // --ledger-peers N (P2P): curate the multi-peer follow set from the ledger — the --peers roots
     // plus N stake-weighted, DNS-resolved ledger-pool relays (GovernorPeerProvider). Requires
@@ -729,6 +740,7 @@ public record NodeConfig(
         case "--leadership-ical" -> leadershipIcal = Path.of(args[++i]);
         case "--enforce-validation" -> enforceValidation = true;
         case "--monitor", "--no-enforce-validation" -> enforceValidation = false; // kill-switch
+        case "--enforce-from-genesis" -> enforceFromGenesis = true;
         case "--peers" -> peers = parseCommaList("--peers", args[++i]);
         case "--ledger-peers" -> ledgerPeerTarget = Integer.parseInt(args[++i]);
         case "--ledger-peer-min-distinct" -> ledgerPeerMinDistinct = Integer.parseInt(args[++i]);
@@ -902,6 +914,7 @@ public record NodeConfig(
         shelleyGenesis,
         leadershipIcal,
         enforceValidation,
+        enforceFromGenesis,
         peers,
         ledgerPeerTarget,
         insecureSnapshot,

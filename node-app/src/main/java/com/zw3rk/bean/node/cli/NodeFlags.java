@@ -103,11 +103,17 @@ public final class NodeFlags {
               "Monitor mode: log the divergence instead of rejecting. The kill-switch for"
                   + " --enforce-validation.")
               .alias("--monitor"),
+          of(NETWORK, "--enforce-from-genesis", null, "off",
+              "Arm the from-genesis (snapshot-less) phase-1 block validator in ENFORCE mode"
+                  + " instead of the default MONITOR, so a followed block bean's phase-1 rejects"
+                  + " is refused rather than logged. For testing an invalid block or a modified"
+                  + " minFeeA from genesis. The --monitor kill-switch still disarms it."),
           // PEERS
           of(PEERS, "--peers", "HOST:PORT,...", "none",
               "Follow several peers and run bean's own Praos fork choice across their candidate"
-                  + " chains instead of trusting one peer. Requires --snapshot. Each peer"
-                  + " connection also diffuses the node's chain."),
+                  + " chains instead of trusting one peer. Requires --snapshot or"
+                  + " --shelley-genesis (from-genesis seeds the validators from the nonce fold)."
+                  + " Each peer connection also diffuses the node's chain."),
           of(PEERS, "--ledger-peers", "N", "0 (off)",
               "Curate the follow set from the ledger: the --peers roots plus N stake-weighted,"
                   + " DNS-resolved relays of ledger pools. Requires --snapshot. Range 0 to"

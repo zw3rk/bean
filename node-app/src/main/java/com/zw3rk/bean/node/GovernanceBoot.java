@@ -2857,24 +2857,47 @@ final class GovernanceBoot {
    * following.
    */
   static Optional<ConwayGenesis> loadConwayGenesis(Path shelleyGenesisFile) {
+    return loadConwayGenesis(shelleyGenesisFile, null);
+  }
+
+  /**
+   * As {@link #loadConwayGenesis(Path)}, resolving through the located node config first (Item
+   * 4) and failing closed on a declared {@code ConwayGenesisHash} mismatch (Item 5). A null
+   * config keeps the legacy sibling-only read. Only the hash mismatch throws — every other
+   * failure still degrades to unseeded tracking, as before.
+   */
+  static Optional<ConwayGenesis> loadConwayGenesis(
+      Path shelleyGenesisFile, NodeConfigFile nodeConfig) {
     try {
-      Optional<ConwayGenesis> parsed = ConwayGenesis.readSibling(shelleyGenesisFile);
+      Optional<ConwayGenesis> parsed = ConwayGenesis.readSibling(shelleyGenesisFile, nodeConfig);
       parsed.ifPresent(
-          conway ->
-              LOG.log(
-                  System.Logger.Level.WARNING,
-                  String.format(
-                      "🏛️  conway-genesis: govActionLifetime=%s seeded from %s (proposal-deposit"
-                          + " tracking armed from genesis); %d committee member(s), voting"
-                          + " thresholds %s",
-                      conway.govActionLifetimeIfPresent().stream()
-                          .mapToObj(Long::toString)
-                          .findFirst()
-                          .orElse("absent"),
-                      shelleyGenesisFile.resolveSibling(ConwayGenesis.FILE_NAME),
-                      conway.committeeMembers().size(),
-                      conway.ratifyCapable() ? "present" : "ABSENT (no RATIFY seed)")));
+          conway -> {
+            Path seededFrom =
+                nodeConfig == null
+                    ? (shelleyGenesisFile == null
+                        ? null
+                        : shelleyGenesisFile.resolveSibling(ConwayGenesis.FILE_NAME))
+                    : nodeConfig.resolveGenesisFile(
+                        NodeConfigFile.CONWAY_GENESIS_FILE,
+                        ConwayGenesis.FILE_NAME,
+                        shelleyGenesisFile);
+            LOG.log(
+                System.Logger.Level.WARNING,
+                String.format(
+                    "🏛️  conway-genesis: govActionLifetime=%s seeded from %s (proposal-deposit"
+                        + " tracking armed from genesis); %d committee member(s), voting"
+                        + " thresholds %s",
+                    conway.govActionLifetimeIfPresent().stream()
+                        .mapToObj(Long::toString)
+                        .findFirst()
+                        .orElse("absent"),
+                    seededFrom,
+                    conway.committeeMembers().size(),
+                    conway.ratifyCapable() ? "present" : "ABSENT (no RATIFY seed)"));
+          });
       return parsed;
+    } catch (NodeConfigFile.GenesisHashMismatchException mismatch) {
+      throw mismatch;
     } catch (IOException | RuntimeException e) {
       LOG.log(
           System.Logger.Level.WARNING,

@@ -23,6 +23,7 @@ import com.zw3rk.bean.ledger.conway.DijkstraW41Parameters;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.node.NodeConfigFile;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -385,15 +386,39 @@ public record DijkstraGenesis(
    * for it would put bean on the wrong wire with no signal.
    */
   public static Optional<DijkstraGenesis> readSibling(Path shelleyGenesisFile) throws IOException {
-    if (shelleyGenesisFile == null) {
-      return Optional.empty();
-    }
-    Path file = shelleyGenesisFile.resolveSibling(FILE_NAME);
-    if (!Files.isReadable(file)) {
+    return readSibling(shelleyGenesisFile, null);
+  }
+
+  /**
+   * As {@link #readSibling(Path)}, resolving through the located node config first (Item 4: a
+   * {@code config.json} {@code DijkstraGenesisFile} wins over the fixed sibling name) and failing
+   * closed on a declared {@code DijkstraGenesisHash} mismatch (Item 5). A null config keeps the
+   * legacy sibling-only read. An explicitly named but unreadable file throws — the operator asked
+   * for that file — while an absent default sibling still yields {@link Optional#empty()}.
+   */
+  public static Optional<DijkstraGenesis> readSibling(Path shelleyGenesisFile, NodeConfigFile config)
+      throws IOException {
+    boolean configured =
+        config != null && config.textValue(NodeConfigFile.DIJKSTRA_GENESIS_FILE).isPresent();
+    Path file =
+        config == null
+            ? (shelleyGenesisFile == null
+                ? null
+                : shelleyGenesisFile.resolveSibling(FILE_NAME))
+            : config.resolveGenesisFile(
+                NodeConfigFile.DIJKSTRA_GENESIS_FILE, FILE_NAME, shelleyGenesisFile);
+    if (file == null || !Files.isReadable(file)) {
+      if (configured) {
+        throw new IOException(
+            NodeConfigFile.DIJKSTRA_GENESIS_FILE + " names " + file + " which is not readable");
+      }
       return Optional.empty();
     }
     try {
-      String json = Files.readString(file);
+      byte[] bytes = Files.readAllBytes(file);
+      NodeConfigFile.verifyGenesisHash(
+          config, NodeConfigFile.DIJKSTRA_GENESIS_HASH, bytes, file.toString());
+      String json = new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
       DijkstraGenesis genesis = parse(json);
       warnAboutUnknownKeys(file, json);
       return Optional.of(genesis);

@@ -21,7 +21,9 @@ import static com.zw3rk.bean.node.FullNodeMain.networkSystemStart;
 import static com.zw3rk.bean.node.FullNodeMain.seedMempoolProtocolMajor;
 import static com.zw3rk.bean.node.FullNodeMain.slotTimeFromGenesis;
 
+import com.zw3rk.bean.consensus.GenesisVrfReplay;
 import com.zw3rk.bean.consensus.SlotClock;
+import com.zw3rk.bean.consensus.TPraosVrf;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
@@ -35,6 +37,8 @@ import com.zw3rk.bean.diagnostics.snapshot.SnapshotBundleLoader;
 import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.PoolDistribution;
+import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
@@ -46,12 +50,15 @@ import com.zw3rk.bean.storage.CollateralFeeStore;
 import com.zw3rk.bean.storage.EbTxStore;
 import com.zw3rk.bean.storage.LsmUtxoStore;
 import com.zw3rk.bean.storage.RawUtxoStore;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.function.LongFunction;
 
@@ -1129,7 +1136,8 @@ final class SnapshotBoot {
    * branch-gate judge and no anchored-ledger judge. It is built beside the from-genesis mempool,
    * over the same live UTxO view, on the genesis parameters; {@link FromGenesisParamFollower}
    * hands it the network's parameters once B1 exists (after the genesis replay brings them to the
-   * tip's epoch) and at every enactment after. Its phase-1 posture stays MONITOR; phase-2 follows
+   * tip's epoch) and at every enactment after. Its phase-1 posture stays MONITOR by default
+   * (the 6-arg form; {@code --enforce-from-genesis} selects the 7-arg form's ENFORCE); phase-2 follows
    * the configured validation posture and its explicit system-property override. C5: the
    * multi-peer branch ledger
    * gate judges with it and, ENFORCE by default, refuses a branch on the phase-1 divergences it
@@ -1144,6 +1152,24 @@ final class SnapshotBoot {
       boolean enforceValidation) {
     return buildFromGenesisValidator(
         snapshotUtxo.liveView(), snapshotUtxo, genesisParams, networkId, genesis, enforceValidation);
+  }
+
+  /** As above over a {@link LiveUtxo}, with explicit phase-1 enforcement (see the 7-arg form). */
+  static BlockValidator buildFromGenesisValidator(
+      LiveUtxo snapshotUtxo,
+      ProtocolParams genesisParams,
+      int networkId,
+      ShelleyGenesis genesis,
+      boolean enforceValidation,
+      boolean enforcePhase1) {
+    return buildFromGenesisValidator(
+        snapshotUtxo.liveView(),
+        snapshotUtxo,
+        genesisParams,
+        networkId,
+        genesis,
+        enforceValidation,
+        enforcePhase1);
   }
 
   /** As above over an explicit view; {@code pinSource} (nullable) supplies the MONITOR's pins. */
@@ -1169,7 +1195,29 @@ final class SnapshotBoot {
       int networkId,
       ShelleyGenesis genesis,
       boolean enforceValidation) {
-    BlockValidator blockValidator = new BlockValidator(liveView, genesisParams, networkId, false);
+    return buildFromGenesisValidator(
+        liveView, pinSource, genesisParams, networkId, genesis, enforceValidation, false);
+  }
+
+  /**
+   * As above, with explicit phase-1 enforcement ({@code --enforce-from-genesis}, ANDed with the
+   * global posture by the caller so the {@code --monitor} kill-switch still disarms it). Phase-2
+   * keeps following {@code enforceValidation} (and its system-property override), exactly as the
+   * 6-arg form; only the phase-1 verdict flips from log to reject.
+   */
+  static BlockValidator buildFromGenesisValidator(
+      java.util.Map<
+              com.zw3rk.bean.ledger.conway.Transaction.Input,
+              com.zw3rk.bean.ledger.conway.UtxoEntry>
+          liveView,
+      LiveUtxo pinSource,
+      ProtocolParams genesisParams,
+      int networkId,
+      ShelleyGenesis genesis,
+      boolean enforceValidation,
+      boolean enforcePhase1) {
+    BlockValidator blockValidator =
+        new BlockValidator(liveView, genesisParams, networkId, enforcePhase1);
     configurePhase2Posture(blockValidator, enforceValidation);
     if (pinSource instanceof SnapshotUtxoLsm lsm) {
       blockValidator.setParentUtxoPin(lsm::pinnedLiveView);
@@ -1178,6 +1226,75 @@ final class SnapshotBoot {
     blockValidator.setSlotTime(slotTimeFromGenesis(genesis));
     blockValidator.setEpochOfSlot(EpochSchedule.fromGenesis(genesis.epochLength())::epochOf);
     return blockValidator;
+  }
+
+  /**
+   * The single-peer from-genesis header monitor: the same seed the multi-peer per-peer validators
+   * take on a snapshot-less net — η₀ over the shelley-genesis bytes, the genesis epoch schedule,
+   * the genesis Praos params, and the empty initial pool stake / op-cert counters (at genesis no
+   * pool has minted, so the empty map is upstream's complete baseline; a resumed store records
+   * first-seen counters instead — see {@code StorageStage.armHeaderMonitorOcertBaseline}).
+   * MONITOR by default ({@code --enforce-from-genesis} selects ENFORCE, ANDed with the global
+   * posture by the caller so the {@code --monitor} kill-switch still disarms it). The per-epoch
+   * live stake distribution arrives later through the shared G1b wiring ({@code
+   * ValidationStage} feeds every wired monitor), so leadership-σ past epoch 0 is deferred, never
+   * refused, in MONITOR mode. Returns {@code null} with a loud warning when the seed cannot be
+   * read — except under ENFORCE, where an unwired monitor is FATAL (A-HIGH-14: the banner must
+   * never read "enforce" over no validation).
+   */
+  static HeaderMonitor buildFromGenesisHeaderMonitor(
+      ShelleyGenesis genesis,
+      Path shelleyGenesisFile,
+      String network,
+      NetworkTarget target,
+      PraosParams praos,
+      com.zw3rk.bean.consensus.VrfKeyBinding vrfKeyBinding,
+      LongFunction<LeiosParams> leiosParamsForEpoch,
+      boolean enforce) {
+    EpochSchedule epochs =
+        FullNodeMain.followEpochSchedule(true, Optional.of(genesis), network);
+    byte[] eta0;
+    try {
+      eta0 = TPraosVrf.initialNonce(Files.readAllBytes(shelleyGenesisFile));
+    } catch (IOException | RuntimeException e) {
+      EnforcementPosture.requireWiredUnderEnforce(
+          enforce, "Praos header validation (HeaderMonitor)", false, e);
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "from-genesis Praos header monitor disabled (MONITOR mode — the follow path will NOT"
+              + " validate headers): shelley-genesis seed unreadable: "
+              + e);
+      return null;
+    }
+    PraosNonces seed =
+        new GenesisVrfReplay(eta0, epochs, genesis.securityParam(), genesis.activeSlotsCoeff())
+            .nonces();
+    HeaderMonitor monitor =
+        new HeaderMonitor(
+            seed,
+            0L,
+            epochs,
+            new PoolDistribution(List.of(), 0L),
+            Map.of(),
+            praos.activeSlotCoeff(),
+            praos.randomnessStabilisationWindow(),
+            praos.slotsPerKesPeriod(),
+            praos.maxKesEvolutions());
+    monitor.setEnforce(enforce);
+    monitor.setVrfKeyBinding(vrfKeyBinding); // #202: resolved once at boot
+    if (leiosParamsForEpoch != null) {
+      monitor.setLeiosParams(leiosParamsForEpoch);
+    }
+    // CON-2: the wall-clock ceiling, exactly as the snapshot monitor wires it; networks without
+    // a known system start keep the unwired fail-open ceiling.
+    FullNodeMain.networkSystemStart(target.magic(), Optional.of(genesis))
+        .ifPresent(
+            start -> {
+              SlotClock headerClock =
+                  new SlotClock(start, Duration.ofSeconds(genesis.slotLengthSeconds()));
+              monitor.setWallClockSlot(() -> headerClock.currentSlot(Clock.systemUTC()));
+            });
+    return monitor;
   }
 
   /**

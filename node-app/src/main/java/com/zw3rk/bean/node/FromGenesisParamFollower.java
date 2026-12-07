@@ -117,7 +117,9 @@ public final class FromGenesisParamFollower {
    * {@code config.json} sibling the wrapper stages); without that sibling the legacy rule judges
    * the genesis major alone. A Dijkstra birth (major 12 with a W42 dijkstra genesis) builds the
    * 54-entry Dijkstra state; a Conway birth builds the 31-entry Conway state from the alonzo (cost
-   * models) and conway (governance) siblings. Never throws.
+   * models) and conway (governance) siblings. Never throws, except for a declared {@code
+   * *GenesisHash} mismatch, which refuses the boot fail-closed instead of degrading to the frozen
+   * scalars.
    */
   static Built build(Path shelleyGenesisFile, ShelleyGenesis shelley) {
     if (shelleyGenesisFile == null || shelley == null) {
@@ -148,6 +150,10 @@ public final class FromGenesisParamFollower {
         return Built.notBuilt(
             "node config unusable: " + (nodeConfig == null ? "none" : nodeConfig.problem()));
       }
+      // Item 5: a declared ShelleyGenesisHash is verified against the raw file bytes before
+      // anything is built from the file — a mismatch refuses the boot below, it never degrades
+      // to the frozen scalars.
+      verifyShelleyHash(shelleyGenesisFile, nodeConfig);
       com.zw3rk.bean.node.genesis.BirthEra.Verdict birth =
           com.zw3rk.bean.node.genesis.BirthEra.infer(
               nodeConfig.loaded() ? nodeConfig.keys() : null, shelley.protocolMajor());
@@ -158,19 +164,43 @@ public final class FromGenesisParamFollower {
         return new Built(
             new GenesisParamState(
                 com.zw3rk.bean.ledger.conway.GenesisPParams.build(
-                    GenesisParamInputs.readSiblings(shelleyGenesisFile, shelley))),
+                    GenesisParamInputs.readSiblings(shelleyGenesisFile, shelley, nodeConfig))),
             null,
             birth.birth());
       }
       return new Built(
           new GenesisParamState(
               com.zw3rk.bean.ledger.conway.GenesisPParams.buildConway(
-                  GenesisParamInputs.readConwaySiblings(shelleyGenesisFile, shelley))),
+                  GenesisParamInputs.readConwaySiblings(
+                      shelleyGenesisFile, shelley, nodeConfig))),
           null,
           birth.birth());
+    } catch (com.zw3rk.bean.node.NodeConfigFile.GenesisHashMismatchException mismatch) {
+      throw mismatch;
     } catch (IOException | RuntimeException e) {
       return Built.notBuilt(e.getMessage() == null ? e.toString() : e.getMessage());
     }
+  }
+
+  /**
+   * Item 5: fail closed when {@code config.json} pins the shelley genesis hash and the file's
+   * raw bytes differ. Read here (the parsed {@link ShelleyGenesis} no longer carries the bytes),
+   * so a B1 boot never folds parameters from a different genesis than the operator pinned.
+   */
+  private static void verifyShelleyHash(
+      Path shelleyGenesisFile, com.zw3rk.bean.node.NodeConfigFile nodeConfig)
+      throws IOException {
+    if (nodeConfig == null
+        || nodeConfig
+            .textValue(com.zw3rk.bean.node.NodeConfigFile.SHELLEY_GENESIS_HASH)
+            .isEmpty()) {
+      return;
+    }
+    com.zw3rk.bean.node.NodeConfigFile.verifyGenesisHash(
+        nodeConfig,
+        com.zw3rk.bean.node.NodeConfigFile.SHELLEY_GENESIS_HASH,
+        java.nio.file.Files.readAllBytes(shelleyGenesisFile),
+        shelleyGenesisFile.toString());
   }
 
   /**

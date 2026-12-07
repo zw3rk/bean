@@ -282,8 +282,14 @@ final class FullNodeBootHarnessTest {
     assertNotNull(probe.blockValidator(), "B5: the from-genesis boot builds a MONITOR validator");
     assertFalse(
         probe.blockValidator().enforcing(), "B5: the from-genesis validator is MONITOR only");
-    assertNull(
-        probe.headerMonitor(), "the WP6 arm arms the MEMPOOL only — no snapshot, so no monitor");
+    // I3: the WP6 arm wires the single-peer header monitor from the same from-genesis seed the
+    // multi-peer validators take — MONITOR, like the block validator beside it.
+    assertNotNull(
+        probe.headerMonitor(),
+        "I3: the from-genesis boot wires a header monitor — no longer OFF (not wired)");
+    assertFalse(
+        probe.headerMonitor().enforcing(),
+        "I3: the from-genesis header monitor is MONITOR only without --enforce-from-genesis");
     assertTrue(
         probe.mempool().isFullValidationEnabled(),
         "WP6: from-genesis + a Leios wire must ARM full phase-1 validation (armFromGenesisMempool)"
@@ -431,7 +437,10 @@ final class FullNodeBootHarnessTest {
         second.ledgerStateTracker(), "the second boot must still seed σ/rewards from genesis");
     assertNotNull(second.blockValidator(), "B5: the second boot builds the MONITOR validator too");
     assertFalse(second.blockValidator().enforcing(), "B5: still MONITOR only on the second boot");
-    assertNull(second.headerMonitor(), "still the from-genesis config — no validators block");
+    assertNotNull(
+        second.headerMonitor(), "I3: the second boot wires the from-genesis header monitor too");
+    assertFalse(
+        second.headerMonitor().enforcing(), "I3: still MONITOR only on the second boot");
     LedgerPoint at = second.snapshotUtxo().currentPoint();
     assertNotNull(at, "the reconciled overlay must expose its point at the seam");
     assertEquals(

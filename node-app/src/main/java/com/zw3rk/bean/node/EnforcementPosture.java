@@ -343,10 +343,44 @@ public final class EnforcementPosture {
       boolean blockValidatorWired,
       MultiPeerBranchLedgerGate.Mode ledgerGateMode,
       String snapshotRow) {
+    return banner(
+        enforce,
+        multiPeer,
+        peerCount,
+        phase2Enforce,
+        headerMonitorWired,
+        blockValidatorWired,
+        ledgerGateMode,
+        snapshotRow,
+        enforce,
+        enforce);
+  }
+
+  /**
+   * As above, with the <b>effective</b> single-peer enforcement ({@code headerEnforce}, {@code
+   * phase1Enforce}) stated separately from the requested posture. The from-genesis validators may
+   * be wired MONITOR under a global enforce flag (or ENFORCE under {@code
+   * --enforce-from-genesis}); the banner must report the wired fact (A-HIGH-14), so the boot
+   * derives both from the objects ({@link HeaderMonitor} / {@link BlockValidator}) rather than the
+   * flag. On the snapshot path the two coincide with {@code enforce}, and the output is unchanged.
+   */
+  public static String banner(
+      boolean enforce,
+      boolean multiPeer,
+      int peerCount,
+      boolean phase2Enforce,
+      boolean headerMonitorWired,
+      boolean blockValidatorWired,
+      MultiPeerBranchLedgerGate.Mode ledgerGateMode,
+      String snapshotRow,
+      boolean headerEnforce,
+      boolean phase1Enforce) {
     String unwired = "OFF (not wired — no validation)";
-    String headerSingle = !headerMonitorWired ? unwired : enforce ? "enforce (halts)" : "monitor";
+    String headerSingle =
+        !headerMonitorWired ? unwired : headerEnforce ? "enforce (halts)" : "monitor";
     String headerMulti = "enforce (de-peers)"; // PeerHeaderValidator is always enforce-mode
-    String phase1Follow = !blockValidatorWired ? unwired : enforce ? "enforce (halts)" : "monitor";
+    String phase1Follow =
+        !blockValidatorWired ? unwired : phase1Enforce ? "enforce (halts)" : "monitor";
     // HE-C6: phase-2 follow path now enforces under the posture; honest monitor caveat when off.
     // Both follow-path phases live on the BlockValidator, so an unwired validator turns BOTH off.
     String phase2Follow =
@@ -441,16 +475,29 @@ public final class EnforcementPosture {
           .append(" bootstrap branch whose exact ancestor ledger state is not retained).\n");
     }
     if (enforce) {
-      b.append(" note     : ")
-          .append(headerMonitorWired ? "header" : "")
-          .append(headerMonitorWired && blockValidatorWired ? " + " : "")
-          .append(blockValidatorWired ? "phase-1" : "")
-          .append(blockValidatorWired && phase2Enforce ? " + phase-2" : "")
-          .append(
-              headerMonitorWired || blockValidatorWired
-                  ? " enforce is DEFAULT-ON (rejects divergences)."
-                  : "no follow-path layer enforces — nothing is wired.")
-          .append(" Kill-switch:")
+      // The layers that actually reject (the wired fact, not the flag): a from-genesis validator
+      // wired MONITOR under this flag enforces nothing, and the note must not claim it does.
+      java.util.List<String> enforcingLayers = new java.util.ArrayList<>();
+      if (headerEnforce) {
+        enforcingLayers.add("header");
+      }
+      if (phase1Enforce) {
+        enforcingLayers.add("phase-1");
+      }
+      if (blockValidatorWired && phase2Enforce) {
+        enforcingLayers.add("phase-2");
+      }
+      b.append(" note     : ");
+      if (enforcingLayers.isEmpty()) {
+        b.append(
+            headerMonitorWired || blockValidatorWired
+                ? "no follow-path layer enforces — every wired layer only monitors."
+                : "no follow-path layer enforces — nothing is wired.");
+      } else {
+        b.append(String.join(" + ", enforcingLayers))
+            .append(" enforce is DEFAULT-ON (rejects divergences).");
+      }
+      b.append(" Kill-switch:")
           .append(" BEAN_ENFORCE_VALIDATION=0 or --monitor reverts to monitor mode")
           .append(phase2Enforce ? " (phase-2 alone: -Dcardano.bean.phase2.enforce=false)" : "")
           .append(".\n");
@@ -525,5 +572,37 @@ public final class EnforcementPosture {
             blockValidatorWired,
             ledgerGateMode,
             snapshotRow));
+  }
+
+  /**
+   * Print the wiring-derived {@link #banner} with the effective single-peer enforcement (see the
+   * 10-arg {@link #banner}): the boot derives both from the wired {@code HeaderMonitor} /
+   * {@code BlockValidator}, so a from-genesis MONITOR under a global enforce flag reads as
+   * monitor, not as enforce.
+   */
+  public static void print(
+      boolean enforce,
+      boolean multiPeer,
+      int peerCount,
+      boolean phase2Enforce,
+      boolean headerMonitorWired,
+      boolean blockValidatorWired,
+      MultiPeerBranchLedgerGate.Mode ledgerGateMode,
+      String snapshotRow,
+      boolean headerEnforce,
+      boolean phase1Enforce) {
+    LOG.log(
+        System.Logger.Level.INFO,
+        banner(
+            enforce,
+            multiPeer,
+            peerCount,
+            phase2Enforce,
+            headerMonitorWired,
+            blockValidatorWired,
+            ledgerGateMode,
+            snapshotRow,
+            headerEnforce,
+            phase1Enforce));
   }
 }

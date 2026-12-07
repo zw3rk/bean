@@ -871,6 +871,12 @@ final class BootServices {
       MultiPeerBranchLedgerGate.requireValidatorUnderEnforce(
           MultiPeerBranchLedgerGate.requestedMode(), blockValidator != null);
     }
+    // A-HIGH-14: the single-peer header/phase-1 rows report the wired objects' effective
+    // enforcement, never the flag alone — a from-genesis validator wired MONITOR under a global
+    // enforce flag (or ENFORCE under --enforce-from-genesis) reads exactly as wired. On the
+    // snapshot path the two coincide with the flag, so that output is unchanged.
+    boolean headerEnforce = headerMonitor != null && headerMonitor.enforcing();
+    boolean phase1Enforce = blockValidator != null && blockValidator.enforcing();
     EnforcementPosture.print(
         enforceValidation,
         !peers.isEmpty(),
@@ -880,7 +886,9 @@ final class BootServices {
         headerMonitor != null,
         blockValidator != null,
         ledgerGateMode,
-        snapshotPostureRow);
+        snapshotPostureRow,
+        headerEnforce,
+        phase1Enforce);
     if (!peers.isEmpty()) {
       // Never silent: the "no validator ⇒ no gate" and "off ⇒ no gate" outcomes used to produce no
       // log line at all, which is the same defect class as a monitor that reads as enforce.

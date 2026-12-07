@@ -529,14 +529,56 @@ final class StorageStage {
           networkId,
           bootConfig.refScriptCapSchedule())) {
         fromGenesisMempoolBase = shelleyGenesis.get().protocolParams();
-        // B5: a MONITOR block validator beside the mempool (see buildFromGenesisValidator).
+        // B5: a MONITOR block validator beside the mempool (see buildFromGenesisValidator);
+        // --enforce-from-genesis arms ENFORCE phase-1 instead. ANDed with the global posture
+        // so the --monitor kill-switch still disarms it.
+        boolean fromGenesisEnforce = enforceValidation && cfg.enforceFromGenesis();
         blockValidator =
             SnapshotBoot.buildFromGenesisValidator(
-                snapshotUtxo, fromGenesisMempoolBase, networkId, shelleyGenesis.get(), enforceValidation);
+                snapshotUtxo,
+                fromGenesisMempoolBase,
+                networkId,
+                shelleyGenesis.get(),
+                enforceValidation,
+                fromGenesisEnforce);
         LOG.log(
             System.Logger.Level.INFO,
-            "🌿 from-genesis block validator ARMED in MONITOR mode (phase-1 on the genesis"
-                + " parameters until the PPARAMS-SOURCE line hands it the network's)");
+            fromGenesisEnforce
+                ? "🌿 from-genesis block validator ARMED in ENFORCE mode (phase-1 rejects a"
+                    + " followed block bean's phase-1 rejects — --enforce-from-genesis)"
+                : "🌿 from-genesis block validator ARMED in MONITOR mode (phase-1 on the genesis"
+                    + " parameters until the PPARAMS-SOURCE line hands it the network's;"
+                    + " --enforce-from-genesis arms ENFORCE)");
+        // I3: the single-peer header monitor from the same from-genesis seed the multi-peer
+        // validators take (η₀, genesis Praos params, genesis epochs, empty initial stake /
+        // ocert) — MONITOR by default, ENFORCE under --enforce-from-genesis (same ANDed
+        // posture). A null return keeps today's unwired follow (loud, and the banner reports
+        // OFF); fatal only when enforcement was explicitly requested (see the builder).
+        headerMonitor =
+            SnapshotBoot.buildFromGenesisHeaderMonitor(
+                shelleyGenesis.get(),
+                shelleyGenesisFile,
+                network,
+                target,
+                praos,
+                bootConfig.vrfKeyBinding(),
+                bootConfig.leiosParamsForEpoch(),
+                fromGenesisEnforce);
+        if (headerMonitor != null) {
+          headerMonitor.setMaxBlockHeaderSizeAt(blockValidator::maxBlockHeaderSizeAt);
+          armHeaderMonitorOcertBaseline(headerMonitor, chainDb, basePoint);
+        }
+        LOG.log(
+            System.Logger.Level.INFO,
+            headerMonitor != null
+                ? (fromGenesisEnforce
+                    ? "🔎 from-genesis Praos header monitor ARMED in ENFORCE mode (VRF + KES +"
+                        + " opcert reject diverging headers — --enforce-from-genesis)"
+                    : "🔎 from-genesis Praos header monitor ARMED in MONITOR mode (VRF + KES +"
+                        + " opcert divergences are logged, never rejected;"
+                        + " --enforce-from-genesis arms ENFORCE)")
+                : "⚠ no from-genesis Praos header monitor (seed unreadable) — the follow path"
+                    + " does NOT validate headers on this boot");
       }
     }
 

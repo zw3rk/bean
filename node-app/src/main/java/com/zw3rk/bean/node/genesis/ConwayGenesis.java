@@ -25,6 +25,7 @@ import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
+import com.zw3rk.bean.node.NodeConfigFile;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -162,14 +163,32 @@ public record ConwayGenesis(
    * corrupt governance seed is loud rather than silently degrading RATIFY.
    */
   public static Optional<ConwayGenesis> readSibling(Path shelleyGenesisFile) throws IOException {
-    if (shelleyGenesisFile == null) {
+    return readSibling(shelleyGenesisFile, null);
+  }
+
+  /**
+   * As {@link #readSibling(Path)}, resolving through the located node config first (Item 4: a
+   * {@code config.json} {@code ConwayGenesisFile} wins over the fixed sibling name) and failing
+   * closed on a declared {@code ConwayGenesisHash} mismatch (Item 5). A null config keeps the
+   * legacy sibling-only read. An unreadable file still yields {@link Optional#empty()} — only a
+   * hash mismatch throws.
+   */
+  public static Optional<ConwayGenesis> readSibling(Path shelleyGenesisFile, NodeConfigFile config)
+      throws IOException {
+    Path file =
+        config == null
+            ? (shelleyGenesisFile == null
+                ? null
+                : shelleyGenesisFile.resolveSibling(FILE_NAME))
+            : config.resolveGenesisFile(
+                NodeConfigFile.CONWAY_GENESIS_FILE, FILE_NAME, shelleyGenesisFile);
+    if (file == null || !Files.isReadable(file)) {
       return Optional.empty();
     }
-    Path file = shelleyGenesisFile.resolveSibling(FILE_NAME);
-    if (!Files.isReadable(file)) {
-      return Optional.empty();
-    }
-    return Optional.of(parse(Files.readString(file)));
+    byte[] bytes = Files.readAllBytes(file);
+    NodeConfigFile.verifyGenesisHash(
+        config, NodeConfigFile.CONWAY_GENESIS_HASH, bytes, file.toString());
+    return Optional.of(parse(new String(bytes, java.nio.charset.StandardCharsets.UTF_8)));
   }
 
   /** Parse a Conway genesis document. */
