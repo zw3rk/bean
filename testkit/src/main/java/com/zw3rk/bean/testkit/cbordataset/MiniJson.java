@@ -122,6 +122,7 @@ final class MiniJson {
     Map<String, Object> m = new LinkedHashMap<>();
     i++;
     ws();
+    peekNeeded();
     if (s.charAt(i) == '}') {
       i++;
       return m;
@@ -134,6 +135,7 @@ final class MiniJson {
       ws();
       m.put(k, value());
       ws();
+      peekNeeded();
       if (s.charAt(i) == ',') {
         i++;
         continue;
@@ -147,6 +149,7 @@ final class MiniJson {
     List<Object> l = new ArrayList<>();
     i++;
     ws();
+    peekNeeded();
     if (s.charAt(i) == ']') {
       i++;
       return l;
@@ -155,12 +158,20 @@ final class MiniJson {
       ws();
       l.add(value());
       ws();
+      peekNeeded();
       if (s.charAt(i) == ',') {
         i++;
         continue;
       }
       expect(']');
       return l;
+    }
+  }
+
+  /** AD177: a truncated document ends here, as a parse error rather than a raw index error. */
+  private void peekNeeded() {
+    if (i >= s.length()) {
+      throw new IllegalArgumentException("unexpected end of JSON at " + i);
     }
   }
 

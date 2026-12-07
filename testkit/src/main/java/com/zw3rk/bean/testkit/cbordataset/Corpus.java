@@ -121,7 +121,12 @@ public final class Corpus {
    * NPE or ClassCastException later (ZD234).
    */
   static Reference parseReference(String json, String era, String pinned, Path report) {
-    Object parsed = MiniJson.parse(json);
+    Object parsed;
+    try {
+      parsed = MiniJson.parse(json);
+    } catch (IllegalArgumentException e) { // AD177: a truncated/invalid report is a CorpusException
+      throw new CorpusException("the reference report " + report + " is not valid JSON: " + e.getMessage());
+    }
     if (!(parsed instanceof Map<?, ?> top)) {
       throw new CorpusException("the reference report " + report + " is not a JSON object");
     }

@@ -169,7 +169,16 @@ public record LedgerFixture(
      */
     public long epochOfSlot(long slot) {
       Era e = eraOfSlot(slot);
-      return e.start().epoch() + (slot - e.start().slot()) / e.epochSizeSlots();
+      try {
+        return Math.addExact(e.start().epoch(), (slot - e.start().slot()) / e.epochSizeSlots());
+      } catch (ArithmeticException ex) {
+        throw epochOverflow(slot, ex); // AD178
+      }
+    }
+
+    private static IllegalArgumentException epochOverflow(long slot, ArithmeticException cause) {
+      return new IllegalArgumentException(
+          "fixture era history: epoch arithmetic for slot " + slot + " overflows 64 bits", cause);
     }
 
     /**
@@ -179,8 +188,17 @@ public record LedgerFixture(
      */
     public long horizonEndSlot(long slot) {
       Era e = eraOfSlot(slot);
-      long epoch = e.start().epoch() + (slot - e.start().slot()) / e.epochSizeSlots();
-      long end = e.start().slot() + (epoch + 1 - e.start().epoch()) * e.epochSizeSlots();
+      long end;
+      try {
+        long epoch = Math.addExact(e.start().epoch(), (slot - e.start().slot()) / e.epochSizeSlots());
+        end =
+            Math.addExact(
+                e.start().slot(),
+                Math.multiplyExact(
+                    Math.addExact(epoch, 1) - e.start().epoch(), e.epochSizeSlots()));
+      } catch (ArithmeticException ex) {
+        throw epochOverflow(slot, ex); // AD178
+      }
       if (e.end() != null && end > e.end().slot()) {
         throw new IllegalArgumentException(
             "forecast window of slot " + slot + " (end " + end + ") crosses the end of the era");

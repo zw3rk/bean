@@ -54,17 +54,29 @@ public final class HistoricalEraFixtures {
       if (line.isBlank() || line.startsWith("#")) {
         continue;
       }
-      String[] f = line.split("\t");
-      out.add(
-          new ChainTx(
-              Integer.parseInt(f[0]),
-              f[1],
-              f[2],
-              f[3],
-              HexFormat.of().parseHex(f[4]),
-              HexFormat.of().parseHex(f[5])));
+      out.add(parseLine(line));
     }
     return List.copyOf(out);
+  }
+
+  /** AD176: one TSV line; a malformed line is a diagnosed error naming the line. */
+  static ChainTx parseLine(String line) {
+    String[] f = line.split("\t");
+    if (f.length != 6) {
+      throw new IllegalStateException(
+          "historical-txs.tsv: expected 6 tab-separated fields, got " + f.length + ": " + line);
+    }
+    try {
+      return new ChainTx(
+          Integer.parseInt(f[0]),
+          f[1],
+          f[2],
+          f[3],
+          HexFormat.of().parseHex(f[4]),
+          HexFormat.of().parseHex(f[5]));
+    } catch (IllegalArgumentException e) {
+      throw new IllegalStateException("historical-txs.tsv: malformed line: " + line, e);
+    }
   }
 
   /** The real transaction with {@code label}. */
