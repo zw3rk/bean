@@ -4063,8 +4063,8 @@ public final class Mempool {
    * <b>relayed</b> from a peer ({@code false}). The tag only affects diffusion of a relaxed
    * mempool: a local-origin tx is diffused even without full validation (relaxed mode's documented
    * purpose), whereas a relayed tx stays gated on full validation. Validation/admission is
-   * otherwise identical. Re-submitting a already-held relayed tx locally upgrades it to
-   * local-origin.
+   * otherwise identical. Re-submitting an already-held tx is refused as upstream's MEMPOOL rule
+   * refuses it (CN78, {@link #isHeldDuplicate}); there is no origin upgrade.
    */
   /**
    * F4: when {@link #capacityBackpressureArmed} and the pool is full, a valid candidate parks
@@ -4124,6 +4124,32 @@ public final class Mempool {
     }
   }
 
+  /** Reason suffix marking the CN78 held-duplicate refusal; see {@link #isHeldDuplicate}. */
+  private static final String HELD_DUPLICATE_SUFFIX = " (already held in the mempool)";
+
+  /**
+   * CN78: the refusal of a transaction whose txid the mempool already holds — the MEMPOOL rule's
+   * {@code ConwayMempoolFailure "All inputs are spent. Transaction has probably already been
+   * included"} (cardano-ledger {@code Conway/Rules/Mempool.hs:121-123}), which upstream reaches
+   * because the held copy spent every input in the mempool's ledger view.
+   */
+  private static Rejected heldDuplicateRejection(String idHex) {
+    return new Rejected(
+        ConwayApplyTxErr.MempoolFailure.ALL_INPUTS_SPENT + " in tx " + idHex + HELD_DUPLICATE_SUFFIX,
+        Optional.of(
+            new ConwayApplyTxErr.MempoolFailure(ConwayApplyTxErr.MempoolFailure.ALL_INPUTS_SPENT)));
+  }
+
+  /**
+   * Whether {@code r} is the CN78 refusal of a transaction already held. A TxSubmission2 consumer
+   * treats it as upstream treats a body whose txid is already in the mempool (State.hs {@code
+   * handleReceivedTxs}: dropped as late, never offered to the mempool as a rejection).
+   */
+  public static boolean isHeldDuplicate(Rejected r) {
+    return r.reason().endsWith(HELD_DUPLICATE_SUFFIX)
+        && r.structured().orElse(null) instanceof ConwayApplyTxErr.MempoolFailure;
+  }
+
   private Result admitAttempt(byte[] standaloneTxCbor, boolean localOrigin) {
     try {
       // NET-11: one SHA-256 over the raw bytes per admission, shared by the duplicate fast path
@@ -4143,19 +4169,14 @@ public final class Mempool {
             evictExpiredLocked(false); // an expired held copy is not a duplicate to re-accept
             String idHex = HEX.formatHex(duplicateTxId);
             if (accepted.containsKey(idHex)) {
-              if (localOrigin && localOriginIds.add(idHex)) {
-                contentVersion++; // L-01: invalidate the paired lock-free origin snapshot
-                bumpChangeVersion(); // eligibility changed — wake TxSubmission2 waiters
-              }
-              // The normal path republishes the lock-free forge/origin snapshot in its
-              // finally; the fast path returns before that, so republish here — otherwise
-              // a local-origin upgrade would stay invisible to lock-free readers.
-              refreshForgeSnapshot();
+              // CN78: upstream's MEMPOOL rule refuses a transaction whose inputs are all spent in
+              // the mempool's own ledger view, which a held copy guarantees: ConwayMempoolFailure
+              // "All inputs are spent...". No local-origin upgrade: upstream has no origin notion.
               return observed(
                   standaloneTxCbor,
                   duplicateTxId,
-                  new Accepted(duplicateTxId),
-                  TxObserver.Verdict.ACCEPTED);
+                  heldDuplicateRejection(idHex),
+                  TxObserver.Verdict.INVALID);
             }
           }
         }
@@ -4415,13 +4436,13 @@ public final class Mempool {
     byte[] txId = tx.transaction().txId();
     rememberDuplicate(rawTxHashHex, txId);
     if (accepted.containsKey(HEX.formatHex(txId))) {
-      // already held — accept idempotently. A local re-submission upgrades a previously-relayed tx
-      // to local-origin so it starts diffusing in relaxed mode (LF-7 / #186).
-      if (localOrigin && localOriginIds.add(HEX.formatHex(txId))) {
-        contentVersion++; // L-01: invalidate the paired lock-free origin snapshot immediately
-        bumpChangeVersion(); // its diffusion eligibility changed — wake TxSubmission2 waiters
-      }
-      return observed(standaloneTxCbor, txId, new Accepted(txId), TxObserver.Verdict.ACCEPTED);
+      // CN78: already held — refuse as upstream's MEMPOOL rule does (see the fast path in
+      // admitAttempt); on a Dijkstra tip the codec renders it as AllInputsAreSpent (Sum 3).
+      return observed(
+          standaloneTxCbor,
+          txId,
+          heldDuplicateRejection(HEX.formatHex(txId)),
+          TxObserver.Verdict.INVALID);
     }
     // POOL-01: admission is a PURE decision over the current state — the candidate is validated
     // BEFORE any eviction, and a rejection leaves the mempool bit-for-bit unchanged (membership,

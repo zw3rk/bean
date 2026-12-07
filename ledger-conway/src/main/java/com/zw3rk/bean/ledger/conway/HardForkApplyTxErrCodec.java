@@ -183,6 +183,13 @@ public final class HardForkApplyTxErrCodec {
     w.writeUInt(DIJKSTRA_ERA_INDEX);
     boolean indef = beginColl(w, failures.size());
     for (ConwayApplyTxErr f : failures) {
+      if (f instanceof ConwayApplyTxErr.MempoolFailure mf
+          && ConwayApplyTxErr.MempoolFailure.ALL_INPUTS_SPENT.equals(mf.text())) {
+        // CN78: DijkstraMempoolPredFailure.AllInputsAreSpent (Sum 3, no fields) — the injection
+        // of Conway's ConwayMempoolFailure "All inputs are spent..." (Dijkstra Rules/Mempool.hs:93).
+        w.writeArrayHeader(1).writeUInt(3);
+        continue;
+      }
       w.writeArrayHeader(2).writeUInt(1); // DijkstraMempoolPredFailure.LedgerFailure
       encodeDijkstraLedgerFailure(w, f);
     }
@@ -2586,6 +2593,10 @@ public final class HardForkApplyTxErrCodec {
   private static Optional<ConwayApplyTxErr> decodeFirstDijkstra(CborReader r, boolean w49) {
     long mempoolLen = r.readArrayHeader(); // DijkstraMempoolPredFailure [mempoolTag, …]
     long mempoolTag = r.readUInt();
+    if (mempoolTag == 3 && mempoolLen == 1) { // AllInputsAreSpent (CN78)
+      return Optional.of(
+          new ConwayApplyTxErr.MempoolFailure(ConwayApplyTxErr.MempoolFailure.ALL_INPUTS_SPENT));
+    }
     if (mempoolTag != 1 || mempoolLen != 2) {
       return Optional.empty();
     }

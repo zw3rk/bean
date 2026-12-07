@@ -274,7 +274,7 @@ final class MempoolPool01ModelTest {
 
     boolean admit(String idHex, byte[] txid, Transaction.Input in) {
       if (held.containsKey(idHex)) {
-        return true; // idempotent accept — already held
+        return false; // CN78: a held duplicate is refused (no state change)
       }
       ModelTx candidate = new ModelTx(txid, in);
       if (bytes() + unit <= maxBytes) {

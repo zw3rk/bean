@@ -448,7 +448,9 @@ final class Regression_z_witdos_mempool_witness_dos {
       // altogether (IF-WITDOS-2).
       ed25519VerifyCalls.set(0);
       Mempool.Result duplicateRes = mempool.admit(txCbor);
-      assertInstanceOf(Mempool.Accepted.class, duplicateRes);
+      // CN78: the held duplicate is now refused (was an idempotent Accepted).
+      assertInstanceOf(Mempool.Rejected.class, duplicateRes);
+      assertTrue(Mempool.isHeldDuplicate((Mempool.Rejected) duplicateRes));
       assertEquals(
           0,
           ed25519VerifyCalls.get(),

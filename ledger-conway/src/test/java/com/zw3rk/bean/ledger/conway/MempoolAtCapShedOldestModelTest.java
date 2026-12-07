@@ -189,7 +189,7 @@ final class MempoolAtCapShedOldestModelTest {
 
     boolean admit(String idHex, byte[] txid, Transaction.Input in) {
       if (held.containsKey(idHex)) {
-        return true; // idempotent accept
+        return false; // CN78: a held duplicate is refused (no state change)
       }
       if (held.size() < cap) {
         if (workingKeys().contains(in)) {

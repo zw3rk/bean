@@ -296,8 +296,8 @@ final class MempoolTest {
     assertEquals(1, mempool.size());
     assertEquals(1, mempool.txIds().size());
 
-    // re-submit is idempotent (no duplicate)
-    assertInstanceOf(Mempool.Accepted.class, mempool.admit(txCbor));
+    // CN78: re-submitting a held tx is refused, as upstream's MEMPOOL rule refuses it
+    assertInstanceOf(Mempool.Rejected.class, mempool.admit(txCbor));
     assertEquals(1, mempool.size());
 
     // malformed CBOR is rejected with a reason

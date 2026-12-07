@@ -148,7 +148,7 @@ final class Regression_at_cap_reject_policy_bounds_admission_cost {
   }
 
   @Test
-  @DisplayName("(+) armed at the cap: re-submitting a held tx stays idempotently accepted")
+  @DisplayName("(+) armed at the cap: re-submitting a held tx is refused as a held duplicate (CN78)")
   void armedPolicyKeepsDuplicateResubmissionIdempotent() {
     Map<Transaction.Input, UtxoEntry> base = countingBase(new AtomicLong(), 8);
     Mempool mempool = new Mempool(base, null, -1, 1 << 20);
@@ -158,10 +158,10 @@ final class Regression_at_cap_reject_policy_bounds_admission_cost {
     assertInstanceOf(Mempool.Accepted.class, mempool.admit(held, false));
     assertInstanceOf(Mempool.Accepted.class, mempool.admit(standaloneTx(input(1)), false));
 
+    Mempool.Result dup = mempool.admit(held, false);
     assertInstanceOf(
-        Mempool.Accepted.class,
-        mempool.admit(held, false),
-        "a duplicate of a held tx is accepted idempotently even at the cap");
+        Mempool.Rejected.class, dup, "a duplicate of a held tx is refused (CN78), even at the cap");
+    assertTrue(Mempool.isHeldDuplicate((Mempool.Rejected) dup));
     assertEquals(2, mempool.size());
   }
 

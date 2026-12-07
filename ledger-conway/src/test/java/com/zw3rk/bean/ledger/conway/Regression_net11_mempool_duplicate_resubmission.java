@@ -71,8 +71,9 @@ final class Regression_net11_mempool_duplicate_resubmission {
         Mempool.Accepted.class, mempool.admit(tx, true), "first submission is accepted");
     assertEquals(1, mempool.preDecodeAttempts(), "first submission runs the pre-decode");
 
+    // CN78: the duplicate is refused (was an idempotent Accepted); still without a decode.
     assertInstanceOf(
-        Mempool.Accepted.class, mempool.admit(tx, true), "duplicate is accepted idempotently");
+        Mempool.Rejected.class, mempool.admit(tx, true), "duplicate is refused as already held");
     assertEquals(
         1,
         mempool.preDecodeAttempts(),
