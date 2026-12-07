@@ -201,4 +201,47 @@ final class LedgerCheckpointStoreStreamingTest {
     r.run();
     return mx.getThreadAllocatedBytes(id) - b0;
   }
+
+  @Test
+  void streamedSigmaFileIsByteIdenticalToTheBufferedWriter(@TempDir Path dir) throws Exception {
+    for (int sigmaLen : new int[] {0, 23, 24, 255, 256, 65_535, 65_536, 3 * (1 << 20) + 17}) {
+      LedgerCheckpoint cp = cp(900L + sigmaLen, sigmaLen, 40);
+      Path viaStream = Files.createTempDirectory(dir, "stream");
+      int[] runs = {0};
+      LedgerCheckpointStore.write(
+          viaStream,
+          cp.settledPoint(),
+          out -> {
+            runs[0]++;
+            // a producer that emits in odd-sized pieces, as a flushing CborWriter does
+            for (int off = 0; off < sigmaLen; off += 7_001) {
+              out.write(cp.sigma(), off, Math.min(7_001, sigmaLen - off));
+            }
+          },
+          cp.governance());
+      assertEquals(2, runs[0], "counted once, written once");
+      assertArrayEquals(
+          oldFileBytes(cp),
+          Files.readAllBytes(LedgerCheckpointStore.defaultPath(viaStream)),
+          "sigmaLen " + sigmaLen);
+      assertArrayEquals(cp.sigma(), LedgerCheckpointStore.load(viaStream).orElseThrow().sigma());
+    }
+  }
+
+  @Test
+  void aSigmaThatChangesLengthBetweenPassesPublishesNothing(@TempDir Path dir) throws Exception {
+    LedgerCheckpoint previous = cp(10, 100, 10);
+    LedgerCheckpointStore.write(dir, previous);
+    byte[] before = Files.readAllBytes(LedgerCheckpointStore.defaultPath(dir));
+    int[] runs = {0};
+    assertThrows(
+        IOException.class,
+        () ->
+            LedgerCheckpointStore.write(
+                dir,
+                Point.at(11, random(32, 11)),
+                out -> out.write(new byte[runs[0]++ == 0 ? 50 : 51]),
+                new byte[3]));
+    assertPreviousIntactNoTemp(dir, before, previous);
+  }
 }

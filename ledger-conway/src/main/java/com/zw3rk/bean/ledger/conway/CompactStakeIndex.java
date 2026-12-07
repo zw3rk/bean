@@ -45,24 +45,43 @@ import java.util.function.BiConsumer;
  * range) lives in a small overflow {@code HashMap}, so every {@code Transaction.Input} the map form
  * accepted is still accepted. <b>Values.</b> The credential is an id into a {@link CredentialDict}
  * (each distinct credential stored once; the dictionary may be shared between tables, see {@link
- * #shareFrom}); {@code 0} marks an empty slot, {@code -1} a tombstone.
+ * #shareFrom}); {@code 0} marks an empty slot, {@code -1} a tombstone, {@code -2} (delta only) an
+ * entry deleted from the shared base.
  *
- * <p><b>Growth.</b> When live + tombstoned slots exceed 72 % of capacity the table is rebuilt:
- * doubled, unless it is mostly tombstones (live below 35 % of capacity), in which case it is
- * compacted at the same capacity.
+ * <p><b>Growth.</b> When live + tombstoned slots exceed 80 % of capacity the table is rebuilt at
+ * the next capacity step, unless it is mostly tombstones (live below 35 % of capacity), in which
+ * case it is compacted at the same capacity. Capacities step through {@code 2^n} and {@code 3·2^n}
+ * (16, 24, 32, 48, …), so a 9.5 M-entry mainnet table takes 12.6 M slots (604 MB) rather than the
+ * 16.8 M (805 MB) a pure doubling would. Slots are picked by multiply-shift range reduction, so a
+ * capacity need not be a power of two.
+ *
+ * <p><b>Sharing.</b> {@link #shareFrom} does not copy the table. The source's table is frozen as an
+ * immutable <em>base</em> that both indexes then read; each index keeps its own small mutable
+ * <em>delta</em> table over it (an entry present in the delta shadows the base; a {@code -2} entry
+ * hides a base entry). A later {@code put} or {@code remove} touches only that index's delta, so
+ * two trackers that differ by a few thousand outputs cost one table plus two small deltas instead
+ * of two full tables. When a delta outgrows a quarter of the base, that index folds base and delta
+ * into a standalone table of its own and drops the base.
  *
  * <p><b>Threads.</b> Single-threaded (lock-free) until {@link #makeConcurrent}; afterwards every
  * operation takes a {@link ReentrantReadWriteLock}, so another tracker may read while this one
  * folds. The {@link #view} iterator reads in locked chunks and fails with {@link
- * ConcurrentModificationException} if the table was rebuilt between chunks.
+ * ConcurrentModificationException} if the tables were rebuilt between chunks.
  */
 final class CompactStakeIndex {
 
   private static final int INITIAL_CAPACITY = 16;
-  private static final double MAX_LOAD = 0.72;
+  private static final double MAX_LOAD = 0.80;
   private static final double COMPACT_BELOW = 0.35;
+  /** A delta is folded into a standalone table once it exceeds this share of the base. */
+  private static final int FOLD_DELTA_DIVISOR = 4;
+
+  private static final int FOLD_DELTA_FLOOR = 64;
   private static final int EMPTY = 0;
   private static final int TOMBSTONE = -1;
+  /** Delta only: the key is present in the shared base but deleted in this index. */
+  private static final int DELETED = -2;
+
   private static final int ITER_CHUNK = 1024;
 
   private static final VarHandle BE_LONG =
@@ -101,16 +120,110 @@ final class CompactStakeIndex {
     }
   }
 
+  /** One open-addressed table of primitive arrays. Frozen (never written) once it is a base. */
+  private static final class Table {
+    final long[] k0;
+    final long[] k1;
+    final long[] k2;
+    final long[] k3;
+    final int[] kIx;
+    final int[] vCred;
+    final long[] vCoin;
+    /** Slots holding an entry (value {@code > 0} or {@link #DELETED}). */
+    int count;
+
+    int tombstones;
+
+    Table(int capacity) {
+      k0 = new long[capacity];
+      k1 = new long[capacity];
+      k2 = new long[capacity];
+      k3 = new long[capacity];
+      kIx = new int[capacity];
+      vCred = new int[capacity];
+      vCoin = new long[capacity];
+    }
+
+    private Table(Table o) {
+      k0 = o.k0.clone();
+      k1 = o.k1.clone();
+      k2 = o.k2.clone();
+      k3 = o.k3.clone();
+      kIx = o.kIx.clone();
+      vCred = o.vCred.clone();
+      vCoin = o.vCoin.clone();
+      count = o.count;
+      tombstones = o.tombstones;
+    }
+
+    Table copy() {
+      return new Table(this);
+    }
+
+    int capacity() {
+      return vCred.length;
+    }
+
+    /** The slot holding the key, or {@code -(insertionPoint) - 1}. */
+    int find(long a, long b, long c, long d, int ix) {
+      int cap = vCred.length;
+      int i = slotOf(mix(a, b, c, d, ix), cap);
+      int firstTomb = -1;
+      while (true) {
+        int v = vCred[i];
+        if (v == EMPTY) {
+          return -((firstTomb >= 0 ? firstTomb : i)) - 1;
+        }
+        if (v == TOMBSTONE) {
+          if (firstTomb < 0) {
+            firstTomb = i;
+          }
+        } else if (k0[i] == a && k1[i] == b && k2[i] == c && k3[i] == d && kIx[i] == ix) {
+          return i;
+        }
+        i = i + 1 == cap ? 0 : i + 1;
+      }
+    }
+
+    /** Add a key known to be absent into a table with no tombstones. */
+    void add(long a, long b, long c, long d, int ix, int cred, long coin) {
+      int cap = vCred.length;
+      int i = slotOf(mix(a, b, c, d, ix), cap);
+      while (vCred[i] != EMPTY) {
+        i = i + 1 == cap ? 0 : i + 1;
+      }
+      k0[i] = a;
+      k1[i] = b;
+      k2[i] = c;
+      k3[i] = d;
+      kIx[i] = ix;
+      vCred[i] = cred;
+      vCoin[i] = coin;
+      count++;
+    }
+
+    /** A new table of {@code newCap} slots holding every entry of this one, tombstones dropped. */
+    Table rebuiltAt(int newCap) {
+      Table t = new Table(newCap);
+      for (int j = 0; j < vCred.length; j++) {
+        if (vCred[j] != EMPTY && vCred[j] != TOMBSTONE) {
+          t.add(k0[j], k1[j], k2[j], k3[j], kIx[j], vCred[j], vCoin[j]);
+        }
+      }
+      return t;
+    }
+  }
+
   private CredentialDict dict;
-  private long[] k0;
-  private long[] k1;
-  private long[] k2;
-  private long[] k3;
-  private int[] kIx;
-  private int[] vCred;
-  private long[] vCoin;
+
+  /** Frozen table shared with other indexes, or {@code null} when this index stands alone. */
+  private Table base;
+
+  /** The full table when {@link #base} is {@code null}; otherwise this index's delta over it. */
+  private Table main;
+
+  /** Live entries in the packed layout (base and delta combined), excluding the overflow map. */
   private int size;
-  private int tombstones;
 
   /** Entries whose key does not fit the packed layout. Lazily created. */
   private Map<Transaction.Input, IncrementalStake.StakeRef> overflow;
@@ -124,19 +237,7 @@ final class CompactStakeIndex {
 
   CompactStakeIndex(CredentialDict dict) {
     this.dict = dict;
-    allocate(INITIAL_CAPACITY);
-  }
-
-  private void allocate(int capacity) {
-    k0 = new long[capacity];
-    k1 = new long[capacity];
-    k2 = new long[capacity];
-    k3 = new long[capacity];
-    kIx = new int[capacity];
-    vCred = new int[capacity];
-    vCoin = new long[capacity];
-    size = 0;
-    tombstones = 0;
+    this.main = new Table(INITIAL_CAPACITY);
   }
 
   /** From now on every operation is guarded by a read/write lock. */
@@ -178,7 +279,7 @@ final class CompactStakeIndex {
     }
   }
 
-  // ---- key packing -----------------------------------------------------------------------------
+  // ---- key packing and capacities --------------------------------------------------------------
 
   private static boolean packable(Transaction.Input in) {
     return in.txIdReadOnly().length == 32 && (int) in.index() == in.index();
@@ -195,38 +296,37 @@ final class CompactStakeIndex {
     return (int) (h ^ (h >>> 32));
   }
 
-  /** The slot holding the key, or {@code -(insertionPoint) - 1}. Caller holds a lock if needed. */
-  private int find(long a, long b, long c, long d, int ix) {
-    int mask = vCred.length - 1;
-    int i = mix(a, b, c, d, ix) & mask;
-    int firstTomb = -1;
-    while (true) {
-      int v = vCred[i];
-      if (v == EMPTY) {
-        return -((firstTomb >= 0 ? firstTomb : i)) - 1;
-      }
-      if (v == TOMBSTONE) {
-        if (firstTomb < 0) {
-          firstTomb = i;
-        }
-      } else if (k0[i] == a && k1[i] == b && k2[i] == c && k3[i] == d && kIx[i] == ix) {
-        return i;
-      }
-      i = (i + 1) & mask;
+  /** Multiply-shift range reduction of a well-mixed hash into {@code [0, cap)}. */
+  private static int slotOf(int hash, int cap) {
+    return (int) (((hash & 0xFFFFFFFFL) * cap) >>> 32);
+  }
+
+  /** The next capacity step: {@code 2^n → 3·2^(n-1)}, {@code 3·2^n → 2^(n+2)}. */
+  static int nextCapacity(int cap) {
+    long next = Integer.bitCount(cap) == 1 ? cap + (cap >> 1) : (cap / 3) * 4L;
+    return Math.toIntExact(next);
+  }
+
+  /** The smallest capacity step holding {@code n} entries within {@link #MAX_LOAD}. */
+  static int capacityFor(int n) {
+    int cap = INITIAL_CAPACITY;
+    while (n > MAX_LOAD * cap) {
+      cap = nextCapacity(cap);
     }
+    return cap;
   }
 
-  private Transaction.Input keyAt(int i) {
+  private static Transaction.Input keyAt(Table t, int i) {
     byte[] id = new byte[32];
-    BE_LONG.set(id, 0, k0[i]);
-    BE_LONG.set(id, 8, k1[i]);
-    BE_LONG.set(id, 16, k2[i]);
-    BE_LONG.set(id, 24, k3[i]);
-    return new Transaction.Input(id, kIx[i]);
+    BE_LONG.set(id, 0, t.k0[i]);
+    BE_LONG.set(id, 8, t.k1[i]);
+    BE_LONG.set(id, 16, t.k2[i]);
+    BE_LONG.set(id, 24, t.k3[i]);
+    return new Transaction.Input(id, t.kIx[i]);
   }
 
-  private IncrementalStake.StakeRef valueAt(int i) {
-    return new IncrementalStake.StakeRef(dict.get(vCred[i]), vCoin[i]);
+  private IncrementalStake.StakeRef valueAt(Table t, int i) {
+    return new IncrementalStake.StakeRef(dict.get(t.vCred[i]), t.vCoin[i]);
   }
 
   private static long w(byte[] id, int off) {
@@ -235,6 +335,21 @@ final class CompactStakeIndex {
 
   // ---- operations ------------------------------------------------------------------------------
 
+  /** The packed entry for the key as seen through delta then base, or {@code null}. */
+  private IncrementalStake.StakeRef lookup(long a, long b, long c, long d, int ix) {
+    int s = main.find(a, b, c, d, ix);
+    if (s >= 0) {
+      return main.vCred[s] == DELETED ? null : valueAt(main, s);
+    }
+    if (base != null) {
+      int bs = base.find(a, b, c, d, ix);
+      if (bs >= 0) {
+        return valueAt(base, bs);
+      }
+    }
+    return null;
+  }
+
   IncrementalStake.StakeRef get(Transaction.Input key) {
     rlock();
     try {
@@ -242,8 +357,7 @@ final class CompactStakeIndex {
         return overflow == null ? null : overflow.get(key);
       }
       byte[] id = key.txIdReadOnly();
-      int s = find(w(id, 0), w(id, 8), w(id, 16), w(id, 24), (int) key.index());
-      return s >= 0 ? valueAt(s) : null;
+      return lookup(w(id, 0), w(id, 8), w(id, 16), w(id, 24), (int) key.index());
     } finally {
       runlock();
     }
@@ -271,30 +385,22 @@ final class CompactStakeIndex {
       long c = w(id, 16);
       long d = w(id, 24);
       int ix = (int) key.index();
-      int s = find(a, b, c, d, ix);
+      int s = main.find(a, b, c, d, ix);
+      IncrementalStake.StakeRef prior;
       if (s >= 0) {
-        IncrementalStake.StakeRef prior = valueAt(s);
-        vCred[s] = credId;
-        vCoin[s] = coin;
-        return prior;
+        prior = main.vCred[s] == DELETED ? null : valueAt(main, s);
+        main.vCred[s] = credId;
+        main.vCoin[s] = coin;
+      } else {
+        int bs = base == null ? -1 : base.find(a, b, c, d, ix);
+        prior = bs >= 0 ? valueAt(base, bs) : null;
+        insertNew(-s - 1, a, b, c, d, ix, credId, coin);
       }
-      int slot = -s - 1;
-      boolean reuseTomb = vCred[slot] == TOMBSTONE;
-      if (!reuseTomb && (size + tombstones + 1) > MAX_LOAD * vCred.length) {
-        rebuild();
-        slot = -find(a, b, c, d, ix) - 1;
-      } else if (reuseTomb) {
-        tombstones--;
+      if (prior == null) {
+        size++;
       }
-      k0[slot] = a;
-      k1[slot] = b;
-      k2[slot] = c;
-      k3[slot] = d;
-      kIx[slot] = ix;
-      vCred[slot] = credId;
-      vCoin[slot] = coin;
-      size++;
-      return null;
+      foldIfDeltaLarge();
+      return prior;
     } finally {
       wunlock();
     }
@@ -311,51 +417,100 @@ final class CompactStakeIndex {
         return overflow == null ? null : overflow.remove(key);
       }
       byte[] id = key.txIdReadOnly();
-      int s = find(w(id, 0), w(id, 8), w(id, 16), w(id, 24), (int) key.index());
-      if (s < 0) {
-        return null;
+      long a = w(id, 0);
+      long b = w(id, 8);
+      long c = w(id, 16);
+      long d = w(id, 24);
+      int ix = (int) key.index();
+      int s = main.find(a, b, c, d, ix);
+      int bs = base == null ? -1 : base.find(a, b, c, d, ix);
+      IncrementalStake.StakeRef prior;
+      if (s >= 0) {
+        if (main.vCred[s] == DELETED) {
+          return null;
+        }
+        prior = valueAt(main, s);
+        if (bs >= 0) {
+          main.vCred[s] = DELETED; // keep the key: it must keep hiding the base entry
+        } else {
+          main.vCred[s] = TOMBSTONE;
+          main.count--;
+          main.tombstones++;
+        }
+        main.vCoin[s] = 0;
+      } else {
+        if (bs < 0) {
+          return null;
+        }
+        prior = valueAt(base, bs);
+        insertNew(-s - 1, a, b, c, d, ix, DELETED, 0);
       }
-      IncrementalStake.StakeRef prior = valueAt(s);
-      vCred[s] = TOMBSTONE;
-      vCoin[s] = 0;
       size--;
-      tombstones++;
+      foldIfDeltaLarge();
       return prior;
     } finally {
       wunlock();
     }
   }
 
-  /** Rebuild: double, or compact at the same capacity when mostly tombstones. */
-  private void rebuild() {
-    int cap = vCred.length;
-    int newCap = size < COMPACT_BELOW * cap ? cap : Math.multiplyExact(cap, 2);
-    long[] o0 = k0;
-    long[] o1 = k1;
-    long[] o2 = k2;
-    long[] o3 = k3;
-    int[] oIx = kIx;
-    int[] oCred = vCred;
-    long[] oCoin = vCoin;
-    int live = size;
-    allocate(newCap);
-    int mask = newCap - 1;
-    for (int j = 0; j < oCred.length; j++) {
-      if (oCred[j] > 0) {
-        int i = mix(o0[j], o1[j], o2[j], o3[j], oIx[j]) & mask;
-        while (vCred[i] != EMPTY) {
-          i = (i + 1) & mask;
-        }
-        k0[i] = o0[j];
-        k1[i] = o1[j];
-        k2[i] = o2[j];
-        k3[i] = o3[j];
-        kIx[i] = oIx[j];
-        vCred[i] = oCred[j];
-        vCoin[i] = oCoin[j];
-      }
+  /** Put a key known to be absent from {@link #main} at insertion point {@code slot}. */
+  private void insertNew(int slot, long a, long b, long c, long d, int ix, int cred, long coin) {
+    boolean reuseTomb = main.vCred[slot] == TOMBSTONE;
+    if (!reuseTomb && (main.count + main.tombstones + 1) > MAX_LOAD * main.capacity()) {
+      rebuildMain();
+      slot = -main.find(a, b, c, d, ix) - 1;
+    } else if (reuseTomb) {
+      main.tombstones--;
     }
-    size = live;
+    main.k0[slot] = a;
+    main.k1[slot] = b;
+    main.k2[slot] = c;
+    main.k3[slot] = d;
+    main.kIx[slot] = ix;
+    main.vCred[slot] = cred;
+    main.vCoin[slot] = coin;
+    main.count++;
+  }
+
+  /** Rebuild {@link #main}: next capacity step, or compact at the same capacity if mostly dead. */
+  private void rebuildMain() {
+    int cap = main.capacity();
+    int newCap = main.count < COMPACT_BELOW * cap ? cap : nextCapacity(cap);
+    main = main.rebuiltAt(newCap);
+  }
+
+  /** Once the delta is a sizeable fraction of the base, stand alone: base and delta in one table. */
+  private void foldIfDeltaLarge() {
+    if (base != null && main.count > Math.max(FOLD_DELTA_FLOOR, base.count / FOLD_DELTA_DIVISOR)) {
+      Table folded = new Table(capacityFor(size));
+      for (int j = 0; j < base.vCred.length; j++) {
+        if (base.vCred[j] > 0
+            && main.find(base.k0[j], base.k1[j], base.k2[j], base.k3[j], base.kIx[j]) < 0) {
+          folded.add(
+              base.k0[j],
+              base.k1[j],
+              base.k2[j],
+              base.k3[j],
+              base.kIx[j],
+              base.vCred[j],
+              base.vCoin[j]);
+        }
+      }
+      for (int j = 0; j < main.vCred.length; j++) {
+        if (main.vCred[j] > 0) {
+          folded.add(
+              main.k0[j],
+              main.k1[j],
+              main.k2[j],
+              main.k3[j],
+              main.kIx[j],
+              main.vCred[j],
+              main.vCoin[j]);
+        }
+      }
+      base = null;
+      main = folded;
+    }
   }
 
   int size() {
@@ -374,38 +529,43 @@ final class CompactStakeIndex {
   void clear() {
     wlock();
     try {
-      allocate(INITIAL_CAPACITY);
+      base = null;
+      main = new Table(INITIAL_CAPACITY);
+      size = 0;
       overflow = null;
     } finally {
       wunlock();
     }
   }
 
-  /** Replace this table's contents with a copy of {@code other}'s, sharing its dictionary. */
+  /**
+   * Replace this table's contents with {@code other}'s, sharing its dictionary and — without
+   * copying it — its table: {@code other}'s table is frozen as the shared base and both indexes
+   * continue over it with their own deltas. Costs one copy of {@code other}'s delta (empty on the
+   * first call).
+   */
   void shareFrom(CompactStakeIndex other) {
     if (other == this) {
       return;
     }
-    other.rlock();
+    other.wlock(); // freezing mutates the source: its table becomes the base
     try {
       wlock();
       try {
+        if (other.base == null) {
+          other.base = other.main;
+          other.main = new Table(INITIAL_CAPACITY);
+        }
         dict = other.dict;
-        k0 = other.k0.clone();
-        k1 = other.k1.clone();
-        k2 = other.k2.clone();
-        k3 = other.k3.clone();
-        kIx = other.kIx.clone();
-        vCred = other.vCred.clone();
-        vCoin = other.vCoin.clone();
+        base = other.base;
+        main = other.main.copy();
         size = other.size;
-        tombstones = other.tombstones;
         overflow = other.overflow == null ? null : new HashMap<>(other.overflow);
       } finally {
         wunlock();
       }
     } finally {
-      other.runlock();
+      other.wunlock();
     }
   }
 
@@ -444,17 +604,17 @@ final class CompactStakeIndex {
     }
   }
 
-  /** Table capacity in slots (diagnostics and footprint tests). */
+  /** Slots reachable from this index, shared base plus delta (diagnostics and footprint tests). */
   int capacity() {
     rlock();
     try {
-      return vCred.length;
+      return main.capacity() + (base == null ? 0 : base.capacity());
     } finally {
       runlock();
     }
   }
 
-  /** Live bytes of the primitive arrays, excluding the shared dictionary. */
+  /** Bytes of the primitive arrays reachable from here (a shared base counted), no dictionary. */
   long arrayBytes() {
     return (long) capacity() * 48L;
   }
@@ -510,8 +670,11 @@ final class CompactStakeIndex {
   /** Iterates in locked chunks; a rebuild between chunks is a {@link ConcurrentModificationException}. */
   private final class ChunkIterator
       implements Iterator<Map.Entry<Transaction.Input, IncrementalStake.StakeRef>> {
-    private final long[] tableToken;
+    private final Table baseToken;
+    private final Table mainToken;
+    /** Position over the concatenation of the base's slots and then the delta's. */
     private int cursor;
+
     private List<Map.Entry<Transaction.Input, IncrementalStake.StakeRef>> buf = List.of();
     private int bufPos;
     private boolean overflowStarted;
@@ -519,27 +682,41 @@ final class CompactStakeIndex {
     ChunkIterator() {
       rlock();
       try {
-        tableToken = k0; // compared by identity: any rebuild or shareFrom swaps the arrays
+        // compared by identity: any rebuild, fold or shareFrom swaps the tables
+        baseToken = base;
+        mainToken = main;
       } finally {
         runlock();
       }
     }
 
+    private int totalSlots() {
+      return mainToken.capacity() + (baseToken == null ? 0 : baseToken.capacity());
+    }
+
     private boolean fill() {
       rlock();
       try {
-        if (k0 != tableToken) {
+        if (base != baseToken || main != mainToken) {
           throw new ConcurrentModificationException("stake index rebuilt during iteration");
         }
         List<Map.Entry<Transaction.Input, IncrementalStake.StakeRef>> out = new ArrayList<>();
-        int cap = vCred.length;
-        while (cursor < cap && out.size() < ITER_CHUNK) {
+        int baseCap = baseToken == null ? 0 : baseToken.capacity();
+        int total = totalSlots();
+        while (cursor < total && out.size() < ITER_CHUNK) {
           int i = cursor++;
-          if (vCred[i] > 0) {
-            out.add(Map.entry(keyAt(i), valueAt(i)));
+          if (i < baseCap) {
+            Table t = baseToken;
+            // a base entry the delta overrides or deletes is read from the delta instead
+            if (t.vCred[i] > 0
+                && mainToken.find(t.k0[i], t.k1[i], t.k2[i], t.k3[i], t.kIx[i]) < 0) {
+              out.add(Map.entry(keyAt(t, i), valueAt(t, i)));
+            }
+          } else if (mainToken.vCred[i - baseCap] > 0) {
+            out.add(Map.entry(keyAt(mainToken, i - baseCap), valueAt(mainToken, i - baseCap)));
           }
         }
-        if (cursor >= cap && !overflowStarted) {
+        if (cursor >= total && !overflowStarted) {
           overflowStarted = true;
           if (overflow != null) {
             out.addAll(new ArrayList<>(overflow.entrySet()));
@@ -547,7 +724,7 @@ final class CompactStakeIndex {
         }
         buf = out;
         bufPos = 0;
-        return cursor < cap || !out.isEmpty();
+        return cursor < total || !out.isEmpty();
       } finally {
         runlock();
       }
@@ -567,7 +744,7 @@ final class CompactStakeIndex {
     private boolean cursorDone() {
       rlock();
       try {
-        return cursor >= vCred.length && overflowStarted;
+        return cursor >= totalSlots() && overflowStarted;
       } finally {
         runlock();
       }

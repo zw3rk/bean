@@ -21,6 +21,7 @@ import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.protocols.Point;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.lang.foreign.MemorySegment;
 import java.nio.ByteBuffer;
 import java.nio.channels.SeekableByteChannel;
@@ -130,14 +131,62 @@ public final class LedgerCheckpointStore {
     void beforeChunk(long offset) throws IOException;
   }
 
+  /** Produces the σ blob's bytes into a stream, the same bytes every time it is called. */
+  @FunctionalInterface
+  public interface SigmaPayload {
+    void writeTo(OutputStream out) throws IOException;
+  }
+
+  /**
+   * Persist a checkpoint whose σ blob is streamed from {@code sigma} rather than held as a {@code
+   * byte[]}: the file is byte-identical to {@link #write(Path, LedgerCheckpoint)} of the same
+   * bytes, but no copy of σ (hundreds of MiB on mainnet) ever exists in memory. The CBOR header of
+   * the σ byte string needs its length first, so {@code sigma} runs twice: once into a counter,
+   * once to the file. A second run that yields a different length fails the write (nothing is
+   * published).
+   */
+  public static void write(Path dir, Point settledPoint, SigmaPayload sigma, byte[] governance)
+      throws IOException {
+    Objects.requireNonNull(sigma, "sigma");
+    CountingSink counter = new CountingSink();
+    sigma.writeTo(counter);
+    write(dir, settledPoint, counter.written, sigma, governance, offset -> {});
+  }
+
   static void write(Path dir, LedgerCheckpoint checkpoint, ChunkHook hook) throws IOException {
-    Objects.requireNonNull(dir, "dir");
     Objects.requireNonNull(checkpoint, "checkpoint");
+    byte[] sigma = checkpoint.sigma();
+    write(
+        dir,
+        checkpoint.settledPoint(),
+        sigma.length,
+        out -> {
+          for (int off = 0; off < sigma.length; off += CHUNK) {
+            out.write(sigma, off, Math.min(CHUNK, sigma.length - off));
+          }
+        },
+        checkpoint.governance(),
+        hook);
+  }
+
+  private static void write(
+      Path dir,
+      Point settledPoint,
+      long sigmaLen,
+      SigmaPayload sigma,
+      byte[] governance,
+      ChunkHook hook)
+      throws IOException {
+    Objects.requireNonNull(dir, "dir");
+    Objects.requireNonNull(settledPoint, "settledPoint");
+    Objects.requireNonNull(governance, "governance");
     // Refuse an oversized body before anything touches the disk (the former buffer-everything
     // writer refused it in CborWriter.ensure), so a refusal leaves no temp file behind.
-    byte[] head = encodeHead(checkpoint.settledPoint());
-    requireBodyFits(
-        bodyLength(head.length, checkpoint.sigma().length, checkpoint.governance().length));
+    byte[] head = encodeHead(settledPoint);
+    if (sigmaLen > Integer.MAX_VALUE) {
+      requireBodyFits(Long.MAX_VALUE);
+    }
+    requireBodyFits(bodyLength(head.length, (int) sigmaLen, governance.length));
     Files.createDirectories(dir);
     Path file = dir.resolve(FILE_NAME);
     // L-19: a fixed, predictable temp name written with a plain Files.write follows a pre-planted
@@ -153,7 +202,7 @@ public final class LedgerCheckpointStore {
     try {
       try (java.nio.channels.FileChannel ch =
           java.nio.channels.FileChannel.open(tmp, java.nio.file.StandardOpenOption.WRITE)) {
-        writeStreaming(ch, checkpoint, head, hook);
+        writeStreaming(ch, head, sigmaLen, sigma, governance, hook);
         ch.force(true); // data + metadata durable before the publish
       }
     } catch (IOException | RuntimeException | Error failed) {
@@ -275,23 +324,44 @@ public final class LedgerCheckpointStore {
    */
   private static final int CHUNK = 1 << 20;
 
+  /** Bytes-only form of {@link #writeStreaming(FileChannel, byte[], long, SigmaPayload, byte[], ChunkHook)}. */
+  private static void writeStreaming(
+      java.nio.channels.FileChannel ch, LedgerCheckpoint checkpoint, byte[] head, ChunkHook hook)
+      throws IOException {
+    byte[] sigma = checkpoint.sigma();
+    writeStreaming(
+        ch, head, sigma.length, out -> out.write(sigma, 0, sigma.length), checkpoint.governance(), hook);
+  }
+
   /**
    * Write exactly {@code body ++ SHA-256(body)} (the layout in the class Javadoc) without building
-   * the body in memory: a small header buffer, then each payload straight from its own array, every
+   * the body in memory: a small header buffer, then each payload straight from its source, every
    * byte also fed to the digest, then the digest.
    */
   private static void writeStreaming(
-      java.nio.channels.FileChannel ch, LedgerCheckpoint checkpoint, byte[] head, ChunkHook hook)
+      java.nio.channels.FileChannel ch,
+      byte[] head,
+      long sigmaLen,
+      SigmaPayload sigma,
+      byte[] governance,
+      ChunkHook hook)
       throws IOException {
     MessageDigest md = newSha256();
     long[] offset = {0};
     emit(ch, md, head, 0, head.length, offset, hook);
-    for (byte[] payload : new byte[][] {checkpoint.sigma(), checkpoint.governance()}) {
-      byte[] h = byteStringHeader(payload.length);
-      emit(ch, md, h, 0, h.length, offset, hook);
-      for (int off = 0; off < payload.length; off += CHUNK) {
-        emit(ch, md, payload, off, Math.min(CHUNK, payload.length - off), offset, hook);
-      }
+    byte[] sigmaHead = byteStringHeader((int) sigmaLen);
+    emit(ch, md, sigmaHead, 0, sigmaHead.length, offset, hook);
+    long sigmaStart = offset[0];
+    sigma.writeTo(new ChannelSink(ch, md, offset, hook));
+    if (offset[0] - sigmaStart != sigmaLen) {
+      throw new IOException(
+          "sigma payload changed length between passes: " + sigmaLen + " then "
+              + (offset[0] - sigmaStart));
+    }
+    byte[] govHead = byteStringHeader(governance.length);
+    emit(ch, md, govHead, 0, govHead.length, offset, hook);
+    for (int off = 0; off < governance.length; off += CHUNK) {
+      emit(ch, md, governance, off, Math.min(CHUNK, governance.length - off), offset, hook);
     }
     byte[] digest = md.digest();
     hook.beforeChunk(offset[0]);
@@ -301,6 +371,49 @@ public final class LedgerCheckpointStore {
       if (n <= 0) {
         throw new IOException("short write to " + FILE_NAME);
       }
+    }
+  }
+
+  /** An {@link OutputStream} onto the checkpoint file that also feeds the digest, in slices. */
+  private static final class ChannelSink extends OutputStream {
+    private final java.nio.channels.FileChannel ch;
+    private final MessageDigest md;
+    private final long[] offset;
+    private final ChunkHook hook;
+
+    ChannelSink(
+        java.nio.channels.FileChannel ch, MessageDigest md, long[] offset, ChunkHook hook) {
+      this.ch = ch;
+      this.md = md;
+      this.offset = offset;
+      this.hook = hook;
+    }
+
+    @Override
+    public void write(int b) throws IOException {
+      write(new byte[] {(byte) b}, 0, 1);
+    }
+
+    @Override
+    public void write(byte[] b, int off, int len) throws IOException {
+      for (int done = 0; done < len; done += CHUNK) {
+        emit(ch, md, b, off + done, Math.min(CHUNK, len - done), offset, hook);
+      }
+    }
+  }
+
+  /** Discards its input, counting it. */
+  private static final class CountingSink extends OutputStream {
+    long written;
+
+    @Override
+    public void write(int b) {
+      written++;
+    }
+
+    @Override
+    public void write(byte[] b, int off, int len) {
+      written += len;
     }
   }
 

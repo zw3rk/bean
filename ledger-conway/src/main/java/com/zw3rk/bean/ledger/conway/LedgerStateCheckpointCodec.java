@@ -367,6 +367,46 @@ public final class LedgerStateCheckpointCodec {
     // R5-S1-011: start from an O(1) size estimate so a full checkpoint does not grow its way up
     // from the default. The bytes are identical either way — this only sizes the first array.
     CborWriter w = new CborWriter(estimatedCapacity(s));
+    encodeInto(w, s);
+    return w.toByteArray();
+  }
+
+  /**
+   * Stream {@link #encode}'s exact bytes to {@code out} through a {@code bufferBytes} buffer,
+   * without ever holding the whole checkpoint (hundreds of MiB on mainnet) in memory. Returns the
+   * number of bytes written. The encoding is deterministic, so two calls on one snapshot produce
+   * the same length — a caller may count first and stream second.
+   */
+  public static long encodeTo(LedgerState.Snapshot s, java.io.OutputStream out, int bufferBytes) {
+    CountingOutputStream counted = new CountingOutputStream(out);
+    CborWriter w = CborWriter.streaming(counted, bufferBytes);
+    encodeInto(w, s);
+    w.flush();
+    return counted.written;
+  }
+
+  private static final class CountingOutputStream extends java.io.OutputStream {
+    private final java.io.OutputStream out;
+    long written;
+
+    CountingOutputStream(java.io.OutputStream out) {
+      this.out = out;
+    }
+
+    @Override
+    public void write(int b) throws java.io.IOException {
+      out.write(b);
+      written++;
+    }
+
+    @Override
+    public void write(byte[] b, int off, int len) throws java.io.IOException {
+      out.write(b, off, len);
+      written += len;
+    }
+  }
+
+  private static void encodeInto(CborWriter w, LedgerState.Snapshot s) {
     // Exact account pointers need v17 even when empty: PV9 reverse memberships may be stale.
     // With no pointer field, preserve the older layouts and their restore fallback. v17 whenever
     // a stakeDRep field is present (even empty); v16 only when a recorded DRep anchor has to
@@ -480,7 +520,6 @@ public final class LedgerStateCheckpointCodec {
     if (v17) {
       writeDrepPointers(w, s.stakeDRep().orElseThrow());
     }
-    return w.toByteArray();
   }
 
   /**

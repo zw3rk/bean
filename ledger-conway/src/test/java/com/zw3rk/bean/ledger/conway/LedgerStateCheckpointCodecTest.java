@@ -192,6 +192,23 @@ final class LedgerStateCheckpointCodecTest {
   }
 
   @Test
+  void streamedEncodeIsByteIdenticalToTheBufferedEncode() throws Exception {
+    LedgerState.Snapshot snap = buildRich().snapshot();
+    byte[] buffered = LedgerStateCheckpointCodec.encode(snap);
+    // a 16-byte buffer forces a flush every few items; a large one never flushes mid-document
+    for (int buffer : new int[] {16, 257, 1 << 20}) {
+      java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+      long n = LedgerStateCheckpointCodec.encodeTo(snap, out, buffer);
+      assertEquals(buffered.length, n, "returned length, buffer " + buffer);
+      assertArrayEquals(buffered, out.toByteArray(), "bytes, buffer " + buffer);
+    }
+    byte[] empty = LedgerStateCheckpointCodec.encode(new LedgerState().snapshot());
+    java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+    LedgerStateCheckpointCodec.encodeTo(new LedgerState().snapshot(), out, 16);
+    assertArrayEquals(empty, out.toByteArray());
+  }
+
+  @Test
   void richStateRoundTripsThroughCborAcrossEveryQuerySurface() {
     LedgerState orig = buildRich();
 

@@ -141,7 +141,7 @@ final class CompactStakeIndexTest {
     }
     assertEquals(model.size(), t.size());
     assertEquals(model, t.view());
-    assertTrue(t.capacity() >= n / 0.72, "grew beyond the load factor: " + t.capacity());
+    assertTrue(t.capacity() >= n / 0.80, "grew beyond the load factor: " + t.capacity());
     for (int i = 0; i < n; i += 2) {
       Transaction.Input k = in(i, i % 3);
       assertEquals(model.remove(k), t.remove(k));
@@ -389,5 +389,140 @@ final class CompactStakeIndexTest {
       }
     }
     assertEquals(model, t.view());
+  }
+
+  // ---- capacity steps --------------------------------------------------------------------------
+
+  @Test
+  void capacitiesStepThroughPowersOfTwoAndThreeTimesPowersOfTwo() {
+    int cap = 16;
+    int[] expected = {24, 32, 48, 64, 96, 128};
+    for (int e : expected) {
+      cap = CompactStakeIndex.nextCapacity(cap);
+      assertEquals(e, cap);
+    }
+  }
+
+  @Test
+  void aMainnetSizedTableTakesTwelveMillionSlotsNotSixteenMillion() {
+    // 9.5 M outputs: doubling would land on 2^24 = 16,777,216 slots (805 MB); the 3*2^22 step
+    // holds them at 75.5 % load in 604 MB.
+    int cap = CompactStakeIndex.capacityFor(9_500_000);
+    assertEquals(3 << 22, cap);
+    assertEquals(604_000_000L, 48L * cap, 1_000_000L);
+  }
+
+  // ---- copy-on-write sharing -------------------------------------------------------------------
+
+  @Test
+  void shareFromClonesNoArraysAndKeepsDeltasSmall() {
+    CompactStakeIndex live = new CompactStakeIndex();
+    for (int i = 0; i < 20_000; i++) {
+      live.put(in(i, 0), cred(i % 7), i);
+    }
+    int tableSlots = live.capacity();
+    CompactStakeIndex settled = new CompactStakeIndex();
+    settled.shareFrom(live);
+    // one shared table plus two 16-slot deltas, not two tables
+    assertEquals(tableSlots + 2 * 16, live.capacity() + settled.capacity() - tableSlots);
+    for (int i = 0; i < 100; i++) {
+      live.put(in(100_000 + i, 0), cred(1), i);
+      live.remove(in(i, 0));
+    }
+    // each capacity() counts the shared base, so subtract it once: one table plus two small deltas
+    assertTrue(live.capacity() + settled.capacity() - tableSlots < tableSlots + 2 * 1024);
+    assertEquals(20_000, settled.size());
+    assertEquals(20_000, live.size());
+    assertNotNull(settled.get(in(0, 0)));
+    assertNull(live.get(in(0, 0)));
+    assertNull(settled.get(in(100_000, 0)));
+    assertEquals(new StakeRef(cred(1), 0), live.get(in(100_000, 0)));
+  }
+
+  @Test
+  void sharedPairTracksTwoHashMapsThroughRandomChurnAndFolds() {
+    for (boolean concurrent : new boolean[] {false, true}) {
+      Random rnd = new Random(42);
+      CompactStakeIndex live = new CompactStakeIndex();
+      Map<Transaction.Input, StakeRef> liveModel = new HashMap<>();
+      for (int i = 0; i < 3_000; i++) {
+        Transaction.Input k = in(i, i % 3);
+        live.put(k, cred(i % 11), i);
+        liveModel.put(k, new StakeRef(cred(i % 11), i));
+      }
+      live.put(new Transaction.Input(new byte[5], 1), cred(3), 8); // overflow entry
+      liveModel.put(new Transaction.Input(new byte[5], 1), new StakeRef(cred(3), 8));
+      CompactStakeIndex settled = new CompactStakeIndex();
+      if (concurrent) {
+        live.makeConcurrent();
+        settled.makeConcurrent();
+      }
+      settled.shareFrom(live);
+      Map<Transaction.Input, StakeRef> settledModel = new HashMap<>(liveModel);
+      for (int step = 0; step < 40_000; step++) {
+        boolean onLive = rnd.nextBoolean();
+        CompactStakeIndex t = onLive ? live : settled;
+        Map<Transaction.Input, StakeRef> m = onLive ? liveModel : settledModel;
+        Transaction.Input k = in(rnd.nextInt(6_000), rnd.nextInt(3));
+        switch (rnd.nextInt(3)) {
+          case 0 -> {
+            StakeRef v = new StakeRef(cred(rnd.nextInt(20)), rnd.nextInt(1000));
+            assertEquals(m.put(k, v), t.put(k, v));
+          }
+          case 1 -> assertEquals(m.remove(k), t.remove(k));
+          default -> assertEquals(m.get(k), t.get(k));
+        }
+        if (step % 10_000 == 9_999) {
+          assertEquals(liveModel, live.view());
+          assertEquals(settledModel, settled.view());
+          assertEquals(liveModel.size(), live.size());
+          assertEquals(settledModel.size(), settled.size());
+        }
+      }
+      assertEquals(liveModel, live.view());
+      assertEquals(settledModel, settled.view());
+    }
+  }
+
+  @Test
+  void aLargeDeltaFoldsIntoAStandaloneTableAndTheOtherSideKeepsTheBase() {
+    CompactStakeIndex live = new CompactStakeIndex();
+    for (int i = 0; i < 2_000; i++) {
+      live.put(in(i, 0), cred(1), i);
+    }
+    CompactStakeIndex settled = new CompactStakeIndex();
+    settled.shareFrom(live);
+    for (int i = 0; i < 2_000; i += 2) {
+      live.remove(in(i, 0)); // 1000 deletions: beyond a quarter of the base
+    }
+    for (int i = 0; i < 2_000; i++) {
+      assertEquals(i % 2 == 1, live.get(in(i, 0)) != null);
+      assertEquals(new StakeRef(cred(1), i), settled.get(in(i, 0)));
+    }
+    assertEquals(1_000, live.size());
+    assertEquals(2_000, settled.size());
+    // a fresh share re-converges the pair on one table
+    settled.shareFrom(live);
+    assertTrue(live.contentEquals(settled));
+    assertEquals(1_000, settled.sharedEntriesWith(live));
+  }
+
+  @Test
+  void viewOfASharedIndexListsEachEntryOnceWithTheDeltaWinning() {
+    CompactStakeIndex live = new CompactStakeIndex();
+    for (int i = 0; i < 100; i++) {
+      live.put(in(i, 0), cred(1), i);
+    }
+    CompactStakeIndex settled = new CompactStakeIndex();
+    settled.shareFrom(live);
+    settled.put(in(5, 0), cred(2), 500); // overrides a base entry
+    settled.remove(in(6, 0)); // hides a base entry
+    settled.put(in(1_000, 0), cred(2), 7); // new
+    Map<Transaction.Input, StakeRef> seen = new HashMap<>();
+    settled.forEach((k, v) -> assertNull(seen.put(k, v)));
+    assertEquals(100, seen.size());
+    assertEquals(new StakeRef(cred(2), 500), seen.get(in(5, 0)));
+    assertFalse(seen.containsKey(in(6, 0)));
+    assertEquals(new StakeRef(cred(2), 7), seen.get(in(1_000, 0)));
   }
 }

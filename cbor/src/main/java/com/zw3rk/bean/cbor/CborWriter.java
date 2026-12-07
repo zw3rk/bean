@@ -18,6 +18,9 @@ package com.zw3rk.bean.cbor;
 
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
@@ -32,11 +35,18 @@ import java.util.Objects;
  *
  * <p>The writer accumulates into a growable byte array; {@link #toByteArray()} snapshots the
  * result. Methods are fluent so encoders can be written linearly.
+ *
+ * <p>A writer made by {@link #streaming} instead hands its buffer to an {@link OutputStream}
+ * whenever it fills, so an arbitrarily large document is produced in constant memory (plus the
+ * largest single item written). The bytes are identical to the buffered form.
  */
 public final class CborWriter {
 
   private byte[] buf;
   private int len;
+
+  /** Where a full buffer is flushed to; {@code null} for the accumulating form. */
+  private final OutputStream sink;
 
   public CborWriter() {
     this(64);
@@ -44,6 +54,35 @@ public final class CborWriter {
 
   public CborWriter(int initialCapacity) {
     buf = new byte[Math.max(16, initialCapacity)];
+    sink = null;
+  }
+
+  private CborWriter(OutputStream sink, int bufferBytes) {
+    buf = new byte[Math.max(16, bufferBytes)];
+    this.sink = Objects.requireNonNull(sink, "sink");
+  }
+
+  /**
+   * A writer that flushes to {@code sink} each time its {@code bufferBytes} buffer fills (it grows
+   * only to hold one item larger than that). Call {@link #flush()} after the last item. {@link
+   * #toByteArray()} and {@link #writeTo(CborWriter)} are not available on it. An I/O failure
+   * surfaces as an {@link UncheckedIOException}.
+   */
+  public static CborWriter streaming(OutputStream sink, int bufferBytes) {
+    return new CborWriter(sink, bufferBytes);
+  }
+
+  /** Hand every buffered byte to the sink of a {@link #streaming} writer; a no-op otherwise. */
+  public void flush() {
+    if (sink == null) {
+      return;
+    }
+    try {
+      sink.write(buf, 0, len);
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+    len = 0;
   }
 
   /** Write an unsigned integer (major type 0) in canonical shortest form. */
@@ -231,6 +270,8 @@ public final class CborWriter {
    */
   public CborWriter writeTo(CborWriter destination) {
     Objects.requireNonNull(destination, "destination");
+    requireBuffered();
+    destination.requireBuffered();
     destination.ensure(len);
     System.arraycopy(buf, 0, destination.buf, destination.len, len);
     destination.len += len;
@@ -300,10 +341,11 @@ public final class CborWriter {
 
   /** Snapshot the encoded bytes. */
   public byte[] toByteArray() {
+    requireBuffered();
     return Arrays.copyOf(buf, len);
   }
 
-  /** Number of bytes written so far. */
+  /** Number of bytes written so far (for a {@link #streaming} writer: still buffered). */
   public int size() {
     return len;
   }
@@ -323,8 +365,18 @@ public final class CborWriter {
    */
   static final int MAX_BUFFER = Integer.MAX_VALUE - 8;
 
+  private void requireBuffered() {
+    if (sink != null) {
+      throw new IllegalStateException("a streaming CborWriter keeps no whole document");
+    }
+  }
+
   private void ensure(int n) {
     long required = (long) len + n; // widen so the comparison cannot overflow int
+    if (sink != null && required > buf.length) {
+      flush(); // everything buffered is final: nothing is ever patched after the fact
+      required = n;
+    }
     if (required > buf.length) {
       buf = Arrays.copyOf(buf, grownCapacity(buf.length, required));
     }

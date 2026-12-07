@@ -85,6 +85,9 @@ public final class SettledLedgerCheckpointer {
    */
   public static final Duration SHUTDOWN_WAIT = Duration.ofSeconds(30);
 
+  /** Bytes the σ encoder buffers before handing them to the checkpoint file. */
+  private static final int SIGMA_STREAM_BUFFER = 1 << 20;
+
   /**
    * Held for a whole pass: guards the trackers, the fold cursor, {@link #settledSink} and {@link
    * #lastFolded}.
@@ -449,7 +452,10 @@ public final class SettledLedgerCheckpointer {
         return result(Optional.empty(), budget);
       }
 
-      byte[] sigma = LedgerStateCheckpointCodec.encode(settledTracker.ledgerState().snapshot());
+      // Streamed: the encoded σ is hundreds of MiB on mainnet, so it goes straight to the file
+      // (counted first, written second) instead of existing as byte[] — and again as the record's
+      // defensive copy — for the length of the write.
+      var sigmaSnapshot = settledTracker.ledgerState().snapshot();
       // WS87 (supervisor review 2026-10-02): this IS the production checkpoint a TRUST resume
       // reads (LedgerCheckpointResume.restoreGovernance) — persist the snapshot pulser the settled
       // tracker was seeded with (LedgerStage.settledGovernance), so a later TRUST resume can serve
@@ -462,7 +468,11 @@ public final class SettledLedgerCheckpointer {
               settledGov.snapshotPulserRaw());
       // RT3: from here until a sidecar is written, the checkpoint on disk is not resumable.
       publishedResumableSlot = Long.MIN_VALUE;
-      LedgerCheckpointStore.write(dbDir, new LedgerCheckpoint(settledPoint, sigma, gov));
+      LedgerCheckpointStore.write(
+          dbDir,
+          settledPoint,
+          out -> LedgerStateCheckpointCodec.encodeTo(sigmaSnapshot, out, SIGMA_STREAM_BUFFER),
+          gov);
       boolean resumable = false;
       try {
         Optional<byte[]> pulser = pulserSidecar.apply(settledPoint);
