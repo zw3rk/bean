@@ -289,6 +289,7 @@ final class LeiosBootWiring {
       com.zw3rk.bean.node.leios.LeiosVoteLedger voteLedger,
       com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSources closureSources,
       com.zw3rk.bean.node.leios.LeiosClosureFetchJournal closureFetchJournal,
+      com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferBook offerBook,
       NetworkTarget target,
       RelayServer relay,
       int listenPort,
@@ -329,14 +330,10 @@ final class LeiosBootWiring {
       final boolean offerIntakeArmed =
           Boolean.getBoolean(
               com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferIntake.INTAKE_PROPERTY);
-      final com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferBook offerBook =
-          offerIntakeArmed
-              ? new com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferBook(
-                  Integer.getInteger(
-                      "cardano.bean.leios.offer.book.points",
-                      com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferBook
-                          .DEFAULT_MAX_TRACKED_POINTS))
-              : null;
+      // The shared book arrives from FoldSinkStage (built there so the CertRB-backstop sweep
+      // and the closure-prefetch dial consult the SAME instance the intake links below write
+      // and the EB-fetch follow reads). Null when the intake is off — every path below is then
+      // exactly what it was before the offer graph existed.
       // MANDATORY with intake, inert without it: N links carry the SAME network votes, and every
       // putVotes batch is re-broadcast to every downstream subscriber. See LeiosVoteDedupGate.
       final com.zw3rk.bean.network.protocols.leios.demo.LeiosVoteDedupGate voteDedupGate =

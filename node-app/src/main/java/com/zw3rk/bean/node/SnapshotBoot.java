@@ -675,6 +675,11 @@ final class SnapshotBoot {
                 // MULTI-SOURCE (2026-08-26): the boot replay sweeps every closure source too.
                 // This is the path that re-folds a diverged ledger, so it is the LAST place
                 // that should be able to miss a closure one other peer would have served.
+                // Explicitly NOT offer-only gated (the no-book sweep overload): the replay runs
+                // before any offer intake exists, so no book could tell it who offered what —
+                // gating it would wedge the boot under offerOnly instead of protecting a relay.
+                // The live paths (CertRB backstop, prefetch, ladder) enforce offer-only once
+                // the book exists.
                 return bootClosureSources.sweep(
                     new com.zw3rk.bean.network.protocols.leios.demo.DemoPoint(
                         announceSlot, ebHash),

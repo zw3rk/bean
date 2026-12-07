@@ -99,6 +99,21 @@ public final class LeiosOfferBook {
     this(DEFAULT_MAX_TRACKED_POINTS);
   }
 
+  /**
+   * The intake-armed shared book, or {@code null} when the offer intake is off (today's default).
+   * The single construction point for the live book: the fold stage builds it (so the
+   * CertRB-backstop sweep and the closure-prefetch dial consult the same book the intake links
+   * write), and the demo-wire boot hands that same instance to the EB-fetch follow and its
+   * intakes. Reads both properties once per call, so callers share one decision.
+   */
+  public static LeiosOfferBook armedOrNull() {
+    if (!Boolean.getBoolean(LeiosOfferIntake.INTAKE_PROPERTY)) {
+      return null;
+    }
+    return new LeiosOfferBook(
+        Integer.getInteger("cardano.bean.leios.offer.book.points", DEFAULT_MAX_TRACKED_POINTS));
+  }
+
   public LeiosOfferBook(int maxTrackedPoints) {
     int cap = Math.max(1, maxTrackedPoints);
     this.maxTrackedPoints = cap;

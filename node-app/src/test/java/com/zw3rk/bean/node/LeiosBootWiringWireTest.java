@@ -136,6 +136,7 @@ final class LeiosBootWiringWireTest {
           null,
           LeiosClosureSources.single(new LeiosClosureSource("127.0.0.1", 1, 1L)),
           new LeiosClosureFetchJournal(),
+          null,
           new NetworkTarget("127.0.0.1", 1, 1L),
           relay,
           0,

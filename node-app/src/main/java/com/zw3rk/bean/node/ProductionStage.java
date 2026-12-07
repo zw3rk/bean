@@ -135,6 +135,8 @@ final class ProductionStage {
     final com.zw3rk.bean.node.leios.LeiosClosureRepair closureRepair = foldSinks.closureRepair();
     final com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSources closureSources =
         foldSinks.closureSources();
+    final com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferBook offerBook =
+        foldSinks.offerBook();
     final LeiosEbValidatingGate concreteEbGate = foldSinks.concreteEbGate();
     final java.util.concurrent.atomic.AtomicReference<
             com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore>
@@ -483,6 +485,7 @@ final class ProductionStage {
         voteLedger,
         closureSources,
         closureFetchJournal,
+        offerBook,
         target,
         relay,
         listenPort,

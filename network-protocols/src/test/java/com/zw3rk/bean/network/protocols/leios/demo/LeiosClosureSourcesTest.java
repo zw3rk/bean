@@ -1151,4 +1151,198 @@ final class LeiosClosureSourcesTest {
 
     assertEquals(4, dialed.size(), "a book full of offerers still costs exactly `width` sockets");
   }
+
+  // -------------------------------------------------------------------------------------------
+  // OFFER-ONLY SWEEP + ROTATION: closure-prefetch (path=SWEEP), the CertRB backstop and the
+  // salvage rungs must never blind-request an EB no peer offered. Observed live on darwin-2 /
+  // Leios W49 with offerOnly=true AND offerExclusive=true: prefetch still opened FRESH
+  // connections to closure.peers and requested un-offered EBs (policy=BLIND / NO_EB_REPLY),
+  // and upstream Haskell relays dropped our connections with ExnLeiosUnknownBlockRequested
+  // (1,211 drops from our IP). The racing in-window rungs already gated on the book; the sweep
+  // and the rotation below did not — this section pins that they do now.
+  // -------------------------------------------------------------------------------------------
+
+  /** Run {@code body} with the offer-only property armed, restoring the prior value after. */
+  private static <T> T withOfferOnly(java.util.function.Supplier<T> body) {
+    String prop = "cardano.bean.leios.closure.offerOnly";
+    String prior = System.getProperty(prop);
+    System.setProperty(prop, "true");
+    try {
+      return body.get();
+    } finally {
+      if (prior == null) {
+        System.clearProperty(prop);
+      } else {
+        System.setProperty(prop, prior);
+      }
+    }
+  }
+
+  /** One book-aware sweep over a ring(4), recording every dial and observer event. */
+  private record SweepSeen(List<String> dialed, List<String> observed, boolean held) {}
+
+  private static SweepSeen sweepOf(
+      LeiosClosureSources sources, LeiosOfferBook book, LeiosClosureSource... winners) {
+    List<String> dialed = new CopyOnWriteArrayList<>();
+    List<String> observed = new CopyOnWriteArrayList<>();
+    Set<LeiosClosureSource> held = Set.of(winners);
+    boolean ok =
+        sources.sweep(
+            POINT,
+            WAVE_BUDGET_NANOS,
+            (source, point, timeout) -> {
+              dialed.add(source.host());
+              return held.contains(source)
+                  ? ClosureFetchOutcome.SERVED
+                  : ClosureFetchOutcome.NO_EB_REPLY;
+            },
+            (source, point, outcome, elapsedMillis) -> observed.add(source.host()),
+            book);
+    return new SweepSeen(dialed, observed, ok);
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(+) THE FIX: offer-only sweep dials NOTHING with no offer — 0 blind requests")
+  void offerOnlySweepDialsNothingWithoutAnOffer() {
+    SweepSeen emptyBook = withOfferOnly(() -> sweepOf(ring(4), new LeiosOfferBook()));
+    assertFalse(emptyBook.held());
+    assertTrue(emptyBook.dialed().isEmpty(), "no offer must cost zero sockets: " + emptyBook);
+    assertTrue(emptyBook.observed().isEmpty(), "no dial means no observer event: " + emptyBook);
+
+    SweepSeen nullBook = withOfferOnly(() -> sweepOf(ring(4), null));
+    assertFalse(nullBook.held());
+    assertTrue(nullBook.dialed().isEmpty(), "no book is the same statement: nobody offered");
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(+) THE FIX: offer-only sweep fetches ONLY from offering peers, closure first")
+  void offerOnlySweepDialsOnlyOfferingPeers() {
+    LeiosOfferBook book = new LeiosOfferBook();
+    book.recordClosure(POINT, src(2));
+    book.recordBody(POINT, src(1));
+
+    SweepSeen seen = withOfferOnly(() -> sweepOf(ring(4), book, src(1)));
+
+    assertTrue(seen.held(), "an offering peer serves the EB");
+    assertEquals(
+        List.of("s2.example", "s1.example"),
+        seen.dialed(),
+        "closure-offerer first, then the body-offerer — and nobody else");
+    assertEquals(seen.dialed(), seen.observed(), "every dial is journalled, no phantom events");
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(+) offer-only sweep ignores a stale offer from outside the configured ring")
+  void offerOnlySweepSkipsNonRingOfferers() {
+    LeiosOfferBook book = new LeiosOfferBook();
+    book.recordClosure(POINT, new LeiosClosureSource("outsider.example", 3001, 164));
+
+    SweepSeen seen = withOfferOnly(() -> sweepOf(ring(4), book));
+
+    assertFalse(seen.held());
+    assertTrue(
+        seen.dialed().isEmpty(),
+        "a stale book entry must never aim a dial outside the ring: " + seen);
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(-) offer-only OFF: the sweep stays blind even with a full book — rollback pinned")
+  void offerOnlyOffSweepIgnoresTheBook() {
+    LeiosOfferBook book = new LeiosOfferBook();
+    book.recordClosure(POINT, src(2));
+    book.recordBody(POINT, src(1));
+
+    SweepSeen seen = sweepOf(ring(4), book); // property unset: today's blind sweep
+
+    assertFalse(seen.held(), "nobody serves in this script");
+    assertEquals(
+        List.of("s0.example", "s1.example", "s2.example", "s3.example"),
+        seen.dialed(),
+        "unset property must still sweep the whole ring in order");
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(+) THE FIX: offer-only salvage rungs dial NOTHING with no offer")
+  void offerOnlyRotatingDialsNothingWithoutAnOffer() {
+    List<String> dialed = new CopyOnWriteArrayList<>();
+    LeiosClosurePuller.Dialer dialer =
+        withOfferOnly(
+            () ->
+                ring(4)
+                    .rotatingDialer(
+                        (source, point, timeout) -> {
+                          dialed.add(source.host());
+                          return ClosureFetchOutcome.NO_EB_REPLY;
+                        },
+                        LeiosClosureSources.AttemptObserver.NONE,
+                        new LeiosOfferBook()));
+
+    for (int rung = 0; rung < 4; rung++) {
+      assertFalse(dialer.pull(POINT, WAVE_BUDGET_NANOS, rung), "rung " + rung + " must miss clean");
+    }
+    assertTrue(dialed.isEmpty(), "four rungs with no offer must cost zero sockets");
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(+) THE FIX: offer-only salvage rungs rotate ONLY among offering peers")
+  void offerOnlyRotatingDialsOnlyOfferers() {
+    LeiosOfferBook book = new LeiosOfferBook();
+    book.recordClosure(POINT, src(1));
+    book.recordClosure(POINT, src(2));
+    List<String> dialed = new CopyOnWriteArrayList<>();
+    LeiosClosurePuller.Dialer dialer =
+        withOfferOnly(
+            () ->
+                ring(4)
+                    .rotatingDialer(
+                        (source, point, timeout) -> {
+                          dialed.add(source.host());
+                          return ClosureFetchOutcome.NO_EB_REPLY;
+                        },
+                        LeiosClosureSources.AttemptObserver.NONE,
+                        book));
+
+    for (int rung = 0; rung < 4; rung++) {
+      dialer.pull(POINT, WAVE_BUDGET_NANOS, rung);
+    }
+
+    assertEquals(
+        List.of("s1.example", "s2.example", "s1.example", "s2.example"),
+        dialed,
+        "rungs rotate through the offerers in offer order — s0/s3 never dialled");
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(-) offer-only OFF: salvage rungs rotate blind even with a full book")
+  void offerOnlyOffRotatingIgnoresTheBook() {
+    LeiosOfferBook book = new LeiosOfferBook();
+    book.recordClosure(POINT, src(1));
+    List<String> dialed = new CopyOnWriteArrayList<>();
+    // Property unset: the no-book rotation — today's blind one-per-rung dial.
+    LeiosClosurePuller.Dialer dialer =
+        ring(4)
+            .rotatingDialer(
+                (source, point, timeout) -> {
+                  dialed.add(source.host());
+                  return ClosureFetchOutcome.NO_EB_REPLY;
+                },
+                LeiosClosureSources.AttemptObserver.NONE,
+                book);
+
+    for (int rung = 0; rung < 4; rung++) {
+      dialer.pull(POINT, WAVE_BUDGET_NANOS, rung);
+    }
+
+    assertEquals(
+        List.of("s0.example", "s1.example", "s2.example", "s3.example"),
+        dialed,
+        "unset property must keep today's blind rotation");
+  }
 }

@@ -591,11 +591,15 @@ public final class LeiosEbFollower {
     LeiosClosureSources.RacingSourceFetcher closureFetcher =
         closureFetcher(store, wire, maxEbTxsSizeAt, offerGraph);
     // Salvage rungs (past the vote window) keep the cheap one-source-per-rung rotation.
+    // The book rides along so offer-only also holds past the window: with nobody offering, a
+    // salvage rung spends nothing instead of blind-dialling an un-offered EB (whose request
+    // upstream drops with ExnLeiosUnknownBlockRequested).
     LeiosClosurePuller.Dialer salvageDialer =
         sources.rotatingDialer(
             (source, point, replyTimeoutNanos) ->
                 closureFetcher.fetch(source, point, replyTimeoutNanos, connection -> {}),
-            attemptObserver);
+            attemptObserver,
+            offerGraph.book());
     // In-window rungs RACE (2026-09-03): the vote window fits only three rungs, so asking one
     // source per rung asked 3 of 12 and lost 12.3% of votable RBs to a fully-exhausted ladder.
     // A concurrent wave costs ~1 RTT instead of N x the reply bound, so breadth is affordable

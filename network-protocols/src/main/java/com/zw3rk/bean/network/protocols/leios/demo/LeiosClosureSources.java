@@ -243,7 +243,70 @@ public final class LeiosClosureSources {
       long replyTimeoutNanos,
       OutcomeSourceFetcher fetcher,
       AttemptObserver observer) {
-    for (LeiosClosureSource source : sources) {
+    return sweep(point, replyTimeoutNanos, fetcher, observer, null);
+  }
+
+  /**
+   * Book-aware sweep: the CertRB backstop and the closure-prefetch dial consult the offer book
+   * FIRST when {@link #OFFER_ONLY_PROPERTY} is armed. Under offer-only only peers that offered
+   * this EB (closure-offerers, then body-offerers) are dialled; with no offer the sweep returns a
+   * miss having spent zero sockets, so an un-offered EB never costs a blind {@code
+   * ExnLeiosUnknownBlockRequested} drop on an upstream Haskell relay. With offer-only off (the
+   * default) the book is ignored and the sweep is byte-for-byte today's blind wave.
+   *
+   * <p>A {@code null} book under offer-only is the same statement as an empty one — nobody
+   * offered — so it also dials nothing, exactly as {@link #racingDialer} already does. Callers
+   * that run before any offer intake exists (the boot-replay fetcher) keep the no-book overload,
+   * which is their explicit non-offer-only path.
+   */
+  public boolean sweep(
+      DemoPoint point,
+      long replyTimeoutNanos,
+      OutcomeSourceFetcher fetcher,
+      AttemptObserver observer,
+      LeiosOfferBook offerBook) {
+    if (Boolean.getBoolean(OFFER_ONLY_PROPERTY)) {
+      List<LeiosClosureSource> allowed = offerOnlySources(point, offerBook);
+      if (allowed.isEmpty()) {
+        return false; // nobody offered: no dial, no observer event, a clean miss
+      }
+      return sweepOver(allowed, point, replyTimeoutNanos, fetcher, observer);
+    }
+    return sweepOver(sources, point, replyTimeoutNanos, fetcher, observer);
+  }
+
+  /**
+   * The peers this EB may be asked of under {@link #OFFER_ONLY_PROPERTY}: closure-offerers first
+   * (announced completeness), then body-offerers, each in offer order — the same ranking {@link
+   * #claimWave} leads its wave with. Restricted to ring members, so a stale book entry can never
+   * aim a dial outside the configured sources. Empty when nobody offered (or there is no book).
+   */
+  private List<LeiosClosureSource> offerOnlySources(DemoPoint point, LeiosOfferBook offerBook) {
+    if (offerBook == null) {
+      return List.of();
+    }
+    LinkedHashSet<LeiosClosureSource> allowed = new LinkedHashSet<>();
+    for (LeiosClosureSource source : offerBook.closureOfferers(point)) {
+      if (sources.contains(source)) {
+        allowed.add(source);
+      }
+    }
+    for (LeiosClosureSource source : offerBook.bodyOfferers(point)) {
+      if (sources.contains(source)) {
+        allowed.add(source);
+      }
+    }
+    return new ArrayList<>(allowed);
+  }
+
+  /** The sweep loop itself, over an already-chosen source order. Never throws. */
+  private boolean sweepOver(
+      List<LeiosClosureSource> order,
+      DemoPoint point,
+      long replyTimeoutNanos,
+      OutcomeSourceFetcher fetcher,
+      AttemptObserver observer) {
+    for (LeiosClosureSource source : order) {
       long startNanos = System.nanoTime();
       ClosurePullTimers.Pull pull =
           ClosurePullTimers.begin(
@@ -296,6 +359,23 @@ public final class LeiosClosureSources {
    */
   public LeiosClosurePuller.Dialer rotatingDialer(
       OutcomeSourceFetcher fetcher, AttemptObserver observer) {
+    return rotatingDialer(fetcher, observer, null);
+  }
+
+  /**
+   * Book-aware rotation: the ladder's salvage rungs consult the offer book FIRST when {@link
+   * #OFFER_ONLY_PROPERTY} is armed. Under offer-only a rung dials only a peer that offered this
+   * EB (rotating among the offerers by rung, so repeated rungs still spread); with no offer the
+   * rung returns a miss having spent zero sockets, and the ladder tries again when an offer may
+   * have landed. With offer-only off (the default) the book is ignored and the rotation is
+   * today's blind one-per-rung dial.
+   *
+   * <p>A {@code null} book under offer-only is the same statement as an empty one — nobody
+   * offered — so it also dials nothing, exactly as {@link #racingDialer} already does.
+   */
+  public LeiosClosurePuller.Dialer rotatingDialer(
+      OutcomeSourceFetcher fetcher, AttemptObserver observer, LeiosOfferBook offerBook) {
+    boolean offerOnly = Boolean.getBoolean(OFFER_ONLY_PROPERTY);
     return new LeiosClosurePuller.Dialer() {
       @Override
       public boolean pull(DemoPoint point, long replyTimeoutNanos) {
@@ -307,7 +387,17 @@ public final class LeiosClosureSources {
         if (sources.isEmpty()) {
           return false; // peerless ring: nothing to dial, a miss (floorMod by zero would throw)
         }
-        LeiosClosureSource source = sources.get(Math.floorMod(attempt, sources.size()));
+        LeiosClosureSource source;
+        if (offerOnly) {
+          List<LeiosClosureSource> allowed =
+              LeiosClosureSources.this.offerOnlySources(point, offerBook);
+          if (allowed.isEmpty()) {
+            return false; // nobody offered: no dial, and the ladder retries on a later rung
+          }
+          source = allowed.get(Math.floorMod(attempt, allowed.size()));
+        } else {
+          source = sources.get(Math.floorMod(attempt, sources.size()));
+        }
         return LeiosClosureSources.this.attempt(
             source, point, attempt, replyTimeoutNanos, fetcher, observer);
       }

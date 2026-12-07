@@ -103,6 +103,7 @@ final class FoldSinkStage {
       com.zw3rk.bean.node.leios.LeiosClosurePrefetchPool closurePrefetchPool,
       com.zw3rk.bean.node.leios.LeiosClosureRepair closureRepair,
       com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSources closureSources,
+      com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferBook offerBook,
       LeiosEbValidatingGate concreteEbGate,
       java.util.concurrent.atomic.AtomicReference<
               com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore>
@@ -275,6 +276,13 @@ final class FoldSinkStage {
     final com.zw3rk.bean.consensus.runtime.EpochSchedule closureEpochs =
         FullNodeMain.followEpochSchedule(
             snapshotStateBytes == null && shelleyGenesis.isPresent(), shelleyGenesis, network);
+    // THE OFFER BOOK (default OFF). Built here — before the targeted fetch below — so the
+    // CertRB-backstop sweep and the closure-prefetch dial consult the SAME book the demo-wire
+    // intake links write (handed to the wire boot below via the FoldSinks record). Under
+    // -Dcardano.bean.leios.closure.offerOnly=true the sweep dials only offering peers and spends
+    // nothing on an un-offered EB instead of blind-dialling the configured ring.
+    final com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferBook offerBook =
+        com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferBook.armedOrNull();
     EbFoldingBlockSink.ClosureFetcher targetDial =
         (announceSlot, ebHash) -> {
           var store = demoLeiosStoreRef.get();
@@ -295,7 +303,8 @@ final class FoldSinkStage {
                         replyTimeoutNanos,
                         leiosParamsForEpoch,
                         closureEpochs),
-                closureFetchJournal);
+                closureFetchJournal,
+                offerBook);
           } catch (RuntimeException never) {
             // ClosureFetcher contract: NEVER throws. fetchClosure already swallows
             // connection/protocol
@@ -651,6 +660,7 @@ final class FoldSinkStage {
         closurePrefetchPool,
         closureRepair,
         closureSources,
+        offerBook,
         concreteEbGate,
         demoLeiosStoreRef,
         ebClosure,
