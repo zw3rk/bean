@@ -1340,18 +1340,29 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
     AnchoredBranchLedger.Outcome outcome;
     try {
       AnchoredBranchLedger.BlockJudge perBlock =
-          (fork, block) -> {
-            BlockValidator.BranchJudgement j =
-                timing == null
-                    ? fork.judgeBranchFromLiveTip(List.of(block))
-                    : fork.judgeBranchFromLiveTip(List.of(block), timing);
-            if (j.unjudgeable() != null) {
-              unjudged[0] = j.unjudgeable(); // not a verdict, and never "no divergences found"
-              return false;
+          new AnchoredBranchLedger.BlockJudge() {
+            @Override
+            public boolean accept(BlockValidator fork, BlockValidator.BranchBlock block) {
+              BlockValidator.BranchJudgement j =
+                  timing == null
+                      ? fork.judgeBranchFromLiveTip(List.of(block))
+                      : fork.judgeBranchFromLiveTip(List.of(block), timing);
+              if (j.unjudgeable() != null) {
+                unjudged[0] = j.unjudgeable(); // not a verdict, and never "no divergences found"
+                return false;
+              }
+              phase1.addAll(j.phase1());
+              phase2.addAll(j.phase2());
+              return true; // record every block, as the forward path does
             }
-            phase1.addAll(j.phase1());
-            phase2.addAll(j.phase2());
-            return true; // record every block, as the forward path does
+
+            /** CN44: the same judgement, recorded nowhere (the boundary gate is off). */
+            @Override
+            public boolean wouldAccept(BlockValidator fork, BlockValidator.BranchBlock block) {
+              BlockValidator.BranchJudgement j = fork.judgeBranchFromLiveTip(List.of(block));
+              return j.unjudgeable() != null
+                  || (j.phase1().isEmpty() && (!fork.phase2Enforce() || j.phase2().isEmpty()));
+            }
           };
       AncestorDiag diag = AncestorDiag.enabled() ? new AncestorDiag() : null;
       outcome =

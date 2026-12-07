@@ -2412,6 +2412,43 @@ public final class BlockValidator {
     return fork;
   }
 
+  /**
+   * CN44: pin {@code fork}, a {@link #forkForEpoch} fork judging the FIRST block after {@code
+   * anchor} (the last point before an epoch boundary), on the tracker's own transition into {@code
+   * anchorEpoch + 1}. The tracker pins a {@link BoundaryViewHandle} for the last few boundaries it
+   * folded; it is a function of the chain up to its {@code parent}, so a competing block whose
+   * parent is {@code anchor} meets exactly that transition. The leg is then judged as a pinned
+   * MONITOR hand-off is (see {@link #boundaryViews}): reward balances after the payout, and what
+   * the handle does not settle (pools the boundary changes, the treasury, the VRF/BLS ownership,
+   * votes) abstained and counted in {@link #boundaryAbstained()}.
+   *
+   * <p>Read-only: nothing here, and nothing the pinned fork does, touches the live state. The
+   * handle is immutable and read without a lock. The pools the boundary changes are unknown (the
+   * tracker may have crossed it since), so a leg that registers a pool is {@code unjudgeable}.
+   *
+   * @return false, with {@code fork} untouched, when no handle on that transition is held
+   */
+  boolean pinBoundaryParent(BlockValidator fork, LedgerPoint anchor, long anchorEpoch) {
+    TickedLedgerView.Source ledger = tickedLedger;
+    if (ledger == null || anchor == null || fork.retirementEpochOfSlot == null) {
+      return false;
+    }
+    boolean held =
+        ledger
+            .boundaryView(anchorEpoch + 1, anchor)
+            .filter(h -> h.fromEpoch() == anchorEpoch)
+            .isPresent();
+    if (!held) {
+      return false;
+    }
+    fork.pinnedEpoch = OptionalLong.of(anchorEpoch);
+    fork.pinnedChangedPools = null; // unknown: see above
+    fork.pinnedParent = anchor;
+    fork.boundaryViewSource = ledger;
+    fork.boundaryViewJudged = boundaryViewJudged;
+    return true;
+  }
+
   private RewardAccountView pinnedRewards(LedgerPoint parent) {
     if (rewardHistory == null || parent == null) {
       return rewardAccounts;
@@ -2968,7 +3005,10 @@ public final class BlockValidator {
       GovState gov,
       TxLevelProjection levels,
       List<byte[]> certifiedClosure) {
-    java.util.function.LongUnaryOperator epochs = epochOfSlot;
+    // CN44: a fork has no epochOfSlot of its own (see retirementEpochOfSlot); one pinned on a
+    // handle of the tracker's real transition (pinBoundaryParent) reads the map it was forked from.
+    java.util.function.LongUnaryOperator epochs =
+        epochOfSlot != null ? epochOfSlot : pinnedEpoch.isPresent() ? retirementEpochOfSlot : null;
     OptionalLong held = stateEpoch();
     if (epochs == null || held.isEmpty() || held.getAsLong() < 0) {
       return null;

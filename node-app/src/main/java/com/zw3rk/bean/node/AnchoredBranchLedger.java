@@ -46,6 +46,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.function.LongUnaryOperator;
 
 /**
@@ -84,6 +85,8 @@ import java.util.function.LongUnaryOperator;
  */
 public final class AnchoredBranchLedger {
 
+  private static final System.Logger LOG = System.getLogger(AnchoredBranchLedger.class.getName());
+
   /** The ledger's answer for the whole branch. */
   public enum Outcome {
     VALID,
@@ -102,6 +105,12 @@ public final class AnchoredBranchLedger {
      * transition has run, and the transition is not run on a candidate. The leading blocks, those
      * in the anchor's epoch, were judged (the {@link BlockJudge} saw each of them); the block and
      * everything after it were not. Not a verdict and not a divergence.
+     *
+     * <p>CN44: the one exception is the FIRST block of the branch when it starts the epoch right
+     * after the anchor and the tracker holds a handle on its own transition at that anchor: it is
+     * judged on that (see {@link #BOUNDARY_JUDGE_ENFORCE_PROPERTY}). Everything after it stays
+     * unjudged: a candidate branch needs a copy of the full ledger state to be ticked past its own
+     * leading blocks, and none exists (the live state is only ever rolled back by journal).
      */
     BOUNDARY_UNJUDGED
   }
@@ -115,6 +124,53 @@ public final class AnchoredBranchLedger {
      * BlockValidator#protocolParamsUncertainty}).
      */
     boolean accept(BlockValidator fork, BlockValidator.BranchBlock block);
+
+    /**
+     * CN44: judge {@code block}, the first block past the epoch boundary, on {@code fork} pinned on
+     * the tracker's transition, WITHOUT recording anything or deciding anything: {@code false}
+     * means the judge would have refused it. The default has nothing to judge with and says it
+     * would not refuse.
+     */
+    default boolean wouldAccept(BlockValidator fork, BlockValidator.BranchBlock block) {
+      return true;
+    }
+  }
+
+  /** CN44: {@code -Dcardano.bean.anchored.boundary.judge.enforce}, default false. */
+  public static final String BOUNDARY_JUDGE_ENFORCE_PROPERTY =
+      "cardano.bean.anchored.boundary.judge.enforce";
+
+  /** CN44: first blocks past the boundary judged on the tracker's transition (either mode). */
+  private final LongAdder boundaryLegsJudged = new LongAdder();
+
+  /** CN44: of those, the ones the judge would refuse while the gate is off (admitted, counted). */
+  private final LongAdder boundaryLegDisagreements = new LongAdder();
+
+  /** CN44: first blocks past the boundary with no handle on the transition (left unjudged). */
+  private final LongAdder boundaryLegsNoHandle = new LongAdder();
+
+  /** CN44: whether a first block past the boundary is judged for real (default off). */
+  private volatile boolean boundaryJudgeEnforce = Boolean.getBoolean(BOUNDARY_JUDGE_ENFORCE_PROPERTY);
+
+  /** CN44 test and wiring seam: the gate, overriding the system property. */
+  public AnchoredBranchLedger withBoundaryJudgeEnforce(boolean enforce) {
+    this.boundaryJudgeEnforce = enforce;
+    return this;
+  }
+
+  /** CN44: see {@link #boundaryLegsJudged}. */
+  public long boundaryLegsJudged() {
+    return boundaryLegsJudged.sum();
+  }
+
+  /** CN44: see {@link #boundaryLegDisagreements}. */
+  public long boundaryLegDisagreements() {
+    return boundaryLegDisagreements.sum();
+  }
+
+  /** CN44: see {@link #boundaryLegsNoHandle}. */
+  public long boundaryLegsNoHandle() {
+    return boundaryLegsNoHandle.sum();
   }
 
   private final MultiForkUtxoSink utxo;
@@ -362,14 +418,26 @@ public final class AnchoredBranchLedger {
     // The UTxO a leg is judged on. It is the candidate handle, except for a certifying block,
     // which is judged on the handle with its closure applied.
     LedgerHandle view = handle;
+    int legIndex = -1;
     for (Leg leg : legs) {
+      legIndex++;
       BlockValidator.BranchBlock block = leg.judged();
       ConwayBlockBody body = block.body();
       long epoch = epochOfSlot.applyAsLong(block.slot());
       Optional<ProtocolParams> effectiveParams = blocks.protocolParamsForEpoch(epoch);
       // L-A4r: the fork carries the parameters AND the protocol major in force for this block's
       // epoch, not the ones enacted on the live tip now.
-      if (boundaryCut && epoch > anchorEpoch) {
+      // CN44: the one block past the boundary that can be judged on the tracker's own transition is
+      // the first of the branch, whose parent is the anchor, in the epoch right after it (the
+      // transition is a function of the chain up to that parent).
+      boolean boundaryLeg =
+          boundaryCut
+              && epoch > anchorEpoch
+              && legIndex == 0
+              && !leg.closureOnly()
+              && leg.closure().isEmpty()
+              && epoch == anchorEpoch + 1;
+      if (boundaryCut && epoch > anchorEpoch && !boundaryLeg) {
         // ZD8: the epoch transition is not run on a candidate, so a block past the anchor's epoch
         // would meet accounts, governance, certificate state and a committee from before the
         // boundary. Judging it would report false divergences, so the walk stops here; the legs
@@ -403,6 +471,34 @@ public final class AnchoredBranchLedger {
       }
       ProtocolParams params = effectiveParams.orElseThrow();
       BlockValidator validator = fork.orElseThrow();
+      if (boundaryLeg) {
+        // CN44. Read-only: the fork reads the handle on the transition the tracker already ran
+        // (BlockValidator#pinBoundaryParent); nothing is ticked, and nothing live is touched.
+        if (!blocks.pinBoundaryParent(validator, anchor, anchorEpoch)) {
+          boundaryLegsNoHandle.increment();
+          return Outcome.BOUNDARY_UNJUDGED;
+        }
+        boundaryLegsJudged.increment();
+        if (!boundaryJudgeEnforce) {
+          // Count first: admit as before (the walk stops here, unjudged), and say what the judge
+          // would have done.
+          if (!judge.wouldAccept(validator, block)) {
+            boundaryLegDisagreements.increment();
+            LOG.log(
+                System.Logger.Level.WARNING,
+                "CN44 anchored-branch boundary judge DISAGREES (gate off, branch admitted as"
+                    + " before): the block at slot "
+                    + block.slot()
+                    + " starting epoch "
+                    + epoch
+                    + " would be refused on the state after the epoch transition; disagreements="
+                    + boundaryLegDisagreements.sum()
+                    + " judged="
+                    + boundaryLegsJudged.sum());
+          }
+          return Outcome.BOUNDARY_UNJUDGED;
+        }
+      }
       if (!judge.accept(validator, block)) {
         // C5-PP: refused under parameters that may not be the chain's is not a verdict.
         String uncertainty = validator.protocolParamsUncertainty(epoch);
