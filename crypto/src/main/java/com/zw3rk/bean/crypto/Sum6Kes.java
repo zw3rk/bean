@@ -124,6 +124,9 @@ public final class Sum6Kes {
 
   /** Verify a {@code Sum6} signature against {@code verKey} for {@code period}. */
   public static boolean verify(byte[] verKey, int period, byte[] message, byte[] signature) {
+    if (signature == null || verKey == null || message == null) {
+      return false; // AD188: never throw, as the Ed25519 verifier
+    }
     if (signature.length != SIGNATURE_SIZE || verKey.length != VERIFICATION_KEY_SIZE) {
       return false;
     }

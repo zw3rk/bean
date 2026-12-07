@@ -945,8 +945,12 @@ public final class BlsVote {
    */
   public static boolean fastAggregateVerifyLeios(
       List<byte[]> publicKeys, byte[] eid, byte[] message, byte[] aggregateSignature) {
-    if (publicKeys.isEmpty()) {
-      return false;
+    if (publicKeys == null
+        || eid == null
+        || message == null
+        || aggregateSignature == null
+        || publicKeys.isEmpty()) {
+      return false; // AD186: fail closed on null, as the javadoc and the sibling verifiers do
     }
     return use().fastAggregateVerifyLeios(publicKeys, eid, message, aggregateSignature);
   }
@@ -1046,7 +1050,13 @@ public final class BlsVote {
       byte[] eid,
       byte[] ebHash,
       byte[] sigmaTildeM) {
-    if (allPublicKeys.isEmpty()
+    if (allPublicKeys == null
+        || nonPersistentKeys == null
+        || nonPersistentSigmaEids == null
+        || eid == null
+        || ebHash == null
+        || sigmaTildeM == null // AD187: fail closed on null, never throw
+        || allPublicKeys.isEmpty()
         || nonPersistentKeys.isEmpty()
         || nonPersistentKeys.size() != nonPersistentSigmaEids.size()) {
       return false;

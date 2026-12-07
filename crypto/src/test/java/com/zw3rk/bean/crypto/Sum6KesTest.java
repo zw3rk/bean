@@ -202,4 +202,15 @@ final class Sum6KesTest {
     assertTrue(Sum6Kes.verify(verKey, 1, message, sig1));
     assertFalse(Sum6Kes.verify(verKey, 0, message, sig1));
   }
+
+  /** AD188: verify never throws on null inputs (the documented Ed25519-sibling convention). */
+  @Test
+  void ad188_verifyIsFalseOnNullArguments() {
+    byte[] vk = new byte[Sum6Kes.VERIFICATION_KEY_SIZE];
+    byte[] sig = new byte[Sum6Kes.SIGNATURE_SIZE];
+    assertFalse(Sum6Kes.verify(null, 0, new byte[1], sig));
+    assertFalse(Sum6Kes.verify(vk, 0, new byte[1], null));
+    assertFalse(Sum6Kes.verify(vk, 0, null, sig));
+    assertFalse(Sum6Kes.verify(vk, 0, new byte[1], sig)); // (+) well-sized garbage: plain false
+  }
 }
