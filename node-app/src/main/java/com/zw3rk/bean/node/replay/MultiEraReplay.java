@@ -917,7 +917,8 @@ public final class MultiEraReplay {
               .filter(
                   c -> {
                     String missing =
-                        FoldWitnessRule.firstMissing(c.tx(), c.witnessSet(), c.credentials());
+                        FoldWitnessRule.firstMissing(
+                            c.tx(), c.witnessSet(), c.credentials(), c.failed());
                     if (missing != null) {
                       noteSmallest(
                           firstMissingWitness,
@@ -987,7 +988,7 @@ public final class MultiEraReplay {
           if (consumers != null) {
             credentials =
                 new byte[consumedInputs(tx, invalid).size() * CoinUtxoMap.CREDENTIAL_BYTES];
-            consumers.add(new SpentBy(tx, s.witnessSets().get(i), credentials));
+            consumers.add(new SpentBy(tx, s.witnessSets().get(i), credentials, invalid));
           }
           if (invalid) {
             applyInvalid(tx, credentials);
@@ -1068,7 +1069,7 @@ public final class MultiEraReplay {
         if (consumers != null) {
           spent = new byte[consumedInputs(tx, invalidTx).size() * CoinUtxoMap.CREDENTIAL_BYTES];
           spentCredentials.add(spent);
-          consumers.add(new SpentBy(tx, s.witnessSets().get(i), spent));
+          consumers.add(new SpentBy(tx, s.witnessSets().get(i), spent, invalidTx));
         }
         if (invalidTx) {
           // CN17: validateBadInputsUTxO runs over inputs ∪ collateral, so a failed transaction's
@@ -1215,7 +1216,8 @@ public final class MultiEraReplay {
    * each, in the order of the inputs; an input that did not resolve leaves zeros, which ask for no
    * signature — the inputs rule refuses that batch already).
    */
-  private record SpentBy(Transaction tx, WitnessSet witnessSet, byte[] credentials) {}
+  private record SpentBy(
+      Transaction tx, WitnessSet witnessSet, byte[] credentials, boolean failed) {}
 
   /** The inputs the ledger takes from a transaction: its collateral when its scripts failed. */
   private static List<Transaction.Input> consumedInputs(Transaction tx, boolean invalid) {

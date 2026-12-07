@@ -55,12 +55,23 @@ import java.util.Set;
  *       owners of a pool it registers, its required signers, and the key voters of its votes.
  * </ul>
  *
+ * <p><b>CN16, script payment credentials:</b> a consumed output at a script address needs its
+ * script hash supplied ({@code MissingScriptWitnessesUTXOW}, {@code Utxow.hs:389-397}). The hash is
+ * supplied by the witness set (a native or Plutus script). A transaction of a Babbage-or-later era
+ * may also supply it from a reference script held by a reference input or a spent output; the fold
+ * keeps no output scripts, so a transaction with reference inputs is not judged, and a script
+ * supplied only by a spent output's own reference script is a known false positive of this rule.
+ * Hence it is count-first: always counted ({@link #missingScriptWitnesses}), refused only under
+ * {@value #ENFORCE_MISSING_SCRIPT_PROPERTY} (default off). A failed ({@code is_valid=false})
+ * transaction consumes only its collateral, so its spend inputs are not judged.
+ *
  * <p><b>What it does not judge:</b>
  *
  * <ul>
- *   <li><b>a consumed output at a script address.</b> The ledger asks for the script and runs it;
- *       this fold runs no script, native or Plutus, so a block may spend such an output without
- *       authority and the fold takes it;
+ *   <li><b>the execution of a script.</b> A consumed output at a script address needs its script
+ *       as a witness (CN16, below); the fold never runs it, native or Plutus, so a script that is
+ *       present is taken as authorised. The other script purposes (certificates, withdrawals,
+ *       votes, minting) are not collected;
  *   <li>the keys of inputs the transaction names and does not consume: the collateral of a valid
  *       transaction and the inputs of a failed one. The fold does not look those outputs up;
  *   <li>the genesis delegates' signatures on a protocol-parameter update before Conway ({@code
@@ -99,6 +110,22 @@ final class FoldWitnessRule {
     return INVALID_UNNEEDED_BOOTSTRAP.sum();
   }
 
+  /**
+   * CN16, default-off: refuse a transaction that spends a script-locked output without supplying
+   * its script ({@code MissingScriptWitnessesUTXOW}). Counted always.
+   */
+  static final String ENFORCE_MISSING_SCRIPT_PROPERTY =
+      "cardano.bean.foldMissingScriptWitness.enforce";
+
+  /** CN16 disagreement counter: transactions with a spent script credential no witness supplies. */
+  private static final java.util.concurrent.atomic.LongAdder MISSING_SCRIPT =
+      new java.util.concurrent.atomic.LongAdder();
+
+  /** CN16: the count of transactions that spent a script-locked output without its script. */
+  static long missingScriptWitnesses() {
+    return MISSING_SCRIPT.sum();
+  }
+
   private FoldWitnessRule() {}
 
   /**
@@ -126,12 +153,33 @@ final class FoldWitnessRule {
    *     {@value CoinUtxoMap#CREDENTIAL_BYTES} bytes each ({@link OutputCredential})
    */
   static String firstMissing(Transaction tx, WitnessSet witnessSet, byte[] consumedCredentials) {
+    return firstMissing(tx, witnessSet, consumedCredentials, false);
+  }
+
+  /**
+   * As {@link #firstMissing(Transaction, WitnessSet, byte[])}; {@code failed} marks an {@code
+   * is_valid=false} transaction, whose credentials are its collateral's: no script is judged.
+   */
+  static String firstMissing(
+      Transaction tx, WitnessSet witnessSet, byte[] consumedCredentials, boolean failed) {
     Set<ByteBuffer> provided = null; // built on the first key that is needed
+    byte[] unsuppliedScript = null; // CN16: the first spent script hash nothing supplies
+    Set<ByteBuffer> scripts = null;
     for (int at = 0; at < consumedCredentials.length; at += CoinUtxoMap.CREDENTIAL_BYTES) {
       byte kind = consumedCredentials[at];
       if (kind == OutputCredential.UNSPENDABLE) {
         // No witness can unlock an output whose address does not decode (ZD120).
         return "unspendable output: its Byron address does not decode";
+      }
+      if (kind == OutputCredential.SCRIPT
+          && !failed
+          && unsuppliedScript == null
+          && tx.referenceInputs().isEmpty()) {
+        scripts = scripts != null ? scripts : suppliedScripts(witnessSet);
+        ByteBuffer hash = ByteBuffer.wrap(consumedCredentials, at + 1, 28).slice();
+        if (!scripts.contains(hash)) {
+          unsuppliedScript = java.util.Arrays.copyOfRange(consumedCredentials, at + 1, at + 29);
+        }
       }
       if (kind == OutputCredential.KEY || kind == OutputCredential.BOOTSTRAP) {
         provided = provided != null ? provided : provided(tx, witnessSet);
@@ -163,6 +211,22 @@ final class FoldWitnessRule {
         if (!provided.contains(ByteBuffer.wrap(voter.hash()))) {
           return HexFormat.of().formatHex(voter.hash());
         }
+      }
+    }
+    if (unsuppliedScript != null) {
+      if (MISSING_SCRIPT.sum() < 5) { // bounded: the first few, the counter has the rest
+        System.getLogger(FoldWitnessRule.class.getName())
+            .log(
+                System.Logger.Level.WARNING,
+                "CN16 transaction {0} spends a script output whose script {1} no witness supplies"
+                    + " (counted, admitted unless {2})",
+                HexFormat.of().formatHex(tx.txId()),
+                HexFormat.of().formatHex(unsuppliedScript),
+                ENFORCE_MISSING_SCRIPT_PROPERTY);
+      }
+      MISSING_SCRIPT.increment();
+      if (Boolean.getBoolean(ENFORCE_MISSING_SCRIPT_PROPERTY)) {
+        return "MissingScriptWitnessesUTXOW: script " + HexFormat.of().formatHex(unsuppliedScript);
       }
     }
     // CN6: nothing is missing. An invalid bootstrap witness that nothing needed is a divergence
@@ -208,5 +272,23 @@ final class FoldWitnessRule {
       }
     }
     return provided;
+  }
+
+  /** CN16: the hashes of the native and Plutus scripts the witness set carries. */
+  private static Set<ByteBuffer> suppliedScripts(WitnessSet witnessSet) {
+    Set<ByteBuffer> hashes = new HashSet<>();
+    for (WitnessSet.NativeScriptWitness script : witnessSet.nativeScripts()) {
+      hashes.add(ByteBuffer.wrap(script.scriptHash()));
+    }
+    for (List<WitnessSet.PlutusScript> plutus :
+        List.of(
+            witnessSet.plutusV1Scripts(),
+            witnessSet.plutusV2Scripts(),
+            witnessSet.plutusV3Scripts())) {
+      for (WitnessSet.PlutusScript script : plutus) {
+        hashes.add(ByteBuffer.wrap(script.scriptHash()));
+      }
+    }
+    return hashes;
   }
 }
