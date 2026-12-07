@@ -134,6 +134,26 @@ public final class GenesisReplayMain {
     return new MultiEraReplay(keyDeposit, poolDeposit, 16_000_000);
   }
 
+  private static void usage() {
+    LOG.log(
+        System.Logger.Level.WARNING,
+        "usage: GenesisReplayMain (--immutable <dir> | --mithril-stream --network <net>"
+            + " [--to-chunk N --window N --fetch-threads N --stream-work-dir <dir>])"
+            + " --byron-genesis <file>"
+            + " [--chunks N] [--key-deposit n] [--pool-deposit n] [--progress N]"
+            + " [--phase2 --network <net>"
+            + " (--shelley-genesis <f> --alonzo-genesis <f> --conway-genesis <f> [--conway-pv N]"
+            + " | --conway-snapshot <dir>)]");
+  }
+
+  /** The value of the flag before index {@code i}; a trailing flag is a usage error (AD70). */
+  private static String value(String[] args, int i) {
+    if (i >= args.length) {
+      throw new IllegalArgumentException("missing value for " + args[args.length - 1]);
+    }
+    return args[i];
+  }
+
   public static void main(String[] args) throws Exception {
     Path immutable = null;
     Path byronGenesis = null;
@@ -165,45 +185,53 @@ public final class GenesisReplayMain {
     // The default never fails a run on unjudged alone.
     long unjudgedMax = Long.MAX_VALUE;
     com.zw3rk.bean.ledger.byron.ByronTxRules.NetworkMagicSetting networkMagic = null;
-    for (int i = 0; i < args.length; i++) {
-      switch (args[i]) {
-        case "--immutable" -> immutable = Path.of(args[++i]);
-        case "--byron-genesis" -> byronGenesis = Path.of(args[++i]);
-        case "--dump-utxo" -> dumpUtxo = Path.of(args[++i]);
-        case "--chunks" -> maxChunks = Integer.parseInt(args[++i]);
-        case "--key-deposit" -> keyDeposit = Long.parseLong(args[++i]);
-        case "--pool-deposit" -> poolDeposit = Long.parseLong(args[++i]);
-        case "--progress" -> progressEvery = Integer.parseInt(args[++i]);
-        case "--phase2" -> phase2 = true;
-        case "--lsdh" -> {
-          phase2 = true;
-          lsdh = true;
+    try {
+      for (int i = 0; i < args.length; i++) {
+        switch (args[i]) {
+          case "--immutable" -> immutable = Path.of(value(args, ++i));
+          case "--byron-genesis" -> byronGenesis = Path.of(value(args, ++i));
+          case "--dump-utxo" -> dumpUtxo = Path.of(value(args, ++i));
+          case "--chunks" -> maxChunks = Integer.parseInt(value(args, ++i));
+          case "--key-deposit" -> keyDeposit = Long.parseLong(value(args, ++i));
+          case "--pool-deposit" -> poolDeposit = Long.parseLong(value(args, ++i));
+          case "--progress" -> progressEvery = Integer.parseInt(value(args, ++i));
+          case "--phase2" -> phase2 = true;
+          case "--lsdh" -> {
+            phase2 = true;
+            lsdh = true;
+          }
+          case "--lsdh-only" -> {
+            phase2 = true;
+            lsdh = true;
+            lsdhOnly = true;
+          }
+          case "--conway-snapshot" -> conwaySnapshot = Path.of(value(args, ++i));
+          case "--network" -> network = value(args, ++i);
+          case "--shelley-genesis" -> shelleyGenesis = Path.of(value(args, ++i));
+          case "--alonzo-genesis" -> alonzoGenesis = Path.of(value(args, ++i));
+          case "--conway-genesis" -> conwayGenesis = Path.of(value(args, ++i));
+          case "--conway-pv" -> conwayProtocolMajor = Long.parseLong(value(args, ++i));
+          case "--mithril-stream" -> mithrilStream = true;
+          case "--to-chunk" -> toChunk = Long.parseLong(value(args, ++i));
+          case "--window" -> window = Integer.parseInt(value(args, ++i));
+          case "--fetch-threads" -> fetchThreads = Integer.parseInt(value(args, ++i));
+          case "--stream-work-dir" -> streamWorkDir = Path.of(value(args, ++i));
+          case "--fetch-retry-minutes" -> fetchRetryMinutes = Integer.parseInt(value(args, ++i));
+          case "--digests-file" -> digestsFile = Path.of(value(args, ++i));
+          case "--digests-url" -> digestsUrl = value(args, ++i);
+          case "--cdn-template" -> cdnTemplate = value(args, ++i);
+          case "--aggregator" -> aggregator = value(args, ++i);
+          case "--unjudged-max" -> unjudgedMax = Long.parseLong(value(args, ++i));
+          case "--requires-network-magic" -> networkMagic = networkMagicSetting(value(args, ++i));
+          default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
         }
-        case "--lsdh-only" -> {
-          phase2 = true;
-          lsdh = true;
-          lsdhOnly = true;
-        }
-        case "--conway-snapshot" -> conwaySnapshot = Path.of(args[++i]);
-        case "--network" -> network = args[++i];
-        case "--shelley-genesis" -> shelleyGenesis = Path.of(args[++i]);
-        case "--alonzo-genesis" -> alonzoGenesis = Path.of(args[++i]);
-        case "--conway-genesis" -> conwayGenesis = Path.of(args[++i]);
-        case "--conway-pv" -> conwayProtocolMajor = Long.parseLong(args[++i]);
-        case "--mithril-stream" -> mithrilStream = true;
-        case "--to-chunk" -> toChunk = Long.parseLong(args[++i]);
-        case "--window" -> window = Integer.parseInt(args[++i]);
-        case "--fetch-threads" -> fetchThreads = Integer.parseInt(args[++i]);
-        case "--stream-work-dir" -> streamWorkDir = Path.of(args[++i]);
-        case "--fetch-retry-minutes" -> fetchRetryMinutes = Integer.parseInt(args[++i]);
-        case "--digests-file" -> digestsFile = Path.of(args[++i]);
-        case "--digests-url" -> digestsUrl = args[++i];
-        case "--cdn-template" -> cdnTemplate = args[++i];
-        case "--aggregator" -> aggregator = args[++i];
-        case "--unjudged-max" -> unjudgedMax = Long.parseLong(args[++i]);
-        case "--requires-network-magic" -> networkMagic = networkMagicSetting(args[++i]);
-        default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
+    } catch (IllegalArgumentException e) {
+      // AD70: a dangling flag, a non-numeric value or an unknown flag is the usage error (exit 2).
+      System.err.println("error: " + e.getMessage());
+      usage();
+      System.exit(2);
+      return;
     }
     if (mithrilStream && (immutable != null || network == null)) {
       LOG.log(
@@ -220,15 +248,7 @@ public final class GenesisReplayMain {
       return;
     }
     if ((immutable == null && !mithrilStream) || byronGenesis == null) {
-      LOG.log(
-          System.Logger.Level.WARNING,
-          "usage: GenesisReplayMain (--immutable <dir> | --mithril-stream --network <net>"
-              + " [--to-chunk N --window N --fetch-threads N --stream-work-dir <dir>])"
-              + " --byron-genesis <file>"
-              + " [--chunks N] [--key-deposit n] [--pool-deposit n] [--progress N]"
-              + " [--phase2 --network <net>"
-              + " (--shelley-genesis <f> --alonzo-genesis <f> --conway-genesis <f> [--conway-pv N]"
-              + " | --conway-snapshot <dir>)]");
+      usage();
       System.exit(2);
       return;
     }
@@ -649,6 +669,7 @@ public final class GenesisReplayMain {
     // Unjudged outcomes are a separate count. They fail the run only when they exceed
     // --unjudged-max (default: no limit).
     long dangerous = 0;
+    long lsdhMismatches = 0;
     long unjudged = 0;
     if (phase2Soak != null) {
       // Drain the worker pool (no-op when sequential) so every submitted phase-2 task has completed
@@ -656,22 +677,29 @@ public final class GenesisReplayMain {
       phase2Soak.close();
       phase2Soak.printSummary();
       phase2Soak.printScriptIntegritySummary();
-      dangerous = phase2Soak.dangerous() + phase2Soak.scriptIntegrityMismatches();
+      // AD71: the L-SDH mismatches (bean would REJECT a chain-accepted tx) fail the run but are
+      // not "dangerous" (bean ACCEPTS what the chain rejected); they are counted on their own.
+      dangerous = phase2Soak.dangerous();
+      lsdhMismatches = phase2Soak.scriptIntegrityMismatches();
       unjudged = phase2Soak.unjudged();
       System.out.printf(
-          "[genesis-replay] phase2 gate: dangerous=%d unjudged=%d unjudged-max=%d%n",
+          "[genesis-replay] phase2 gate: dangerous=%d lsdh-mismatches=%d unjudged=%d"
+              + " unjudged-max=%d%n",
           dangerous,
+          lsdhMismatches,
           unjudged,
           unjudgedMax);
     }
-    if (runFailed(violations, dangerous, unjudged, unjudgedMax)) {
+    if (runFailed(violations, dangerous, lsdhMismatches, unjudged, unjudgedMax)) {
       LOG.log(
           System.Logger.Level.WARNING,
-          "[genesis-replay] FAILED — violations={0} dangerous={1} unjudged={2} (max {3})",
+          "[genesis-replay] FAILED — violations={0} dangerous={1} lsdh-mismatches={4} unjudged={2}"
+              + " (max {3})",
           violations,
           dangerous,
           unjudged,
-          unjudgedMax);
+          unjudgedMax,
+          lsdhMismatches);
       System.exit(1);
     }
     validationTimers.finish("genesis-replay");
@@ -696,7 +724,17 @@ public final class GenesisReplayMain {
    * not added into {@code dangerous}.
    */
   static boolean runFailed(long violations, long dangerous, long unjudged, long unjudgedMax) {
-    return violations != 0 || dangerous != 0 || unjudged > unjudgedMax;
+    return runFailed(violations, dangerous, 0, unjudged, unjudgedMax);
+  }
+
+  /**
+   * As above, with the L-SDH mismatch count (AD71): bean would reject a transaction the chain
+   * accepted. It fails the run, but is not folded into {@code dangerous} (the accept-invalid
+   * direction), so the failure is not mislabelled.
+   */
+  static boolean runFailed(
+      long violations, long dangerous, long lsdhMismatches, long unjudged, long unjudgedMax) {
+    return violations != 0 || dangerous != 0 || lsdhMismatches != 0 || unjudged > unjudgedMax;
   }
 
   /**

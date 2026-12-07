@@ -70,15 +70,22 @@ public final class DeployGateHarnessMain {
       usage();
       return 2;
     }
-    return switch (args[0]) {
-      case "serve" -> serve(args);
-      case "scan" -> scan(args);
-      case "rebuild" -> rebuild(args);
-      default -> {
-        usage();
-        yield 2;
-      }
-    };
+    try {
+      return switch (args[0]) {
+        case "serve" -> serve(args);
+        case "scan" -> scan(args);
+        case "rebuild" -> rebuild(args);
+        default -> {
+          usage();
+          yield 2;
+        }
+      };
+    } catch (IllegalArgumentException e) {
+      // AD122: a trailing flag, a malformed value or an unknown flag is the usage error (exit 2).
+      System.err.println("error: " + e.getMessage());
+      usage();
+      return 2;
+    }
   }
 
   private static int serve(String[] args) throws Exception {
@@ -89,12 +96,15 @@ public final class DeployGateHarnessMain {
     Map<String, Long> rewards = new LinkedHashMap<>();
     for (int i = 1; i < args.length; i++) {
       switch (args[i]) {
-        case "--socket" -> socket = Path.of(args[++i]);
-        case "--store" -> store = Path.of(args[++i]);
-        case "--magic" -> magic = Long.parseLong(args[++i]);
-        case "--slot" -> slot = Long.parseLong(args[++i]);
+        case "--socket" -> socket = Path.of(CliArgs.value(args, ++i));
+        case "--store" -> store = Path.of(CliArgs.value(args, ++i));
+        case "--magic" -> magic = Long.parseLong(CliArgs.value(args, ++i));
+        case "--slot" -> slot = Long.parseLong(CliArgs.value(args, ++i));
         case "--reward" -> {
-          String[] parts = args[++i].split("=");
+          String[] parts = CliArgs.value(args, ++i).split("=");
+          if (parts.length != 2) {
+            throw new IllegalArgumentException("--reward expects HEX=LOVELACE, got " + args[i]);
+          }
           rewards.put(parts[0].toLowerCase(Locale.ROOT), Long.parseLong(parts[1]));
         }
         default -> throw new IllegalArgumentException("unknown argument " + args[i]);
@@ -126,7 +136,7 @@ public final class DeployGateHarnessMain {
     Path store = null;
     for (int i = 1; i < args.length; i++) {
       if ("--store".equals(args[i])) {
-        store = Path.of(args[++i]);
+        store = Path.of(CliArgs.value(args, ++i));
       } else {
         throw new IllegalArgumentException("unknown argument " + args[i]);
       }
@@ -156,9 +166,9 @@ public final class DeployGateHarnessMain {
     int networkId = 0;
     for (int i = 1; i < args.length; i++) {
       switch (args[i]) {
-        case "--tables" -> tables = Path.of(args[++i]);
-        case "--out" -> out = Path.of(args[++i]);
-        case "--network-id" -> networkId = Integer.parseInt(args[++i]);
+        case "--tables" -> tables = Path.of(CliArgs.value(args, ++i));
+        case "--out" -> out = Path.of(CliArgs.value(args, ++i));
+        case "--network-id" -> networkId = Integer.parseInt(CliArgs.value(args, ++i));
         default -> throw new IllegalArgumentException("unknown argument " + args[i]);
       }
     }

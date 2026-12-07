@@ -54,12 +54,18 @@ public final class NodeTipQueryMain {
   public static void main(String[] args) throws Exception {
     Path socket = null;
     long magic = 2L;
-    for (int i = 0; i < args.length; i++) {
-      switch (args[i]) {
-        case "--socket" -> socket = Path.of(args[++i]);
-        case "--magic" -> magic = Long.parseLong(args[++i]);
-        default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
+    try {
+      for (int i = 0; i < args.length; i++) {
+        switch (args[i]) {
+          case "--socket" -> socket = Path.of(value(args, ++i));
+          case "--magic" -> magic = Long.parseLong(value(args, ++i));
+          default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
+        }
       }
+    } catch (IllegalArgumentException e) {
+      // AD141: a trailing flag or a non-numeric magic is the usage error, not a stack trace.
+      System.err.println("error: " + e.getMessage());
+      socket = null;
     }
     if (socket == null) {
       System.err.println("usage: query-tip --socket PATH [--magic N]");
@@ -69,12 +75,31 @@ public final class NodeTipQueryMain {
     System.out.println(query(socket, magic).line());
   }
 
-  /** Connect, query the chain point and block number, and close. */
+  private static String value(String[] args, int i) {
+    if (i >= args.length) {
+      throw new IllegalArgumentException("missing value for " + args[args.length - 1]);
+    }
+    return args[i];
+  }
+
+  /**
+   * Connect, query the chain point and block number, and close. The two replies come from two
+   * queries; a tip that moves between them is a disagreement ({@link #decode}) and is asked again,
+   * a few times, rather than reported as origin (AD140).
+   */
   static Tip query(Path socket, long magic) throws Exception {
     try (NodeToClientSession session = NodeToClientSession.connect(socket, magic)) {
-      byte[] point = answer(session, new CborWriter().writeArrayHeader(1).writeUInt(3));
-      byte[] blockNo = answer(session, new CborWriter().writeArrayHeader(1).writeUInt(2));
-      return decode(point, blockNo);
+      IllegalStateException torn = null;
+      for (int attempt = 0; attempt < 3; attempt++) {
+        byte[] point = answer(session, new CborWriter().writeArrayHeader(1).writeUInt(3));
+        byte[] blockNo = answer(session, new CborWriter().writeArrayHeader(1).writeUInt(2));
+        try {
+          return decode(point, blockNo);
+        } catch (IllegalStateException e) {
+          torn = e;
+        }
+      }
+      throw torn;
     }
   }
 
@@ -98,6 +123,11 @@ public final class NodeTipQueryMain {
     long blockLen = blockNo.readArrayHeader();
     long origin = blockNo.readUInt();
     if (pointLen == 0) {
+      // AD140: origin only when the block-number reply says origin too ([0]); a tip that left
+      // origin between the two queries answers [1, n] and is a disagreement, not origin.
+      if (blockLen != 1 || origin != 0) {
+        throw new IllegalStateException("malformed tip reply: the tip moved between the queries");
+      }
       return new Tip(-1, -1, new byte[0]);
     }
     if (pointLen != 2 || blockLen != 2 || origin != 1) {

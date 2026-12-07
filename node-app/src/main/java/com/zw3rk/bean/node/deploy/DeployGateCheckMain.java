@@ -73,17 +73,27 @@ public final class DeployGateCheckMain {
     String koios = null;
     List<String> stakes = new ArrayList<>();
     List<String> txIns = new ArrayList<>();
-    for (int i = 1; i < args.length; i++) {
-      switch (args[i]) {
-        case "--socket" -> socket = Path.of(args[++i]);
-        case "--network" -> network = args[++i];
-        case "--magic" -> magic = Long.parseLong(args[++i]);
-        case "--era" -> era = Integer.parseInt(args[++i]);
-        case "--koios" -> koios = args[++i];
-        case "--stake-address" -> stakes.add(args[++i]);
-        case "--tx-in" -> txIns.add(args[++i]);
-        default -> throw new IllegalArgumentException("unknown argument " + args[i]);
+    try {
+      for (int i = 1; i < args.length; i++) {
+        switch (args[i]) {
+          case "--socket" -> socket = Path.of(value(args, ++i));
+          case "--network" -> network = value(args, ++i);
+          case "--magic" -> magic = Long.parseLong(value(args, ++i));
+          case "--era" -> era = Integer.parseInt(value(args, ++i));
+          case "--koios" -> koios = value(args, ++i);
+          case "--stake-address" -> stakes.add(value(args, ++i));
+          case "--tx-in" -> txIns.add(value(args, ++i));
+          default -> throw new IllegalArgumentException("unknown argument " + args[i]);
+        }
       }
+      for (String txIn : txIns) {
+        parseTxIn(txIn); // AD128: refuse a typo'd tx-in before any query
+      }
+    } catch (IllegalArgumentException e) {
+      // AD130: a trailing flag, a bad number or a bad tx-in is the usage error (exit 2).
+      System.err.println("error: " + e.getMessage());
+      usage();
+      return 2;
     }
     if (socket == null || stakes.isEmpty() || txIns.isEmpty()) {
       usage();
@@ -115,10 +125,7 @@ public final class DeployGateCheckMain {
       List<DeployGateCheck.DatumSample> data = new ArrayList<>();
       for (String txIn : txIns) {
         String[] parts = txIn.split("#");
-        if (parts.length != 2) {
-          throw new IllegalArgumentException("tx-in must be txid#ix: " + txIn);
-        }
-        byte[] txId = HEX.parseHex(parts[0]);
+        byte[] txId = parseTxIn(txIn);
         long ix = Long.parseLong(parts[1]);
         String nodeHash = readDatumHash(session, era, txId, ix);
         String koiosHash = koiosDatumHash(koios, parts[0], ix);
@@ -126,6 +133,33 @@ public final class DeployGateCheckMain {
       }
       return report(epoch, rewards, data, mainnet);
     }
+  }
+
+  /**
+   * The 32-byte transaction id of {@code txid#ix}; the index must be in {@code [0, 65535]}. A typo
+   * degraded into an empty UTxO answer and a misleading verdict before (AD128).
+   */
+  static byte[] parseTxIn(String txIn) {
+    String[] parts = txIn.split("#");
+    if (parts.length != 2) {
+      throw new IllegalArgumentException("tx-in must be txid#ix: " + txIn);
+    }
+    byte[] txId = HEX.parseHex(parts[0]);
+    if (txId.length != 32) {
+      throw new IllegalArgumentException("tx-in txid must be 32 bytes: " + txIn);
+    }
+    long ix = Long.parseLong(parts[1]);
+    if (ix < 0 || ix > 65535) {
+      throw new IllegalArgumentException("tx-in index must be in [0, 65535]: " + txIn);
+    }
+    return txId;
+  }
+
+  private static String value(String[] args, int i) {
+    if (i >= args.length) {
+      throw new IllegalArgumentException("missing value for " + args[args.length - 1]);
+    }
+    return args[i];
   }
 
   static int report(
@@ -356,8 +390,16 @@ public final class DeployGateCheckMain {
         while (value < window.length() && Character.isWhitespace(window.charAt(value))) {
           value++;
         }
+        if (value >= window.length()) {
+          // AD129: the window ends right after the colon; not "no datum hash".
+          throw new IllegalStateException("Koios reply truncated inside datum_hash: " + window);
+        }
         if (!window.startsWith("null", value) && window.charAt(value) == '"') {
           int end = window.indexOf('"', value + 1);
+          if (end < 0) {
+            // AD129: the window cut the value; a clean error, not StringIndexOutOfBounds.
+            throw new IllegalStateException("Koios reply truncated inside datum_hash: " + window);
+          }
           return window.substring(value + 1, end);
         }
       }

@@ -95,6 +95,15 @@ public final class MultiPeerGateLatencyMain {
 
   private MultiPeerGateLatencyMain() {}
 
+  private static void usage() {
+    LOG.log(
+        System.Logger.Level.WARNING,
+        "usage: gateLatency --snapshot <dir> --chunks <dir> --network <net> --out <file>"
+            + " --work <dir> [--from-chunk N --to-chunk N --warmup N --max-blocks N]"
+            + " | --scan | --follow-at-tip");
+    System.exit(2);
+  }
+
   public static void main(String[] args) throws Exception {
     Path snapshot = null;
     Path chunks = null;
@@ -107,29 +116,31 @@ public final class MultiPeerGateLatencyMain {
     int maxBlocks = 0;
     boolean scan = false;
     boolean followAtTip = false;
-    for (int i = 0; i < args.length; i++) {
-      switch (args[i]) {
-        case "--scan" -> scan = true;
-        case "--follow-at-tip" -> followAtTip = true;
-        case "--snapshot" -> snapshot = Path.of(args[++i]);
-        case "--chunks" -> chunks = Path.of(args[++i]);
-        case "--out" -> out = Path.of(args[++i]);
-        case "--work" -> work = Path.of(args[++i]);
-        case "--network" -> network = args[++i];
-        case "--from-chunk" -> fromChunk = Integer.valueOf(args[++i]);
-        case "--to-chunk" -> toChunk = Integer.valueOf(args[++i]);
-        case "--warmup" -> warmup = Integer.parseInt(args[++i]);
-        case "--max-blocks" -> maxBlocks = Integer.parseInt(args[++i]);
-        default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
+    try {
+      for (int i = 0; i < args.length; i++) {
+        switch (args[i]) {
+          case "--scan" -> scan = true;
+          case "--follow-at-tip" -> followAtTip = true;
+          case "--snapshot" -> snapshot = Path.of(CliArgs.value(args, ++i));
+          case "--chunks" -> chunks = Path.of(CliArgs.value(args, ++i));
+          case "--out" -> out = Path.of(CliArgs.value(args, ++i));
+          case "--work" -> work = Path.of(CliArgs.value(args, ++i));
+          case "--network" -> network = CliArgs.value(args, ++i);
+          case "--from-chunk" -> fromChunk = Integer.valueOf(CliArgs.value(args, ++i));
+          case "--to-chunk" -> toChunk = Integer.valueOf(CliArgs.value(args, ++i));
+          case "--warmup" -> warmup = Integer.parseInt(CliArgs.value(args, ++i));
+          case "--max-blocks" -> maxBlocks = Integer.parseInt(CliArgs.value(args, ++i));
+          default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
+        }
       }
+    } catch (IllegalArgumentException e) {
+      // AD38: a trailing flag, a bad number or an unknown flag is the usage error (exit 2).
+      LOG.log(System.Logger.Level.WARNING, "error: " + e.getMessage());
+      usage();
+      return;
     }
     if (snapshot == null || chunks == null || out == null || (!scan && work == null)) {
-      LOG.log(
-          System.Logger.Level.WARNING,
-          "usage: gateLatency --snapshot <dir> --chunks <dir> --network <net> --out <file>"
-              + " --work <dir> [--from-chunk N --to-chunk N --warmup N --max-blocks N]"
-              + " | --scan | --follow-at-tip");
-      System.exit(2);
+      usage();
       return;
     }
     if (!scan) {
@@ -884,11 +895,11 @@ public final class MultiPeerGateLatencyMain {
     return CatchUpParityMain.ledgerDir(snapshot);
   }
 
-  private static List<Path> chunkFiles(Path dir) throws IOException {
+  static List<Path> chunkFiles(Path dir) throws IOException {
     try (var stream = Files.list(dir)) {
       List<Path> files =
           stream
-              .filter(path -> path.getFileName().toString().endsWith(".chunk"))
+              .filter(path -> ParityBlocks.isChunkName(path.getFileName().toString())) // AD37
               .sorted(Comparator.comparingInt(MultiPeerGateLatencyMain::chunkNumber))
               .toList();
       if (files.isEmpty()) {

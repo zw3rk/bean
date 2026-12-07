@@ -260,6 +260,8 @@ public final class StateDigest {
       String other = b.items.get(e.getKey());
       if (other == null) {
         out.add(e.getKey() + ": only in A (" + e.getValue() + ")");
+      } else if (isNotApplicable(e.getValue()) || isNotApplicable(other)) {
+        continue; // AD40: an item either side marks n/a is not compared (the contract above)
       } else if (!e.getValue().equals(other)) {
         out.add(e.getKey() + ": A=" + e.getValue() + " B=" + other);
       }
@@ -270,6 +272,11 @@ public final class StateDigest {
       }
     }
     return out;
+  }
+
+  /** A value that is {@code n/a} or starts with {@code n/a } (a reason may follow) (AD40). */
+  static boolean isNotApplicable(String value) {
+    return value.equals("n/a") || value.startsWith("n/a ");
   }
 
   // ── taking a digest ──

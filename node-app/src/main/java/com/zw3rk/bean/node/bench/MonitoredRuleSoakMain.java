@@ -594,11 +594,11 @@ public final class MonitoredRuleSoakMain {
     return CatchUpParityMain.ledgerDir(snapshot);
   }
 
-  private static List<Path> chunkFiles(Path dir) throws IOException {
+  static List<Path> chunkFiles(Path dir) throws IOException {
     try (var stream = Files.list(dir)) {
       List<Path> files =
           stream
-              .filter(path -> path.getFileName().toString().endsWith(".chunk"))
+              .filter(path -> ParityBlocks.isChunkName(path.getFileName().toString())) // AD37
               .sorted(Comparator.comparingInt(MonitoredRuleSoakMain::chunkNumber))
               .toList();
       if (files.isEmpty()) {

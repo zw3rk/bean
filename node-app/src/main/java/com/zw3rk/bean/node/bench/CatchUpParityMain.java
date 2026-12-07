@@ -77,6 +77,15 @@ public final class CatchUpParityMain {
     return 1;
   }
 
+  private static int usage() {
+    System.err.println(
+          "usage: --driver conventional|stage|residue --snapshot DIR --chunks DIR --network NAME"
+              + " --work DIR --out FILE [--tail N] [--rollback N] [--limit N] [--batch N] [--fault"
+              + " body@I|kes@I] [--restart-after N] [--no-checks] [--no-settled] [--no-utxo-scan]"
+              + " [--shelley-genesis FILE]  |  --compare A B");
+    return 2;
+  }
+
   private static int runDriver(String[] args) throws Exception {
     CatchUpParityRun.Driver driver = null;
     Path snapshot = null;
@@ -96,40 +105,45 @@ public final class CatchUpParityMain {
     boolean handoff = true;
     CatchUpParityRun.Fault fault = CatchUpParityRun.Fault.NONE;
     int faultAt = 0;
-    for (int i = 0; i < args.length; i++) {
-      switch (args[i]) {
-        case "--driver" ->
-            driver = CatchUpParityRun.Driver.valueOf(args[++i].toUpperCase(java.util.Locale.ROOT));
-        case "--snapshot" -> snapshot = Path.of(args[++i]);
-        case "--chunks" -> chunks = Path.of(args[++i]);
-        case "--work" -> work = Path.of(args[++i]);
-        case "--out" -> out = Path.of(args[++i]);
-        case "--network" -> network = args[++i];
-        case "--shelley-genesis" -> genesis = Path.of(args[++i]);
-        case "--tail" -> tail = Integer.parseInt(args[++i]);
-        case "--rollback" -> rollback = Integer.parseInt(args[++i]);
-        case "--limit" -> limit = Integer.parseInt(args[++i]);
-        case "--batch" -> batch = Integer.parseInt(args[++i]);
-        case "--restart-after" -> restartAfter = Integer.parseInt(args[++i]);
-        case "--no-checks" -> checks = false;
-        case "--no-settled" -> settled = false;
-        case "--no-utxo-scan" -> scan = false;
-        case "--no-handoff" -> handoff = false;
-        case "--fault" -> {
-          String[] spec = args[++i].split("@");
-          fault = CatchUpParityRun.Fault.valueOf(spec[0].toUpperCase(java.util.Locale.ROOT));
-          faultAt = Integer.parseInt(spec[1]);
+    try {
+      for (int i = 0; i < args.length; i++) {
+        switch (args[i]) {
+          case "--driver" ->
+              driver = CatchUpParityRun.Driver.valueOf(CliArgs.value(args, ++i).toUpperCase(java.util.Locale.ROOT));
+          case "--snapshot" -> snapshot = Path.of(CliArgs.value(args, ++i));
+          case "--chunks" -> chunks = Path.of(CliArgs.value(args, ++i));
+          case "--work" -> work = Path.of(CliArgs.value(args, ++i));
+          case "--out" -> out = Path.of(CliArgs.value(args, ++i));
+          case "--network" -> network = CliArgs.value(args, ++i);
+          case "--shelley-genesis" -> genesis = Path.of(CliArgs.value(args, ++i));
+          case "--tail" -> tail = Integer.parseInt(CliArgs.value(args, ++i));
+          case "--rollback" -> rollback = Integer.parseInt(CliArgs.value(args, ++i));
+          case "--limit" -> limit = Integer.parseInt(CliArgs.value(args, ++i));
+          case "--batch" -> batch = Integer.parseInt(CliArgs.value(args, ++i));
+          case "--restart-after" -> restartAfter = Integer.parseInt(CliArgs.value(args, ++i));
+          case "--no-checks" -> checks = false;
+          case "--no-settled" -> settled = false;
+          case "--no-utxo-scan" -> scan = false;
+          case "--no-handoff" -> handoff = false;
+          case "--fault" -> {
+            // AD34: the spec is NAME@INDEX; anything else is a usage error, not an AIOOBE.
+            String[] spec = CliArgs.value(args, ++i).split("@");
+            if (spec.length != 2) {
+              throw new IllegalArgumentException("--fault expects body@I or kes@I, got " + args[i]);
+            }
+            fault = CatchUpParityRun.Fault.valueOf(spec[0].toUpperCase(java.util.Locale.ROOT));
+            faultAt = Integer.parseInt(spec[1]);
+          }
+          default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
         }
-        default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
+    } catch (IllegalArgumentException e) {
+      // AD34: a missing value, a bad number or an unknown name is the usage error (exit 2).
+      System.err.println("error: " + e.getMessage());
+      return usage();
     }
     if (driver == null || snapshot == null || chunks == null || work == null || out == null) {
-      System.err.println(
-          "usage: --driver conventional|stage|residue --snapshot DIR --chunks DIR --network NAME"
-              + " --work DIR --out FILE [--tail N] [--rollback N] [--limit N] [--batch N] [--fault"
-              + " body@I|kes@I] [--restart-after N] [--no-checks] [--no-settled] [--no-utxo-scan]"
-              + " [--shelley-genesis FILE]  |  --compare A B");
-      return 2;
+      return usage();
     }
     NativeCrypto.requireLibsodiumEd25519();
     NativeCrypto.installLibsodiumBlake2b();
@@ -213,9 +227,10 @@ public final class CatchUpParityMain {
     Path ledger = snapshot.resolve("ledger");
     if (Files.isDirectory(ledger)) {
       try (var children = Files.list(ledger)) {
+        // AD35: the extracts are named by timestamp; take the newest, deterministically.
         return children
             .filter(path -> Files.isRegularFile(path.resolve("state")))
-            .findFirst()
+            .max(Comparator.comparing(path -> path.getFileName().toString()))
             .orElseThrow(() -> new IllegalArgumentException("no ledger state under " + snapshot));
       }
     }

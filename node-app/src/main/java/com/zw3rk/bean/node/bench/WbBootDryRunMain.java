@@ -106,7 +106,7 @@ public final class WbBootDryRunMain {
       switch (args[i]) {
         case "--genesis-dir" -> genesisDir = Path.of(next(args, i++));
         case "--keys-dir" -> keysDir = Path.of(next(args, i++));
-        case "--peers" -> peers = List.of(next(args, i++).split(","));
+        case "--peers" -> peers = parsePeers(next(args, i++));
         case "--listen" -> listenPort = Integer.parseInt(next(args, i++));
         case "--socket" -> socketPath = Path.of(next(args, i++));
         case "--network" -> network = next(args, i++);
@@ -141,6 +141,17 @@ public final class WbBootDryRunMain {
         leios,
         dbDir,
         nodeConfig);
+  }
+
+  /** The comma-separated peers; a blank entry (empty value, {@code a,,b}) is refused (AD127). */
+  private static List<String> parsePeers(String value) {
+    String[] parts = value.split(",", -1);
+    for (String part : parts) {
+      if (part.isBlank()) {
+        throw new IllegalArgumentException("--peers has a blank entry: \"" + value + "\"");
+      }
+    }
+    return List.of(parts);
   }
 
   private static String next(String[] args, int i) {

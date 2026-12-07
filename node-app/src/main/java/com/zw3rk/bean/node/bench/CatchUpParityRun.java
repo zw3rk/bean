@@ -143,9 +143,10 @@ public final class CatchUpParityRun {
       Stop stop) {
 
     public Plan {
-      if (tail < 0 || rollback < 0 || batch < 1) {
+      if (tail < 0 || rollback < 0 || batch < 1 || limit < 0) {
+        // AD36: a negative limit used to mean "all blocks"; 0 is the documented "all".
         throw new IllegalArgumentException(
-            "tail, rollback and batch must be non-negative/positive");
+            "tail, rollback and limit must be non-negative and batch positive");
       }
       stop = stop == null ? Stop.NONE : stop;
     }

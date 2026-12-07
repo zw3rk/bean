@@ -81,11 +81,15 @@ public final class ParityBlocks {
    */
   public static List<byte[]> fromChunks(Path dir, byte[] snapshotHash, int limit)
       throws IOException {
+    if (limit < 0) {
+      // AD36: a negative limit used to mean "all blocks"; only 0 does.
+      throw new IllegalArgumentException("limit must be non-negative: " + limit);
+    }
     List<Path> files;
     try (var stream = Files.list(dir)) {
       files =
           stream
-              .filter(p -> p.getFileName().toString().endsWith(".chunk"))
+              .filter(p -> isChunkName(p.getFileName().toString()))
               .sorted(Comparator.comparingInt(ParityBlocks::chunkNumber))
               .toList();
     }
@@ -94,6 +98,7 @@ public final class ParityBlocks {
     }
     List<byte[]> out = new ArrayList<>();
     boolean started = false;
+    byte[] previous = snapshotHash;
     for (Path chunk : files) {
       for (ImmutableChunk.Block block : ImmutableChunk.blocks(Files.readAllBytes(chunk))) {
         BlockView view = BlockView.decode(block.raw());
@@ -109,7 +114,14 @@ public final class ParityBlocks {
           } else {
             continue;
           }
+        } else if (!Arrays.equals(view.header().prevHash(), previous)) {
+          // AD123: every block links onto its predecessor; a fork-mixed or gapped directory is
+          // refused here, not late by the driver.
+          throw new IllegalStateException(
+              "block does not link onto its predecessor (gapped or forked chunk directory) in "
+                  + chunk);
         }
+        previous = view.headerHash();
         out.add(block.raw());
         if (limit > 0 && out.size() >= limit) {
           return out;
@@ -122,6 +134,18 @@ public final class ParityBlocks {
           "no Conway block in " + dir + " links onto the snapshot point; wrong chunk directory?");
     }
     return out;
+  }
+
+  /**
+   * True for {@code NNNNN.chunk}: a stray non-numeric {@code .chunk} name is skipped instead of
+   * crashing the sort (AD37).
+   */
+  static boolean isChunkName(String name) {
+    if (!name.endsWith(".chunk")) {
+      return false;
+    }
+    String stem = name.substring(0, name.length() - ".chunk".length());
+    return !stem.isEmpty() && stem.length() <= 9 && stem.chars().allMatch(c -> c >= '0' && c <= '9');
   }
 
   private static int chunkNumber(Path path) {

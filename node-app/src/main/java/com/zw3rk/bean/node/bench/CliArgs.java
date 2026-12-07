@@ -31,4 +31,16 @@ final class CliArgs {
           "missing value for the last argument: " + args[args.length - 1]);
     }
   }
+
+  /**
+   * The value at {@code args[i]} of a {@code --flag value} pair; a flag that is the last argument
+   * has no value and is a usage error ({@link IllegalArgumentException}), not an {@link
+   * ArrayIndexOutOfBoundsException} (AD34, AD38).
+   */
+  static String value(String[] args, int i) {
+    if (i >= args.length) {
+      throw new IllegalArgumentException("missing value for " + args[args.length - 1]);
+    }
+    return args[i];
+  }
 }

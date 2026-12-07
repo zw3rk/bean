@@ -79,17 +79,33 @@ public final class CsdBoundaryCheck implements LedgerStateTracker.EpochBoundaryO
    */
   static CsdBoundaryCheck load(Path vector, String certificateRoot, LedgerStateTracker tracker)
       throws IOException {
-    Map<?, ?> root = (Map<?, ?>) DiagnosticsJson.parse(Files.readString(vector));
-    long epoch = ((Number) root.get("epoch")).longValue();
+    // AD121: a wrong-shape vector is the declared IOException, not an NPE or ClassCastException.
+    Object parsed;
+    try {
+      parsed = DiagnosticsJson.parse(Files.readString(vector));
+    } catch (RuntimeException e) {
+      throw new IOException("csd vector: unparseable JSON in " + vector + ": " + e, e);
+    }
+    if (!(parsed instanceof Map<?, ?> root)) {
+      throw new IOException("csd vector: not a JSON object: " + vector);
+    }
+    if (!(root.get("epoch") instanceof Number epochNumber)) {
+      throw new IOException("csd vector: missing or non-numeric \"epoch\": " + vector);
+    }
+    long epoch = epochNumber.longValue();
+    if (!(root.get("stake_distribution") instanceof Map<?, ?> distribution)) {
+      throw new IOException("csd vector: missing or non-object \"stake_distribution\": " + vector);
+    }
     Map<String, Long> byHex = new HashMap<>();
-    ((Map<?, ?>) root.get("stake_distribution"))
-        .forEach(
-            (bech32, stake) ->
-                byHex.put(
-                    PoolIdBech32.toPoolIdHex((String) bech32)
-                        .orElseThrow(
-                            () -> new IllegalArgumentException("undecodable pool id " + bech32)),
-                    ((Number) stake).longValue()));
+    for (Map.Entry<?, ?> entry : distribution.entrySet()) {
+      if (!(entry.getKey() instanceof String bech32) || !(entry.getValue() instanceof Number stake)) {
+        throw new IOException("csd vector: bad stake_distribution entry " + entry.getKey());
+      }
+      byHex.put(
+          PoolIdBech32.toPoolIdHex(bech32)
+              .orElseThrow(() -> new IllegalArgumentException("undecodable pool id " + bech32)),
+          stake.longValue());
+    }
     return new CsdBoundaryCheck(tracker, epoch, byHex, certificateRoot);
   }
 

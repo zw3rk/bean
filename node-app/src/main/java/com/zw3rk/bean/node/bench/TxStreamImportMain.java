@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.bench;
 
 import com.zw3rk.bean.node.localclient.GenTx;
 import com.zw3rk.bean.network.protocols.n2c.NodeToClientSession;
+import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HexFormat;
@@ -73,18 +74,23 @@ public final class TxStreamImportMain {
     double rate = 0;
     long limit = Long.MAX_VALUE;
     boolean dryRun = false;
-    for (int i = 0; i < args.length; i++) {
-      switch (args[i]) {
-        case "--socket" -> socket = Path.of(requireArg(args, ++i, "--socket"));
-        case "--magic" -> magic = Long.parseLong(requireArg(args, ++i, "--magic"));
-        case "--stream" -> stream = Path.of(requireArg(args, ++i, "--stream"));
-        case "--framing" -> framing = parseFraming(requireArg(args, ++i, "--framing"));
-        case "--era" -> eraOverride = parseEra(requireArg(args, ++i, "--era"));
-        case "--rate" -> rate = Double.parseDouble(requireArg(args, ++i, "--rate"));
-        case "--limit" -> limit = Long.parseLong(requireArg(args, ++i, "--limit"));
-        case "--dry-run" -> dryRun = true;
-        default -> usage("unknown argument: " + args[i]);
+    try {
+      for (int i = 0; i < args.length; i++) {
+        switch (args[i]) {
+          case "--socket" -> socket = Path.of(requireArg(args, ++i, "--socket"));
+          case "--magic" -> magic = Long.parseLong(requireArg(args, ++i, "--magic"));
+          case "--stream" -> stream = Path.of(requireArg(args, ++i, "--stream"));
+          case "--framing" -> framing = parseFraming(requireArg(args, ++i, "--framing"));
+          case "--era" -> eraOverride = parseEra(requireArg(args, ++i, "--era"));
+          case "--rate" -> rate = Double.parseDouble(requireArg(args, ++i, "--rate"));
+          case "--limit" -> limit = Long.parseLong(requireArg(args, ++i, "--limit"));
+          case "--dry-run" -> dryRun = true;
+          default -> usage("unknown argument: " + args[i]);
+        }
       }
+    } catch (IllegalArgumentException e) {
+      // AD126: a bad number, name or missing value is the documented usage error (exit 2).
+      usage(e.getMessage());
     }
     if (stream == null) {
       usage("missing --stream");
@@ -92,11 +98,17 @@ public final class TxStreamImportMain {
     if (!dryRun && (socket == null || magic < 0)) {
       usage("missing --socket / --magic (or pass --dry-run to parse without submitting)");
     }
-    if (rate < 0 || limit < 0) {
-      usage("--rate and --limit must be non-negative");
+    // AD125: NaN and Infinity pass "rate < 0" but would run the import unpaced.
+    if (!Double.isFinite(rate) || rate < 0 || limit < 0) {
+      usage("--rate must be a finite non-negative number and --limit non-negative");
     }
 
-    List<byte[]> items = TxStreamFrames.readStream(stream, framing);
+    List<byte[]> items = null;
+    try {
+      items = TxStreamFrames.readStream(stream, framing);
+    } catch (IOException e) {
+      usage("cannot read " + stream + ": " + e); // AD126
+    }
     if (items.size() > limit) {
       items = items.subList(0, (int) Math.min(limit, Integer.MAX_VALUE));
     }
@@ -206,9 +218,7 @@ public final class TxStreamImportMain {
   }
 
   private static IllegalArgumentException usageError(String message) {
-    System.err.println("error: " + message);
-    System.err.println(USAGE);
-    return new IllegalArgumentException(message);
+    return new IllegalArgumentException(message); // main reports it as the usage error (AD126)
   }
 
   private static void usage(String message) {
