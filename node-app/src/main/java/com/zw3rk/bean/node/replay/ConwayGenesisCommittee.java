@@ -73,10 +73,27 @@ public record ConwayGenesisCommittee(Map<Credential, Long> members, Ratio thresh
     Map<?, ?> rawMembers = (Map<?, ?>) committee.get("members");
     if (rawMembers != null) {
       for (Map.Entry<?, ?> e : rawMembers.entrySet()) {
-        members.put(parseCredential((String) e.getKey()), ((Number) e.getValue()).longValue());
+        members.put(parseCredential((String) e.getKey()), expiryEpoch(e.getKey(), e.getValue()));
       }
     }
     return new ConwayGenesisCommittee(members, parseThreshold(committee.get("threshold")));
+  }
+
+  /**
+   * AD142: a member's expiry is an {@code EpochNo} (Word64) upstream, so a fractional or negative
+   * value is refused rather than truncated.
+   */
+  private static long expiryEpoch(Object member, Object value) {
+    try {
+      long epoch = new java.math.BigDecimal(value.toString()).longValueExact();
+      if (epoch < 0) {
+        throw new ArithmeticException("negative");
+      }
+      return epoch;
+    } catch (ArithmeticException | NumberFormatException e) {
+      throw new IllegalArgumentException(
+          "conway-genesis committee member " + member + " has a non-epoch expiry: " + value, e);
+    }
   }
 
   /** {@code keyHash-<hex>} → key credential, {@code scriptHash-<hex>} → script credential. */

@@ -503,7 +503,23 @@ public record ShelleyGenesis(
   }
 
   private static long longField(Map<?, ?> m, String key) {
-    return number(m, key).longValue();
+    return wholeLong(key, number(m, key));
+  }
+
+  /**
+   * AD138: a genesis scalar typed as a bounded integer upstream (Word64 / EpochSize ...) must be
+   * integral and in range; a fractional or oversized value is refused rather than truncated.
+   */
+  private static long wholeLong(String key, Number n) {
+    try {
+      if (n instanceof Long || n instanceof Integer || n instanceof Short || n instanceof Byte) {
+        return n.longValue();
+      }
+      return new BigDecimal(n.toString()).longValueExact();
+    } catch (ArithmeticException | NumberFormatException e) {
+      throw new IllegalArgumentException(
+          "shelley-genesis: '" + key + "' must be a whole number in range, got " + n, e);
+    }
   }
 
   /**
@@ -519,7 +535,7 @@ public record ShelleyGenesis(
     if (!(v instanceof Number n)) {
       throw new IllegalArgumentException("shelley-genesis: expected a number for '" + key + "'");
     }
-    return n.longValue();
+    return wholeLong(key, n);
   }
 
   private static String string(Map<?, ?> m, String key) {

@@ -587,7 +587,9 @@ public final class BlockHierarchyJudge {
     }
     if (collateral.returnOutput() != null) {
       view.put(
-          new Transaction.Input(parent.txId(), parent.tx().outputs().size()),
+          new Transaction.Input(
+              parent.txId(),
+              com.zw3rk.bean.node.replay.CollateralReturnIndex.of(parent.tx().outputs().size())),
           LedgerValidator.entryOf(collateral.returnOutput()));
     }
   }

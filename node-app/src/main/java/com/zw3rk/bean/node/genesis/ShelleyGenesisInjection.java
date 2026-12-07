@@ -242,9 +242,18 @@ public record ShelleyGenesisInjection(
     } else if (params.get("margin") instanceof Number fraction) {
       // GEN14-1: DiagnosticsJson.number() returns BigDecimal for fractional JSON numbers.
       BigDecimal d = fraction instanceof BigDecimal bd ? bd : new BigDecimal(fraction.toString());
-      margin =
-          Ratio.of(
-              d.unscaledValue().longValueExact(), BigInteger.TEN.pow(d.scale()).longValueExact());
+      try {
+        margin =
+            Ratio.of(
+                d.unscaledValue().longValueExact(),
+                BigInteger.TEN.pow(d.scale()).longValueExact());
+      } catch (ArithmeticException ex) {
+        // AD139: keep the class's IllegalArgumentException contract (a scale of 19 or more, or a
+        // negative scale, overflows a long) and name the field.
+        throw new IllegalArgumentException(
+            "shelley-genesis pool margin is not representable as a ratio of longs: " + fraction,
+            ex);
+      }
     } else {
       return Optional.empty();
     }

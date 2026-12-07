@@ -154,6 +154,12 @@ public final class CoinUtxoMap {
               + " is 2^63 or more: no output of a valid block carries it, and the map cannot"
               + " hold it");
     }
+    // AD69: refuse a wrong-length credential before anything is stored, so a rejected put leaves
+    // no phantom resolvable outpoint behind.
+    if (longsPerSlot != COIN_SLOT_LONGS && credential != null && credential.length != CREDENTIAL_BYTES) {
+      throw new IllegalArgumentException(
+          "an output credential is " + CREDENTIAL_BYTES + " bytes, got " + credential.length);
+    }
     if (size >= growAt) {
       resize();
     }
@@ -164,10 +170,6 @@ public final class CoinUtxoMap {
       if (credential == null) {
         slots.asSlice(at, (long) CREDENTIAL_LONGS * Long.BYTES).fill((byte) 0);
       } else {
-        if (credential.length != CREDENTIAL_BYTES) {
-          throw new IllegalArgumentException(
-              "an output credential is " + CREDENTIAL_BYTES + " bytes, got " + credential.length);
-        }
         MemorySegment.copy(credential, 0, slots, ValueLayout.JAVA_BYTE, at, CREDENTIAL_BYTES);
       }
     }

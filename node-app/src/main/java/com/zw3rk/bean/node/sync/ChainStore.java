@@ -773,7 +773,7 @@ public final class ChainStore implements SyncStore {
     CborReader r = new CborReader(MemorySegment.ofArray(eraTaggedBlock));
     r.readArrayHeader(); // [arm, eraBlock]
     long rawArm = r.readUInt();
-    if (rawArm > 8) {
+    if (rawArm < 0 || rawArm > 8) { // AD74: rawArm >= 2^63 reads negative
       throw new IllegalArgumentException(
           "unexpected cardanoBlock era arm "
               + Long.toUnsignedString(rawArm)

@@ -4415,7 +4415,9 @@ public final class BlockValidator {
         }
         if (bt.tx().collateral().returnOutput() != null) {
           working.putFresh(
-              new Transaction.Input(bt.tx().txId(), bt.tx().outputs().size()),
+              new Transaction.Input(
+                  bt.tx().txId(),
+                  com.zw3rk.bean.node.replay.CollateralReturnIndex.of(bt.tx().outputs().size())),
               LedgerValidator.entryOf(bt.tx().collateral().returnOutput()));
         }
       }
@@ -4992,7 +4994,9 @@ public final class BlockValidator {
       Transaction.Output collateralReturn = top.tx().collateral().returnOutput();
       if (collateralReturn != null) {
         working.put(
-            new Transaction.Input(top.txId(), top.tx().outputs().size()),
+            new Transaction.Input(
+                top.txId(),
+                com.zw3rk.bean.node.replay.CollateralReturnIndex.of(top.tx().outputs().size())),
             LedgerValidator.entryOf(collateralReturn));
       }
     }

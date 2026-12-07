@@ -918,9 +918,9 @@ public final class MultiEraReplay {
                   c -> {
                     String missing =
                         FoldWitnessRule.firstMissing(c.tx(), c.witnessSet(), c.credentials());
-                    if (missing != null && firstMissingWitness.get() == null) {
-                      firstMissingWitness.compareAndSet(
-                          null,
+                    if (missing != null) {
+                      noteSmallest(
+                          firstMissingWitness,
                           missing
                               + " (transaction "
                               + java.util.HexFormat.of().formatHex(c.tx().txId())
@@ -956,10 +956,18 @@ public final class MultiEraReplay {
 
   /** Remember the first transaction that did not conserve value (failure path only). */
   private void noteValueViolation(byte[] txId, String what) {
-    if (firstValueViolation.get() == null) {
-      firstValueViolation.compareAndSet(
-          null, java.util.HexFormat.of().formatHex(txId) + " (" + what + ")");
-    }
+    noteSmallest(
+        firstValueViolation, java.util.HexFormat.of().formatHex(txId) + " (" + what + ")");
+  }
+
+  /**
+   * AD72: keep the lexicographically smallest candidate, not the first to arrive. Shard threads and
+   * parallel streams race, so first-wins named a different transaction run to run for the same
+   * batch; the minimum of a fixed candidate set does not depend on arrival order.
+   */
+  static void noteSmallest(
+      java.util.concurrent.atomic.AtomicReference<String> ref, String candidate) {
+    ref.accumulateAndGet(candidate, (cur, next) -> cur == null || next.compareTo(cur) < 0 ? next : cur);
   }
 
   /** The serial UTxO fold (mixed Byron+segwit batches): in chain order, collecting conservation. */
@@ -1444,17 +1452,15 @@ public final class MultiEraReplay {
 
   /** Remember the first unresolved input (failure path only; see {@link #firstDanglingInput}). */
   private void noteDangling(byte[] spendingTxId, byte[] txId, long index) {
-    if (firstDanglingInput.get() == null) {
-      java.util.HexFormat hex = java.util.HexFormat.of();
-      firstDanglingInput.compareAndSet(
-          null,
-          hex.formatHex(txId)
-              + "#"
-              + Long.toUnsignedString(index)
-              + " (spent by transaction "
-              + hex.formatHex(spendingTxId)
-              + ")");
-    }
+    java.util.HexFormat hex = java.util.HexFormat.of();
+    noteSmallest(
+        firstDanglingInput,
+        hex.formatHex(txId)
+            + "#"
+            + Long.toUnsignedString(index)
+            + " (spent by transaction "
+            + hex.formatHex(spendingTxId)
+            + ")");
   }
 
   public int utxoSize() {

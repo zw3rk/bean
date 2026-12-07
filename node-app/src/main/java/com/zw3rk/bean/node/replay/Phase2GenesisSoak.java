@@ -1345,7 +1345,7 @@ public final class Phase2GenesisSoak {
     }
     Transaction.Output ret = col.returnOutput();
     if (ret != null) {
-      Transaction.Input in = new Transaction.Input(tx.txId(), tx.outputs().size());
+      Transaction.Input in = new Transaction.Input(tx.txId(), CollateralReturnIndex.of(tx.outputs().size()));
       UtxoEntry e = LedgerValidator.entryOf(ret);
       working.put(in, e);
       utxo.putOutput(in, ret);

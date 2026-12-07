@@ -481,6 +481,22 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
   // W42-4b D2: cross-epoch certificates counted on this candidate while the rule is count-only.
   private long leiosCertCrossEpochCount;
 
+  /**
+   * CN186 gate (default OFF): enforce the reference's unsigned Word64 opcert-counter window {@code
+   * m <= n <= m + 1}. Off, a header the strict rule would refuse is admitted and counted.
+   * Package-private non-final so tests can exercise both modes; never flipped by production code.
+   */
+  static volatile boolean OPCERT_WORD64_ENFORCE =
+      Boolean.getBoolean("cardano.bean.opcert.word64.enforce");
+
+  /** CN186: headers whose verdict differs between the legacy membership rule and the strict one. */
+  private static final LongAdder OPCERT_WORD64_DISAGREEMENTS = new LongAdder();
+
+  /** CN186: how many headers the legacy and the reference opcert rules judged differently. */
+  public static long opcertWord64Disagreements() {
+    return OPCERT_WORD64_DISAGREEMENTS.sum();
+  }
+
   /** Every candidate's count, so /metrics can read it without holding each validator. */
   private static final LongAdder LEIOS_CERT_CROSS_EPOCH = new LongAdder();
 
@@ -860,10 +876,26 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     // `long` addition wraps exactly like word64 addition and equality is representation equality.
     // HC11: an issuer with no recorded counter is judged against upstream's default baseline 0
     // (`{0, 1}`) when the seed map is complete; otherwise its first counter is recorded as is.
-    boolean opcertOk =
-        m == null
-            ? !ocertBaselineComplete || counter == 0 || counter == 1
-            : counter == m || counter == m + 1;
+    boolean opcertOk;
+    if (m == null) {
+      opcertOk = !ocertBaselineComplete || counter == 0 || counter == 1;
+    } else {
+      // CN186: upstream states m <= n and n <= m + 1 on Word64 (Praos.hs CounterTooSmallOCERT /
+      // CounterOverIncrementedOCERT). The membership form above is identical except at
+      // m = 2^64 - 1, where it admits n = m and the wrapped n = 0 although the reference (Word64
+      // m + 1 = 0) refuses both. Count-first: default off counts the disagreement and admits;
+      // enforce rejects as the reference does.
+      boolean opcertLegacy = counter == m || counter == m + 1;
+      boolean opcertStrict =
+          Long.compareUnsigned(m, counter) <= 0 && Long.compareUnsigned(counter, m + 1) <= 0;
+      opcertOk = opcertLegacy;
+      if (opcertLegacy != opcertStrict) {
+        OPCERT_WORD64_DISAGREEMENTS.increment();
+        if (OPCERT_WORD64_ENFORCE) {
+          opcertOk = opcertStrict;
+        }
+      }
+    }
 
     // Leadership (σ): prefer the live per-epoch distribution (maintained past the snapshot epoch,
     // G1b); fall back to the static snapshot distribution (snapshot epoch only) when unwired or

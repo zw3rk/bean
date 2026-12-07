@@ -345,6 +345,7 @@ public final class MultiEraStakingReplay {
           mark,
           mutated,
           e);
+      return false; // AD73: a dropped collateral accrued nothing, so it counts as unpriced
     }
     return true;
   }
@@ -376,7 +377,7 @@ public final class MultiEraStakingReplay {
     Transaction.Output back = collateral.returnOutput();
     if (back != null) {
       returned = back.value().coin();
-      utxo.put(tx.txId(), tx.outputs().size(), returned);
+      utxo.put(tx.txId(), CollateralReturnIndex.of(tx.outputs().size()), returned);
     }
     return allFound && taken >= returned ? taken - returned : NOT_PRICED;
   }

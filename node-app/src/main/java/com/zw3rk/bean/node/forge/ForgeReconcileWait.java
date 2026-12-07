@@ -50,6 +50,12 @@ public final class ForgeReconcileWait {
 
   private static final System.Logger LOG = System.getLogger(ForgeReconcileWait.class.getName());
 
+  /**
+   * AD131: upper bound of a configured wait, so {@code Duration.ofMillis(ms).toNanos()} cannot
+   * overflow (same bound as {@code ForgeCertifyingEbBudget.MAX_MS}).
+   */
+  public static final long MAX_MS = Long.MAX_VALUE / 4 / 1_000_000L;
+
   private ForgeReconcileWait() {}
 
   /** Whether a bound of {@code waitMs} turns the wait on. */
@@ -60,7 +66,8 @@ public final class ForgeReconcileWait {
   /** The configured bound; absent, negative or non-numeric means off. */
   public static long configuredWaitMs() {
     try {
-      return Math.max(0L, Long.parseLong(System.getProperty(PROPERTY, "0").trim()));
+      return Math.max(
+          0L, Math.min(MAX_MS, Long.parseLong(System.getProperty(PROPERTY, "0").trim())));
     } catch (NumberFormatException e) {
       return 0L;
     }
@@ -173,7 +180,7 @@ public final class ForgeReconcileWait {
     long reserve = Math.max(ForgePendingWait.MIN_BUILD_RESERVE_NANOS, cfg.buildNanos().getAsLong());
     long budget =
         Math.min(
-            Duration.ofMillis(cfg.waitMs()).toNanos()
+            Duration.ofMillis(Math.max(0L, Math.min(MAX_MS, cfg.waitMs()))).toNanos()
                 - Math.max(0L, cfg.slotElapsedNanos().applyAsLong(slot)),
             cfg.slotRemainingNanos().applyAsLong(slot) - reserve);
     long deadline = start + Math.max(0L, budget);
