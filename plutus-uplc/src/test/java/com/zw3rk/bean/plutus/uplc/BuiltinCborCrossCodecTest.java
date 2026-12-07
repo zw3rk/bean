@@ -146,4 +146,40 @@ final class BuiltinCborCrossCodecTest {
     }
     out.write(mag, off, len);
   }
+
+  /**
+   * AD173: a tag-102 Constr index outside Word64 is upstream's {@code CBOR.encodeInteger}: tag 2/3
+   * over ONE definite magnitude string, however long (Data.hs:151-160), on the eager encoder as on
+   * the canonical one. A 65-byte magnitude (2^512) is the first width the chunked profile differs.
+   */
+  @Test
+  void ad173_wideConstrIndexIsADefiniteBignum() {
+    byte[] mag = new byte[65];
+    mag[0] = 1; // 2^512
+    byte[] expected = new byte[3 + 1 + 2 + 65 + 1];
+    int p = 0;
+    expected[p++] = (byte) 0xD8;
+    expected[p++] = 102;
+    expected[p++] = (byte) 0x82;
+    expected[p++] = (byte) 0xC2;
+    expected[p++] = 0x58; // definite byte string, one-byte length
+    expected[p++] = 65;
+    System.arraycopy(mag, 0, expected, p, 65);
+    p += 65;
+    expected[p] = (byte) 0x80; // no fields
+    BigInteger index = BigInteger.ONE.shiftLeft(512);
+    var noFields = new UplcAst.Const.ProtoList(List.of());
+    assertArrayEquals(expected, BuiltinCbor.encodeCborConstr(index, noFields));
+    // (+) the narrow arm is unchanged: 2^64 - 1 is an ordinary head, a 64-byte magnitude one string.
+    assertArrayEquals(
+        new byte[] {(byte) 0xD8, 102, (byte) 0x82, 0x1B, -1, -1, -1, -1, -1, -1, -1, -1, (byte) 0x80},
+        BuiltinCbor.encodeCborConstr(WORD64_MAX, noFields));
+    // (-) the Integer profile (iData) keeps chunking the same value: the two profiles differ.
+    byte[] asInteger = BuiltinCbor.encodeCborInteger(index);
+    assertArrayEquals(
+        Arrays.copyOfRange(expected, 3, expected.length - 1),
+        BuiltinCbor.encodeConstrIndex(index));
+    org.junit.jupiter.api.Assertions.assertFalse(
+        Arrays.equals(asInteger, BuiltinCbor.encodeConstrIndex(index)));
+  }
 }

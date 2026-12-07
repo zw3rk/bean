@@ -253,13 +253,33 @@ public final class UplcParser {
           }
         }
 
+        case '`' -> {
+          // CN192: a quoted identifier (ParserCommon.hs:169-175): one or more
+          // isQuotedIdentifierChar (printable ASCII but space and backtick) between backticks.
+          pos++;
+          col++;
+          int nameStart = pos;
+          while (pos < input.length() && isQuotedIdentifierChar(input.charAt(pos))) {
+            pos++;
+            col++;
+          }
+          if (pos == nameStart) throw error("empty or invalid quoted identifier");
+          if (pos >= input.length() || input.charAt(pos) != '`') {
+            throw error("unterminated quoted identifier");
+          }
+          String quoted = input.substring(nameStart, pos);
+          pos++;
+          col++;
+          current = new Token(TokenType.NAME, quoted, start);
+        }
+
         default -> {
           if (isDigit(c)
               || ((c == '-' || c == '+')
                   && pos + 1 < input.length()
                   && isDigit(input.charAt(pos + 1)))) {
             readNumberOrVersion(start);
-          } else if (isNameStart(c) || c == '-') {
+          } else if (isNameStart(c)) { // AD174: no leading '-'; upstream isIdentifierStartingChar
             readNameOrKeyword(start);
           } else {
             throw error("unexpected character '" + c + "'");
@@ -331,12 +351,8 @@ public final class UplcParser {
     }
 
     private void readNameOrKeyword(int start) {
-      // Read full name: alpha (alpha|digit|_|'|-)*
-      // The first character is already confirmed (or we start with '-')
-      if (pos < input.length() && input.charAt(pos) == '-') {
-        pos++;
-        col++;
-      }
+      // Read full name: (alpha|_) (alpha|digit|_|')* (PlutusCore/Name/Unique.hs:67-72); the
+      // first character is already confirmed.
       while (pos < input.length() && isNameChar(input.charAt(pos))) {
         pos++;
         col++;
@@ -377,8 +393,13 @@ public final class UplcParser {
       return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
     }
 
+    /** Upstream {@code isQuotedIdentifierChar}: ASCII alpha, digit, punctuation or symbol. */
+    private static boolean isQuotedIdentifierChar(char c) {
+      return c > ' ' && c < 0x7f && c != '`';
+    }
+
     private static boolean isNameChar(char c) {
-      return isNameStart(c) || isDigit(c) || c == '\'' || c == '-';
+      return isNameStart(c) || isDigit(c) || c == '\''; // AD174: '-' is not an identifier char
     }
 
     // ---- String helpers ---------------------------------------------------
@@ -575,13 +596,10 @@ public final class UplcParser {
       return switch (current.type) {
         case LPAREN -> parseParenTerm();
         case LBRACKET -> parseApplication();
-        case NAME,
-            BOOL_LITERAL,
-            UNIT_LITERAL,
-            INTEGER_LITERAL,
-            BYTESTRING_LITERAL,
-            STRING_LITERAL ->
-            parseVariable();
+        // AD175: only a name (True/False are ordinary names upstream) or a de Bruijn index is a
+        // variable; a bare `()`, #hex or "string" literal is not a term and is refused here
+        // instead of being reinterpreted as a variable named by its token text.
+        case NAME, BOOL_LITERAL, INTEGER_LITERAL -> parseVariable();
         default -> throw error("unexpected token: " + current.type);
       };
     }

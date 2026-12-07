@@ -289,6 +289,19 @@ final class BuiltinCbor {
     return prefix((byte) 0xC3, canonicalBytes(unsignedMagnitude(n.not())));
   }
 
+  /**
+   * AD173: the index of a tag-102 {@code Constr} as upstream writes it, {@code CBOR.encodeInteger i}
+   * ({@code Data.hs:151-160}): an ordinary head inside the 64-bit range, otherwise tag 2/3 over ONE
+   * definite magnitude string of any length — cborg does not chunk it (chunking is {@code
+   * encodeInteger}'s {@code I} profile, {@link #encodeCborInteger}). Only a magnitude over 64
+   * bytes differs, and it matches {@link #writeCborIntegerInto}, the canonical side.
+   */
+  static byte[] encodeConstrIndex(BigInteger tag) {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    writeCborIntegerInto(tag, out);
+    return out.toByteArray();
+  }
+
   /** {@code 2^64}, hoisted: the bignum boundary probed on every wide integer. */
   private static final BigInteger TWO_POW_64 = BigInteger.ONE.shiftLeft(64);
 
@@ -551,7 +564,7 @@ final class BuiltinCbor {
     if (tag.signum() >= 0 && tag.compareTo(ONE_TWENTY_EIGHT) < 0) {
       return 3;
     }
-    return 3 + encodeCborInteger(tag).length;
+    return 3 + encodeConstrIndex(tag).length;
   }
 
   private static int writeNode(UplcAst.Const.DataValue node, byte[] out, int pos, int depth) {
@@ -572,7 +585,7 @@ final class BuiltinCbor {
           out[pos++] = (byte) 0xD8;
           out[pos++] = (byte) 102;
           out[pos++] = (byte) 0x82;
-          byte[] t = encodeCborInteger(tag);
+          byte[] t = encodeConstrIndex(tag);
           System.arraycopy(t, 0, out, pos, t.length);
           pos += t.length;
         }
@@ -766,7 +779,7 @@ final class BuiltinCbor {
       return cbor;
     } else {
       // General: tag 102, then array of [tag, args]
-      byte[] tagCbor = encodeCborInteger(tag);
+      byte[] tagCbor = encodeConstrIndex(tag);
       int arrayOf2HeaderSize = 1; // 0x82
       int argsArrayHeaderSize = headerSize(args.elements().size());
       int totalLen =
