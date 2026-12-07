@@ -907,6 +907,13 @@ public final class LedgerStateTracker
         foldClosureEntries(point, endorserBlockTxBodies, authority);
       }
       advanceEpochTo(point.slot(), block.isDijkstra());
+      // CN18: the major the governance tick put in force for this block applies before its
+      // certificates fold, inside this frame (so a rollback of the block undoes it).
+      if (drepMajorAtTick != null) {
+        drepMajorAtTick
+            .apply(point)
+            .ifPresent(t -> setDRepDelegationProtocolMajor(t.major(), t.registeredDReps()));
+      }
       // Count this block toward its producer's per-epoch tally (nesBcur), after any boundary tick
       // so
       // it lands in the epoch it belongs to. The producer's pool id is hash224(issuer cold vkey).
@@ -2326,6 +2333,18 @@ public final class LedgerStateTracker
       decisionLog.sigmaDRepMajor(currentPoint, major, registeredDReps);
     }
     ledgerState.setDRepDelegationProtocolMajor(major, registeredDReps);
+  }
+
+  /** CN18: where this fold learns the major its block's governance tick adopted; null unwired. */
+  private volatile java.util.function.Function<
+          LedgerPoint, java.util.Optional<GovernanceTracker.TickMajor>>
+      drepMajorAtTick;
+
+  /** CN18: wire the governance tracker's tick major (see {@link GovernanceTracker#tickMajorFor}). */
+  public void followDRepMajorAtTick(
+      java.util.function.Function<LedgerPoint, java.util.Optional<GovernanceTracker.TickMajor>>
+          source) {
+    this.drepMajorAtTick = source;
   }
 
   /**

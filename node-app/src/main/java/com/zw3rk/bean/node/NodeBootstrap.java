@@ -390,11 +390,13 @@ final class NodeBootstrap {
     // Monitor-only (logs candidate enacted pparams; never applies), so its position cannot affect
     // adoption.
     //
-    // One block late versus Epoch.hs:367-374. This sink runs after both delegation folds, so the
-    // crossing block's certificates fold at the pre-boundary major. GovernanceBoot's ratify sink
-    // then calls setProtocolMajor, and both indexes migrate together. Upstream runs HARDFORK
-    // before that block's body. The residual is a DRep certificate in that first PV10 block (vote
-    // re-delegation, reg_drep, unreg_drep, update_drep, or a stake-and-vote delegation). Dormant on
+    // CN18: the enacted major no longer arrives one block late. RatifyMonitor's pre-block capture
+    // hands the boundary's decided parameters to governance at the epoch tick (Epoch.hs:367-374 runs
+    // HARDFORK before the block's body), and σ takes the same major inside the crossing block's
+    // frame (GovernanceTracker#tickMajorFor). GovernanceBoot's ratify sink calls setProtocolMajor
+    // again with the same value. A boundary with no frozen pulser still adopts after the block; there
+    // a DRep certificate in that first PV10 block (vote re-delegation, reg_drep, unreg_drep,
+    // update_drep, or a stake-and-vote delegation) folds at the pre-boundary major. Dormant on
     // preview, preprod, and mainnet. Koios block_tx_info on 2026-09-29: the first block of the
     // first epoch whose epoch_params.protocol_major is 10, with the previous epoch at 9, has an
     // empty certificates array, so there is no Koios cert type string.

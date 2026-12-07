@@ -1967,7 +1967,38 @@ public final class RatifyMonitor implements BlockSink {
             ? Optional.empty()
             : decidedOutcomeForEpoch(epoch);
     adoptLifetimeBeforeFold(epoch, decided);
+    adoptDecidedBeforeFold(decided);
     countDormantEpochBeforeFold(epoch, gov, base, decided);
+  }
+
+  /**
+   * CN18: told the pparams array the boundary puts in force, at the pre-block capture, before
+   * governance folds the crossing block. Upstream's EPOCH installs it (HARDFORK included) before
+   * BBODY (cardano-ledger {@code Conway/Rules/Epoch.hs:371-375}), so the block's own certificates
+   * fold under that major. Default: nobody (the post-fold {@code enact} sink stays the adopter).
+   */
+  private java.util.function.Consumer<byte[]> onDecidedBeforeFold = pp -> {};
+
+  /** CN18: install the receiver of {@link #onDecidedBeforeFold}; {@code null} restores the no-op. */
+  synchronized void setOnDecidedBeforeFold(java.util.function.Consumer<byte[]> hook) {
+    this.onDecidedBeforeFold = hook != null ? hook : pp -> {};
+  }
+
+  private void adoptDecidedBeforeFold(Optional<RatifyLoop.Outcome> decided) {
+    decided
+        .map(RatifyLoop.Outcome::pparams)
+        .filter(pp -> pp.length > 0)
+        .ifPresent(
+            pp -> {
+              try {
+                onDecidedBeforeFold.accept(pp.clone());
+              } catch (RuntimeException e) {
+                // The post-fold sink adopts the same array; nothing is lost but the earlier fold.
+                LOG.log(
+                    System.Logger.Level.WARNING,
+                    "RATIFY-monitor: pre-fold adoption of the decided parameters failed: " + e);
+              }
+            });
   }
 
   /**

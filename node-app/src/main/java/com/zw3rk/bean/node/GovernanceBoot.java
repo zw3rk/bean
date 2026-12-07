@@ -97,6 +97,8 @@ final class GovernanceBoot {
         major ->
             sigma.setDRepDelegationProtocolMajor(
                 major, governance.delegationState().registeredDReps()));
+    // CN18: the major the crossing block's own tick adopted reaches σ inside that block's frame.
+    sigma.followDRepMajorAtTick(governance::tickMajorFor);
   }
 
   /**
@@ -295,6 +297,12 @@ final class GovernanceBoot {
                 governanceTracker.pruneCommitteeHotKeys(point, seed.committee().members().keySet());
               }
             });
+    // CN18: the major the boundary enacts reaches governance before the crossing block's own
+    // certificates fold (Epoch.hs:371-375 runs HARDFORK before BBODY). Kill switch for the
+    // pre-fold order: -Dcardano.bean.crossing.major.prefold=false.
+    if (!"false".equals(System.getProperty("cardano.bean.crossing.major.prefold"))) {
+      ratifyMonitor.setOnDecidedBeforeFold(pp -> adoptDelegatedProtocolMajor(governanceTracker, pp));
+    }
     // WS58: a rollback across a boundary puts the parameter array back where this seed keeps it
     // (the from-genesis holder; a no-op on a snapshot boot, whose served pparams are not the
     // monitor's).

@@ -1083,7 +1083,17 @@ public final class GovernanceTracker implements BlockSink {
       acts.clear();
       cleanups.clear();
     }
-    atTick.run();
+    // CN18: the tick runs inside this block's open undo window, so an enacted major it adopts
+    // (setProtocolMajor) is undone with THIS block, not with its parent.
+    tickMajor = null;
+    inTick = true;
+    tickPoint = point;
+    try {
+      atTick.run();
+    } finally {
+      inTick = false;
+      tickPoint = null;
+    }
     // The epoch this block is in (gasProposedIn) — for the byte-exact GovActionState meta of a
     // proposal this block tables. Read the CURRENTLY-ENACTED govActionLifetime now (this block's
     // epoch), so a ParameterChange that has already enacted a new lifetime is reflected in the
@@ -2653,9 +2663,13 @@ public final class GovernanceTracker implements BlockSink {
     if (decisionLog != null) {
       decisionLog.govMajor(currentPoint, major);
     }
+    // CN18: at the block's epoch tick (inTick) the newest checkpoint is the PARENT's; the major
+    // belongs to the block being folded, whose undo is the open window.
+    boolean atTick = inTick;
+    boolean changes = major != protocolMajor;
     // HC54: stage against the newest checkpoint in place and swap it only once the migration below
     // has succeeded; unlinking it first lost the block's whole undo delta on a throw in between.
-    Checkpoint newest = atNewestCommittedBlock() ? history.peekLast() : null;
+    Checkpoint newest = !atTick && atNewestCommittedBlock() ? history.peekLast() : null;
     java.util.Map<Credential, java.util.Optional<DelegationCerts.DRep>> delegationsUndo =
         newest != null ? newest.priorDelegations() : pendingDelegations;
     java.util.Map<Credential, Set<Credential>> drepSetsUndo =
@@ -2701,7 +2715,42 @@ public final class GovernanceTracker implements BlockSink {
     } else {
       pendingMajor = priorMajor;
     }
+    if (atTick) {
+      // CN18: σ is not folding this block yet, so a listener call would land in σ's PARENT frame.
+      // σ pulls this record at its own tick, inside the block's frame (tickMajorFor).
+      if (changes) {
+        tickMajor = new TickMajor(tickPoint, major, delegationState.registeredDReps());
+      }
+      return;
+    }
     protocolMajorListener.accept(major);
+  }
+
+  /** True while the armed epoch tick of the block being folded runs (CN18). */
+  private boolean inTick;
+
+  /** The block being folded while {@link #inTick}. */
+  private LedgerPoint tickPoint;
+
+  /** The major the tick of the most recent fold adopted, or null (CN18). */
+  private TickMajor tickMajor;
+
+  /**
+   * CN18: a major the epoch tick of {@code point}'s block put in force before its transactions
+   * folded.
+   *
+   * @param registeredDReps the DReps registered at the tick (the parent's), for σ's migration
+   */
+  public record TickMajor(
+      LedgerPoint point, int major, Set<Credential> registeredDReps) {}
+
+  /**
+   * CN18: the major adopted at {@code point}'s own epoch tick, for σ to apply inside its frame of
+   * the same block. Empty for any other point, or when the tick changed nothing.
+   */
+  public synchronized java.util.Optional<TickMajor> tickMajorFor(LedgerPoint point) {
+    TickMajor t = tickMajor;
+    return t != null && t.point().equals(point) ? java.util.Optional.of(t) : java.util.Optional.empty();
   }
 
   /**
