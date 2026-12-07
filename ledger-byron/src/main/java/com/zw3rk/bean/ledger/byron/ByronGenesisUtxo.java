@@ -132,7 +132,12 @@ public final class ByronGenesisUtxo {
         .toByteArray();
   }
 
-  /** {@code a0} (MainOrStage), or {@code a1 02 45 1a <Word32 magic>} (Testnet magic). */
+  /**
+   * {@code a0} (MainOrStage), or {@code {2: bstr(cbor(Word32 magic))}} (Testnet magic). The magic
+   * is the CBOR-in-bytes of its SHORTEST uint form, as cborg's {@code encodeWord32} writes it (e.g.
+   * preprod's 1 is {@code a1 02 41 01}); a fixed 4-byte form is refused by {@link
+   * ByronAddress#decode} for magics below 65536.
+   */
   private static byte[] addressAttributes(OptionalLong testnetMagic) {
     if (testnetMagic.isEmpty()) {
       return new byte[] {(byte) 0xa0};
@@ -141,16 +146,11 @@ public final class ByronGenesisUtxo {
     if (magic < 0 || magic > 0xFFFFFFFFL) {
       throw new IllegalArgumentException("protocol magic is not a Word32: " + magic);
     }
-    return new byte[] {
-      (byte) 0xa1,
-      0x02,
-      0x45,
-      0x1a,
-      (byte) (magic >>> 24),
-      (byte) (magic >>> 16),
-      (byte) (magic >>> 8),
-      (byte) magic
-    };
+    return new CborWriter()
+        .writeMapHeader(1)
+        .writeUInt(2)
+        .writeBytes(new CborWriter().writeUInt(magic).toByteArray())
+        .toByteArray();
   }
 
   /**

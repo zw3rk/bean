@@ -118,4 +118,29 @@ final class ByronGenesisUtxoTest {
         IllegalArgumentException.class,
         () -> ByronGenesisUtxo.redeemAddress(pk(PK0), java.util.OptionalLong.of(1L << 32)));
   }
+
+  @Test
+  void cn130SmallTestnetMagicsUseTheShortestUintAndDecode() { // + preprod (1) / preview (2)
+    // cborg's encodeWord32 writes the shortest uint, so preprod's magic attribute is a1 02 41 01;
+    // a fixed 4-byte Word32 is non-canonical and ByronAddress.decode refuses it.
+    for (long magic : new long[] {1L, 2L, 23L, 24L, 255L, 256L, 65535L, 65536L}) {
+      byte[] address = ByronGenesisUtxo.redeemAddress(pk(PK0), java.util.OptionalLong.of(magic));
+      ByronAddress decoded = ByronAddress.decode(address);
+      assertEquals(true, decoded.crcValid(), "CRC valid for magic " + magic);
+      byte[] inner = new com.zw3rk.bean.cbor.CborWriter().writeUInt(magic).toByteArray();
+      byte[] expected =
+          new com.zw3rk.bean.cbor.CborWriter()
+              .writeMapHeader(1)
+              .writeUInt(2)
+              .writeBytes(inner)
+              .toByteArray();
+      assertArrayEquals(expected, decoded.attributesCbor(), "shortest form for magic " + magic);
+    }
+    assertArrayEquals(
+        HexFormat.of().parseHex("a1024101"),
+        ByronAddress.decode(
+                ByronGenesisUtxo.redeemAddress(pk(PK0), java.util.OptionalLong.of(1L)))
+            .attributesCbor(),
+        "preprod magic 1");
+  }
 }
