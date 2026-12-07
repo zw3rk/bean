@@ -56,6 +56,18 @@ public record StakeSnapshot(
     Map<String, PoolParameters> poolParams) {
 
   /**
+   * The stake map is held as a {@link CredentialLongMap} (parallel key and {@code long} arrays, no
+   * node and no boxed value per credential) behind an unmodifiable {@code Map} view: a mainnet
+   * snapshot has ~1.5 M credentials and three or more are live at once. A map that is already such
+   * a view is kept as is; any other is copied once.
+   */
+  public StakeSnapshot {
+    if (stake != null && CredentialLongMap.ownerOf(stake) == null) {
+      stake = CredentialLongMap.copyOf(stake).asMapView();
+    }
+  }
+
+  /**
    * Without the snapshot's own frozen pool parameters (a source predating L-PPFREEZE); the reward
    * calculation falls back to the live parameter map.
    */

@@ -1409,7 +1409,7 @@ public final class LedgerState implements RewardAccountView {
             delegations.put(c, prior);
           }
         });
-    delegations.put(c, canonicalDelegation(c, pool));
+    delegations.put(stake.canonicalCredential(c), canonicalDelegation(c, pool));
   }
 
   private void removeDelegation(Credential c) {
@@ -1433,7 +1433,7 @@ public final class LedgerState implements RewardAccountView {
           registeredStake.remove(c);
           bumpAccountsVersion();
         });
-    registeredStake.add(c);
+    registeredStake.add(stake.canonicalCredential(c));
     bumpAccountsVersion(); // registration is the withdrawal-rule membership test
   }
 
@@ -1484,7 +1484,7 @@ public final class LedgerState implements RewardAccountView {
             stakeDeposits.put(c, prior);
           }
         });
-    stakeDeposits.put(c, canonicalStakeDeposit(c, deposit));
+    stakeDeposits.put(stake.canonicalCredential(c), canonicalStakeDeposit(c, deposit));
   }
 
   /**
@@ -2273,12 +2273,14 @@ public final class LedgerState implements RewardAccountView {
           }
           bumpAccountsVersion(); // the REVERSE transition changes the visible state too
         });
+    // the stored key is the one canonical instance (a present key keeps the instance it has)
+    Credential key = stake.canonicalCredential(c);
     if (canonical == null) {
       // L1: the hot path (no canonical tracker) keeps the cached non-capturing Long::sum —
       // identical to canonicalRewardTotal with no other side, which just returns the total.
-      rewardBalances.merge(c, delta, Long::sum);
+      rewardBalances.merge(key, delta, Long::sum);
     } else {
-      rewardBalances.merge(c, delta, (oldTotal, d) -> canonicalRewardTotal(c, oldTotal + d));
+      rewardBalances.merge(key, delta, (oldTotal, d) -> canonicalRewardTotal(c, oldTotal + d));
     }
     bumpAccountsVersion();
     if (rewardCreditTap != null && !rewardCreditTapPaused && delta != 0L) {
@@ -5225,12 +5227,12 @@ public final class LedgerState implements RewardAccountView {
    * (the two halves the bootstrap snapshot's stake folds together).
    */
   private StakeSnapshot freezeLiveSnapshot() {
-    Map<Credential, Long> frozenStake = new HashMap<>(delegations.size());
+    CredentialLongMap frozenStake = new CredentialLongMap(delegations.size());
     Map<Credential, byte[]> frozenDelegations = new HashMap<>(delegations.size());
     long sumUtxo = 0;
     long sumReward = 0; // #156: localise which component of the σ total drifts (10× across folds)
     for (Map.Entry<Credential, byte[]> d : delegations.entrySet()) {
-      Credential c = d.getKey();
+      Credential c = stake.canonicalCredential(d.getKey());
       long u = stake.stakeOf(c);
       long r = rewardBalances.getOrDefault(c, 0L);
       frozenStake.put(c, u + r);
@@ -5245,7 +5247,7 @@ public final class LedgerState implements RewardAccountView {
       for (Map.Entry<Addresses.StakePointer, Long> e : stake.byPointer().entrySet()) {
         Credential cred = stakePointers.get(e.getKey());
         if (cred != null && registeredStake.contains(cred) && delegations.containsKey(cred)) {
-          frozenStake.merge(cred, e.getValue(), Long::sum);
+          frozenStake.add(stake.canonicalCredential(cred), e.getValue());
           sumUtxo += e.getValue();
         }
       }
@@ -5275,7 +5277,7 @@ public final class LedgerState implements RewardAccountView {
       long totalAll = 0;
       for (Map.Entry<Credential, byte[]> d : frozenDelegations.entrySet()) {
         String poolId = HEX.formatHex(d.getValue());
-        long st = frozenStake.get(d.getKey());
+        long st = frozenStake.getOrDefault(d.getKey(), 0L);
         perPool.merge(poolId, st, Long::sum);
         totalAll += st;
       }
@@ -5309,7 +5311,10 @@ public final class LedgerState implements RewardAccountView {
     // registration state (currentPoolParams), exactly as the frozen pool set above is
     // registeredPools — not the reward-state map, which is itself a frozen row.
     return new StakeSnapshot(
-        frozenStake, frozenDelegations, Map.copyOf(registeredPools), Map.copyOf(currentPoolParams));
+        frozenStake.asMapView(),
+        frozenDelegations,
+        Map.copyOf(registeredPools),
+        Map.copyOf(currentPoolParams));
   }
 
   /** The epoch this state operates in, or {@code -1} if the snapshots have not been seeded. */
@@ -6182,7 +6187,7 @@ public final class LedgerState implements RewardAccountView {
     cachedLeiosSetDistribution = null;
     cachedLeiosMarkDistribution = null;
     rewardBalances.clear();
-    rewardBalances.putAll(snap.rewardBalances());
+    snap.rewardBalances().forEach((k, v) -> rewardBalances.put(stake.canonicalCredential(k), v));
     bumpAccountsVersion();
     pots = snap.pots().orElse(null);
     // sigma-7b / L-CKPT: the frozen fee snapshot travels with the checkpoint (v8). A checkpoint
@@ -6200,9 +6205,10 @@ public final class LedgerState implements RewardAccountView {
     snap.registeredPools().forEach((k, v) -> registeredPools.put(k, v.clone()));
     registeredPoolsVersion++;
     delegations.clear();
-    snap.delegations().forEach((k, v) -> delegations.put(k, v.clone()));
+    snap.delegations()
+        .forEach((k, v) -> delegations.put(stake.canonicalCredential(k), v.clone()));
     registeredStake.clear();
-    registeredStake.addAll(snap.registeredStake());
+    snap.registeredStake().forEach(c -> registeredStake.add(stake.canonicalCredential(c)));
     blocksThisEpoch.clear();
     blocksThisEpoch.putAll(snap.blocksThisEpoch());
     blocksPrevEpoch.clear();
@@ -6219,9 +6225,10 @@ public final class LedgerState implements RewardAccountView {
     // Completeness-bug fields: non-UTxO-derivable accounting state (some feeds a later boundary's σ
     // / pots / treasury). Restored verbatim so restore() == snapshot() exactly.
     stakeDeposits.clear();
-    stakeDeposits.putAll(snap.stakeDeposits());
+    snap.stakeDeposits().forEach((k, v) -> stakeDeposits.put(stake.canonicalCredential(k), v));
     bootstrapStakeDeposits.clear();
-    bootstrapStakeDeposits.putAll(snap.bootstrapStakeDeposits());
+    snap.bootstrapStakeDeposits()
+        .forEach((k, v) -> bootstrapStakeDeposits.put(stake.canonicalCredential(k), v));
     currentPoolParams.clear();
     currentPoolParams.putAll(snap.currentPoolParams());
     poolDeposit = snap.poolDeposit();
@@ -6311,7 +6318,7 @@ public final class LedgerState implements RewardAccountView {
    */
   private static StakeSnapshot copyStakeSnapshot(StakeSnapshot s) {
     return new StakeSnapshot(
-        Map.copyOf(s.stake()),
+        CredentialLongMap.copyOf(s.stake()).asMapView(),
         copyBytesMap(s.delegations()),
         s.poolVrfs() == null ? null : copyBytesMap(s.poolVrfs()),
         s.poolParams() == null ? null : Map.copyOf(s.poolParams()));

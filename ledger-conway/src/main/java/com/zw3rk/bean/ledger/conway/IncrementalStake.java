@@ -58,7 +58,7 @@ public final class IncrementalStake {
 
   /** An empty stake index. */
   public IncrementalStake() {
-    this.byCredential = new HashMap<>();
+    this.byCredential = new CredentialLongMap();
     this.index = new CompactStakeIndex();
     this.indexRefusal = null;
     this.byPointer = new HashMap<>();
@@ -70,7 +70,7 @@ public final class IncrementalStake {
    * per-pointer stake at that point; the per-output index is not kept per point and refuses reads.
    */
   IncrementalStake(Map<Credential, Long> byCredential, Map<Addresses.StakePointer, Long> byPointer) {
-    this.byCredential = byCredential;
+    this.byCredential = CredentialLongMap.copyOf(byCredential);
     this.byPointer = byPointer;
     this.index = new CompactStakeIndex();
     this.indexRefusal = JournalOverlay.unavailable("the per-output stake index");
@@ -78,10 +78,11 @@ public final class IncrementalStake {
   }
 
   /**
-   * staking credential → total controlled lovelace (the aggregate the distribution is built on).
-   * Deliberately non-final since CKD-cred, so {@link #makeIndexConcurrent} can swap the impl.
+   * staking credential → total controlled lovelace (the aggregate the distribution is built on), in
+   * primitive arrays: no map node and no boxed total per credential. Locked once {@link
+   * #makeIndexConcurrent} arms it.
    */
-  private Map<Credential, Long> byCredential;
+  private final CredentialLongMap byCredential;
 
   /** stake-bearing unspent outputs: output ref → (staking credential, coin), for consumption. */
   private final CompactStakeIndex index;
@@ -146,50 +147,18 @@ public final class IncrementalStake {
     }
     requireIndex();
     Credential key = index.dict().canonical(stakeCred);
-    if (canonical == null) {
-      // L1: the hot path (no canonical tracker) keeps the cached non-capturing Long::sum —
-      // identical to canonicalSum with no other side, which just returns the total.
-      byCredential.merge(key, coin, Long::sum);
-    } else {
-      byCredential.merge(key, coin, (prior, c) -> canonicalSum(key, prior + c));
-    }
+    byCredential.add(key, coin);
     index.put(outRef, key, coin);
   }
 
   /**
-   * CKD-cred: the {@link #canonical} tracker's boxed aggregate for {@code key} when it totals
-   * {@code total}, else a box of our own. Values never change, only instance identity: two
-   * trackers over one chain then share one boxed total per untouched-since-seed credential
-   * instead of two. Any lookup failure falls back to a box of our own, so this never changes a
-   * value.
-   */
-  private Long canonicalSum(Credential key, long total) {
-    IncrementalStake other = canonical;
-    if (other != null) {
-      try {
-        Long shared = other.byCredential.get(key);
-        if (shared != null && shared == total) {
-          return shared;
-        }
-      } catch (RuntimeException ignored) {
-        // A concurrent read that failed: fall through to a box of our own.
-      }
-    }
-    return total;
-  }
-
-  /**
-   * CKD: guard the per-output index with a read/write lock and replace the per-credential aggregate
-   * with a concurrent map holding the same entries, so another tracker may read them ({@link
-   * #shareFrom}, {@link #internAgainst}, {@link #canonicalSum}) while this one folds. Only the map implementations change; every key
-   * and value is kept. Neither map ever stores a null value ({@link #setIndex} removes for null;
-   * {@link #setByCredential} removes for zero).
+   * CKD: guard the per-output index and the per-credential aggregate with read/write locks, so
+   * another tracker may read them ({@link #shareFrom}, {@link #internAgainst}) while this one folds.
+   * Only the locking changes; every key and value is kept.
    */
   public void makeIndexConcurrent() {
     index.makeConcurrent();
-    if (!(byCredential instanceof java.util.concurrent.ConcurrentHashMap)) {
-      byCredential = new java.util.concurrent.ConcurrentHashMap<>(byCredential);
-    }
+    byCredential.makeConcurrent();
   }
 
   /**
@@ -202,7 +171,7 @@ public final class IncrementalStake {
     requireIndex();
     other.requireIndex();
     index.shareFrom(other.index); // copies the arrays and adopts the one credential dictionary
-    restoreAggregates(other.byCredential, other.byPointer, other.pointerIndex);
+    restoreAggregates(other.byCredential.asMapView(), other.byPointer, other.pointerIndex);
   }
 
   /** Whether this aggregate and its indexes hold nothing yet (an unseeded target). */
@@ -222,7 +191,7 @@ public final class IncrementalStake {
   public boolean contentEquals(IncrementalStake other) {
     requireIndex();
     other.requireIndex();
-    return byCredential.equals(other.byCredential)
+    return byCredential.asMapView().equals(other.byCredential.asMapView())
         && index.contentEquals(other.index)
         && byPointer.equals(other.byPointer)
         && pointerIndex.equals(other.pointerIndex);
@@ -321,7 +290,7 @@ public final class IncrementalStake {
 
   /** A read-only view of the per-credential UTxO stake. */
   public Map<Credential, Long> byCredential() {
-    return Collections.unmodifiableMap(byCredential);
+    return byCredential.asMapView();
   }
 
   /**

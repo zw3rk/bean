@@ -964,22 +964,24 @@ public final class LedgerStateCheckpointCodec {
       throw new IllegalStateException(
           "ledger checkpoint version " + version + " does not match its arity " + topArity);
     }
-    Optional<LedgerState.Snapshot.Snapshots> snapshots = readSnapshots(r);
-    Map<Credential, Long> rewardBalances = readCredLongMap(r);
+    // one instance per distinct credential across every map of this decode
+    Map<Credential, Credential> in = new HashMap<>();
+    Optional<LedgerState.Snapshot.Snapshots> snapshots = readSnapshots(r, in);
+    Map<Credential, Long> rewardBalances = readCredLongMap(r, in);
     PotsEntry potsEntry = readOptionalPots(r);
     Map<Long, RewardParams> stagedRewardParams = new HashMap<>();
     Optional<RewardParams> rewardParams =
         readOptionalRewardParams(r, version >= FORMAT_VERSION_V8 ? stagedRewardParams : null);
     Map<String, PoolParameters> poolParams = readPoolParamsMap(r);
     Map<String, byte[]> registeredPools = readStrBytesMap(r);
-    Map<Credential, byte[]> delegations = readCredBytesMap(r);
-    Set<Credential> registeredStake = readCredSet(r);
+    Map<Credential, byte[]> delegations = readCredBytesMap(r, in);
+    Set<Credential> registeredStake = readCredSet(r, in);
     Map<String, Long> blocksThisEpoch = readStrLongMap(r);
     Map<String, Long> blocksPrevEpoch = readStrLongMap(r);
     Map<String, Long> pendingRetirements = readStrLongMap(r);
     // v2 completeness fields, in the same order encode() wrote them.
-    Map<Credential, Long> stakeDeposits = readCredLongMap(r);
-    Map<Credential, Long> bootstrapStakeDeposits = readCredLongMap(r);
+    Map<Credential, Long> stakeDeposits = readCredLongMap(r, in);
+    Map<Credential, Long> bootstrapStakeDeposits = readCredLongMap(r, in);
     Map<String, PoolParameters> currentPoolParams = readPoolParamsMap(r);
     long poolDeposit = r.readInt();
     long govActionLifetime = r.readInt();
@@ -995,7 +997,7 @@ public final class LedgerStateCheckpointCodec {
     // Gated on v9, not on FORMAT_VERSION: a v10 stream carries the field too, and a v9 stream must
     // still be read after the bump.
     Map<Credential, Long> drepDeposits =
-        version >= FORMAT_VERSION_V9 ? readCredLongMap(r) : Map.of();
+        version >= FORMAT_VERSION_V9 ? readCredLongMap(r, in) : Map.of();
     // v10: stamps, then delegators. Absent (stamps unknown, delegators unknown) before v10.
     // An empty delegator map is not "nobody delegates" — see LedgerState#drepDelegationCleared.
     Map<String, List<Long>> poolRegistrationEpochs =
@@ -1028,7 +1030,7 @@ public final class LedgerStateCheckpointCodec {
     Map<Credential, byte[]> drepAnchors;
     Optional<Map<Credential, Credential>> stakeDRep;
     if (version >= FORMAT_VERSION_V17) {
-      drepAnchors = readCredBytesMap(r);
+      drepAnchors = readCredBytesMap(r, in);
       stakeDRep = Optional.of(readDrepPointers(r));
     } else if (version == FORMAT_VERSION_V16) {
       long n = requireMap(r, "drep anchors or account pointers");
@@ -1224,14 +1226,15 @@ public final class LedgerStateCheckpointCodec {
     return out;
   }
 
-  private static Optional<LedgerState.Snapshot.Snapshots> readSnapshots(CborReader r) {
+  private static Optional<LedgerState.Snapshot.Snapshots> readSnapshots(
+      CborReader r, Map<Credential, Credential> in) {
     if (readNullIfPresent(r)) {
       return Optional.empty();
     }
     requireArray(r, 4, "stake snapshots");
-    StakeSnapshot mark = readStakeSnapshot(r);
-    StakeSnapshot set = readStakeSnapshot(r);
-    StakeSnapshot go = readStakeSnapshot(r);
+    StakeSnapshot mark = readStakeSnapshot(r, in);
+    StakeSnapshot set = readStakeSnapshot(r, in);
+    StakeSnapshot go = readStakeSnapshot(r, in);
     long currentEpoch = r.readUInt();
     return Optional.of(new LedgerState.Snapshot.Snapshots(mark, set, go, currentEpoch));
   }
@@ -1253,13 +1256,13 @@ public final class LedgerStateCheckpointCodec {
    * What an absent element means is fixed by its position, not by who wrote it: no frozen pool set,
    * or no frozen parameters, each falling back to the live map as it always did.
    */
-  private static StakeSnapshot readStakeSnapshot(CborReader r) {
+  private static StakeSnapshot readStakeSnapshot(CborReader r, Map<Credential, Credential> in) {
     long fields = r.readArrayHeader();
     if (fields < 2 || fields > 4) {
       throw new IllegalStateException("stake snapshot has " + fields + " fields, expected 2-4");
     }
-    Map<Credential, Long> stake = readCredLongMap(r);
-    Map<Credential, byte[]> delegations = readCredBytesMap(r);
+    Map<Credential, Long> stake = readStakeMap(r, in);
+    Map<Credential, byte[]> delegations = readCredBytesMap(r, in);
     Map<String, byte[]> poolVrfs = fields >= 3 && !readNullIfPresent(r) ? readStrBytesMap(r) : null;
     Map<String, PoolParameters> poolParams =
         fields >= 4 && !readNullIfPresent(r) ? readPoolParamsMap(r) : null;
@@ -1500,31 +1503,50 @@ public final class LedgerStateCheckpointCodec {
     return new Governance.GovActionId(txId, (int) rawIx);
   }
 
-  private static Map<Credential, Long> readCredLongMap(CborReader r) {
+  /** A credential read from the stream, as the one instance shared by every map of this decode. */
+  private static Credential readInterned(CborReader r, Map<Credential, Credential> in) {
+    Credential c = readCredential(r);
+    Credential seen = in.putIfAbsent(c, c);
+    return seen != null ? seen : c;
+  }
+
+  private static Map<Credential, Long> readCredLongMap(CborReader r, Map<Credential, Credential> in) {
     long n = requireMap(r, "credential->long map");
     Map<Credential, Long> out = new HashMap<>((int) Math.min(Math.max(16L, n * 2L), 65_536L));
     for (long i = 0; i < n; i++) {
-      Credential c = readCredential(r);
+      Credential c = readInterned(r, in);
       out.put(c, r.readUInt());
     }
     return out;
   }
 
-  private static Map<Credential, byte[]> readCredBytesMap(CborReader r) {
+  /** A stake snapshot's credential→stake map, read straight into primitive arrays (no boxes). */
+  private static Map<Credential, Long> readStakeMap(CborReader r, Map<Credential, Credential> in) {
+    long n = requireMap(r, "credential->long map");
+    CredentialLongMap out = new CredentialLongMap((int) Math.min(n, 4_194_304L));
+    for (long i = 0; i < n; i++) {
+      Credential c = readInterned(r, in);
+      out.put(c, r.readUInt());
+    }
+    return out.asMapView();
+  }
+
+  private static Map<Credential, byte[]> readCredBytesMap(
+      CborReader r, Map<Credential, Credential> in) {
     long n = requireMap(r, "credential->bytes map");
     Map<Credential, byte[]> out = new HashMap<>((int) Math.min(Math.max(16L, n * 2L), 65_536L));
     for (long i = 0; i < n; i++) {
-      Credential c = readCredential(r);
+      Credential c = readInterned(r, in);
       out.put(c, readBytes(r));
     }
     return out;
   }
 
-  private static Set<Credential> readCredSet(CborReader r) {
+  private static Set<Credential> readCredSet(CborReader r, Map<Credential, Credential> in) {
     long n = requireArrayNonNeg(r, "credential set");
     Set<Credential> out = new HashSet<>((int) Math.min(Math.max(16L, n * 2L), 65_536L));
     for (long i = 0; i < n; i++) {
-      out.add(readCredential(r));
+      out.add(readInterned(r, in));
     }
     return out;
   }
