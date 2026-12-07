@@ -50,6 +50,24 @@ public record MultiAsset(Map<AssetId, BigInteger> quantities) {
 
   public static final MultiAsset EMPTY = new MultiAsset(Map.of());
 
+  /**
+   * Copy {@code quantities} exactly like the compact constructor, but single-asset bundles skip the
+   * throwaway copy: {@code Map.of} is already immutable, so the constructor's {@code Map.copyOf}
+   * hands it back as-is (zero copy). The common one-policy/one-asset output therefore allocates a
+   * single immutable singleton instead of a working map plus its copy; every other size folds to
+   * the constructor unchanged.
+   */
+  static MultiAsset copyOf(Map<AssetId, BigInteger> quantities) {
+    if (quantities.isEmpty()) {
+      return EMPTY;
+    }
+    if (quantities.size() == 1) {
+      Map.Entry<AssetId, BigInteger> single = quantities.entrySet().iterator().next();
+      return new MultiAsset(Map.of(single.getKey(), single.getValue()));
+    }
+    return new MultiAsset(quantities);
+  }
+
   public boolean isEmpty() {
     return quantities.isEmpty();
   }

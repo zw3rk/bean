@@ -2160,8 +2160,12 @@ public final class LedgerState implements RewardAccountView {
       for (byte[] poolId : reaped) {
         retiredPoolSet.add(new RetiredPoolKey(poolId));
       }
+      // One reusable probe instead of a wrapper per delegation entry: the probe is never a set
+      // member, so re-pointing it between lookups cannot disturb the set.
+      RetiredPoolKey probe = new RetiredPoolKey(null);
       for (Map.Entry<Credential, byte[]> e : delegations.entrySet()) {
-        if (retiredPoolSet.contains(new RetiredPoolKey(e.getValue()))) {
+        probe.bytes = e.getValue();
+        if (retiredPoolSet.contains(probe)) {
           orphaned.add(e.getKey());
         }
       }
@@ -2177,7 +2181,10 @@ public final class LedgerState implements RewardAccountView {
    * set owns parsed copies that are never mutated after insertion.
    */
   private static final class RetiredPoolKey {
-    private final byte[] bytes;
+    // Re-pointable so the multi-pool scan reuses one probe shell instead of allocating one per
+    // delegation entry. A probe is only ever passed to Set.contains (never stored in the set),
+    // so re-pointing it between lookups is safe.
+    private byte[] bytes;
 
     private RetiredPoolKey(byte[] bytes) {
       this.bytes = bytes;
@@ -3169,6 +3176,15 @@ public final class LedgerState implements RewardAccountView {
   }
 
   /**
+   * The number of currently-registered staking credentials, without the 1.3M-entry copy {@link
+   * #registeredStakeCredentials} builds. For call sites that only need the size (the boundary
+   * read-out's credential count).
+   */
+  public int registeredStakeCount() {
+    return registeredStake.size();
+  }
+
+  /**
    * The <b>actual deposit</b> {@code staker} paid at registration (the explicit {@code coin} of its
    * Conway {@code reg_cert}/{@code reg_deleg_cert}, or the {@link #keyDeposit} in force at its
    * tag-0 registration, X38), if bean folded that cert, else the bootstrap snapshot's record. Empty
@@ -3206,6 +3222,19 @@ public final class LedgerState implements RewardAccountView {
 
   public java.util.Map<Credential, Long> drepDeposits() {
     return new java.util.HashMap<>(drepDeposits);
+  }
+
+  /**
+   * The sum of every recorded DRep deposit, without the full-map copy {@link #drepDeposits} builds.
+   * Deposits are non-negative, so the summation order between the live map and its copy cannot
+   * change the total.
+   */
+  public long drepDepositsTotal() {
+    long total = 0L;
+    for (long deposit : drepDeposits.values()) {
+      total = Math.addExact(total, deposit);
+    }
+    return total;
   }
 
   /** The number of currently-registered pools. */
@@ -3426,12 +3455,39 @@ public final class LedgerState implements RewardAccountView {
   }
 
   /**
+   * The sum of every credential's folded registration deposit, without the full-map copy {@link
+   * #stakeDeposits} builds. Deposits are non-negative, so the summation order between the live map
+   * and its copy cannot change the total. For call sites that only need the sum (the boundary
+   * read-out's deposit totals).
+   */
+  public long stakeDepositsTotal() {
+    long total = 0L;
+    for (long deposit : stakeDeposits.values()) {
+      total = Math.addExact(total, deposit);
+    }
+    return total;
+  }
+
+  /**
    * A defensive copy of every pre-snapshot credential's registration deposit ({@link
    * #bootstrapStakeDeposits}). Bulk read for the {@link Snapshot} checkpoint — de-registrations
    * mutate it after the seed, so it cannot simply be re-seeded on restore.
    */
   public java.util.Map<Credential, Long> bootstrapStakeDeposits() {
     return new java.util.HashMap<>(bootstrapStakeDeposits);
+  }
+
+  /**
+   * The sum of every pre-snapshot credential's registration deposit, without the full-map copy
+   * {@link #bootstrapStakeDeposits} builds. Deposits are non-negative, so the summation order
+   * between the live map and its copy cannot change the total.
+   */
+  public long bootstrapStakeDepositsTotal() {
+    long total = 0L;
+    for (long deposit : bootstrapStakeDeposits.values()) {
+      total = Math.addExact(total, deposit);
+    }
+    return total;
   }
 
   /**
@@ -3459,6 +3515,20 @@ public final class LedgerState implements RewardAccountView {
    */
   public long poolDepositOf(String poolIdHex) {
     return poolDeposits.getOrDefault(poolIdHex, poolDeposit);
+  }
+
+  /**
+   * The sum of every registered pool's deposit (each pool's stored deposit, or the current {@link
+   * #poolDeposit} protocol parameter when it has none) — the same per-pool amounts the loop over
+   * {@code registeredPoolIds()} plus {@link #poolDepositOf} adds, without the id-set copy. Pool
+   * deposits are non-negative, so the summation order cannot change the total.
+   */
+  public long poolDepositsTotal() {
+    long total = 0L;
+    for (String poolIdHex : registeredPools.keySet()) {
+      total = Math.addExact(total, poolDeposits.getOrDefault(poolIdHex, poolDeposit));
+    }
+    return total;
   }
 
   /**
@@ -3498,6 +3568,20 @@ public final class LedgerState implements RewardAccountView {
       byCredential.merge(deposit.returnCredential(), deposit.deposit(), Math::addExact);
     }
     return byCredential;
+  }
+
+  /**
+   * The sum of every tracked gov-action deposit, without the per-credential regrouping {@link
+   * #proposalDepositsByReturnCredential} builds. The regrouping only partitions the same deposits,
+   * so this total equals the sum of that map's values (all non-negative, hence order-independent).
+   * For call sites that only need the sum (the boundary read-out's proposal-deposit total).
+   */
+  public long proposalDepositsTotal() {
+    long total = 0L;
+    for (ProposalDeposit deposit : proposalDeposits.values()) {
+      total = Math.addExact(total, deposit.deposit());
+    }
+    return total;
   }
 
   /**
@@ -4297,6 +4381,17 @@ public final class LedgerState implements RewardAccountView {
    */
   public Map<String, Long> blocksThisEpoch() {
     return Map.copyOf(blocksThisEpoch);
+  }
+
+  /**
+   * A read-only view of the same counts {@link #blocksThisEpoch} copies, for the provider's
+   * per-block {@code StateView}: its compact constructor {@code Map.copyOf}s once more, so handing
+   * it the view keeps the single copy it already takes and drops this method's redundant first one
+   * on the hottest path. A read-only view: do not retain across folds — unlike the copy, the view
+   * observes later mutations (in particular the boundary rotation must keep reading the copy).
+   */
+  public Map<String, Long> blocksThisEpochView() {
+    return java.util.Collections.unmodifiableMap(blocksThisEpoch);
   }
 
   /** Blocks pool {@code poolIdHex} made in the previous epoch (the reward calc input). */

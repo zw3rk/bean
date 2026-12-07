@@ -99,4 +99,21 @@ public record StakeSnapshot(
     byPoolBytes.forEach((pool, total) -> byPool.put(pool.toHex(), total[0]));
     return byPool;
   }
+
+  /**
+   * The sum of the delegated credentials' frozen stake, without the per-pool grouping {@link
+   * #stakeByPool} builds: the same membership test ({@code delegations.get(credential) != null}),
+   * so this total equals the sum of that map's values — for call sites that need the total but not
+   * the distribution (the set/go totals of a boundary read-out), skipping the grouping saves a full
+   * pass of key allocations, hashing and hex encoding.
+   */
+  public long totalStake() {
+    long total = 0L;
+    for (Map.Entry<Credential, Long> entry : stake.entrySet()) {
+      if (delegations.get(entry.getKey()) != null) {
+        total = Math.addExact(total, entry.getValue());
+      }
+    }
+    return total;
+  }
 }

@@ -690,8 +690,9 @@ final class ConwayOutputCodec {
     if (!preConway) {
       return decodeMultiAssetStrict(r, mint, allowEmptyMultiAssetTop);
     }
-    Map<ByteBuffer, Map<ByteBuffer, BigInteger>> policyMap = new LinkedHashMap<>();
-    Set<ByteBuffer> seenPolicies = new HashSet<>();
+    // Pre-sized for the common one-policy output; larger bundles resize as before.
+    Map<ByteBuffer, Map<ByteBuffer, BigInteger>> policyMap = new LinkedHashMap<>(4);
+    Set<ByteBuffer> seenPolicies = new HashSet<>(4);
     int[] outerEntries = {0};
     forEachByteKey(
         r,
@@ -710,7 +711,7 @@ final class ConwayOutputCodec {
           if (!preConway && !seenPolicies.add(policyKey)) {
             throw new CborException("duplicate PolicyID in multiasset map");
           }
-          Map<ByteBuffer, BigInteger> innerMap = new LinkedHashMap<>();
+          Map<ByteBuffer, BigInteger> innerMap = new LinkedHashMap<>(4);
           forEachByteKey(
               r,
               DuplicateKeyPolicy.ALLOW,
@@ -746,8 +747,8 @@ final class ConwayOutputCodec {
     if (!mint && !allowEmptyMultiAssetTop && outerEntries[0] == 0) {
       throw new CborException("Empty Assets are not allowed");
     }
-    Map<AssetId, BigInteger> quantities = new HashMap<>();
-    Set<ByteBuffer> nonEmptyPolicies = new HashSet<>();
+    Map<AssetId, BigInteger> quantities = new HashMap<>(4);
+    Set<ByteBuffer> nonEmptyPolicies = new HashSet<>(4);
     for (var policyEntry : policyMap.entrySet()) {
       byte[] policyId = policyEntry.getKey().array();
       for (var assetEntry : policyEntry.getValue().entrySet()) {
@@ -765,7 +766,7 @@ final class ConwayOutputCodec {
     if (repOverhead > 65535L) {
       throw new CborException("MultiAsset exceeds max representation overhead: " + repOverhead);
     }
-    return quantities.isEmpty() ? MultiAsset.EMPTY : new MultiAsset(quantities);
+    return MultiAsset.copyOf(quantities);
   }
 
   /**
@@ -777,8 +778,9 @@ final class ConwayOutputCodec {
    */
   private static MultiAsset decodeMultiAssetStrict(
       CborReader r, boolean mint, boolean allowEmptyMultiAssetTop) {
-    Map<AssetId, BigInteger> quantities = new HashMap<>();
-    Set<ByteBuffer> nonEmptyPolicies = new HashSet<>();
+    // Pre-sized for the common one-policy/one-asset output; larger bundles resize as before.
+    Map<AssetId, BigInteger> quantities = new HashMap<>(4);
+    Set<ByteBuffer> nonEmptyPolicies = new HashSet<>(4);
     forEachByteKey(
         r,
         DuplicateKeyPolicy.ALLOW,
@@ -835,7 +837,7 @@ final class ConwayOutputCodec {
     if (repOverhead > 65535L) {
       throw new CborException("MultiAsset exceeds max representation overhead: " + repOverhead);
     }
-    return quantities.isEmpty() ? MultiAsset.EMPTY : new MultiAsset(quantities);
+    return MultiAsset.copyOf(quantities);
   }
 
   private static final BigInteger MIN_INT64 = BigInteger.valueOf(Long.MIN_VALUE);

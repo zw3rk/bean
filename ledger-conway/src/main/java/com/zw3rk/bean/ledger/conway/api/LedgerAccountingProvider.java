@@ -836,6 +836,8 @@ public final class LedgerAccountingProvider {
         // boundary changes them.
         int completedMajor =
             rewardPulser == null || rawProtocol == null ? -1 : protocolMajorOf(rawProtocol);
+        // A copy: the tick below rotates nesBcur in place, while the EpochView built after it
+        // still reports the completed epoch's counts.
         Map<String, Long> completedBlocks = ledger.blocksThisEpoch();
         Optional<Pots> completedPots = ledger.pots();
         Optional<com.zw3rk.bean.ledger.conway.PoolDistribution> distribution =
@@ -1673,13 +1675,15 @@ public final class LedgerAccountingProvider {
         rawProtocol == null
             ? Optional.empty()
             : Optional.of(new ProtocolIdentity(era, sha256(rawProtocol), protocolComplete));
+    // StateView's compact constructor copies once more, so read the view here and skip the
+    // redundant first copy on this per-block path.
     return new StateView(
         identity,
         era,
         frontier,
         ledger.currentEpoch(),
         txThisEpoch,
-        ledger.blocksThisEpoch(),
+        ledger.blocksThisEpochView(),
         lifetimeBlocks,
         lifetimePoolRewards,
         pots,
@@ -2007,26 +2011,14 @@ public final class LedgerAccountingProvider {
     for (long coin : liveOutputCoins.values()) {
       utxoLovelace = Math.addExact(utxoLovelace, coin);
     }
-    long stakeDeposits = 0L;
-    for (long deposit : ledger.stakeDeposits().values()) {
-      stakeDeposits = Math.addExact(stakeDeposits, deposit);
-    }
-    long bootstrapStakeDeposits = 0L;
-    for (long deposit : ledger.bootstrapStakeDeposits().values()) {
-      bootstrapStakeDeposits = Math.addExact(bootstrapStakeDeposits, deposit);
-    }
-    long poolDeposits = 0L;
-    for (String pool : ledger.registeredPoolIds()) {
-      poolDeposits = Math.addExact(poolDeposits, ledger.poolDepositOf(pool));
-    }
-    long drepDeposits = 0L;
-    for (long deposit : ledger.drepDeposits().values()) {
-      drepDeposits = Math.addExact(drepDeposits, deposit);
-    }
-    long proposalDeposits = 0L;
-    for (long deposit : ledger.proposalDepositsByReturnCredential().values()) {
-      proposalDeposits = Math.addExact(proposalDeposits, deposit);
-    }
+    // Totals below read the ledger's in-place sums: the old code copied each 1M+-entry map (or
+    // rebuilt the per-pool grouping just to sum it) and then summed the copy. All amounts are
+    // non-negative, so the totals are identical without the copies.
+    long stakeDeposits = ledger.stakeDepositsTotal();
+    long bootstrapStakeDeposits = ledger.bootstrapStakeDepositsTotal();
+    long poolDeposits = ledger.poolDepositsTotal();
+    long drepDeposits = ledger.drepDepositsTotal();
+    long proposalDeposits = ledger.proposalDepositsTotal();
     Map<String, Long> mark = Map.of();
     long markTotal = 0L;
     long setTotal = 0L;
@@ -2037,12 +2029,10 @@ public final class LedgerAccountingProvider {
       for (long stake : mark.values()) {
         markTotal = Math.addExact(markTotal, stake);
       }
-      for (long stake : snapshots.orElseThrow().set().stakeByPool().values()) {
-        setTotal = Math.addExact(setTotal, stake);
-      }
-      for (long stake : snapshots.orElseThrow().go().stakeByPool().values()) {
-        goTotal = Math.addExact(goTotal, stake);
-      }
+      // The set/go distributions are not retained — only their totals — so sum the snapshots
+      // directly instead of building (and discarding) their per-pool groupings.
+      setTotal = snapshots.orElseThrow().set().totalStake();
+      goTotal = snapshots.orElseThrow().go().totalStake();
     }
     Pots pots = ledger.pots().orElse(new Pots(0L, 0L, 0L));
     return new BoundaryState(
@@ -2056,7 +2046,7 @@ public final class LedgerAccountingProvider {
         drepDeposits,
         proposalDeposits,
         ledger.rewardBalanceTotal(),
-        ledger.registeredStakeCredentials().size(),
+        ledger.registeredStakeCount(),
         utxoLovelace,
         liveOutputCoins.size(),
         ledger.registeredPoolCount(),
