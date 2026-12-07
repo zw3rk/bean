@@ -79,7 +79,15 @@ public final class LeiosEbFollower {
   private LeiosEbFollower() {}
 
   private static final int CONNECT_TIMEOUT_MILLIS = DiffusionTimeouts.CONNECT_TIMEOUT_MILLIS;
-  private static final int KEEP_ALIVE_COOKIE = 0x1234;
+  /**
+   * CN129: the first KeepAlive cookie of a connection, uniform over word16 like the reference
+   * ({@code keepAliveClient} draws every cookie, including the first, at random). A constant
+   * cookie was a fingerprint shared by every connection of this node.
+   */
+  static int firstKeepAliveCookie() {
+    return java.util.concurrent.ThreadLocalRandom.current().nextInt(0x10000);
+  }
+
   private static final long KEEP_ALIVE_PERIOD_MILLIS = 15_000;
   private static final long RECONNECT_BACKOFF_MILLIS = 5_000;
 
@@ -691,7 +699,8 @@ public final class LeiosEbFollower {
                   mux.channel(MiniProtocolId.HANDSHAKE), dial.magic(), !tuning.serveUpstream());
           if (hs instanceof HandshakeResult.Accepted) {
             KeepAliveClient keepAlive = new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE));
-            keepAlive.probe(KEEP_ALIVE_COOKIE);
+            final int firstCookie = firstKeepAliveCookie();
+            keepAlive.probe(firstCookie);
             Thread.ofVirtual()
                 .name("leios-eb-keepalive")
                 // WS78: this connection's helpers are per-connection; an Error ends it.
@@ -701,7 +710,7 @@ public final class LeiosEbFollower {
                     () ->
                         KeepAliveRunner.runPeriodic(
                             keepAlive,
-                            KEEP_ALIVE_COOKIE,
+                            firstCookie,
                             KEEP_ALIVE_PERIOD_MILLIS,
                             running,
                             mux::close));

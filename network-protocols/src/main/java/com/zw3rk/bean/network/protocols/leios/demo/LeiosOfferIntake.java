@@ -85,7 +85,15 @@ public final class LeiosOfferIntake {
   public static final String INTAKE_PROPERTY = "cardano.bean.leios.offer.intake";
 
   private static final int CONNECT_TIMEOUT_MILLIS = DiffusionTimeouts.CONNECT_TIMEOUT_MILLIS;
-  private static final int KEEP_ALIVE_COOKIE = 0x1235;
+  /**
+   * CN129: the first KeepAlive cookie of a connection, uniform over word16 like the reference
+   * ({@code keepAliveClient} draws every cookie, including the first, at random). A constant
+   * cookie was a fingerprint shared by every connection of this node.
+   */
+  static int firstKeepAliveCookie() {
+    return java.util.concurrent.ThreadLocalRandom.current().nextInt(0x10000);
+  }
+
   private static final long KEEP_ALIVE_PERIOD_MILLIS = 15_000;
 
   /** Notifications drained per {@link #drain} batch before the loop re-arms. */
@@ -250,7 +258,8 @@ public final class LeiosOfferIntake {
           // handshake is not a connection): a reconnect starts a new one at zero outstanding.
           window = LeiosNotifyWindow.forConnection("intake", peerLabel);
           KeepAliveClient keepAlive = new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE));
-          keepAlive.probe(KEEP_ALIVE_COOKIE);
+          final int firstCookie = firstKeepAliveCookie();
+          keepAlive.probe(firstCookie);
           Thread.ofVirtual()
               .name("leios-offer-intake-keepalive-" + peerLabel)
               // WS78: per-connection — an Error ends this intake connection; the loop redials.
@@ -260,7 +269,7 @@ public final class LeiosOfferIntake {
                   () ->
                       KeepAliveRunner.runPeriodic(
                           keepAlive,
-                          KEEP_ALIVE_COOKIE,
+                          firstCookie,
                           KEEP_ALIVE_PERIOD_MILLIS,
                           running,
                           mux::close));
