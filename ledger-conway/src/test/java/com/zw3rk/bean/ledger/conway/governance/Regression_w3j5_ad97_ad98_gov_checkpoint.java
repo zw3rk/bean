@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.conway.governance;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.zw3rk.bean.ledger.conway.GovState;
@@ -98,6 +99,25 @@ final class Regression_w3j5_ad97_ad98_gov_checkpoint {
             new GovAction.TreasuryWithdrawals(
                 List.of(account(3), account(4)), List.of(5L, 6L), 11L, Optional.empty()));
     assertEquals(1, GovStateCheckpointCodec.decode(bytes).gov().tabledProposals().size());
+  }
+
+  /**
+   * Regression (Wave 3 integrated gate): the accounts-only shape {@code TreasuryWithdrawals(accounts,
+   * total)} is what the encoder writes for that constructor, so it must still decode. Refusing it
+   * broke every node-app pulser-freeze sidecar round-trip that tables such a proposal.
+   */
+  @Test
+  void ad98_accountsOnlyWithdrawalsStillRoundTrip() {
+    byte[] bytes =
+        checkpointWith(new GovAction.TreasuryWithdrawals(List.of(account(3), account(4)), 7L));
+    GovAction decoded =
+        GovStateCheckpointCodec.decode(bytes).gov().tabledProposals().values().iterator().next()
+            .action();
+    GovAction.TreasuryWithdrawals tw =
+        assertInstanceOf(GovAction.TreasuryWithdrawals.class, decoded);
+    assertEquals(2, tw.rewardAccounts().size());
+    assertEquals(List.of(), tw.coins());
+    assertEquals(BigInteger.valueOf(7), tw.totalWithdrawal());
   }
 
   @Test

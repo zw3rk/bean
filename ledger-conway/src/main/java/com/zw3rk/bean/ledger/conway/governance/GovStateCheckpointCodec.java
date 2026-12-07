@@ -843,7 +843,10 @@ public final class GovStateCheckpointCodec {
         List<Long> coins = readLongList(r);
         BigInteger total = readUnsignedInteger(r);
         Optional<byte[]> guardrail = readOptBytes(r);
-        if (accounts.size() != coins.size()) { // AD98: parallel lists must pair up
+        // AD98: parallel lists must pair up. An empty coin list is the accounts-only shape that
+        // TreasuryWithdrawals(accounts, total) builds and this codec's own encoder writes, so it
+        // must still round-trip; only a non-empty list of a different length is corrupt.
+        if (!coins.isEmpty() && accounts.size() != coins.size()) {
           throw new IllegalStateException(
               "TreasuryWithdrawals accounts/coins length mismatch: "
                   + accounts.size()
