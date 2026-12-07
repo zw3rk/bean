@@ -103,7 +103,9 @@ final class Regression_hc12_import_gate_judges_byron_size_fee_attributes_magic {
   }
 
   private static byte[] voucherTxId() {
-    return Blake2b.hash256(ByronGenesisUtxo.redeemAddress(VOUCHER_KEY));
+    // CN130: this fixture is a magic-2 (preview-style) genesis; its redeem addresses carry the magic.
+    return Blake2b.hash256(
+        ByronGenesisUtxo.redeemAddress(VOUCHER_KEY, java.util.OptionalLong.of(2L)));
   }
 
   /** A Byron address with root zero, the given attributes, type 0. */

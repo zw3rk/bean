@@ -433,7 +433,15 @@ public final class MultiEraReplay {
    * Seed an AVVM (Byron) genesis balance: the redeem key's genesis output {@code (redeemTxId, 0)}.
    */
   public void seedByronAvvm(byte[] redeemPubKey, long coin) {
-    ByronGenesisUtxo.GenesisEntry e = ByronGenesisUtxo.avvmEntry(redeemPubKey, coin);
+    seedByronAvvm(redeemPubKey, coin, java.util.OptionalLong.empty());
+  }
+
+  /**
+   * Seed an AVVM balance of a genesis whose redeem addresses carry {@code testnetMagic} (CN130;
+   * empty for mainnet, the one-argument overload).
+   */
+  public void seedByronAvvm(byte[] redeemPubKey, long coin, java.util.OptionalLong testnetMagic) {
+    ByronGenesisUtxo.GenesisEntry e = ByronGenesisUtxo.avvmEntry(redeemPubKey, coin, testnetMagic);
     redeemOutpoints.add(outpoint(e.input().txId(), e.input().index()));
     utxo.put(e.input().txId(), e.input().index(), e.output().coin());
   }

@@ -74,6 +74,20 @@ public record ByronGenesis(
     this(protocolMagic, startTime, nonAvvmBalances, avvmDistr, null);
   }
 
+  /** The mainnet protocol magic: the one network whose genesis {@code RequiresNoMagic}. */
+  public static final long MAINNET_PROTOCOL_MAGIC = 764_824_073L;
+
+  /**
+   * The network magic Byron redeem addresses carry (CN130): empty for mainnet ({@code
+   * NetworkMainOrStage}, empty address attributes), the genesis protocol magic otherwise ({@code
+   * NetworkTestnet}), as {@code makeRedeemAddress} takes it upstream.
+   */
+  public java.util.OptionalLong testnetMagic() {
+    return protocolMagic == MAINNET_PROTOCOL_MAGIC
+        ? java.util.OptionalLong.empty()
+        : java.util.OptionalLong.of(protocolMagic);
+  }
+
   /** Parse a {@code byron-genesis.json} document. */
   public static ByronGenesis parse(String json) {
     Object root = DiagnosticsJson.parse(json);

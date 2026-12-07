@@ -133,7 +133,9 @@ final class Regression_c7_import_fold_starts_from_the_genesis_utxo {
   }
 
   private static byte[] voucherTxId() {
-    return Blake2b.hash256(ByronGenesisUtxo.redeemAddress(VOUCHER_KEY));
+    // CN130: this fixture is a magic-2 (preview-style) genesis; its redeem addresses carry the magic.
+    return Blake2b.hash256(
+        ByronGenesisUtxo.redeemAddress(VOUCHER_KEY, java.util.OptionalLong.of(2L)));
   }
 
   /** The genesis output of a Shelley fund: {@code (Blake2b256(address bytes), 0)}. */

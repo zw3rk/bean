@@ -509,24 +509,25 @@ interface SignerAggregatorClient {
     }
   }
 
+  /**
+   * A Mithril aggregator u64 field (CN137). Upstream deserialises these with serde into {@code u64},
+   * which accepts only an integer token and refuses every number written with a fraction or an
+   * exponent ({@code 200.0}, {@code 1e3}) even when its value is whole. The JSON layer keeps an
+   * integer token as {@link Long} and any other spelling as {@link BigDecimal} (or {@link Double}
+   * beyond the long range), so only a {@code Long} — or a scale-0 {@code BigDecimal} that fits a
+   * long — converts; a {@code Double} is by construction a non-integer token or out of range.
+   */
   private static long asLong(Object o, String field) {
     if (o instanceof Long l) {
       return l;
     }
-    if (o instanceof BigDecimal bd) {
+    if (o instanceof BigDecimal bd && bd.scale() == 0) {
       try {
         return bd.longValueExact();
       } catch (ArithmeticException e) {
         throw new IllegalArgumentException(
             "epoch-settings field '" + field + "' is not an exact long: " + o, e);
       }
-    }
-    if (o instanceof Double d
-        && Double.isFinite(d)
-        && d == Math.floor(d)
-        && d >= -0x1p63
-        && d < 0x1p63) {
-      return d.longValue();
     }
     throw new IllegalArgumentException(
         "epoch-settings field '" + field + "' is not an integer: " + o);

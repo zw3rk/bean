@@ -99,12 +99,15 @@ final class Regression_gen14_1_number_callers_accept_bigdecimal {
   }
 
   @Test
-  void aggregatorAsLongAcceptsIntegralNumbers() throws Exception {
+  void aggregatorAsLongAcceptsExactIntegersOnly() throws Exception {
     assertEquals(5L, invokeMithril("asLong", 5L, "epoch"), "Long");
-    assertEquals(5L, invokeMithril("asLong", 5.0d, "epoch"), "integral Double");
     assertEquals(5L, invokeMithril("asLong", new BigDecimal("5"), "epoch"), "integral BigDecimal");
-    assertEquals(
-        200L, invokeMithril("asLong", new BigDecimal("200.0"), "epoch"), "200.0 is integral");
+    // CN137 (owner-approved): serde u64 refuses a decimal spelling even when the value is whole.
+    assertThrows(
+        IllegalArgumentException.class, () -> invokeMithril("asLong", 5.0d, "epoch"));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> invokeMithril("asLong", new BigDecimal("200.0"), "epoch"));
     // (-) fractional values are still refused.
     assertThrows(
         IllegalArgumentException.class,

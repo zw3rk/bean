@@ -174,7 +174,9 @@ public final class GenesisFoldSeed {
       for (Map.Entry<String, Long> balance : byron.avvmDistr().entrySet()) {
         ByronGenesisUtxo.GenesisEntry e =
             ByronGenesisUtxo.avvmEntry(
-                Base64.getUrlDecoder().decode(balance.getKey()), balance.getValue());
+                Base64.getUrlDecoder().decode(balance.getKey()),
+                balance.getValue(),
+                byron.testnetMagic());
         byronEntries.add(new Entry(e.input().txId(), balance.getValue(), e.output().address()));
       }
     }

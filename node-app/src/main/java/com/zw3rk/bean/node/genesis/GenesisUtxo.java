@@ -101,7 +101,7 @@ public final class GenesisUtxo {
         continue; // as above: the boundary drops zero balances
       }
       byte[] redeemPubKey = Base64.getUrlDecoder().decode(balance.getKey());
-      byte[] addressCbor = ByronGenesisUtxo.redeemAddress(redeemPubKey);
+      byte[] addressCbor = ByronGenesisUtxo.redeemAddress(redeemPubKey, genesis.testnetMagic());
       ByronAddress address = ByronAddress.decode(addressCbor);
       entries.add(new Entry(Blake2b.hash256(addressCbor), 0, address, lovelace));
     }

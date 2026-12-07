@@ -27,8 +27,8 @@ import org.junit.jupiter.api.Test;
 /**
  * T115 (S8-R7-C3): {@code asLong} must not let a {@code BigDecimal} wrap modulo 2^64 (so
  * 2^64&nbsp;+&nbsp;100 can no longer slip past the {@code [0, 1_000_000]} bound on {@code m}) nor
- * let a {@code Double} at or above 2^63 saturate to {@code Long.MAX_VALUE}. Exact integral values —
- * including {@code BigDecimal("200.0")} per {@code Regression_gen14_1} — still convert.
+ * let a {@code Double} at or above 2^63 saturate to {@code Long.MAX_VALUE}. Exact integers still
+ * convert; since CN137 an integral decimal spelling ({@code 200.0}) is refused like serde u64.
  */
 final class Regression_t115_signer_aggregator_as_long_overflow {
 
@@ -56,8 +56,19 @@ final class Regression_t115_signer_aggregator_as_long_overflow {
   void exactValuesStillConvert() {
     assertEquals(5L, asLong(5L));
     assertEquals(5L, asLong(new BigDecimal("5")));
-    assertEquals(200L, asLong(new BigDecimal("200.0")));
-    assertEquals(5L, asLong(5.0d));
+    // CN137 (owner-approved): serde u64 refuses any fraction/exponent spelling, even when whole.
+    assertThrows(IllegalArgumentException.class, () -> asLong(new BigDecimal("200.0")));
+    assertThrows(IllegalArgumentException.class, () -> asLong(5.0d));
+  }
+
+  @Test
+  void cn137_decimalSpellingsOfIntegersAreRefusedExactIntegersAccepted() {
+    Object parsed = com.zw3rk.bean.diagnostics.json.DiagnosticsJson.parse("[1500000.0, 200.0, 1e3, 1500000]");
+    java.util.List<?> l = (java.util.List<?>) parsed;
+    assertThrows(IllegalArgumentException.class, () -> asLong(l.get(0)));
+    assertThrows(IllegalArgumentException.class, () -> asLong(l.get(1)));
+    assertThrows(IllegalArgumentException.class, () -> asLong(l.get(2)));
+    assertEquals(1_500_000L, asLong(l.get(3)));
   }
 
   @Test
