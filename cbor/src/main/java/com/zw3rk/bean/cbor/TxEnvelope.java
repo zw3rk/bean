@@ -176,6 +176,27 @@ public final class TxEnvelope {
   }
 
   /**
+   * AD168: an underflow inside the auxiliary slot of a DEFINITE header whose element count cannot
+   * match the is_valid flag is deterministically malformed (no suffix can satisfy {@code n !=
+   * expected}), not "wait for more bytes". Anything else stays the incomplete-prefix underflow.
+   */
+  private static CborException refineUnderflow(
+      CborUnderflowException underflow, long n, boolean flagPresent) {
+    int expected = flagPresent ? 4 : 3;
+    if (n >= 0 && n != expected) {
+      return new Malformed(
+          Defect.SIZE_MISMATCH,
+          n,
+          "standalone tx envelope has "
+              + n
+              + " elements; expected "
+              + expected
+              + (flagPresent ? " (is_valid present)" : " (is_valid absent)"));
+    }
+    return underflow;
+  }
+
+  /**
    * The body of a standalone transaction envelope, validated exactly as {@link #read(byte[])}
    * validates it — same array-header, witness-set, flag, auxiliary-data, size, and trailing-byte
    * checks — but without copying the witness set or the auxiliary data. For callers that only need
@@ -220,7 +241,7 @@ public final class TxEnvelope {
       try {
         TxAuxDataGrammar.read(r, tx, decoderVersion);
       } catch (CborUnderflowException underflow) {
-        throw underflow;
+        throw refineUnderflow(underflow, n, flagPresent);
       } catch (CborException notAuxData) {
         throw new Malformed(
             Defect.AUX_NOT_DATA,
@@ -297,7 +318,7 @@ public final class TxEnvelope {
         // CBOR2-1: an incomplete buffer truncated at or inside auxiliary_data is not a
         // grammar violation — it must propagate as CborUnderflowException, exactly as the
         // body and witness-set slots do, preserving CborDecoder's incomplete-prefix contract.
-        throw underflow;
+        throw refineUnderflow(underflow, n, flagPresent);
       } catch (CborException notAuxData) {
         throw new Malformed(
             Defect.AUX_NOT_DATA,
@@ -457,7 +478,7 @@ public final class TxEnvelope {
       try {
         TxAuxDataGrammar.read(r, mempoolEnvelope, DIJKSTRA_DECODER_VERSION);
       } catch (CborUnderflowException underflow) {
-        throw underflow;
+        throw refineUnderflow(underflow, n, flagPresent);
       } catch (CborException notAuxData) {
         throw new Malformed(
             Defect.AUX_NOT_DATA,

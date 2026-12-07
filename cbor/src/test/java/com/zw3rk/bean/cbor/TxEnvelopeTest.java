@@ -156,4 +156,29 @@ final class TxEnvelopeTest {
     assertArrayEquals(p.auxiliaryData(), back.auxiliaryData());
     assertEquals(4, back.declared());
   }
+
+  /**
+   * AD168: a definite 3-element header with the is_valid flag consumed and EOF at the auxiliary slot
+   * cannot be completed into a valid envelope (the flag demands 4 elements): Malformed(SIZE_MISMATCH)
+   * on every entry point. (+) a genuinely incomplete prefix (header count matches) stays an
+   * underflow, "wait for more bytes".
+   */
+  @Test
+  void ad168_deterministicallyMalformedTruncationIsSizeMismatchNotUnderflow() {
+    byte[] bad = cat("83", B, W, "f5"); // 3 elements but a flag: expects 4
+    assertEquals(TxEnvelope.Defect.SIZE_MISMATCH, defect(bad));
+    assertEquals(
+        TxEnvelope.Defect.SIZE_MISMATCH,
+        assertThrows(TxEnvelope.Malformed.class, () -> TxEnvelope.readBody(bad)).defect());
+    assertEquals(
+        TxEnvelope.Defect.SIZE_MISMATCH,
+        assertThrows(TxEnvelope.Malformed.class, () -> TxEnvelope.blockInclusionOf(bad)).defect());
+
+    byte[] incomplete = cat("84", B, W, "f5"); // count matches: more bytes could complete it
+    assertThrows(CborUnderflowException.class, () -> TxEnvelope.read(incomplete));
+    assertThrows(CborUnderflowException.class, () -> TxEnvelope.readBody(incomplete));
+    assertThrows(CborUnderflowException.class, () -> TxEnvelope.blockInclusionOf(incomplete));
+    byte[] noFlag = cat("83", B, W); // 3 elements, no flag yet: also still incomplete
+    assertThrows(CborUnderflowException.class, () -> TxEnvelope.read(noFlag));
+  }
 }

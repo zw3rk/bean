@@ -74,7 +74,7 @@ public final class CborDiagnostic {
       }
       case 6 -> {
         long tag = r.readTag();
-        return tag + "(" + render(r, depth + 1) + ")";
+        return Long.toUnsignedString(tag) + "(" + render(r, depth + 1) + ")";
       }
       default -> {
         // negative ints, bool/null/simple, floats — show the raw bytes

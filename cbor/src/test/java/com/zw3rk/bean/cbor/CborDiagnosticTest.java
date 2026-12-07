@@ -60,4 +60,13 @@ final class CborDiagnosticTest {
     assertTrue(out.contains("\\\""), "the embedded quote must render escaped as \\\"");
     assertTrue(out.contains("\\u000a"), "the control char must render as a \\u escape");
   }
+
+  /** AD166: a tag at or above 2^63 renders unsigned (RFC 8949), not as a negative decimal. */
+  @Test
+  void ad166_hugeTagRendersUnsigned() {
+    byte[] cbor = {(byte) 0xDB, -1, -1, -1, -1, -1, -1, -1, -1, 0x00};
+    assertEquals("18446744073709551615(0)", CborDiagnostic.toDiagnostic(cbor)); // (-) the defect
+    byte[] small = {(byte) 0xC1, 0x00}; // (+) tag 1
+    assertEquals("1(0)", CborDiagnostic.toDiagnostic(small));
+  }
 }

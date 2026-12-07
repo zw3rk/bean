@@ -22,6 +22,7 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.LongAdder;
 
 /**
  * Where a transaction part ({@code transaction_body}, {@code transaction_witness_set}, {@code
@@ -202,6 +203,42 @@ public final class TxPartGrammar {
 
   /** The certificate tag of the Leios prototype's {@code bls_key_registration_cert}. */
   private static final long BLS_KEY_REGISTRATION_TAG = 19;
+
+  /**
+   * AD169/AD170/AD171/AD172 gate. Upstream refuses a repeated witness-set / transaction-body key, a
+   * foreign auxiliary_data tag and an unknown tag-259 auxiliary_data key; the walk used to skip
+   * them (every production path is masked by a later typed decode). Making the walk itself refuse
+   * is a new rejection of block-carried data without a history scan, so it is DEFAULT-OFF: with
+   * {@code -Dcardano.bean.txpart.strictkeys.enforce=true} the walk throws {@link Refused};
+   * otherwise it only counts the disagreement in the matching {@link LongAdder} and admits.
+   */
+  public static final class StrictKeys {
+    /** AD169: a repeated witness_set key. */
+    public static final LongAdder DUPLICATE_WITNESS_KEY = new LongAdder();
+
+    /** AD170: an auxiliary_data tag other than 259. */
+    public static final LongAdder FOREIGN_AUX_TAG = new LongAdder();
+
+    /** AD171: an unknown tag-259 auxiliary_data field key. */
+    public static final LongAdder UNKNOWN_AUX_KEY = new LongAdder();
+
+    /** AD172: a repeated transaction_body key. */
+    public static final LongAdder DUPLICATE_BODY_KEY = new LongAdder();
+
+    private StrictKeys() {}
+
+    /** Whether the walk refuses (rather than only counts) these disagreements. */
+    public static boolean enforce() {
+      return Boolean.getBoolean("cardano.bean.txpart.strictkeys.enforce");
+    }
+
+    static void disagree(LongAdder counter, String message) {
+      counter.increment();
+      if (enforce()) {
+        throw new Refused(message);
+      }
+    }
+  }
 
   /** A record header upstream's decoder at the walked version refuses. */
   public static final class Refused extends CborException {
@@ -636,8 +673,16 @@ public final class TxPartGrammar {
         return;
       }
       long n = r.readMapHeader();
+      long seenKeys = 0; // AD172: keys 0..63 seen so far (every body key is below 64)
       for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
         long key = key();
+        if (!any() && key >= 0 && key < 64) {
+          if ((seenKeys & (1L << key)) != 0) {
+            StrictKeys.disagree(
+                StrictKeys.DUPLICATE_BODY_KEY, "duplicate transaction_body map key " + key);
+          }
+          seenKeys |= 1L << key;
+        }
         if (key == 1) {
           sequence(false, this::txOut); // a StrictSeq in every era: no tag (HC50)
         } else if (key == 16) {
@@ -1122,8 +1167,16 @@ public final class TxPartGrammar {
         return;
       }
       long n = r.readMapHeader();
+      long seenKeys = 0; // AD169: keys 0..63 seen so far
       for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
         long key = key();
+        if (!any() && key >= 0 && key < 64) {
+          if ((seenKeys & (1L << key)) != 0) {
+            StrictKeys.disagree(
+                StrictKeys.DUPLICATE_WITNESS_KEY, "duplicate witness_set map key " + key);
+          }
+          seenKeys |= 1L << key;
+        }
         if (key == 5) {
           redeemers();
         } else if (key == 4) {
@@ -1213,6 +1266,10 @@ public final class TxPartGrammar {
         metadatum(); // Shelley metadata: decodeMetadatum reads chunked strings at every version
       } else if (major == 6) {
         long tag = r.readTag();
+        if (tag != 259 && !any()) {
+          StrictKeys.disagree(
+              StrictKeys.FOREIGN_AUX_TAG, "auxiliary_data tag must be 259, was " + tag);
+        }
         if (tag != 259 || r.peekMajorType() != 5) {
           typed();
           return;
@@ -1241,7 +1298,11 @@ public final class TxPartGrammar {
             TxAuxDataGrammar.guardPlutusAuxKey((int) key, version);
             TxAuxDataGrammar.plutusScripts(r, version);
           } else {
-            typed(); // Plutus script bytes
+            if (!any()) {
+              StrictKeys.disagree(
+                  StrictKeys.UNKNOWN_AUX_KEY, "unknown auxiliary_data field key " + key);
+            }
+            typed(); // Plutus script bytes (normalize mode only: refused above otherwise)
           }
         }
       } else {
