@@ -379,4 +379,57 @@ final class PrefetchingChunkSourceTest {
     assertEquals(0, certifying.getCount());
     assertTrue(TimeUnit.NANOSECONDS.toMillis(order.get("certEnd") - order.get("certStart")) >= 150);
   }
+
+  // AD67 (-/regression): close() joins workers against one shared deadline, so N workers that
+  // ignore the interrupt cost about one wait, not N waits. (+) a prompt close is still prompt.
+  @Test
+  void ad67CloseUsesOneSharedDeadlineAcrossWorkers() throws Exception {
+    CountDownLatch release = new CountDownLatch(1);
+    AtomicInteger inside = new AtomicInteger();
+    ImmutableChunkSource stubborn =
+        chunkNo -> {
+          inside.incrementAndGet();
+          while (release.getCount() > 0) { // ignores interrupts: only the latch frees it
+            try {
+              release.await();
+            } catch (InterruptedException ignored) {
+              // keep going
+            }
+          }
+          return trioOf(chunkNo, 1);
+        };
+    PrefetchingChunkSource source = new PrefetchingChunkSource(stubborn, 4, 4, 1 << 20, 10);
+    source.closeWaitMillis = 500;
+    Thread consumer =
+        Thread.ofVirtual()
+            .start(
+                () -> {
+                  try {
+                    source.fetch(0);
+                  } catch (IOException ignored) {
+                    // closed under it
+                  }
+                });
+    try {
+      long give = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+      while (inside.get() < 4 && System.nanoTime() < give) {
+        Thread.sleep(10);
+      }
+      assertEquals(4, inside.get(), "all four workers are stuck in the delegate");
+      long t0 = System.nanoTime();
+      source.close();
+      long tookMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0);
+      assertTrue(tookMillis < 1_400, "close took " + tookMillis + " ms; one 500 ms budget expected");
+    } finally {
+      release.countDown();
+      consumer.join(5_000);
+    }
+  }
+
+  @Test
+  void ad67PromptCloseStaysPrompt() {
+    PrefetchingChunkSource source =
+        new PrefetchingChunkSource(new Scripted(1), 2, 2, 1 << 20, 10);
+    source.close();
+  }
 }

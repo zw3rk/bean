@@ -301,7 +301,7 @@ final class CtxMessageBuilder implements EntityMessageBuilder {
    */
   private Optional<SignerAggregatorClient.ProtocolConfiguration.SigningConfig> signingConfig(
       long epoch) throws IOException {
-    long aggregationEpoch = epoch - 1;
+    long aggregationEpoch = Math.max(0L, epoch - 1); // AD56: saturating, as upstream
     SigningConfigCache cached = cachedSigningConfig; // one read of the volatile — atomic snapshot
     if (cached != null && cached.aggregationEpoch() == aggregationEpoch) {
       return Optional.of(cached.config());

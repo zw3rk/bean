@@ -102,17 +102,28 @@ public final class MithrilAggregatorClient {
     }
   }
 
-  /** The newest cardano-database artifact, fully resolved (beacon, certificate_hash, locations). */
-  @SuppressWarnings("unchecked")
-  public Map<String, Object> latestCardanoDatabaseArtifact() throws IOException {
-    Object list = getJson(aggregator + "/artifact/cardano-database");
+  /**
+   * The {@code hash} of the first (newest) row of a cardano-database listing. AD61: a hostile
+   * answer (a non-list, an empty list, a non-object row) is an IOException, never a
+   * ClassCastException.
+   */
+  static String newestArtifactHash(Object list) throws IOException {
     if (!(list instanceof List<?> arr) || arr.isEmpty()) {
       throw new IOException("aggregator returned no cardano-database artifacts");
     }
-    Object hash = ((Map<?, ?>) arr.get(0)).get("hash");
-    if (!(hash instanceof String h)) {
+    if (!(arr.get(0) instanceof Map<?, ?> first)) {
+      throw new IOException("cardano-database artifact listing row is not an object");
+    }
+    if (!(first.get("hash") instanceof String h)) {
       throw new IOException("cardano-database artifact has no hash");
     }
+    return h;
+  }
+
+  /** The newest cardano-database artifact, fully resolved (beacon, certificate_hash, locations). */
+  @SuppressWarnings("unchecked")
+  public Map<String, Object> latestCardanoDatabaseArtifact() throws IOException {
+    String h = newestArtifactHash(getJson(aggregator + "/artifact/cardano-database"));
     return (Map<String, Object>) getJson(aggregator + "/artifact/cardano-database/" + h);
   }
 

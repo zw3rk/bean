@@ -94,4 +94,29 @@ final class MithrilArchiveTest {
                 new ByteArrayInputStream(archive), MithrilArchive.ExtractLimits.defaults()),
         "extractSingleTarZst must reject a maxEntryBytes exceeding byte[] capacity");
   }
+
+  // CN188 (-/regression): a malformed extract override refuses instead of keeping the default.
+  @Test
+  void cn188MalformedExtractOverrideIsRefused() {
+    String key = "cardano.bean.mithril.extract.maxEntries";
+    String old = System.getProperty(key);
+    try {
+      System.setProperty(key, "abc");
+      IllegalArgumentException e =
+          org.junit.jupiter.api.Assertions.assertThrows(
+              IllegalArgumentException.class, MithrilArchive.ExtractLimits::defaults);
+      org.junit.jupiter.api.Assertions.assertTrue(e.getMessage().contains(key), e.getMessage());
+      // (+) a valid override is honoured; a blank one keeps the default.
+      System.setProperty(key, " 1234 ");
+      org.junit.jupiter.api.Assertions.assertEquals(1234L, MithrilArchive.ExtractLimits.defaults().maxEntries());
+      System.setProperty(key, "");
+      org.junit.jupiter.api.Assertions.assertEquals(5_000_000L, MithrilArchive.ExtractLimits.defaults().maxEntries());
+    } finally {
+      if (old == null) {
+        System.clearProperty(key);
+      } else {
+        System.setProperty(key, old);
+      }
+    }
+  }
 }

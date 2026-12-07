@@ -65,6 +65,9 @@ public final class PrefetchingChunkSource implements ImmutableChunkSource, AutoC
 
   private static final long CLOSE_WAIT_MILLIS = 15_000;
 
+  /** The shared budget {@link #close} gives all workers together; a seam for tests (AD67). */
+  volatile long closeWaitMillis = CLOSE_WAIT_MILLIS;
+
   private final ImmutableChunkSource delegate;
   private final int threads;
   private final int maxChunks;
@@ -272,9 +275,15 @@ public final class PrefetchingChunkSource implements ImmutableChunkSource, AutoC
     } finally {
       lock.unlock();
     }
+    // AD67: ONE shared deadline for all workers, not threads x the wait.
+    final long deadline = System.nanoTime() + closeWaitMillis * 1_000_000L;
     for (Thread t : toJoin) {
       try {
-        t.join(CLOSE_WAIT_MILLIS);
+        long remainingMillis = (deadline - System.nanoTime()) / 1_000_000L;
+        if (remainingMillis <= 0) {
+          break;
+        }
+        t.join(remainingMillis);
       } catch (InterruptedException e) {
         Thread.currentThread().interrupt();
         return;

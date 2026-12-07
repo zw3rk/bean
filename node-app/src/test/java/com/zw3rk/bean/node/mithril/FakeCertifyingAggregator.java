@@ -119,6 +119,28 @@ final class FakeCertifyingAggregator implements SignerAggregatorClient {
     return this;
   }
 
+  /** As {@link #addCdb}, but the listing row carries another epoch than the certificate (AD54). */
+  FakeCertifyingAggregator addCdbListedEpoch(
+      long listedEpoch, long certEpoch, long immutable, String certHash, String rootHex) {
+    addCdb(certEpoch, immutable, immutable, certHash, rootHex);
+    List<ArtifactEntry> rows = artifacts.get(SignedEntityKind.CARDANO_DATABASE);
+    rows.set(
+        rows.size() - 1,
+        new ArtifactEntry(new Beacon.CardanoDatabase(listedEpoch, immutable), certHash));
+    return this;
+  }
+
+  /** As {@link #addCtx}, with a listing row epoch other than the certificate's (AD54). */
+  FakeCertifyingAggregator addCtxListedEpoch(
+      long listedEpoch, long certEpoch, long block, String certHash, String rootHex) {
+    addCtx(certEpoch, block, block, certHash, rootHex);
+    List<ArtifactEntry> rows = artifacts.get(SignedEntityKind.CARDANO_TRANSACTIONS);
+    rows.set(
+        rows.size() - 1,
+        new ArtifactEntry(new Beacon.CardanoTransactions(listedEpoch, block), certHash));
+    return this;
+  }
+
   /** A CardanoTransactions artifact row and its certificate (signed block {@code signedBlock}). */
   FakeCertifyingAggregator addCtx(
       long epoch, long block, long signedBlock, String certHash, String rootHex) {

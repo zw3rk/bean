@@ -164,40 +164,56 @@ public final class MithrilCdnClient implements ImmutableChunkSource, AutoCloseab
         "{immutable_file_number}", String.format(java.util.Locale.ROOT, "%05d", chunkNo));
   }
 
+  /** Creates the per-fetch scratch directory; a seam so a temp-dir failure is testable (AD62). */
+  @FunctionalInterface
+  interface ScratchFactory {
+    Path create(String prefix) throws IOException;
+  }
+
+  volatile ScratchFactory scratchFactory = Files::createTempDirectory;
+
   @Override
   public ImmutableFileReconstructor.Trio fetch(long chunkNo) throws IOException {
     String url = urlFor(urlTemplate, chunkNo);
     HttpRequest request =
         HttpRequest.newBuilder(URI.create(url)).timeout(REQUEST_TIMEOUT).GET().build();
     HttpResponse<InputStream> response = sendWithRetry(request, chunkNo, url);
-    Path scratch = Files.createTempDirectory("mithril-backfill-chunk-" + chunkNo + "-");
+    // AD62: the body is closed even when the scratch directory cannot be created.
     try (InputStream raw = response.body()) {
-      IdleGuardInputStream body = new IdleGuardInputStream(raw, bodyIdleTimeout);
-      long tickMillis = Math.max(5L, Math.min(5_000L, bodyIdleTimeout.toMillis() / 4));
-      ScheduledFuture<?> watch =
-          WATCHDOG.scheduleAtFixedRate(body::check, tickMillis, tickMillis, TimeUnit.MILLISECONDS);
+      Path scratch = scratchFactory.create("mithril-backfill-chunk-" + chunkNo + "-");
       try {
-        List<String> entries = MithrilArchive.extractTarZst(body, scratch, limits);
-        return new ImmutableFileReconstructor.Trio(
-            readBySuffix(scratch, entries, ".chunk"),
-            readBySuffix(scratch, entries, ".primary"),
-            readBySuffix(scratch, entries, ".secondary"));
-      } catch (IOException e) {
-        if (body.timedOut) {
-          // A network-class failure: RetryingChunkSource retries it inside its window.
-          HttpTimeoutException timeout =
-              new HttpTimeoutException(
-                  "chunk " + chunkNo + " (" + url + ") body stalled: no bytes for "
-                      + bodyIdleTimeout.toSeconds() + " s");
-          timeout.addSuppressed(e);
-          throw timeout;
-        }
-        throw e;
+        return readTrio(raw, scratch, chunkNo, url);
       } finally {
-        watch.cancel(false);
+        deleteRecursively(scratch);
       }
+    }
+  }
+
+  private ImmutableFileReconstructor.Trio readTrio(
+      InputStream raw, Path scratch, long chunkNo, String url) throws IOException {
+    IdleGuardInputStream body = new IdleGuardInputStream(raw, bodyIdleTimeout);
+    long tickMillis = Math.max(5L, Math.min(5_000L, bodyIdleTimeout.toMillis() / 4));
+    ScheduledFuture<?> watch =
+        WATCHDOG.scheduleAtFixedRate(body::check, tickMillis, tickMillis, TimeUnit.MILLISECONDS);
+    try {
+      List<String> entries = MithrilArchive.extractTarZst(body, scratch, limits);
+      return new ImmutableFileReconstructor.Trio(
+          readBySuffix(scratch, entries, ".chunk"),
+          readBySuffix(scratch, entries, ".primary"),
+          readBySuffix(scratch, entries, ".secondary"));
+    } catch (IOException e) {
+      if (body.timedOut) {
+        // A network-class failure: RetryingChunkSource retries it inside its window.
+        HttpTimeoutException timeout =
+            new HttpTimeoutException(
+                "chunk " + chunkNo + " (" + url + ") body stalled: no bytes for "
+                    + bodyIdleTimeout.toSeconds() + " s");
+        timeout.addSuppressed(e);
+        throw timeout;
+      }
+      throw e;
     } finally {
-      deleteRecursively(scratch);
+      watch.cancel(false);
     }
   }
 

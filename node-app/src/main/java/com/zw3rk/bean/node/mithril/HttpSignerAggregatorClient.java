@@ -138,7 +138,8 @@ final class HttpSignerAggregatorClient implements SignerAggregatorClient {
   public java.util.List<SignerAggregatorClient.CertificateEntry> certificates() throws IOException {
     Object json = getJson("/certificates");
     if (!(json instanceof java.util.List<?> list)) {
-      return java.util.List.of();
+      // AD58: a valid-JSON non-list 200 body is a malformed answer, not "no certificates".
+      throw new IOException("malformed /certificates answer: expected a JSON array");
     }
     java.util.List<SignerAggregatorClient.CertificateEntry> out =
         new java.util.ArrayList<>(list.size());
@@ -330,7 +331,7 @@ final class HttpSignerAggregatorClient implements SignerAggregatorClient {
         || !value.chars().allMatch(HttpSignerAggregatorClient::isPathSafeChar)) {
       throw new IllegalArgumentException(
           field
-              + " is not a safe URL path segment (must be non-empty, no '/', '?', '#', or"
+              + " is not a safe URL path segment (must be non-empty, no '/', '?', '#', '%', or"
               + " whitespace): "
               + value);
     }
@@ -338,7 +339,7 @@ final class HttpSignerAggregatorClient implements SignerAggregatorClient {
 
   private static boolean isPathSafeChar(int c) {
     return switch (c) {
-      case '/', '?', '#' -> false;
+      case '/', '?', '#', '%' -> false; // AD59: '%' (hashes are hex; a bad escape breaks URI)
       default -> !Character.isWhitespace(c) && !Character.isISOControl(c);
     };
   }
@@ -352,7 +353,7 @@ final class HttpSignerAggregatorClient implements SignerAggregatorClient {
     // message must carry. A parse failure on a single entry is skipped (never fatal to signing).
     Object json = getJson("/certificates");
     if (!(json instanceof java.util.List<?> list)) {
-      return java.util.Optional.empty();
+      throw new IOException("malformed /certificates answer: expected a JSON array"); // AD58
     }
     for (Object item : list) {
       try {

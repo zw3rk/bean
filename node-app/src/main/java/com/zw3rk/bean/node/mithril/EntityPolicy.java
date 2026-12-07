@@ -382,6 +382,17 @@ public final class EntityPolicy {
       int cleanShadowMatches,
       String reason) {}
 
+  /** AD57: only exactly {@code true}/{@code false}; a corrupted token must quarantine, not enable. */
+  private static boolean parseStrictBoolean(String token, String line) {
+    if (token.equals("true")) {
+      return true;
+    }
+    if (token.equals("false")) {
+      return false;
+    }
+    throw new IllegalStateException("bad disabled flag '" + token + "': " + line);
+  }
+
   private static PersistedRow parseRow(String line) {
     String[] fields = line.split(STATE_FIELD_SEPARATOR, 6);
     if (fields.length != 6) {
@@ -393,7 +404,7 @@ public final class EntityPolicy {
                 () -> new IllegalStateException("unknown entity kind " + fields[0] + ": " + line));
     return new PersistedRow(
         kind,
-        Boolean.parseBoolean(fields[1]),
+        parseStrictBoolean(fields[1], line),
         fields[2].equals("NONE") ? null : DisableOrigin.valueOf(fields[2]),
         Integer.parseInt(fields[3]),
         Integer.parseInt(fields[4]),

@@ -720,23 +720,49 @@ final class MithrilEntityRuntime implements AutoCloseable {
     return new TimePoint(epoch, ifn, tip < 0 ? Optional.empty() : Optional.of(tip));
   }
 
+  /** An upkeep step that can fail with an IOException. */
+  @FunctionalInterface
+  interface IoStep<T> {
+    T run() throws IOException;
+  }
+
+  /**
+   * The wall-clock-bounded upkeep core: the appender loops until it is done or the budget is spent;
+   * AD63: the extender tick is skipped once the budget is spent, so the budget bounds the whole run
+   * (the next run starts a fresh budget).
+   */
+  static void runBounded(
+      IoStep<SettledRangeAppender.Result> appender,
+      IoStep<?> extender,
+      java.util.function.LongSupplier nanoClock,
+      long budgetNanos,
+      Runnable onBlocked)
+      throws IOException {
+    long deadline = nanoClock.getAsLong() + budgetNanos;
+    if (appender != null) {
+      SettledRangeAppender.Result r;
+      do {
+        r = appender.run();
+        if (r.state() == SettledRangeAppender.State.BLOCKED) {
+          onBlocked.run();
+        }
+      } while (r.state() == SettledRangeAppender.State.MORE_PENDING
+          && nanoClock.getAsLong() < deadline);
+    }
+    if (extender != null && nanoClock.getAsLong() < deadline) {
+      extender.run();
+    }
+  }
+
   /** The bounded store upkeep: the range appender (time-boxed) and the digest cache extender. */
   private void maintain() {
     try {
-      long deadline = w.nanoClock().getAsLong() + MAINTENANCE_BUDGET_NANOS;
-      if (w.appender() != null) {
-        SettledRangeAppender.Result r;
-        do {
-          r = w.appender().tick();
-          if (r.state() == SettledRangeAppender.State.BLOCKED) {
-            count("ctx_appender_blocked");
-          }
-        } while (r.state() == SettledRangeAppender.State.MORE_PENDING
-            && w.nanoClock().getAsLong() < deadline);
-      }
-      if (w.extender() != null) {
-        w.extender().tick();
-      }
+      runBounded(
+          w.appender() == null ? null : () -> w.appender().tick(),
+          w.extender() == null ? null : () -> w.extender().tick(),
+          w.nanoClock(),
+          MAINTENANCE_BUDGET_NANOS,
+          () -> count("ctx_appender_blocked"));
       lastMaintenanceError = null;
     } catch (IOException | RuntimeException e) {
       count("maintenance_errors");

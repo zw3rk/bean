@@ -79,27 +79,29 @@ public final class CardanoDatabaseDigests {
      * SEC-F-1: the highest immutable-file number in the digests list — the beacon binding. Only
      * {@code NNNNN.chunk} / {@code NNNNN.primary} / {@code NNNNN.secondary} entries count (the
      * certified immutable files); empty when the list carries none. Substring/stream-free: the
-     * 5-digit prefix is checked char-by-char and the parsed {@code e.number()} is reused.
+     * digit prefix (5 or more) is checked char-by-char and the parsed {@code e.number()} is reused.
      */
     public OptionalLong maxImmutableNumber() {
       OptionalLong max = OptionalLong.empty();
       for (Entry e : entries) {
         String name = e.fileName();
-        if (name.indexOf('.') != 5
+        int dot = name.indexOf('.');
+        // AD53: at least 5 digits before the first '.', all of them digits (>= 100000 counts).
+        if (dot < 5
             || (!name.endsWith(".chunk")
                 && !name.endsWith(".primary")
                 && !name.endsWith(".secondary"))) {
           continue;
         }
-        boolean fiveDigits = true;
-        for (int i = 0; i < 5; i++) {
+        boolean digits = true;
+        for (int i = 0; i < dot; i++) {
           char ch = name.charAt(i);
           if (ch < '0' || ch > '9') {
-            fiveDigits = false;
+            digits = false;
             break;
           }
         }
-        if (!fiveDigits) {
+        if (!digits) {
           continue;
         }
         long n = e.number();

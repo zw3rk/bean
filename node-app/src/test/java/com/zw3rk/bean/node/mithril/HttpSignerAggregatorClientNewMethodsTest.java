@@ -290,4 +290,40 @@ final class HttpSignerAggregatorClientNewMethodsTest {
     assertEquals(1, rows.size());
     assertEquals(new Beacon.CardanoTransactions(659, 14022599), rows.get(0).beacon());
   }
+
+  // AD58 (-): a valid-JSON non-list /certificates body is a malformed answer on both readers.
+  @Test
+  void ad58NonListCertificatesBodyIsMalformedNotEmpty() {
+    server.removeContext("/certificates");
+    server.createContext("/certificates", ex -> respond(ex, 200, "{}"));
+    HttpSignerAggregatorClient client = new HttpSignerAggregatorClient(base);
+    org.junit.jupiter.api.Assertions.assertThrows(IOException.class, client::certificates);
+    org.junit.jupiter.api.Assertions.assertThrows(
+        IOException.class, () -> client.latestCertificateMessage(659));
+  }
+
+  // AD58 (+) an empty list is still "no certificates".
+  @Test
+  void ad58EmptyListIsStillEmpty() throws IOException {
+    server.removeContext("/certificates");
+    server.createContext("/certificates", ex -> respond(ex, 200, "[]"));
+    HttpSignerAggregatorClient client = new HttpSignerAggregatorClient(base);
+    assertEquals(0, client.certificates().size());
+    assertEquals(Optional.empty(), client.latestCertificateMessage(659));
+  }
+
+  // AD59: a hash with a '%' (malformed escape) is refused up front like the other unsafe
+  // characters, never reaching URI.create; a hex hash still works (+).
+  @Test
+  void ad59PercentInAHashIsRefusedBeforeUriCreate() throws IOException {
+    HttpSignerAggregatorClient client = new HttpSignerAggregatorClient(base);
+    assertThrowsIAE(() -> client.certificate("%zz"));
+    assertThrowsIAE(() -> client.certificate("abc%2e%2e"));
+    org.junit.jupiter.api.Assertions.assertNull(lastPath.get());
+    assertEquals(
+        true,
+        client
+            .certificate("69a21a264c7e57bbe5324484de643e18ebbf18315cf3db555f1f06a5fd02989e")
+            .isPresent());
+  }
 }

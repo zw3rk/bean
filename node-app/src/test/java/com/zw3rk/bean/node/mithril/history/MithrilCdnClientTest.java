@@ -137,4 +137,49 @@ final class MithrilCdnClientTest {
       server.stop(0);
     }
   }
+
+  // AD62 (-/regression): a scratch-directory failure after the 200 must close the body (and so
+  // the connection): the server's write to the abandoned stream then fails.
+  @Test
+  void ad62ScratchDirFailureClosesTheResponseBody() throws Exception {
+    java.util.concurrent.atomic.AtomicBoolean serverSawClose =
+        new java.util.concurrent.atomic.AtomicBoolean();
+    java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+    HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    server.createContext(
+        "/immutable/00042.tar.zst",
+        exchange -> {
+          try {
+            exchange.sendResponseHeaders(200, 0); // chunked
+            try (var os = exchange.getResponseBody()) {
+              byte[] block = new byte[1 << 20];
+              for (int i = 0; i < 256; i++) {
+                os.write(block);
+                os.flush();
+              }
+            }
+          } catch (IOException closed) {
+            serverSawClose.set(true);
+          } finally {
+            done.countDown();
+          }
+        });
+    server.start();
+    try {
+      String template =
+          "http://127.0.0.1:"
+              + server.getAddress().getPort()
+              + "/immutable/{immutable_file_number}.tar.zst";
+      MithrilCdnClient client = new MithrilCdnClient(template);
+      client.scratchFactory =
+          prefix -> {
+            throw new IOException("no space for scratch");
+          };
+      assertThrows(IOException.class, () -> client.fetch(42));
+      assertTrue(done.await(20, java.util.concurrent.TimeUnit.SECONDS));
+      assertTrue(serverSawClose.get(), "the abandoned body was closed, not leaked");
+    } finally {
+      server.stop(0);
+    }
+  }
 }

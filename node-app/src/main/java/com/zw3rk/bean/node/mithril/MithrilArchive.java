@@ -114,7 +114,10 @@ public final class MithrilArchive {
       try {
         return Long.parseLong(v.trim());
       } catch (NumberFormatException e) {
-        return fallback;
+        // CN188: refuse a malformed operator override (cardano-node's `auto @Word32` parser does),
+        // never silently keep the default; the budget stays in force because startup stops.
+        throw new IllegalArgumentException(
+            "malformed numeric override -D" + key + "=" + v + " (expected a decimal integer)", e);
       }
     }
   }

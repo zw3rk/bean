@@ -230,10 +230,31 @@ public final class IncrementalTrioDigester {
    * (before or after the read: a prune may land during it). Reads only that chunk's blocks.
    */
   Optional<ImmutableDigestCache.Trio> reconstructTrio(ImmutableDb db, long chunkNo) {
+    return reconstructTrio(db, chunkNo, this::collectChunkBlocks);
+  }
+
+  /** The block read of {@link #reconstructTrio}; a seam so a mid-read prune is testable (AD60). */
+  @FunctionalInterface
+  interface ChunkReader {
+    List<ImmutableBlock> read(ImmutableDb db, long chunkNo);
+  }
+
+  Optional<ImmutableDigestCache.Trio> reconstructTrio(
+      ImmutableDb db, long chunkNo, ChunkReader reader) {
     if (!isSealedAndReconstructable(db, chunkNo)) {
       return Optional.empty();
     }
-    List<ImmutableBlock> blocks = collectChunkBlocks(db, chunkNo);
+    List<ImmutableBlock> blocks;
+    try {
+      blocks = reader.read(db, chunkNo);
+    } catch (IllegalStateException readFailed) {
+      // AD60: a retention prune landing between the gate and the walk surfaces as a gap here; the
+      // documented contract is empty when the gate is closed afterwards, else it is a real fault.
+      if (!isSealedAndReconstructable(db, chunkNo)) {
+        return Optional.empty();
+      }
+      throw readFailed;
+    }
     if (!isSealedAndReconstructable(db, chunkNo)) {
       return Optional.empty();
     }

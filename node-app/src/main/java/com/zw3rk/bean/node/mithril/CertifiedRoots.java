@@ -161,7 +161,7 @@ public final class CertifiedRoots {
     return Optional.of(
         new Certified(
             SignedEntityKind.CARDANO_DATABASE,
-            beacon.epoch(),
+            cert.epoch(), // AD54: the chain-verified certificate's epoch, not the listing's
             beacon.immutableFileNumber(),
             cert.hash(),
             root,
@@ -180,7 +180,10 @@ public final class CertifiedRoots {
     SignerAggregatorClient.ArtifactEntry best = null;
     for (SignerAggregatorClient.ArtifactEntry e :
         aggregator.artifacts(SignedEntityKind.CARDANO_TRANSACTIONS)) {
-      if (e.beacon() instanceof Beacon.CardanoTransactions b && b.blockNumber() + 1 <= settledEnd) {
+      // AD55: `bn < settledEnd` (not `bn + 1 <= settledEnd`) cannot wrap at Long.MAX_VALUE.
+      if (e.beacon() instanceof Beacon.CardanoTransactions b
+          && b.blockNumber() >= 0
+          && b.blockNumber() < settledEnd) {
         if (best == null
             || b.blockNumber() > ((Beacon.CardanoTransactions) best.beacon()).blockNumber()) {
           best = e;
@@ -207,7 +210,7 @@ public final class CertifiedRoots {
     return Optional.of(
         new Certified(
             SignedEntityKind.CARDANO_TRANSACTIONS,
-            beacon.epoch(),
+            cert.epoch(), // AD54: the chain-verified certificate's epoch, not the listing's
             beacon.blockNumber(),
             cert.hash(),
             root,

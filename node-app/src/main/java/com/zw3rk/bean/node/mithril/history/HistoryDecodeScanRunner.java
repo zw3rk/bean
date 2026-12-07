@@ -531,9 +531,17 @@ public final class HistoryDecodeScanRunner {
     crc.update(body.getBytes(StandardCharsets.UTF_8));
     String text =
         body + CRC_KEY + String.format(java.util.Locale.ROOT, "%08x", crc.getValue()) + "\n";
-    Path tmp = workDir.resolve(CURSOR_FILE + ".tmp");
+    durableReplace(workDir, CURSOR_FILE, text);
+  }
+
+  /**
+   * Write {@code text} to {@code workDir/name} durably: fsync the temp file, atomic move, fsync the
+   * directory (AD66: the summary needs the same torn-after-power-loss guard as the cursor, ZD204).
+   */
+  static void durableReplace(Path workDir, String name, String text) throws IOException {
+    Path tmp = workDir.resolve(name + ".tmp");
     // fsync the temp file before the atomic move (as BackfillCursor does): after a power loss the
-    // renamed cursor must not be empty or torn.
+    // renamed file must not be empty or torn.
     try (FileChannel ch =
         FileChannel.open(
             tmp,
@@ -548,7 +556,7 @@ public final class HistoryDecodeScanRunner {
     }
     Files.move(
         tmp,
-        workDir.resolve(CURSOR_FILE),
+        workDir.resolve(name),
         StandardCopyOption.ATOMIC_MOVE,
         StandardCopyOption.REPLACE_EXISTING);
     try (FileChannel dir = FileChannel.open(workDir.toAbsolutePath(), StandardOpenOption.READ)) {
@@ -614,13 +622,7 @@ public final class HistoryDecodeScanRunner {
       sep = ",\n";
     }
     j.append("\n  ]\n}\n");
-    Path tmp = workDir.resolve(SUMMARY_FILE + ".tmp");
-    Files.writeString(tmp, j, StandardCharsets.UTF_8);
-    Files.move(
-        tmp,
-        workDir.resolve(SUMMARY_FILE),
-        StandardCopyOption.ATOMIC_MOVE,
-        StandardCopyOption.REPLACE_EXISTING);
+    durableReplace(workDir, SUMMARY_FILE, j.toString());
   }
 
   private void verifyDigest(String fileName, byte[] bytes) {

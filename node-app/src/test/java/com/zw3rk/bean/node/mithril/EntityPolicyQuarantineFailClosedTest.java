@@ -84,4 +84,32 @@ final class EntityPolicyQuarantineFailClosedTest {
     assertTrue(restarted.reenableAtBoot(ctx).isPresent());
     assertTrue(open(dir).isEnabled(ctx), "the operator's re-enable is persisted");
   }
+
+  private Path policyDirWithRow(String flag) throws IOException {
+    Path dir = tmp.resolve("policy-" + flag);
+    Files.createDirectories(dir);
+    Files.write(
+        dir.resolve("state.log"),
+        (SignedEntityKind.CARDANO_DATABASE.wireTag() + " " + flag + " NONE 0 0 \n")
+            .getBytes(StandardCharsets.UTF_8));
+    return dir;
+  }
+
+  // AD57 (-/regression): a corrupted disabled flag quarantines fail-closed, not silently enabled.
+  @Test
+  void ad57CorruptedDisabledFlagFailsClosed() throws IOException {
+    EntityPolicy policy = open(policyDirWithRow("trud"));
+    assertFalse(policy.isEnabled(SignedEntityKind.CARDANO_DATABASE));
+    assertTrue(policy.disabledReason(SignedEntityKind.CARDANO_DATABASE).orElseThrow().contains("corrupt"));
+  }
+
+  // AD57 (+): the exact tokens are still read.
+  @Test
+  void ad57ExactFlagTokensAreAccepted() throws IOException {
+    EntityPolicy off = open(policyDirWithRow("true"));
+    // "true" in this column is the persisted disabled flag; a clean row is not quarantined.
+    assertFalse(off.isEnabled(SignedEntityKind.CARDANO_DATABASE));
+    EntityPolicy on = open(policyDirWithRow("false"));
+    assertTrue(on.isEnabled(SignedEntityKind.CARDANO_DATABASE));
+  }
 }

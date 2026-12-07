@@ -81,4 +81,48 @@ final class IncrementalTrioDigesterPrunedStoreTest {
       assertEquals(2, new IncrementalTrioDigester(TINY).collectChunkBlocks(db, 1).size());
     }
   }
+
+  // AD60 (-/regression): a prune landing between the gate and the walk is empty, not an
+  // unchecked IllegalStateException.
+  @Test
+  void ad60PruneBetweenGateAndWalkIsEmpty(@TempDir Path dir) {
+    try (ImmutableDb db = store(dir.resolve("db"))) {
+      IncrementalTrioDigester digester = new IncrementalTrioDigester(TINY);
+      var result =
+          digester.reconstructTrio(
+              db,
+              1,
+              (d, chunk) -> {
+                d.pruneBelow(20); // the prune lands after the gate check
+                return digester.collectChunkBlocks(d, chunk); // throws: chunk 1 is gone
+              });
+      assertEquals(java.util.Optional.empty(), result);
+    }
+  }
+
+  // AD60 (-): a read failure with the gate still open is a real fault and still propagates.
+  @Test
+  void ad60ReadFailureWithTheGateOpenStillThrows(@TempDir Path dir) {
+    try (ImmutableDb db = store(dir.resolve("db"))) {
+      IncrementalTrioDigester digester = new IncrementalTrioDigester(TINY);
+      assertThrows(
+          IllegalStateException.class,
+          () ->
+              digester.reconstructTrio(
+                  db,
+                  1,
+                  (d, chunk) -> {
+                    throw new IllegalStateException("boom");
+                  }));
+    }
+  }
+
+  // AD60 (+): the intact store reconstructs through the seam.
+  @Test
+  void ad60IntactStoreStillReconstructs(@TempDir Path dir) {
+    try (ImmutableDb db = store(dir.resolve("db"))) {
+      IncrementalTrioDigester digester = new IncrementalTrioDigester(TINY);
+      assertEquals(true, digester.reconstructTrio(db, 1).isPresent());
+    }
+  }
 }

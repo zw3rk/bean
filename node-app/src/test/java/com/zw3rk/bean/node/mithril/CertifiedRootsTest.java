@@ -339,4 +339,47 @@ final class CertifiedRootsTest {
     }
     assertThrows(IllegalArgumentException.class, () -> CertifiedRoots.defaultAggregator("nope"));
   }
+
+  // AD54: the epoch carried into Certified is the verified certificate's, not the listing's.
+  @Test
+  void ad54CertifiedCarriesTheVerifiedCertificateEpoch() throws IOException {
+    FakeCertifyingAggregator agg =
+        new FakeCertifyingAggregator()
+            .addCdbListedEpoch(9999, 659, 9232, "c9232", "bb".repeat(32))
+            .addCtxListedEpoch(8888, 659, 149, "t149", "11".repeat(32));
+    assertEquals(
+        659, roots(agg, new RecordingVerifier(true)).newestCdbWithin(9233).orElseThrow().epoch());
+    assertEquals(
+        659, roots(agg, new RecordingVerifier(true)).newestCtxWithin(150).orElseThrow().epoch());
+  }
+
+  // AD54 (+): an honest listing still yields its epoch (regression of the existing CDB test).
+  @Test
+  void ad54HonestListingEpochIsUnchanged() throws IOException {
+    FakeCertifyingAggregator agg =
+        new FakeCertifyingAggregator().addCdb(659, 9232, "c9232", "bb".repeat(32));
+    assertEquals(
+        659, roots(agg, new RecordingVerifier(true)).newestCdbWithin(9233).orElseThrow().epoch());
+  }
+
+  // AD55 (-): a Long.MAX_VALUE row is ignored before any chain walk; (+) the valid row is chosen.
+  @Test
+  void ad55MaxValueBlockNumberRowIsIgnored() throws IOException {
+    FakeCertifyingAggregator agg =
+        new FakeCertifyingAggregator()
+            .addCtx(659, Long.MAX_VALUE, Long.MAX_VALUE, "tmax", "22".repeat(32))
+            .addCtx(659, -5, -5, "tneg", "33".repeat(32))
+            .addCtx(659, 149, 149, "t149", "11".repeat(32));
+    RecordingVerifier v = new RecordingVerifier(true);
+    CertifiedRoots.Certified c = roots(agg, v).newestCtxWithin(150).orElseThrow();
+    assertEquals(149, c.number());
+    assertEquals(1, v.chains.size(), "only the valid row's chain was walked");
+    assertEquals(
+        Optional.empty(),
+        roots(
+                new FakeCertifyingAggregator()
+                    .addCtx(659, Long.MAX_VALUE, Long.MAX_VALUE, "tmax", "22".repeat(32)),
+                new RecordingVerifier(true))
+            .newestCtxWithin(150));
+  }
 }

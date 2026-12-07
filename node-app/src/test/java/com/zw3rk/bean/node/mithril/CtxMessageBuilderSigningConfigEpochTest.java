@@ -112,4 +112,23 @@ final class CtxMessageBuilderSigningConfigEpochTest {
       chainDb.close();
     }
   }
+
+  // AD56: epoch 0 saturates to epoch 0 (never /protocol-configuration/-1) and still builds a beacon.
+  @Test
+  void ad56EpochZeroRequestsEpochZeroNotMinusOne(@TempDir Path dir) throws IOException {
+    ChainDb chainDb = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2000);
+    try {
+      RecordingAggregator aggregator = new RecordingAggregator();
+      CtxMessageBuilder builder =
+          new CtxMessageBuilder(chainDb, TxRangeRootStore.unavailable(), aggregator);
+      Optional<Beacon> beacon = builder.beaconFor(new TimePoint(0, 9233, Optional.of(TIP)));
+      assertEquals(List.of(0L), aggregator.requested);
+      assertEquals(true, beacon.isPresent(), "epoch 0 builds a CTx beacon");
+      // (+) a normal epoch still requests E-1
+      builder.beaconFor(new TimePoint(659, 9233, Optional.of(TIP)));
+      assertEquals(List.of(0L, 658L), aggregator.requested);
+    } finally {
+      chainDb.close();
+    }
+  }
 }

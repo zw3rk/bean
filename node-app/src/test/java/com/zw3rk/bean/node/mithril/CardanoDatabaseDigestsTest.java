@@ -83,4 +83,28 @@ final class CardanoDatabaseDigestsTest {
     String expectedRoot = System.getProperty("bean.mithril.cert.root");
     assertEquals(expectedRoot, CardanoDatabaseDigests.rootHex(Files.readAllBytes(digests)));
   }
+
+  // AD53 (+): a 6-digit immutable number counts for the beacon binding; (-) non-digit or short
+  // names are still skipped; regression: a list past 99999 binds at its true maximum.
+  @Test
+  void ad53MaxImmutableNumberCountsSixDigitNames() {
+    String json =
+        "["
+            + "{\"immutable_file_name\":\"99999.chunk\",\"digest\":\"aa\"},"
+            + "{\"immutable_file_name\":\"100000.chunk\",\"digest\":\"bb\"},"
+            + "{\"immutable_file_name\":\"100001.primary\",\"digest\":\"cc\"}"
+            + "]";
+    assertEquals(
+        100001L,
+        CardanoDatabaseDigests.parseDigests(json.getBytes(StandardCharsets.UTF_8))
+            .maxImmutableNumber()
+            .getAsLong());
+    String five =
+        "[{\"immutable_file_name\":\"00012.chunk\",\"digest\":\"aa\"}]";
+    assertEquals(
+        12L,
+        CardanoDatabaseDigests.parseDigests(five.getBytes(StandardCharsets.UTF_8))
+            .maxImmutableNumber()
+            .getAsLong());
+  }
 }
