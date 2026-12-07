@@ -379,9 +379,10 @@ public final class LocliTraceEmitter implements Flushable, Closeable {
         || value instanceof Byte) {
       sb.append(value);
     } else if (value instanceof Double d) {
-      sb.append(Double.toString(d));
+      // AD193: NaN/Infinity are not JSON; aeson renders a non-finite Double as null.
+      sb.append(Double.isFinite(d) ? Double.toString(d) : "null");
     } else if (value instanceof Float f) {
-      sb.append(Float.toString(f));
+      sb.append(Float.isFinite(f) ? Float.toString(f) : "null");
     } else if (value instanceof Map<?, ?> map) {
       sb.append('{');
       boolean first = true;

@@ -124,7 +124,7 @@ public final class Cdf {
    * @throws IllegalArgumentException if {@code q} is outside [0, 1].
    */
   public double percentile(double q) {
-    if (q < 0.0 || q > 1.0) {
+    if (!(q >= 0.0 && q <= 1.0)) { // AD192: also refuses NaN
       throw new IllegalArgumentException("quantile out of range [0,1]: " + q);
     }
     if (count == 0) {
