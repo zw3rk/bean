@@ -22,13 +22,19 @@
 #   3. local-n2c serves a temporary N2C socket and query-tip, a separate client process, gets the
 #      tip (the origin: local-n2c has no chain) over that socket;
 #   4. with no Java reachable (BEAN_JAVA and JAVA_HOME unset, PATH without java) the launcher exits
-#      non-zero with the install instructions.
+#      non-zero with the install instructions (portable only: a -standalone distribution runs
+#      steps 1-3 with no Java at all, on its bundled runtime/, and skips this refusal).
 # Every step is bounded; the local-n2c server is stopped by its pid.
 #
-# usage: scripts/smoke-distribution.sh UNPACKED_DIR EXPECTED_VERSION
+# usage: scripts/smoke-distribution.sh [--standalone] UNPACKED_DIR EXPECTED_VERSION
 set -euo pipefail
-DIR=$(cd "${1:?usage: smoke-distribution.sh UNPACKED_DIR EXPECTED_VERSION}" && pwd -P)
-VERSION=${2:?usage: smoke-distribution.sh UNPACKED_DIR EXPECTED_VERSION}
+STANDALONE=0
+if [[ "${1-}" == --standalone ]]; then
+  STANDALONE=1
+  shift
+fi
+DIR=$(cd "${1:?usage: smoke-distribution.sh [--standalone] UNPACKED_DIR EXPECTED_VERSION}" && pwd -P)
+VERSION=${2:?usage: smoke-distribution.sh [--standalone] UNPACKED_DIR EXPECTED_VERSION}
 LAUNCHER="$DIR/bin/cardano-bean"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/bean-smoke.XXXXXX")
 server=
@@ -42,19 +48,41 @@ fail() {
   exit 1
 }
 
-help=$("$LAUNCHER" --help)
+# No Java at all: a PATH holding only the tools the launcher itself needs, without any java. A
+# -standalone distribution runs every step below under this environment, proving the bundled
+# runtime/ carries it with no system Java installed.
+nojava="$WORK/nojava-bin"
+mkdir "$nojava"
+for tool in bash env cat dirname uname sed head tr; do
+  ln -s "$(command -v "$tool")" "$nojava/$tool"
+done
+run_launcher() {
+  if ((STANDALONE)); then
+    env -u BEAN_JAVA -u JAVA_HOME PATH="$nojava" "$LAUNCHER" "$@"
+  else
+    "$LAUNCHER" "$@"
+  fi
+}
+
+if ((STANDALONE)); then
+  [[ -x "$DIR/runtime/bin/java" ]] \
+    || fail "the standalone distribution has no bundled runtime/bin/java"
+  printf 'BEAN_SMOKE_STANDALONE_RUNTIME_OK\n'
+fi
+
+help=$(run_launcher --help)
 printf '%s\n' "$help"
 [[ "$help" == *"cardano-bean node distribution $VERSION"* ]] || fail "--help does not print version $VERSION"
-[[ "$("$LAUNCHER" --version)" == "cardano-bean $VERSION" ]] || fail "--version does not print $VERSION"
+[[ "$(run_launcher --version)" == "cardano-bean $VERSION" ]] || fail "--version does not print $VERSION"
 printf 'BEAN_SMOKE_HELP_OK version=%s\n' "$VERSION"
 
-smoke=$("$LAUNCHER" native-smoke)
+smoke=$(run_launcher native-smoke)
 printf '%s\n' "$smoke"
 [[ "$smoke" == *NODE_DISTRIBUTION_NATIVE_OK* ]] || fail "native-smoke did not print NODE_DISTRIBUTION_NATIVE_OK"
 
 # A short socket path: AF_UNIX paths are limited to ~104 bytes.
 socket="$WORK/n2c.sock"
-"$LAUNCHER" local-n2c --socket "$socket" --magic 2 >"$WORK/local-n2c.log" 2>&1 &
+run_launcher local-n2c --socket "$socket" --magic 2 >"$WORK/local-n2c.log" 2>&1 &
 server=$!
 for _ in $(seq 1 120); do
   grep -q 'serving N2C' "$WORK/local-n2c.log" 2>/dev/null && break
@@ -63,7 +91,7 @@ for _ in $(seq 1 120); do
 done
 grep -q 'serving N2C' "$WORK/local-n2c.log" || { cat "$WORK/local-n2c.log" >&2; fail "local-n2c did not start within 60 s"; }
 cat "$WORK/local-n2c.log"
-tip=$("$LAUNCHER" query-tip --socket "$socket" --magic 2)
+tip=$(run_launcher query-tip --socket "$socket" --magic 2)
 printf '%s\n' "$tip"
 [[ "$tip" == "N2C_TIP origin" ]] || fail "query-tip over the local-n2c socket returned: $tip"
 kill "$server"
@@ -71,12 +99,10 @@ wait "$server" 2>/dev/null || true
 server=
 printf 'BEAN_SMOKE_LOCAL_N2C_OK\n'
 
-# No Java at all: a PATH holding only the tools the launcher itself needs, without any java.
-nojava="$WORK/nojava-bin"
-mkdir "$nojava"
-for tool in bash env cat dirname uname sed head tr; do
-  ln -s "$(command -v "$tool")" "$nojava/$tool"
-done
+if ((STANDALONE)); then
+  printf 'PASS: standalone distribution smoke (%s)\n' "$VERSION"
+  exit 0
+fi
 set +e
 out=$(env -u BEAN_JAVA -u JAVA_HOME PATH="$nojava" "$LAUNCHER" native-smoke 2>&1)
 status=$?

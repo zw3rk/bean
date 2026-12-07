@@ -491,4 +491,70 @@ expect_failure "stage non-overwrite" "output target already exists" \
 expect_failure "stage source-tree output" "output target must be outside the source repository" \
   "$STAGER" --source-sha "$SOURCE_SHA" --output "$ROOT/build/forbidden-node-distribution"
 
+# A -standalone sibling is the portable bundle plus its own README and a jlink runtime/: both
+# archives land in the repository ledger, and the verifier accepts the pair.
+standalone_bundle=$(fresh_bundle standalone-portable)
+standalone_sibling="$TMP/standalone-sibling"
+cp -R "$standalone_bundle" "$standalone_sibling"
+mkdir -p "$standalone_sibling/runtime/bin" "$standalone_sibling/runtime/lib"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$standalone_sibling/runtime/bin/java"
+chmod 0555 "$standalone_sibling/runtime/bin/java"
+printf 'fake runtime image\n' >"$standalone_sibling/runtime/lib/modules"
+printf '# cardano-bean node distribution, standalone edition\n' >"$standalone_sibling/README.md"
+standalone_repository="$TMP/standalone-repository"
+mkdir "$standalone_repository"
+"$GENERATOR" --write --source-sha "$SOURCE_SHA" --os "$OS" --arch "$ARCH" \
+  --bundle "$standalone_bundle" --repository "$standalone_repository" \
+  --standalone-bundle "$standalone_sibling" --standalone-modules 'java.base,java.logging' >/dev/null
+STANDALONE_NAME="cardano-bean-node-$VERSION-$OS-$ARCH-standalone"
+[[ -f "$standalone_repository/$STANDALONE_NAME.tar.gz" ]] \
+  || fail "the standalone sibling archive is missing"
+[[ -f "$standalone_repository/standalone-contents.sha256.tsv" ]] \
+  || fail "the standalone payload checksum ledger is missing"
+grep -Fxq "standalone_archive=$STANDALONE_NAME.tar.gz" "$standalone_repository/provenance.properties" \
+  || fail "provenance does not name the standalone archive"
+grep -Fxq 'standalone_java_runtime=BUNDLED_JLINK_JAVA_25_RUNTIME_IMAGE' \
+  "$standalone_repository/provenance.properties" \
+  || fail "provenance does not name the bundled runtime"
+grep -Fxq 'standalone_java_modules=java.base,java.logging' \
+  "$standalone_repository/provenance.properties" \
+  || fail "provenance does not record the standalone module list"
+[[ $(grep -c '' "$standalone_repository/sha256sums.tsv") -eq 7 ]] \
+  || fail "the repository ledger does not record both archives"
+standalone_output=$("$VERIFIER" --source-sha "$SOURCE_SHA" "$standalone_repository" 2>&1) \
+  || fail "standalone distribution failed verification: $standalone_output"
+assert_contains "standalone distribution" "$standalone_output" \
+  "PASS: verified pinned local node distribution"
+second_standalone_repository="$TMP/standalone-second-repository"
+mkdir "$second_standalone_repository"
+"$GENERATOR" --write --source-sha "$SOURCE_SHA" --os "$OS" --arch "$ARCH" \
+  --bundle "$standalone_bundle" --repository "$second_standalone_repository" \
+  --standalone-bundle "$standalone_sibling" --standalone-modules 'java.base,java.logging' >/dev/null
+cmp -s "$standalone_repository/$STANDALONE_NAME.tar.gz" \
+  "$second_standalone_repository/$STANDALONE_NAME.tar.gz" \
+  || fail "repeated standalone archives are not byte-identical"
+
+missing_modules_repository="$TMP/standalone-missing-modules-repository"
+mkdir "$missing_modules_repository"
+expect_failure "standalone without modules" "--standalone-modules is required" \
+  "$GENERATOR" --write --source-sha "$SOURCE_SHA" --os "$OS" --arch "$ARCH" \
+  --bundle "$standalone_bundle" --repository "$missing_modules_repository" \
+  --standalone-bundle "$standalone_sibling"
+
+jdk_standalone_sibling="$TMP/jdk-standalone-sibling"
+cp -R "$standalone_sibling" "$jdk_standalone_sibling"
+mkdir "$jdk_standalone_sibling/jdk"
+jdk_standalone_repository="$TMP/jdk-standalone-repository"
+mkdir "$jdk_standalone_repository"
+expect_failure "standalone with JDK" "must not bundle a JDK" \
+  "$GENERATOR" --write --source-sha "$SOURCE_SHA" --os "$OS" --arch "$ARCH" \
+  --bundle "$standalone_bundle" --repository "$jdk_standalone_repository" \
+  --standalone-bundle "$jdk_standalone_sibling" --standalone-modules 'java.base'
+
+missing_standalone_archive="$TMP/missing-standalone-archive"
+cp -R "$standalone_repository" "$missing_standalone_archive"
+rm "$missing_standalone_archive/$STANDALONE_NAME.tar.gz"
+expect_failure "missing standalone archive" "missing standalone node distribution archive" \
+  "$VERIFIER" --source-sha "$SOURCE_SHA" "$missing_standalone_archive"
+
 printf 'PASS: pinned local node distribution fixtures\n'

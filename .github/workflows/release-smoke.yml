@@ -9,12 +9,16 @@ name: release-smoke
 #                 FALLS BACK to the pinned-source script (scripts/build-portable-natives.sh), then
 #                 the fallback goes away. Windows is cross-built with MinGW-w64
 #   jars          the jars, once, with Gradle inside `nix develop` (jars are platform-independent)
-#   assemble      one package per platform from those jars + natives (scripts/stage-local-node-
-#                 distribution.sh), in the release asset layout: the archive unprefixed, the four
-#                 metadata files prefixed with the platform
-#   install-test  each package on a stock image whose Java 25 came from the OS package manager:
-#                 sha256sums, unpack, portability gate, --help, native-smoke, local-n2c + query-tip,
-#                 and the launcher with no Java (must fail with the install instructions)
+#   assemble      two packages per platform from those jars + natives (scripts/stage-local-node-
+#                 distribution.sh --standalone-jdk): the portable archive (needs a system Java 25)
+#                 and the -standalone archive (a jlink-built runtime/ is bundled, no Java needed),
+#                 in the release asset layout: each archive unprefixed, the metadata files prefixed
+#                 with the platform, with BOTH archives recorded in <platform>-sha256sums.tsv
+#   install-test  each package on a stock image: first the -standalone archive with NO Java
+#                 installed at all (sha256sums, unpack, portability gate, --help, native-smoke,
+#                 local-n2c + query-tip on the bundled runtime), then the portable archive whose
+#                 Java 25 came from the OS package manager (plus the launcher with no Java, which
+#                 must fail with the install instructions)
 #   notebooks     notebooks.yml: install.nb and the Mithril sync walkthrough, executed and verified
 on:
   # A push to a release-smoke/** branch runs the workflow with its defaults; workflow_dispatch needs
@@ -217,6 +221,31 @@ jobs:
         with:
           name: jars
           path: ${{ runner.temp }}/jars
+      # The standalone edition's Java 25 runtime is linked from the target platform's jmods with
+      # the host jlink (cross-platform from this Linux host): the Adoptium jmods-only image for
+      # the matrix platform, pinned to the exact release the Nix dev shell's Temurin 25 ships
+      # (currently 25.0.3; the stager fails closed when the host jlink major disagrees).
+      - name: Fetch the target platform jmods (Adoptium Temurin 25)
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          TEMURIN_JMODS_VERSION: jdk-25.0.3+9
+        run: |
+          set -euo pipefail
+          case "$PLATFORM" in
+            linux-x86_64) jmods_os=linux; jmods_arch=x64 ;;
+            linux-aarch64) jmods_os=linux; jmods_arch=aarch64 ;;
+            darwin-aarch64) jmods_os=mac; jmods_arch=aarch64 ;;
+            windows-x86_64) jmods_os=windows; jmods_arch=x64 ;;
+            *) echo "unknown platform: $PLATFORM" >&2; exit 2 ;;
+          esac
+          url="https://api.adoptium.net/v3/binary/version/$TEMURIN_JMODS_VERSION/$jmods_os/$jmods_arch/jmods/hotspot/normal/eclipse"
+          curl -fsSL --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/jmods.tar.gz" "$url"
+          mkdir -p "$RUNNER_TEMP/jmods"
+          tar -xzf "$RUNNER_TEMP/jmods.tar.gz" -C "$RUNNER_TEMP/jmods"
+          top=$(tar -tzf "$RUNNER_TEMP/jmods.tar.gz" | head -n 1 | cut -d/ -f1)
+          test "$top" = "$TEMURIN_JMODS_VERSION-jmods"
+          test -f "$RUNNER_TEMP/jmods/$top/java.base.jmod"
+          echo "JMODS_DIR=$RUNNER_TEMP/jmods/$top" >>"$GITHUB_ENV"
       - name: Assemble the package at the exact checked-out sha
         env:
           VERSION_INPUT: ${{ inputs.version }}
@@ -230,10 +259,11 @@ jobs:
           out="$RUNNER_TEMP/dist-$PLATFORM"
           nix develop -c scripts/stage-local-node-distribution.sh --source-sha "$sha" \
             --output "$out" --natives "$RUNNER_TEMP/natives" --jars "$RUNNER_TEMP/jars" \
+            --standalone-jdk "$JMODS_DIR" \
             ${VERSION_INPUT:+--version "$VERSION_INPUT"}
-          # The release asset layout: the archive keeps its own name (it carries the platform, and
-          # sha256sums.tsv names it so); the four metadata files get the platform as a prefix so the
-          # platforms do not collide in one release.
+          # The release asset layout: each archive keeps its own name (it carries the platform, and
+          # sha256sums.tsv names it so, portable and -standalone alike); the metadata files get the
+          # platform as a prefix so the platforms do not collide in one release.
           mkdir -p "$RUNNER_TEMP/upload"
           for f in "$out"/*; do
             case "$(basename "$f")" in
@@ -284,6 +314,45 @@ jobs:
         with:
           name: dist-${{ matrix.platform }}
           path: ${{ runner.temp }}/package
+      # The -standalone archive first, with NO Java installed: the bundled runtime/ must
+      # carry every step on the stock host.
+      - name: Standalone 1-2. Verify the sha256sums and unpack
+        shell: bash
+        working-directory: ${{ runner.temp }}/package
+        run: |
+          set -euo pipefail
+          archive="cardano-bean-node-$VERSION-$PLATFORM-standalone.tar.gz"
+          sum=$(command -v sha256sum >/dev/null && echo sha256sum || echo 'shasum -a 256')
+          check=$(awk -F'\t' -v f="$archive" '$1 == f { print $2 "  " $1 }' "$PLATFORM-sha256sums.tsv" \
+            | $sum -c -)
+          echo "$check"
+          [ "$check" = "$archive: OK" ]
+          tar -xzf "$archive"
+          ls "cardano-bean-node-$VERSION-$PLATFORM-standalone"
+      - name: Standalone 3. Portability gate (no /nix/store, system-only native dependencies)
+        shell: bash
+        env:
+          JAVA_HOME: ''
+        run: scripts/check-distribution-portable.sh "$RUNNER_TEMP/package/cardano-bean-node-$VERSION-$PLATFORM-standalone"
+      - name: Standalone 4-6. --help, native-smoke, local-n2c + query-tip with NO Java installed
+        shell: bash
+        env:
+          # A PATH without java and a bogus JAVA_HOME: the launcher can only succeed on the
+          # bundled runtime/bin/java (a host java elsewhere on the image stays invisible).
+          JAVA_HOME: /nonexistent-bean-standalone-java-home
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/standalone-bin"
+          for tool in bash env cat dirname uname sed head tr grep sleep seq mktemp mkdir rm; do
+            ln -sf "$(command -v "$tool")" "$RUNNER_TEMP/standalone-bin/$tool"
+          done
+          export PATH="$RUNNER_TEMP/standalone-bin"
+          if command -v java >/dev/null 2>&1; then
+            echo 'a java is still on PATH' >&2
+            exit 1
+          fi
+          scripts/smoke-distribution.sh --standalone \
+            "$RUNNER_TEMP/package/cardano-bean-node-$VERSION-$PLATFORM-standalone" "$VERSION"
       - name: Install Java 25 with the OS package manager
         shell: bash
         run: |
@@ -366,6 +435,35 @@ jobs:
         with:
           name: dist-windows-x86_64
           path: ${{ runner.temp }}\package
+      # The -standalone archive first, with NO Java installed: the bundled runtime\ must
+      # carry every step on the stock host.
+      - name: Standalone 1-2. Verify the sha256sums and unpack
+        working-directory: ${{ runner.temp }}\package
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = "cardano-bean-node-$env:VERSION-$env:PLATFORM-standalone.zip"
+          $row = Get-Content "$env:PLATFORM-sha256sums.tsv" | Where-Object { $_ -like "$archive`t*" }
+          if (-not $row) { throw "$archive is not in $env:PLATFORM-sha256sums.tsv" }
+          $expected = ($row -split "`t")[1]
+          $actual = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLower()
+          if ($actual -ne $expected) { throw "sha256 mismatch: $actual, expected $expected" }
+          Write-Output "${archive}: OK"
+          Expand-Archive -Path $archive -DestinationPath .
+          Get-ChildItem "cardano-bean-node-$env:VERSION-$env:PLATFORM-standalone"
+      - name: Standalone 3. Portability gate (no /nix/store, system-only DLL imports)
+        shell: bash
+        run: scripts/check-distribution-portable.sh "$RUNNER_TEMP/package/cardano-bean-node-$VERSION-$PLATFORM-standalone"
+      - name: Standalone 4-6. --help, native-smoke, local-n2c + query-tip with NO Java installed
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # A PATH with only the system directories and no JAVA_HOME: the launcher can only
+          # succeed on the bundled runtime\bin\java.exe. (WindowsPowerShell stays: bin\cardano-bean.cmd
+          # runs bin\cardano-bean.ps1 through powershell.exe, like the no-Java check below.)
+          Remove-Item Env:BEAN_JAVA -ErrorAction SilentlyContinue
+          Remove-Item Env:JAVA_HOME -ErrorAction SilentlyContinue
+          $env:Path = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+          if (Get-Command java.exe -ErrorAction SilentlyContinue) { throw 'a java is still on PATH' }
+          & scripts\smoke-distribution.ps1 -Dir "$env:RUNNER_TEMP\package\cardano-bean-node-$env:VERSION-$env:PLATFORM-standalone" -Version $env:VERSION -Standalone
       - name: Install Java 25 (winget, else Chocolatey)
         run: |
           $ErrorActionPreference = 'Stop'

@@ -16,7 +16,8 @@
 #
 # cardano-bean node distribution launcher (Windows). bin\cardano-bean.cmd runs this script; the
 # stager substitutes the version. Same subcommands and the same Java lookup as bin/cardano-bean on
-# Linux/macOS: $env:BEAN_JAVA, then $env:JAVA_HOME\bin\java.exe, then java on PATH; Java 25+.
+# Linux/macOS: $env:BEAN_JAVA, then the bundled standalone runtime\bin\java.exe, then
+# $env:JAVA_HOME\bin\java.exe, then java on PATH; Java 25+.
 $ErrorActionPreference = 'Stop'
 $Version = '@VERSION@'
 $MinJava = 25
@@ -33,7 +34,8 @@ usage:
   cardano-bean mithril-download --network NETWORK [--db DIR]
   cardano-bean [run-node] <FullNodeMain arguments...>   (not supported on Windows yet)
 
-Needs Java 25 or newer: %BEAN_JAVA%, else %JAVA_HOME%\bin\java.exe, else java on PATH.
+Needs Java 25 or newer: %BEAN_JAVA%, else the bundled runtime\bin\java.exe (-standalone),
+else %JAVA_HOME%\bin\java.exe, else java on PATH.
 JVM options (heap, system properties) go in %BEAN_JAVA_OPTS%, for example BEAN_JAVA_OPTS=-Xmx5g.
 local-n2c starts only a temporary AF_UNIX N2C server; it opens no external network connection.
 '@
@@ -54,6 +56,8 @@ To use a specific runtime, set BEAN_JAVA to its java.exe or JAVA_HOME to its hom
 function Find-Java {
   if ($env:BEAN_JAVA) {
     $candidate = $env:BEAN_JAVA; $source = '%BEAN_JAVA%'
+  } elseif (Test-Path -LiteralPath (Join-Path $Here 'runtime\bin\java.exe') -PathType Leaf) {
+    $candidate = Join-Path $Here 'runtime\bin\java.exe'; $source = 'runtime\bin\java.exe'
   } elseif ($env:JAVA_HOME) {
     $candidate = Join-Path $env:JAVA_HOME 'bin\java.exe'; $source = '%JAVA_HOME%\bin\java.exe'
   } else {

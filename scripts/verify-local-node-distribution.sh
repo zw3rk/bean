@@ -100,9 +100,34 @@ EXPECTED_ARCHIVE="cardano-bean-node-$VERSION-$OS-$ARCH.$ARCHIVE_EXT"
 [[ "$ARCHIVE" == "$EXPECTED_ARCHIVE" ]] || fail "provenance archive name mismatch"
 [[ -f "$REPOSITORY/$ARCHIVE" ]] || fail "missing node distribution archive: $ARCHIVE"
 
+# The standalone sibling is optional; when declared, its archive, its contents ledger and its
+# module list must all agree, so a half-present standalone edition fails closed either way.
+STANDALONE_ARCHIVE=$(sed -n 's/^standalone_archive=//p' "$REPOSITORY/provenance.properties")
+STANDALONE_MODULES=$(sed -n 's/^standalone_java_modules=//p' "$REPOSITORY/provenance.properties")
+STANDALONE_CONTENTS=standalone-contents.sha256.tsv
+STANDALONE=0
+if [[ -n "$STANDALONE_ARCHIVE" || -n "$STANDALONE_MODULES" ]]; then
+  [[ -n "$STANDALONE_ARCHIVE" && -n "$STANDALONE_MODULES" ]] \
+    || fail "standalone provenance is incomplete (standalone_archive without standalone_java_modules or vice versa)"
+  [[ "$STANDALONE_MODULES" =~ ^[a-z][a-z0-9._]*(,[a-z][a-z0-9._]*)*$ ]] \
+    || fail "standalone provenance names no valid Java module list"
+  EXPECTED_STANDALONE="cardano-bean-node-$VERSION-$OS-$ARCH-standalone.$ARCHIVE_EXT"
+  [[ "$STANDALONE_ARCHIVE" == "$EXPECTED_STANDALONE" ]] \
+    || fail "provenance standalone archive name mismatch"
+  [[ -f "$REPOSITORY/$STANDALONE_ARCHIVE" ]] \
+    || fail "missing standalone node distribution archive: $STANDALONE_ARCHIVE"
+  [[ -f "$REPOSITORY/$STANDALONE_CONTENTS" ]] \
+    || fail "missing standalone payload checksum ledger: $STANDALONE_CONTENTS"
+  STANDALONE=1
+fi
+
 expected_files=$(
-  printf '%s\n' "$ARCHIVE" contents.sha256.tsv provenance.properties sbom.cdx.json sha256sums.tsv \
-    | sort
+  {
+    printf '%s\n' "$ARCHIVE" contents.sha256.tsv provenance.properties sbom.cdx.json sha256sums.tsv
+    if ((STANDALONE)); then
+      printf '%s\n' "$STANDALONE_ARCHIVE" "$STANDALONE_CONTENTS"
+    fi
+  } | sort
 )
 actual_files=$(find "$REPOSITORY" -mindepth 1 -maxdepth 1 -type f -exec basename {} \; | sort)
 [[ "$actual_files" == "$expected_files" ]] \
@@ -126,46 +151,71 @@ for required in "$ARCHIVE" contents.sha256.tsv provenance.properties sbom.cdx.js
   [[ -n "${CHECKED[$required]+x}" ]] \
     || fail "distribution checksum ledger omits: $required"
 done
-[[ "${#CHECKED[@]}" -eq 4 ]] || fail "distribution checksum ledger contains extra rows"
+if ((STANDALONE)); then
+  for required in "$STANDALONE_ARCHIVE" "$STANDALONE_CONTENTS"; do
+    [[ -n "${CHECKED[$required]+x}" ]] \
+      || fail "distribution checksum ledger omits: $required"
+  done
+  [[ "${#CHECKED[@]}" -eq 6 ]] || fail "distribution checksum ledger contains extra rows"
+else
+  [[ "${#CHECKED[@]}" -eq 4 ]] || fail "distribution checksum ledger contains extra rows"
+fi
 
 TOP="${ARCHIVE%."$ARCHIVE_EXT"}"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-node-distribution-verify.XXXXXX")
-trap 'remove_tree "$TMP"' EXIT
-if [[ "$ARCHIVE_EXT" == zip ]]; then
-  # Same guarantees as the tar checks below, for the Windows zip: every entry under the one
-  # top-level directory, no absolute path, no `..`, no symlink.
-  python3 -I "$ROOT/scripts/distribution-zip.py" check "$REPOSITORY/$ARCHIVE" "$TOP" \
-    || fail "node distribution archive contains an unsafe path or a forbidden archive member type"
-  python3 -I "$ROOT/scripts/distribution-zip.py" extract "$REPOSITORY/$ARCHIVE" "$TMP"
-else
-  if ! gzip -t "$REPOSITORY/$ARCHIVE"; then
-    fail "node distribution archive is not valid gzip"
+TMP_STANDALONE=
+trap 'remove_tree "$TMP"; remove_tree "${TMP_STANDALONE:-}"' EXIT
+
+# Unpacks one distribution archive with the same guarantees for tar.gz and zip: every entry under
+# the one top-level directory, no absolute path, no `..`, no symlink, no non-file member.
+unpack_archive() {
+  local archive_path=$1 top_name=$2 dest_dir=$3
+  mkdir -p "$dest_dir"
+  if [[ "$ARCHIVE_EXT" == zip ]]; then
+    # Same guarantees as the tar checks below, for the Windows zip: every entry under the one
+    # top-level directory, no absolute path, no `..`, no symlink.
+    python3 -I "$ROOT/scripts/distribution-zip.py" check "$archive_path" "$top_name" \
+      || fail "node distribution archive contains an unsafe path or a forbidden archive member type"
+    python3 -I "$ROOT/scripts/distribution-zip.py" extract "$archive_path" "$dest_dir"
+  else
+    if ! gzip -t "$archive_path"; then
+      fail "node distribution archive is not valid gzip"
+    fi
+    if ! tar -tzf "$archive_path" \
+      | perl -ne '
+          chomp;
+          $bad = 1 if m{\A/} || m{(?:\A|/)[.][.](?:/|\z)} || index($_, "\0") >= 0;
+          END { exit($bad ? 1 : 0) }
+        '; then
+      fail "node distribution archive contains an unsafe path"
+    fi
+    if ! tar -tvzf "$archive_path" \
+      | awk 'substr($0, 1, 1) !~ /^[-d]$/ { bad = 1 } END { exit bad }'; then
+      fail "node distribution archive contains a forbidden archive member type"
+    fi
+    tar -xzf "$archive_path" -C "$dest_dir"
   fi
-  if ! tar -tzf "$REPOSITORY/$ARCHIVE" \
-    | perl -ne '
-        chomp;
-        $bad = 1 if m{\A/} || m{(?:\A|/)[.][.](?:/|\z)} || index($_, "\0") >= 0;
-        END { exit($bad ? 1 : 0) }
-      '; then
-    fail "node distribution archive contains an unsafe path"
+  [[ -d "$dest_dir/$top_name" ]] || fail "archive lacks its exact immutable top-level directory"
+  if find "$dest_dir" -mindepth 1 -maxdepth 1 ! -name "$top_name" -print -quit | grep -q .; then
+    fail "archive contains more than one top-level entry"
   fi
-  if ! tar -tvzf "$REPOSITORY/$ARCHIVE" \
-    | awk 'substr($0, 1, 1) !~ /^[-d]$/ { bad = 1 } END { exit bad }'; then
-    fail "node distribution archive contains a forbidden archive member type"
+  if find "$dest_dir/$top_name" -type l -print -quit | grep -q .; then
+    fail "node distribution archive contains a symlink"
   fi
-  tar -xzf "$REPOSITORY/$ARCHIVE" -C "$TMP"
-fi
+}
+
+unpack_archive "$REPOSITORY/$ARCHIVE" "$TOP" "$TMP"
 BUNDLE="$TMP/$TOP"
-[[ -d "$BUNDLE" ]] || fail "archive lacks its exact immutable top-level directory"
-if find "$TMP" -mindepth 1 -maxdepth 1 ! -name "$TOP" -print -quit | grep -q .; then
-  fail "archive contains more than one top-level entry"
-fi
-if find "$BUNDLE" -type l -print -quit | grep -q .; then
-  fail "node distribution archive contains a symlink"
+GENERATOR_EXTRA_ARGS=()
+if ((STANDALONE)); then
+  STANDALONE_TOP="$TOP-standalone"
+  TMP_STANDALONE=$(mktemp -d "${TMPDIR:-/tmp}/bean-node-distribution-verify-standalone.XXXXXX")
+  unpack_archive "$REPOSITORY/$STANDALONE_ARCHIVE" "$STANDALONE_TOP" "$TMP_STANDALONE"
+  GENERATOR_EXTRA_ARGS=(--standalone-bundle "$TMP_STANDALONE/$STANDALONE_TOP" --standalone-modules "$STANDALONE_MODULES")
 fi
 
 bash "$GENERATOR" --check ${VERSION_OVERRIDE:+--version "$VERSION_OVERRIDE"} --source-sha "$SOURCE_SHA" --os "$OS" --arch "$ARCH" \
-  --bundle "$BUNDLE" --repository "$REPOSITORY" >/dev/null
+  --bundle "$BUNDLE" --repository "$REPOSITORY" ${GENERATOR_EXTRA_ARGS[@]+"${GENERATOR_EXTRA_ARGS[@]}"} >/dev/null
 
 printf 'PASS: verified pinned local node distribution (%s, %s/%s)\n' \
   "$VERSION" "$OS" "$ARCH"

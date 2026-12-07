@@ -16,7 +16,8 @@
 # limitations under the License.
 #
 # cardano-bean node distribution launcher (Linux, macOS). The stager substitutes the version.
-# It runs on a system-installed Java 25 or newer, found in this order: $BEAN_JAVA, then
+# It runs on a Java 25 or newer runtime, found in this order: $BEAN_JAVA, then the bundled
+# standalone runtime/bin/java when this is a -standalone distribution, then
 # $JAVA_HOME/bin/java, then `java` on PATH. Native libraries come from lib-native/ beside it.
 set -euo pipefail
 VERSION='@VERSION@'
@@ -35,7 +36,8 @@ usage:
   cardano-bean mithril-download --network NETWORK [--db DIR]
   cardano-bean [run-node] <FullNodeMain arguments...>   (run-node --help lists them)
 
-Needs Java 25 or newer: $BEAN_JAVA, else $JAVA_HOME/bin/java, else java on PATH.
+Needs Java 25 or newer: $BEAN_JAVA, else the bundled runtime/bin/java (-standalone),
+else $JAVA_HOME/bin/java, else java on PATH.
 JVM options (heap, system properties) go in $BEAN_JAVA_OPTS, for example BEAN_JAVA_OPTS=-Xmx5g.
 local-n2c starts only a temporary Unix-domain N2C server; it opens no external network connection.
 USAGE
@@ -64,6 +66,8 @@ find_java() {
   local candidate source major
   if [[ -n "${BEAN_JAVA:-}" ]]; then
     candidate=$BEAN_JAVA source='$BEAN_JAVA'
+  elif [[ -x "$HERE/runtime/bin/java" ]]; then
+    candidate=$HERE/runtime/bin/java source='$APP_HOME/runtime/bin/java'
   elif [[ -n "${JAVA_HOME:-}" ]]; then
     candidate=$JAVA_HOME/bin/java source='$JAVA_HOME/bin/java'
   else

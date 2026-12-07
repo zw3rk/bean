@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Generate or check one deterministic CUT-04 node archive plus provenance, SBOM, and checksums.
+# Generate or check one deterministic CUT-04 node archive plus provenance, SBOM, and checksums
+# (with --standalone-bundle, the -standalone sibling archive holding the bundled jlink runtime
+# too, and both archives land in the sha256sums ledger).
 set -euo pipefail
 
 case "${BASH_SOURCE[0]}" in
@@ -22,12 +24,15 @@ OS=
 ARCH=
 BUNDLE=
 REPOSITORY=
+STANDALONE_BUNDLE=
+STANDALONE_MODULES=
 
 usage() {
   printf '%s\n' \
     'usage: scripts/generate-local-node-distribution-evidence.sh <--write|--check>' \
     '       --source-sha COMMIT --os <darwin|linux|windows> --arch <aarch64|x86_64>' \
-    '       --bundle DISTRIBUTION_ROOT --repository OUTPUT_DIRECTORY [--version X.Y.Z[-suffix]]'
+    '       --bundle DISTRIBUTION_ROOT --repository OUTPUT_DIRECTORY [--version X.Y.Z[-suffix]]' \
+    '       [--standalone-bundle STANDALONE_ROOT --standalone-modules MOD1,MOD2,...]'
 }
 
 while (($#)); do
@@ -62,6 +67,14 @@ while (($#)); do
     --repository)
       shift
       REPOSITORY=${1-}
+      ;;
+    --standalone-bundle)
+      shift
+      STANDALONE_BUNDLE=${1-}
+      ;;
+    --standalone-modules)
+      shift
+      STANDALONE_MODULES=${1-}
       ;;
     -h|--help)
       usage
@@ -120,14 +133,20 @@ case "$OS" in
   linux) EXT=so ARCHIVE="$NAME.tar.gz" ;;
   windows) EXT=dll ARCHIVE="$NAME.zip" ;;
 esac
+STANDALONE_NAME="$NAME-standalone"
+STANDALONE_ARCHIVE="$STANDALONE_NAME${ARCHIVE#"$NAME"}"
 ZIP_TOOL="$ROOT/scripts/distribution-zip.py"
 NATIVES_PROPERTIES="lib-native/natives.properties"
 
 if [[ "$MODE" == "check" ]]; then
   TMP_CHECK=$(mktemp -d "${TMPDIR:-/tmp}/bean-node-distribution-check.XXXXXX")
   trap 'remove_tree "$TMP_CHECK"' EXIT
+  CHECK_STANDALONE_ARGS=()
+  if [[ -n "$STANDALONE_BUNDLE" ]]; then
+    CHECK_STANDALONE_ARGS=(--standalone-bundle "$STANDALONE_BUNDLE" --standalone-modules "$STANDALONE_MODULES")
+  fi
   bash "$0" --write ${VERSION_OVERRIDE:+--version "$VERSION_OVERRIDE"} --source-sha "$SOURCE_SHA" --os "$OS" --arch "$ARCH" \
-    --bundle "$BUNDLE" --repository "$TMP_CHECK" >/dev/null
+    --bundle "$BUNDLE" --repository "$TMP_CHECK" ${CHECK_STANDALONE_ARGS[@]+"${CHECK_STANDALONE_ARGS[@]}"} >/dev/null
   if ! diff -r "$TMP_CHECK" "$REPOSITORY" >/dev/null; then
     diff -r "$TMP_CHECK" "$REPOSITORY" >&2 || true
     fail "node distribution evidence or archive is stale"
@@ -204,10 +223,47 @@ if find "$BUNDLE" -print \
   | grep -Ei '(^|/)(latest|[^/]*SNAPSHOT[^/]*|[^/]*[+][^/]*)($|/)' >/dev/null; then
   fail "mutable distribution path is forbidden"
 fi
+
+# The standalone sibling is the portable bundle plus its own README and the jlink runtime/: no
+# other payload may differ, and the runtime image itself must be present and loadable.
+if [[ -n "$STANDALONE_BUNDLE" ]]; then
+  [[ -n "$STANDALONE_MODULES" ]] \
+    || fail "--standalone-modules is required with --standalone-bundle"
+  [[ "$STANDALONE_MODULES" =~ ^[a-z][a-z0-9._]*(,[a-z][a-z0-9._]*)*$ ]] \
+    || fail "--standalone-modules must be a comma-separated Java module list"
+  [[ -d "$STANDALONE_BUNDLE" ]] || fail "--standalone-bundle must name an existing directory"
+  STANDALONE_BUNDLE=$(cd "$STANDALONE_BUNDLE" && pwd -P)
+  if [[ "$OS" == "windows" ]]; then
+    [[ -f "$STANDALONE_BUNDLE/bin/cardano-bean.cmd" && -f "$STANDALONE_BUNDLE/bin/cardano-bean.ps1" ]] \
+      || fail "missing Windows standalone node launcher (bin/cardano-bean.cmd + bin/cardano-bean.ps1)"
+    [[ -f "$STANDALONE_BUNDLE/runtime/bin/java.exe" ]] \
+      || fail "missing standalone runtime java: runtime/bin/java.exe"
+  else
+    [[ -x "$STANDALONE_BUNDLE/bin/cardano-bean" ]] \
+      || fail "missing executable standalone node launcher"
+    [[ -x "$STANDALONE_BUNDLE/runtime/bin/java" ]] \
+      || fail "missing executable standalone runtime java: runtime/bin/java"
+  fi
+  [[ -f "$STANDALONE_BUNDLE/runtime/lib/modules" ]] \
+    || fail "missing standalone runtime image: runtime/lib/modules"
+  [[ ! -e "$STANDALONE_BUNDLE/jdk" ]] \
+    || fail "the standalone distribution must not bundle a JDK (jdk/ is present)"
+  if find "$STANDALONE_BUNDLE" -type l -print -quit | grep -q .; then
+    fail "standalone distribution payload must not contain symlinks"
+  fi
+  diff -r -x runtime -x README.md "$BUNDLE" "$STANDALONE_BUNDLE" >/dev/null \
+    || fail "the standalone bundle is not the portable bundle plus runtime/"
+fi
 bash "$CLOSURE_CHECKER" --bundle "$BUNDLE" >/dev/null
 bash "$NOTICES_CHECKER" --bundle "$BUNDLE" --version "$VERSION" >/dev/null
+if [[ -n "$STANDALONE_BUNDLE" ]]; then
+  bash "$CLOSURE_CHECKER" --bundle "$STANDALONE_BUNDLE" >/dev/null
+  bash "$NOTICES_CHECKER" --bundle "$STANDALONE_BUNDLE" --version "$VERSION" >/dev/null
+fi
 
-perl - "$BUNDLE" >"$REPOSITORY/contents.sha256.tsv" <<'PERL'
+write_contents_ledger() {
+  local ledger_bundle=$1 ledger_out=$2
+  perl - "$ledger_bundle" >"$ledger_out" <<'PERL'
 use strict;
 use warnings;
 use Digest::SHA;
@@ -235,6 +291,12 @@ for my $path (sort @paths) {
   printf "%s\t%s\t%04o\t%d\n", $relative, $digest->hexdigest, $stat[2] & 07777, $stat[7];
 }
 PERL
+}
+
+write_contents_ledger "$BUNDLE" "$REPOSITORY/contents.sha256.tsv"
+if [[ -n "$STANDALONE_BUNDLE" ]]; then
+  write_contents_ledger "$STANDALONE_BUNDLE" "$REPOSITORY/standalone-contents.sha256.tsv"
+fi
 
 # The portable natives' build record (scripts/build-portable-natives.sh): it must describe this
 # platform and pin a source archive + sha256 for each of the three libraries.
@@ -273,6 +335,11 @@ JAR_COUNT=$(find "$BUNDLE/lib" -maxdepth 1 -type f -name '*.jar' | wc -l | tr -d
   printf 'tar_tool=%s\n' "$TAR_VERSION"
   printf 'gzip_tool=gzip %s\n' "$GZIP_VERSION"
   printf 'java_runtime=SYSTEM_JAVA_25_OR_NEWER_NOT_BUNDLED\n'
+  if [[ -n "$STANDALONE_BUNDLE" ]]; then
+    printf 'standalone_archive=%s\n' "$STANDALONE_ARCHIVE"
+    printf 'standalone_java_runtime=BUNDLED_JLINK_JAVA_25_RUNTIME_IMAGE\n'
+    printf 'standalone_java_modules=%s\n' "$STANDALONE_MODULES"
+  fi
   printf 'jar_count=%s\n' "$JAR_COUNT"
   printf 'launcher=%s\n' "$LAUNCHER"
   printf 'launcher_sha256=%s\n' "$LAUNCHER_SHA"
@@ -383,30 +450,41 @@ PERL
 
 bash "$NOTICES_CHECKER" --bundle "$BUNDLE" --version "$VERSION" --sbom "$REPOSITORY/sbom.cdx.json" >/dev/null
 
+pack_bundle_archive() {
+  local pack_bundle=$1 pack_name=$2 pack_out=$3
+  mkdir "$TMP_ARCHIVE/$pack_name"
+  cp -R "$pack_bundle/." "$TMP_ARCHIVE/$pack_name/"
+  if [[ "$OS" == "windows" ]]; then
+    python3 -I "$ZIP_TOOL" create "$TMP_ARCHIVE" "$pack_name" "$pack_out"
+  else
+    (
+      cd "$TMP_ARCHIVE"
+      LC_ALL=C tar --sort=name --format=ustar --mtime='@0' --owner=0 --group=0 \
+        --numeric-owner --hard-dereference -cf - "$pack_name" \
+        | gzip -n -9 >"$pack_out"
+    )
+  fi
+}
+
 TMP_ARCHIVE=$(mktemp -d "${TMPDIR:-/tmp}/bean-node-distribution-archive.XXXXXX")
 trap 'remove_tree "$TMP_ARCHIVE"' EXIT
-mkdir "$TMP_ARCHIVE/$NAME"
-cp -R "$BUNDLE/." "$TMP_ARCHIVE/$NAME/"
-if [[ "$OS" == "windows" ]]; then
-  python3 -I "$ZIP_TOOL" create "$TMP_ARCHIVE" "$NAME" "$REPOSITORY/$ARCHIVE"
-else
-  (
-    cd "$TMP_ARCHIVE"
-    LC_ALL=C tar --sort=name --format=ustar --mtime='@0' --owner=0 --group=0 \
-      --numeric-owner --hard-dereference -cf - "$NAME" \
-      | gzip -n -9 >"$REPOSITORY/$ARCHIVE"
-  )
+pack_bundle_archive "$BUNDLE" "$NAME" "$REPOSITORY/$ARCHIVE"
+if [[ -n "$STANDALONE_BUNDLE" ]]; then
+  pack_bundle_archive "$STANDALONE_BUNDLE" "$STANDALONE_NAME" "$REPOSITORY/$STANDALONE_ARCHIVE"
 fi
 
-perl - "$REPOSITORY" "$ARCHIVE" >"$REPOSITORY/sha256sums.tsv" <<'PERL'
+LEDGER_FILES=("$ARCHIVE" contents.sha256.tsv provenance.properties sbom.cdx.json)
+if [[ -n "$STANDALONE_BUNDLE" ]]; then
+  LEDGER_FILES+=("$STANDALONE_ARCHIVE" standalone-contents.sha256.tsv)
+fi
+perl - "$REPOSITORY" "${LEDGER_FILES[@]}" >"$REPOSITORY/sha256sums.tsv" <<'PERL'
 use strict;
 use warnings;
 use Digest::SHA;
 
-my ($repository, $archive) = @ARGV;
-my @paths = ($archive, qw(contents.sha256.tsv provenance.properties sbom.cdx.json));
+my ($repository, @files) = @ARGV;
 print "path\tsha256\n";
-for my $relative (sort @paths) {
+for my $relative (sort @files) {
   my $path = "$repository/$relative";
   open my $fh, "<:raw", $path or die "cannot read $path: $!\n";
   my $digest = Digest::SHA->new(256);
@@ -418,3 +496,7 @@ PERL
 
 printf 'PASS: generated deterministic local node distribution: %s/%s\n' \
   "$REPOSITORY" "$ARCHIVE"
+if [[ -n "$STANDALONE_BUNDLE" ]]; then
+  printf 'PASS: generated deterministic standalone node distribution: %s/%s\n' \
+    "$REPOSITORY" "$STANDALONE_ARCHIVE"
+fi

@@ -36,6 +36,7 @@ GRADLE=gradle
 ALLOW_MISSING_LIVE_FIXES=0
 NATIVES=
 JARS=
+STANDALONE_JDK=
 
 usage() {
   printf '%s\n' \
@@ -43,8 +44,14 @@ usage() {
     '       --output NEW_EXTERNAL_DIRECTORY --natives PORTABLE_NATIVES_DIRECTORY' \
     '       [--jars PREBUILT_INSTALLDIST_LIB] [--gradle GRADLE_EXECUTABLE]' \
     '       [--allow-missing-live-fixes] [--version X.Y.Z[-suffix]]' \
+    '       [--standalone-jdk JDK_HOME_OR_JMODS_DIR]' \
     '  --natives: the output of scripts/build-portable-natives.sh; its platform is the package platform' \
-    '  --jars: node-app/build/install/node-app/lib from a build of the same sha and version'
+    '  --jars: node-app/build/install/node-app/lib from a build of the same sha and version' \
+    '  --standalone-jdk: also stage a -standalone archive bundling a minimal jlink-built Java 25' \
+    '     runtime/ (no system Java needed). Names a target-platform Temurin 25 JDK home (a jmods/' \
+    '     tree inside, macOS Contents/Home layout accepted) or a jmods-only directory holding' \
+    '     java.base.jmod (e.g. the Adoptium jmods image); host jlink/jdeps from PATH must be the' \
+    '     same Java 25 version. Without it only the portable archive is staged.'
 }
 
 while (($#)); do
@@ -72,6 +79,10 @@ while (($#)); do
     --jars)
       shift
       JARS=${1-}
+      ;;
+    --standalone-jdk)
+      shift
+      STANDALONE_JDK=${1-}
       ;;
     --allow-missing-live-fixes)
       # Deliberate historical builds only (bisect, pre-fix benchmark). Loud, per-invocation, and
@@ -101,6 +112,74 @@ remove_tree() {
   [[ -d "$path" ]] || return 0
   chmod -R u+w "$path" 2>/dev/null || true
   rm -rf "$path"
+}
+
+# --- standalone edition (bundled jlink runtime) ------------------------------------------
+# Resolves --standalone-jdk to the target platform's jmods directory: either a full JDK home
+# (a jmods/ tree inside; a macOS bundle's Contents/Home layout is accepted) or a jmods-only
+# directory holding java.base.jmod (the Adoptium jmods image). Prints the directory.
+resolve_standalone_jmods() {
+  local jdk=$1 home=
+  case "$jdk" in */) jdk=${jdk%/} ;; esac
+  [[ -n "$jdk" && -d "$jdk" ]] \
+    || fail "--standalone-jdk must name an existing directory: ${1-}"
+  home=$jdk
+  if [[ -d "$jdk/Contents/Home" ]]; then
+    home=$jdk/Contents/Home
+  fi
+  if [[ -d "$home/jmods" ]]; then
+    printf '%s\n' "$home/jmods"
+    return 0
+  fi
+  if [[ -f "$jdk/java.base.jmod" ]]; then
+    printf '%s\n' "$jdk"
+    return 0
+  fi
+  fail "--standalone-jdk names neither a JDK home (jmods/) nor a jmods tree: $1"
+}
+
+# Fails unless the host jlink (PATH) and the target jmods are the same Java major version: the
+# host binary links the target platform's image, and a major mismatch cannot link. A full JDK
+# names its version in release; a jmods-only tree is screened by the class-file major of its
+# java.base instead (Java class major = Java version + 44).
+check_standalone_jdk_version() {
+  local jmods=$1 host_major= target_major= release=
+  host_major=$(jlink --version 2>/dev/null | sed -n 's/^\([0-9][0-9]*\)\..*/\1/p' | head -n 1)
+  [[ "$host_major" =~ ^[0-9]+$ ]] || fail "host jlink did not report a Java version"
+  if [[ "${jmods##*/}" == jmods && -f "$jmods/../release" ]]; then
+    release=$jmods/../release
+  fi
+  if [[ -n "$release" ]]; then
+    target_major=$(sed -n 's/^JAVA_VERSION="\([0-9][0-9]*\)\..*/\1/p' "$release" | head -n 1)
+    [[ -n "$target_major" ]] || fail "cannot read JAVA_VERSION from $release"
+  else
+    local class_major=
+    class_major=$(unzip -p "$jmods/java.base.jmod" classes/java/lang/Object.class 2>/dev/null \
+      | od -An -j6 -N2 -tu1 | tr -d ' \n')
+    [[ "$class_major" =~ ^[0-9]+$ ]] \
+      || fail "cannot read the java.base class version from $jmods"
+    target_major=$((class_major - 44))
+  fi
+  [[ "$host_major" == "$target_major" ]] \
+    || fail "host jlink is Java $host_major but the --standalone-jdk target is Java $target_major"
+}
+
+# The jlink module set for the staged jars. jdeps cannot see runtime ServiceLoader/JNDI/JDBC and
+# management use, so its per-jar findings are unioned with a fixed baseline (kept sorted, so the
+# image is deterministic). Prints the comma-separated set.
+STANDALONE_BASELINE_MODULES='java.base,java.logging,java.management,java.naming,java.net.http,java.sql,jdk.crypto.ec,jdk.httpserver,jdk.management,jdk.unsupported'
+standalone_java_modules() {
+  local lib=$1 jar found
+  {
+    printf '%s\n' "$STANDALONE_BASELINE_MODULES" | tr ',' '\n'
+    for jar in "$lib"/*.jar; do
+      [[ -f "$jar" ]] || fail "no runtime jars in $lib"
+      found=$(jdeps --multi-release 25 --ignore-missing-deps --print-module-deps "$jar" 2>/dev/null) \
+        || fail "jdeps cannot analyze ${jar##*/}"
+      [[ -n "$found" ]] || fail "jdeps resolved no modules for ${jar##*/}"
+      printf '%s\n' "$found" | tr ',' '\n'
+    done
+  } | sed 's/[[:space:]]//g' | grep -E '^[a-z][a-z0-9._]*$' | LC_ALL=C sort -u | paste -sd, -
 }
 
 [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] \
@@ -262,8 +341,67 @@ README
 
 bash "$ROOT/scripts/check-distribution-portable.sh" "$BUNDLE" --quiet \
   || fail "the assembled bundle is not portable"
+
+# The standalone edition keeps the portable bundle untouched (portable-only invocations see no
+# change at all) and adds a sibling bundle with a minimal jlink-built runtime/ beside it, so the
+# launcher runs with no system Java. The jlink image is built from the target platform's jmods
+# with the host jlink, so cross-platform assembly works from one Linux host.
+STANDALONE_ARGS=()
+if [[ -n "$STANDALONE_JDK" ]]; then
+  command -v jlink >/dev/null 2>&1 \
+    || fail "jlink is not on PATH; run inside the Nix dev shell"
+  command -v jdeps >/dev/null 2>&1 \
+    || fail "jdeps is not on PATH; run inside the Nix dev shell"
+  command -v unzip >/dev/null 2>&1 \
+    || fail "unzip is not on PATH; run inside the Nix dev shell"
+  STANDALONE_JMODS=$(resolve_standalone_jmods "$STANDALONE_JDK")
+  check_standalone_jdk_version "$STANDALONE_JMODS"
+  STANDALONE_MODULES=$(standalone_java_modules "$BUNDLE/lib")
+  [[ -n "$STANDALONE_MODULES" ]] || fail "no jlink modules resolved for the staged jars"
+  case ",$STANDALONE_MODULES," in
+    *,java.base,*) ;;
+    *) fail "jdeps did not resolve java.base for the staged jars" ;;
+  esac
+  jlink --module-path "$STANDALONE_JMODS" --add-modules "$STANDALONE_MODULES" \
+    --output "$WORK/standalone-runtime" \
+    --strip-debug --no-man-pages --no-header-files --compress=zip-6 \
+    || fail "jlink could not build the standalone Java 25 runtime"
+  # A stock portable JDK, never a /nix/store one: the portability gate below fails the bundle on
+  # any /nix/store reference, runtime/ included.
+  if [[ "$OS" == windows ]]; then
+    [[ -f "$WORK/standalone-runtime/bin/java.exe" ]] \
+      || fail "jlink produced no runtime java executable"
+  else
+    [[ -x "$WORK/standalone-runtime/bin/java" ]] \
+      || fail "jlink produced no runtime java executable"
+  fi
+  STANDALONE_BUNDLE="$WORK/standalone-bundle"
+  cp -R "$BUNDLE" "$STANDALONE_BUNDLE"
+  cp -R "$WORK/standalone-runtime" "$STANDALONE_BUNDLE/runtime"
+  cat >"$STANDALONE_BUNDLE/README.md" <<README
+# cardano-bean node $VERSION — $OS/$ARCH — standalone
+
+Pinned local CUT-04 node distribution (licensed Apache-2.0: see LICENSE, NOTICE and
+THIRD-PARTY-NOTICES.md). It contains the exact runtime jars, libsodium-vrf, blst, libsecp256k1
+(lib-native/, built from the source archives named in lib-native/natives.properties), the
+launcher recorded by the adjacent provenance, CycloneDX SBOM and SHA-256 ledgers, and a
+minimal jlink-built Java 25 runtime (runtime/).
+
+It runs with NO system Java installed: the launcher uses runtime/bin/java
+(runtime\\bin\\java.exe on Windows). To use a different runtime instead, set BEAN_JAVA to its
+java executable (or JAVA_HOME to its home); unset both to return to the bundled runtime.
+
+Run \`$RUN --help\` for the distribution modes. The \`local-n2c\` mode is a local-only N2C
+socket harness and makes no external network connection.
+
+Authority: LOCAL_TEST_ONLY_NOT_D01B_NOT_D02B_NOT_D06_NOT_D08.
+README
+  bash "$ROOT/scripts/check-distribution-portable.sh" "$STANDALONE_BUNDLE" --quiet \
+    || fail "the assembled standalone bundle is not portable"
+  STANDALONE_ARGS=(--standalone-bundle "$STANDALONE_BUNDLE" --standalone-modules "$STANDALONE_MODULES")
+fi
 bash "$GENERATOR" --write ${VERSION_OVERRIDE:+--version "$VERSION_OVERRIDE"} --source-sha "$SOURCE_SHA" --os "$OS" --arch "$ARCH" \
-  --bundle "$BUNDLE" --repository "$STAGING"
+  --bundle "$BUNDLE" --repository "$STAGING" ${STANDALONE_ARGS[@]+"${STANDALONE_ARGS[@]}"}
 bash "$VERIFIER" ${VERSION_OVERRIDE:+--version "$VERSION_OVERRIDE"} --source-sha "$SOURCE_SHA" "$STAGING" >/dev/null
 mv "$STAGING" "$OUTPUT"
 installed=1
