@@ -226,4 +226,23 @@ final class LeiosVoteBufferTest {
     waiter.join(2_000);
     assertFalse(waiter.isAlive(), "interrupting the park must release it cleanly");
   }
+
+  // AD113 (+): a shape-valid first vote yields a trace line naming its rb prefix.
+  @Test
+  void hopTraceLineForAValidFirstVote() {
+    String line = LeiosVoteBuffer.hopTraceLine(List.of(vote(3)));
+    assertTrue(line.contains("vote-hop admit rb=030405060708"), line);
+  }
+
+  // AD113 (-) and regression: a null / short-hash first vote (a Vote cannot hold a null hash: its constructor clones) yields no line instead of throwing.
+  @Test
+  void hopTraceLineForAShapeInvalidFirstVoteIsNullNotAnException() {
+    assertEquals(
+        null,
+        LeiosVoteBuffer.hopTraceLine(
+            List.of(new DemoLeiosNotify.Vote(bytes(4, 1), 1, bytes(48, 1)))));
+    List<DemoLeiosNotify.Vote> withNull = new ArrayList<>();
+    withNull.add(null);
+    assertEquals(null, LeiosVoteBuffer.hopTraceLine(withNull));
+  }
 }

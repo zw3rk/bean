@@ -153,6 +153,9 @@ public final class LocalTxMonitor {
    * Read a {@code Word32} field ({@code 0..0xFFFF_FFFFL}): mempool sizes are 32-bit counters and a
    * wider value is a protocol violation, not a silently truncated count.
    */
+  /** AD114: the most measure entries a ReplyGetMeasures may declare. */
+  static final int MAX_MEASURES = 64;
+
   private static long readWord32(CborReader r, String fieldName) {
     long v = r.readUInt();
     if (Long.compareUnsigned(v, 0xFFFF_FFFFL) > 0) {
@@ -232,6 +235,12 @@ public final class LocalTxMonitor {
         if (n < 0) {
           // CN115: the reference decodes with CBOR.decodeMapLen, which is definite-only.
           throw new ProtocolException("ReplyGetMeasures: measures map must be definite-length");
+        }
+        // AD114: a mempool reports a handful of measures; bound the declared count so one frame
+        // cannot be amplified into a large object list.
+        if (n > MAX_MEASURES) {
+          throw new ProtocolException(
+              "ReplyGetMeasures: " + n + " measures exceeds the cap of " + MAX_MEASURES);
         }
         // CN116: the reference builds a Map (Map.fromList): a repeated key keeps the LAST value.
         // LinkedHashMap.put keeps the first key's position and replaces the value — same content.

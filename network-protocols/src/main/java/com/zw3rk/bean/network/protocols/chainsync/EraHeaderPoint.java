@@ -20,6 +20,7 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.StrictCborReader;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.era.Era;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
@@ -194,7 +195,18 @@ public record EraHeaderPoint(
       h.skipValue(); // issuerPubkey
       blockNo = readDifficulty(h);
     }
-    return new EraHeaderPoint(0, blockNo, epoch * byronSlotsPerEpoch + slotInEpoch, prevHash, hash);
+    // AD103: epoch and slot are raw wire u64s; reject negatives (>= 2^63) and overflow as a typed
+    // fault instead of wrapping to a negative slot that Point's constructor rejects untyped.
+    long slot;
+    try {
+      if (epoch < 0 || slotInEpoch < 0) {
+        throw new ArithmeticException("negative");
+      }
+      slot = Math.addExact(Math.multiplyExact(epoch, byronSlotsPerEpoch), slotInEpoch);
+    } catch (ArithmeticException e) {
+      throw new ProtocolException("Byron header epoch/slot out of range: " + epoch + "/" + slotInEpoch);
+    }
+    return new EraHeaderPoint(0, blockNo, slot, prevHash, hash);
   }
 
   /** Byron {@code ChainDifficulty} is a one-element array {@code [uint]}. */

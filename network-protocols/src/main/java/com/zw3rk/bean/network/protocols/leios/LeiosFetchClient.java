@@ -144,6 +144,16 @@ public final class LeiosFetchClient {
     channel.send(new LeiosFetch.BlockTxsRequest(ebHash, indices).encode());
     LeiosFetch msg = channel.receive(LeiosFetch::decode, messageTimeoutNanos);
     if (msg instanceof LeiosFetch.BlockTxs t) {
+      // AD107: a reply may carry fewer txs than requested, never more. (Hash/size binding needs
+      // the EB references, which this call does not receive.)
+      if (t.txs().size() > indices.size()) {
+        throw new ProtocolException(
+            "LeiosFetch: BlockTxs carries "
+                + t.txs().size()
+                + " txs for "
+                + indices.size()
+                + " requested indices");
+      }
       return t.txs();
     }
     throw new ProtocolException("unexpected LeiosFetch reply to BlockTxsRequest");

@@ -96,6 +96,8 @@ public final class TxInboundV2Registry {
     int cap;
     boolean inSubmission;
     final Set<Long> advertisers = new HashSet<>();
+    // CN176: peers that still hold the txid in their unacknowledged queue (State.hs pifAcksPending)
+    final Set<Long> ackPending = new HashSet<>();
 
     Entry(long now, int cap) {
       this.readyAtNanos = now;
@@ -156,6 +158,8 @@ public final class TxInboundV2Registry {
     private final Map<Key, Entry> advertised = new HashMap<>();
     private final Map<Key, Entry> attempting = new HashMap<>();
     private final Map<Key, Entry> submitting = new HashMap<>();
+    // CN176: txids advertised and not yet acknowledged; keeps their entry alive in the table
+    private final Map<Key, Entry> ackPending = new HashMap<>();
     private boolean closed;
 
     private Peer(long registration, String label, long jitterSeed) {
@@ -215,6 +219,11 @@ public final class TxInboundV2Registry {
       Set<Key> keys = new HashSet<>(p.advertised.keySet());
       keys.addAll(p.attempting.keySet());
       keys.addAll(p.submitting.keySet());
+      keys.addAll(p.ackPending.keySet());
+      for (Entry e : p.ackPending.values()) {
+        e.ackPending.remove(p.registration);
+      }
+      p.ackPending.clear();
       p.attempting.clear();
       p.submitting.clear();
       for (Key k : keys) {
@@ -450,7 +459,9 @@ public final class TxInboundV2Registry {
         }
         Entry e = table.computeIfAbsent(k, x -> new Entry(now, policy.txInflightMultiplicity()));
         e.advertisers.add(p.registration);
+        e.ackPending.add(p.registration);
         p.advertised.put(k, e);
+        p.ackPending.put(k, e);
         active.add(id);
       }
       if (wake) {
@@ -499,8 +510,11 @@ public final class TxInboundV2Registry {
         if (e == null || p.advertised.get(k) != e || !selectable(p, k, e, claimDelay, now)) {
           continue;
         }
+        // CN174: the per-batch cap is hard except for the batch's first tx (State.hs:491-494).
         boolean exceeds =
-            selectedSize + id.size() > budget && (selectedSize != 0 || inFlightBytes >= limit);
+            (selectedSize != 0 && selectedSize + id.size() > policy.txsSizePerBatch())
+                || (selectedSize + id.size() > budget
+                    && (selectedSize != 0 || inFlightBytes >= limit));
         if (exceeds) {
           break;
         }
@@ -724,6 +738,10 @@ public final class TxInboundV2Registry {
     lock.lock();
     try {
       for (Key k : keys) {
+        Entry pending = p.ackPending.remove(k); // CN176: acknowledged, no longer a live reference
+        if (pending != null) {
+          pending.ackPending.remove(p.registration);
+        }
         if (!p.attempting.containsKey(k) && !p.submitting.containsKey(k)) {
           unadvertiseOne(p, k);
         }
@@ -762,7 +780,11 @@ public final class TxInboundV2Registry {
 
   private void collect(Key k) {
     Entry e = table.get(k);
-    if (e != null && e.advertisers.isEmpty() && e.attempts == 0 && !e.inSubmission) {
+    if (e != null
+        && e.advertisers.isEmpty()
+        && e.ackPending.isEmpty()
+        && e.attempts == 0
+        && !e.inSubmission) {
       table.remove(k);
     }
   }

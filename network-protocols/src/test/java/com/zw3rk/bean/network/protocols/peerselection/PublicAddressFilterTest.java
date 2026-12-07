@@ -128,4 +128,21 @@ final class PublicAddressFilterTest {
         "an RFC1918 address is not dialable");
     assertFalse(PublicAddressFilter.isDialablePeer(null), "null is never dialable");
   }
+
+  // AD117 (-) and regression: limited broadcast / reserved 240/4 is never a dialable peer.
+  @Test
+  void broadcastAndReservedV4AreRejected() throws UnknownHostException {
+    assertFalse(PublicAddressFilter.isPublic(InetAddress.getByName("255.255.255.255")));
+    assertFalse(PublicAddressFilter.isPublic(InetAddress.getByName("240.0.0.1")));
+    assertFalse(
+        PublicAddressFilter.isDialablePeer(
+            PeerAddress.of(InetAddress.getByName("255.255.255.255"), 3001)));
+  }
+
+  // AD117 (+): neighbours of the reserved block stay public.
+  @Test
+  void addressesBesideTheReservedBlockStayPublic() throws UnknownHostException {
+    assertTrue(PublicAddressFilter.isPublic(InetAddress.getByName("8.8.8.8")));
+    assertTrue(PublicAddressFilter.isPublic(InetAddress.getByName("223.255.255.254")));
+  }
 }

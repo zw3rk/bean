@@ -1149,15 +1149,31 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
     if (oldestKey == null) {
       return 0;
     }
-    Mux victim = activeMuxesByLabel.get(oldestKey);
-    if (victim == null) {
-      parkedAtTip.remove(oldestKey, oldestTime);
-      return 0;
+    return closeIfStillParked(oldestKey, oldestTime) ? 1 : 0;
+  }
+
+  /**
+   * AD118: close {@code key}'s connection only if it is STILL parked at the same park instant the
+   * scan saw. A peer that unparked (or re-parked) since the scan is active, so it is spared. The
+   * residual window between this re-check and {@code close()} cannot vanish without a lock, but it
+   * no longer spans the whole scan. Returns whether a connection was closed.
+   */
+  boolean closeIfStillParked(String key, long parkedAt) {
+    Mux victim = activeMuxesByLabel.get(key);
+    Long current = parkedAtTip.get(key);
+    if (victim == null || current == null || current != parkedAt) {
+      parkedAtTip.remove(key, parkedAt);
+      return false;
     }
     victim.close();
-    parkedAtTip.remove(oldestKey, oldestTime);
+    parkedAtTip.remove(key, parkedAt);
     parkedEvictions.incrementAndGet();
-    return 1;
+    return true;
+  }
+
+  /** AD118 test seam: a snapshot of the parked-at-tip map (mux label to park-start nanos). */
+  Map<String, Long> parkedAtTipSnapshot() {
+    return Map.copyOf(parkedAtTip);
   }
 
   /** NET-3: how many tip-parked connections were evicted to admit newcomers. */
@@ -1700,8 +1716,18 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
                   peer, accepted.version(), b.magic()));
           // Per-peer reader decorator (default identity): lets a caller wrap the served reader per
           // connection — node-app logs/times diffusion here; a passive observer passes identity.
-          ChainReader peerReader =
-              trackParkedAtTip(b.perPeerReader().apply(b.reader(), peer), peer);
+          ChainReader decorated = b.reader();
+          try {
+            decorated = b.perPeerReader().apply(b.reader(), peer);
+          } catch (RuntimeException decoratorFault) {
+            // AD119: the node's own decorator misbehaving is not the peer's protocol violation;
+            // serve the undecorated reader and carry on.
+            LOG.log(
+                System.Logger.Level.WARNING,
+                "perPeerReader decorator failed for " + peer + "; serving the plain reader",
+                decoratorFault);
+          }
+          ChainReader peerReader = trackParkedAtTip(decorated, peer);
           // #48: now a tracked chain consumer (handshake done, about to serve). Keyed by the peer
           // label (the connection/session id) — never the IP, which is 127.0.0.1 for every
           // tunnelled

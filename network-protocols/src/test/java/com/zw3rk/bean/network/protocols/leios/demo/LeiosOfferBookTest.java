@@ -188,4 +188,28 @@ final class LeiosOfferBookTest {
     assertTrue(status.contains("closure-offers=2"), status);
     assertTrue(status.contains("closure-pts=2"), status);
   }
+
+  // AD111 (regression, -): closure-pts is a gauge; forgetting a point lowers it with pts.
+  @Test
+  @DisplayName("(-) AD111: closure-pts falls when a point is forgotten")
+  void closurePointsIsAGaugeThatFallsOnForget() {
+    LeiosOfferBook book = new LeiosOfferBook();
+    book.recordClosure(point(8), A);
+    book.recordClosure(point(9), B);
+    assertEquals(2, book.pointsWithClosureOffer());
+    book.forget(point(8));
+    assertEquals(1, book.pointsWithClosureOffer());
+    assertTrue(book.status().contains("closure-pts=1"), book.status());
+    book.forget(point(9));
+    assertTrue(book.status().contains("closure-pts=0"), book.status());
+  }
+
+  // AD111 (+): a body-only point does not count as a closure point.
+  @Test
+  @DisplayName("(+) AD111: body-only points are not closure points")
+  void bodyOnlyPointIsNotAClosurePoint() {
+    LeiosOfferBook book = new LeiosOfferBook();
+    book.recordBody(point(8), A);
+    assertEquals(0, book.pointsWithClosureOffer());
+  }
 }

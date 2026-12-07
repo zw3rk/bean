@@ -140,9 +140,22 @@ public final class LeiosRelayStore implements LeiosServable {
       new java.util.concurrent.atomic.AtomicLong();
 
   /** Live subscriptions, weakly held so one that is never closed still leaks nothing. */
-  private final java.util.concurrent.ConcurrentLinkedQueue<
-          java.lang.ref.WeakReference<Subscription>>
-      subscriptions = new java.util.concurrent.ConcurrentLinkedQueue<>();
+  private final java.util.concurrent.ConcurrentLinkedQueue<SubRef> subscriptions =
+      new java.util.concurrent.ConcurrentLinkedQueue<>();
+
+  /**
+   * Weak handle on a {@link Subscription} that also carries its release flag (AD112): when the
+   * referent was collected without ever being released, the prune can still count the release, so
+   * {@code subs-open} does not drift upward.
+   */
+  private static final class SubRef extends java.lang.ref.WeakReference<Subscription> {
+    private final AtomicBoolean released;
+
+    SubRef(Subscription sub, AtomicBoolean released) {
+      super(sub);
+      this.released = released;
+    }
+  }
 
   private static final System.Logger LOG = System.getLogger(LeiosRelayStore.class.getName());
 
@@ -1287,10 +1300,17 @@ public final class LeiosRelayStore implements LeiosServable {
    * closed and collected entries.
    */
   private void dropLaggingSubscriptions(long appended) {
-    java.util.Iterator<java.lang.ref.WeakReference<Subscription>> it = subscriptions.iterator();
+    java.util.Iterator<SubRef> it = subscriptions.iterator();
     while (it.hasNext()) {
-      Subscription sub = it.next().get();
-      if (sub == null || sub.finished()) {
+      SubRef ref = it.next();
+      Subscription sub = ref.get();
+      if (sub == null) {
+        // AD112: collected without close(); count the release exactly once.
+        if (ref.released.compareAndSet(false, true)) {
+          subscriptionsClosed.incrementAndGet();
+        }
+        it.remove();
+      } else if (sub.finished()) {
         it.remove();
       } else if (appended - sub.consumedUpTo() > maxSubscriberLag) {
         sub.drop();
@@ -1735,7 +1755,7 @@ public final class LeiosRelayStore implements LeiosServable {
               wire,
               replay,
               replayOwn && wire != WireGeneration.W36);
-      subscriptions.add(new java.lang.ref.WeakReference<>(sub));
+      subscriptions.add(new SubRef(sub, sub.released));
       return sub;
     }
   }

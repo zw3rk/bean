@@ -34,7 +34,8 @@ public interface LocalTxSubmitHandler {
     }
 
     public static Verdict reject(byte[] reasonCbor) {
-      return new Verdict(false, reasonCbor);
+      // AD185: a rejection always carries a reason; fail at the factory, not later in the server.
+      return new Verdict(false, java.util.Objects.requireNonNull(reasonCbor, "reasonCbor"));
     }
   }
 }

@@ -371,6 +371,11 @@ public final class ChainSync {
     }
     Point point = readPoint(r);
     long blockNo = r.readUInt();
+    if (blockNo < 0) {
+      // AD102/AD183: a wire u64 >= 2^63 reads back negative; a negative tip block number would
+      // silently decode as "behind". Refuse it as a typed fault, like the point slot (ZD148).
+      throw new ProtocolException("ChainSync tip blockNo out of range (>= 2^63)");
+    }
     return new Tip(point, blockNo);
   }
 }

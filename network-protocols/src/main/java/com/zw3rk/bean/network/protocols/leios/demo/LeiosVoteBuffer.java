@@ -152,17 +152,10 @@ public final class LeiosVoteBuffer implements LeiosServable {
     // could be argued but never checked. Sampled, because at full vote volume one line per vote is
     // a lot of log for a number that only needs a distribution.
     if (HOP_TRACE && (hopTraceSeq.incrementAndGet() % HOP_TRACE_SAMPLE) == 0) {
-      DemoLeiosNotify.Vote v = votes.get(0);
-      LOG.log(
-          System.Logger.Level.INFO,
-          "🔬 vote-hop admit rb="
-              + HEX.formatHex(v.rbHash()).substring(0, 12)
-              + " seat="
-              + v.voterId()
-              + " n="
-              + votes.size()
-              + " t="
-              + System.currentTimeMillis());
+      String line = hopTraceLine(votes);
+      if (line != null) {
+        LOG.log(System.Logger.Level.INFO, line);
+      }
     }
     List<DemoLeiosNotify.Vote> batch = votes;
     if (votes.size() > MAX_VOTES_PER_INGEST_BATCH) {
@@ -198,6 +191,26 @@ public final class LeiosVoteBuffer implements LeiosServable {
     }
     admittedCount.addAndGet(admitted);
     return admitted;
+  }
+
+  /**
+   * AD113: the sampled hop-trace line for a batch, or {@code null} when its first vote is not
+   * shape-valid (a null or short hash must never abort the batch that {@link #put} promises to
+   * skip invalid votes of).
+   */
+  static String hopTraceLine(List<DemoLeiosNotify.Vote> votes) {
+    DemoLeiosNotify.Vote v = votes.get(0);
+    if (!isShapeValid(v)) {
+      return null;
+    }
+    return "🔬 vote-hop admit rb="
+        + HEX.formatHex(v.rbHash()).substring(0, 12)
+        + " seat="
+        + v.voterId()
+        + " n="
+        + votes.size()
+        + " t="
+        + System.currentTimeMillis();
   }
 
   private static boolean isShapeValid(DemoLeiosNotify.Vote vote) {

@@ -578,12 +578,17 @@ public final class TxSubmission2Server implements Responders.Restartable {
   }
 
   static void checkOfferedTxIds(boolean blocking, int txIdCount) {
-    if (txIdCount > MAX_UNACKED) {
+    checkOfferedTxIds(blocking, txIdCount, MAX_UNACKED);
+  }
+
+  /** AD120: as above, against an explicit window (the V2 request size can exceed the V1 10). */
+  static void checkOfferedTxIds(boolean blocking, int txIdCount, int window) {
+    if (txIdCount > window) {
       throw new TxIdsNotRequestedException(
           "provider replied with "
               + txIdCount
               + " txids, exceeding the requested window "
-              + MAX_UNACKED);
+              + window);
     }
     if (blocking && txIdCount == 0) {
       throw new TxIdsNotRequestedException(
@@ -734,7 +739,7 @@ public final class TxSubmission2Server implements Responders.Restartable {
           TxSubmissionV2ProtocolError.Kind.TX_IDS_NOT_REQUESTED,
           ids.txIds().size() + " txids for " + requested + " requested");
     }
-    checkOfferedTxIds(BLOCKING_REQUESTS, ids.txIds().size());
+    checkOfferedTxIds(BLOCKING_REQUESTS, ids.txIds().size(), v2 ? requested : MAX_UNACKED);
     // The peer offered us something: this session is alive. Recorded before any consumer work, so
     // the gauge and the cross-session discriminator measure the PEER's silence, never our own
     // processing. An EMPTY offer is deliberately not recorded — see checkOfferedTxIds.
@@ -935,7 +940,7 @@ public final class TxSubmission2Server implements Responders.Restartable {
           TxSubmissionV2ProtocolError.Kind.TX_IDS_NOT_REQUESTED,
           ids.txIds().size() + " txids for " + requested + " requested");
     }
-    checkOfferedTxIds(false, ids.txIds().size());
+    checkOfferedTxIds(false, ids.txIds().size(), requested); // AD120: the V2 request's window
     if (!ids.txIds().isEmpty()) {
       session.noteOffer(ids.txIds().size());
     }

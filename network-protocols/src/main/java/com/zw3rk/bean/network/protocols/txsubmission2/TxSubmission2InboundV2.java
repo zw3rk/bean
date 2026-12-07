@@ -126,6 +126,8 @@ final class TxSubmission2InboundV2 {
   private int bodyBatches;
   private boolean txIdRequestOut;
   private boolean blockingOut;
+  // CN178: the last txid reply was empty (peerLastTxIdReplyWasEmpty, State.hs:539-545).
+  private boolean lastTxIdReplyWasEmpty;
 
   TxSubmission2InboundV2(TxSubmission2Server server, TxInboundLogic logic) {
     this.server = server;
@@ -248,6 +250,9 @@ final class TxSubmission2InboundV2 {
       break; // in flight elsewhere
     }
     if (accepted > 0 || rejected > 0) {
+      if (accepted > 0) {
+        lastTxIdReplyWasEmpty = false; // CN178: the mempool took a tx of this peer's
+      }
       registry.applyEvents(peer, accepted, rejected);
       registry.recordAccepted(peer, accepted);
     }
@@ -317,8 +322,16 @@ final class TxSubmission2InboundV2 {
       if (room <= 0 || (!outstanding.isEmpty() && !ackOwnInFlight)) {
         return false;
       }
-    } else if (prefix == 0 || room <= 0) {
-      return false; // a non-blocking request must both acknowledge and request (State.hs:566-571)
+    } else if (room <= 0) {
+      return false;
+    } else if (prefix == 0 && (!ackOwnInFlight || lastTxIdReplyWasEmpty)) {
+      // CN178: the reference fires a pipelined ack=0 request while the unacked head is
+      // unackable (State.hs:533-545), backing off after an empty reply until the peer shows
+      // progress (a non-empty reply, an accepted body, something to acknowledge). Bean sends it
+      // only under the existing pipeline flag (default off, like the own-in-flight ack above);
+      // without the flag a non-blocking request must both acknowledge and request (State.hs:566-571
+      // at 2f1c154f), pinned by withoutTheFlagUpstreamsRuleHoldsTheAcknowledgement.
+      return false;
     }
     if (registry.gateWaitNanos(peer) > 0) {
       return false; // the slow tier's gate (State.hs:274-279)
@@ -385,6 +398,7 @@ final class TxSubmission2InboundV2 {
     if (ids == null) {
       return false;
     }
+    lastTxIdReplyWasEmpty = ids.txIds().isEmpty();
     registry.advertise(peer, ids.txIds(), txId -> owner(() -> consumer.hasTx(txId)));
     long now = System.nanoTime();
     for (TxSubmission2Message.TxIdAndSize id : ids.txIds()) {

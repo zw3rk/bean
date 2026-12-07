@@ -103,4 +103,34 @@ final class LeiosFetchClientBindingTest {
     List<LeiosFetch.Block> got = fetch(new LeiosFetch.Block(ebFor(TXS), List.of(TXS.get(0))));
     assertEquals(1, got.get(0).txs().size());
   }
+
+  private static List<byte[]> fetchTxs(List<byte[]> served, List<Integer> indices)
+      throws Exception {
+    try (LoopbackMuxes muxes = new LoopbackMuxes()) {
+      MuxChannel server = muxes.server.responderChannel(MiniProtocolId.LEIOS_FETCH);
+      Thread.ofVirtual()
+          .start(
+              () -> {
+                server.receive(LeiosFetch::decode);
+                server.send(new LeiosFetch.BlockTxs(served).encode());
+              });
+      return new LeiosFetchClient(muxes.client.channel(MiniProtocolId.LEIOS_FETCH), 5_000_000_000L)
+          .fetchTxs(new byte[32], indices);
+    }
+  }
+
+  // AD107 (+): a reply with as many (or fewer) txs as requested is returned.
+  @Test
+  @Timeout(30)
+  void fetchTxsWithinTheRequestedCountIsAccepted() throws Exception {
+    assertEquals(2, fetchTxs(TXS, List.of(0, 1)).size());
+    assertEquals(1, fetchTxs(List.of(TXS.get(0)), List.of(0, 1)).size());
+  }
+
+  // AD107 (-) and regression: more txs than indices requested is a protocol fault.
+  @Test
+  @Timeout(30)
+  void fetchTxsBeyondTheRequestedCountIsRejected() {
+    assertThrows(ProtocolException.class, () -> fetchTxs(TXS, List.of(0)));
+  }
 }

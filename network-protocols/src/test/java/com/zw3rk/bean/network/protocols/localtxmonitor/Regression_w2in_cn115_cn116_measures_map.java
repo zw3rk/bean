@@ -85,4 +85,21 @@ final class Regression_w2in_cn115_cn116_measures_map {
     assertEquals(1, reply.measures().size());
     assertEquals(new LocalTxMonitorMessage.Measure("a", 3, 4), reply.measures().get(0));
   }
+
+  @Test
+  void measuresMapAtTheCapDecodesAndBeyondItIsRefused() {
+    // AD114 (+): exactly MAX_MEASURES entries decode; (-)/regression: one more is refused.
+    for (int count : new int[] {LocalTxMonitor.MAX_MEASURES, LocalTxMonitor.MAX_MEASURES + 1}) {
+      CborWriter w = head().writeMapHeader(count);
+      for (int i = 0; i < count; i++) {
+        w.writeText("m" + i).writeArrayHeader(2).writeUInt(1).writeUInt(2);
+      }
+      byte[] wire = w.toByteArray();
+      if (count <= LocalTxMonitor.MAX_MEASURES) {
+        assertEquals(count, ((LocalTxMonitorMessage.ReplyGetMeasures) decode(wire)).measures().size());
+      } else {
+        assertThrows(ProtocolException.class, () -> decode(wire));
+      }
+    }
+  }
 }

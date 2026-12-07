@@ -324,7 +324,15 @@ public final class NodeToClientSession implements AutoCloseable {
     byte[] query = queryCbor.clone();
     synchronized (queryLock) {
       requireOpen();
-      queryChannel.send(LocalStateQuery.acquireVolatileTip());
+      try {
+        queryChannel.send(LocalStateQuery.acquireVolatileTip());
+      } catch (MuxException endedBeforeAcquire) {
+        // AD115: a teardown before the acquire went out is the typed ended-without-result
+        // outcome, not an escaped MuxException. (A teardown while WAITING for the acquire reply
+        // still surfaces raw: a caller-initiated close() unblocks that receive.)
+        close();
+        return new QueryResult.Failure(QueryStage.ACQUIRE, QUERY_ENDED_WITHOUT_RESULT);
+      }
       LocalStateQueryMessage acquired = queryChannel.receive(LocalStateQuery::decode);
       if (acquired instanceof LocalStateQueryMessage.Failure failure) {
         return new QueryResult.Failure(QueryStage.ACQUIRE, failure.code());
@@ -334,9 +342,9 @@ public final class NodeToClientSession implements AutoCloseable {
       }
 
       try {
-        queryChannel.send(LocalStateQuery.query(query));
         LocalStateQueryMessage reply;
         try {
+          queryChannel.send(LocalStateQuery.query(query));
           reply = queryChannel.receive(LocalStateQuery::decode);
         } catch (MuxException endedWithoutResult) {
           close();

@@ -184,4 +184,66 @@ final class Regression_net3_parked_peer_eviction {
       }
     }
   }
+
+  // AD118 (-) and regression: a victim whose park instant changed since the scan is spared; (+) the
+  // matching park instant still evicts it.
+  @Test
+  @Timeout(60)
+  void ad118_victimThatReparkedSinceTheScanIsSpared() throws Exception {
+    try (RelayServer relay =
+        LoopbackBind.relay(
+            MAGIC, new OneHeaderChain(), null, (base, peer) -> base, p -> {}, p -> {}, 2, false,
+            false)) {
+      relay.handshakeTimeoutMillis(120_000);
+      relay.start();
+      ParkedPeer peer = new ParkedPeer(relay.port());
+      try {
+        await("peer parked", () -> relay.parkedAtTipCount() == 1, 10_000);
+        var entry = relay.parkedAtTipSnapshot().entrySet().iterator().next();
+        // A stale park instant (the peer unparked/re-parked since the scan): spared.
+        assertEquals(false, relay.closeIfStillParked(entry.getKey(), entry.getValue() - 1));
+        Thread.sleep(200);
+        assertEquals(null, peer.parkedOutcome.get(), "the active peer was not closed");
+        assertEquals(0, relay.parkedEvictions());
+        // The instant the scan saw: evicted.
+        assertEquals(true, relay.closeIfStillParked(entry.getKey(), entry.getValue()));
+        await(
+            "victim observes the eviction",
+            () -> peer.parkedOutcome.get() instanceof RuntimeException,
+            10_000);
+        assertEquals(1, relay.parkedEvictions());
+      } finally {
+        peer.close();
+      }
+    }
+  }
+
+  // AD119 (+/-) and regression: a throwing perPeerReader decorator does not convict the peer; it
+  // is served with the plain reader.
+  @Test
+  @Timeout(60)
+  void ad119_throwingPerPeerReaderDecoratorStillServesThePeer() throws Exception {
+    try (RelayServer relay =
+        LoopbackBind.relay(
+            MAGIC,
+            new OneHeaderChain(),
+            null,
+            (base, peer) -> {
+              throw new IllegalStateException("decorator bug");
+            },
+            p -> {},
+            p -> {},
+            2,
+            false,
+            false)) {
+      relay.handshakeTimeoutMillis(120_000);
+      relay.start();
+      ParkedPeer peer = new ParkedPeer(relay.port()); // handshake + sync to the tip succeeded
+      try {
+        await("peer parked at tip", () -> relay.parkedAtTipCount() == 1, 10_000);
+      } finally {
+        peer.close();
+      }
+    }
+  }
 }

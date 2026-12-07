@@ -724,6 +724,7 @@ public final class LeiosEbFollower {
                     : null;
             LeiosNotifyWindow window = null;
             LeiosNotifyOfferWorker offerWorker = null;
+            Thread watchdog = null;
             try {
               MuxChannel notify = mux.channel(DemoLeiosNotify.MINI_PROTOCOL_ID);
               MuxChannel fetch = mux.channel(DemoLeiosFetch.MINI_PROTOCOL_ID);
@@ -742,33 +743,14 @@ public final class LeiosEbFollower {
               // MuxException, which the outer catch turns into backoff + reconnect (+ rotation).
               long watchdogSleepMillis =
                   Math.min(KEEP_ALIVE_PERIOD_MILLIS, tuning.notifyInactivityMillis());
-              Thread.ofVirtual()
-                  .name("leios-eb-inactivity")
-                  .uncaughtExceptionHandler(
-                      PeerThreadFailures.endsConnection("leios-eb-inactivity", mux))
-                  .start(
-                      () -> {
-                        long deadlineNanos = tuning.notifyInactivityMillis() * 1_000_000L;
-                        try {
-                          while (running.getAsBoolean()) {
-                            Thread.sleep(watchdogSleepMillis);
-                            if (System.nanoTime() - activity.lastNanos.get() > deadlineNanos) {
-                              LOG.log(
-                                  System.Logger.Level.WARNING,
-                                  String.format(
-                                      "🌿 LeiosNotify: no notification for %ds on the standing EB"
-                                          + " connection — the upstream is half-quiet (keepalive"
-                                          + " answered, stream silent). Reconnecting.",
-                                      tuning.notifyInactivityMillis() / 1000));
-                              activity.halfQuiet.set(true);
-                              mux.close();
-                              return;
-                            }
-                          }
-                        } catch (InterruptedException e) {
-                          Thread.currentThread().interrupt();
-                        }
-                      });
+              watchdog =
+                  startInactivityWatchdog(
+                      running,
+                      watchdogSleepMillis,
+                      tuning.notifyInactivityMillis(),
+                      activity,
+                      mux::close,
+                      PeerThreadFailures.endsConnection("leios-eb-inactivity", mux));
               // followInto returns after a Done or the batch cap; loop it so a long-lived follow
               // keeps draining the EB layer into the store. The request window spans the batches:
               // it is this connection's, and the requests it holds outstanding stay outstanding
@@ -799,6 +781,11 @@ public final class LeiosEbFollower {
                     offerWorker);
               }
             } finally {
+              // AD110: the watchdog belongs to this connection; wake it so it neither lingers
+              // asleep nor reports an already-ended connection as half-quiet.
+              if (watchdog != null) {
+                watchdog.interrupt();
+              }
               // The offer worker first: it stops taking offers and hands the queued ones to the
               // ladder, so a reconnect loses none of them.
               if (offerWorker != null) {
@@ -844,6 +831,47 @@ public final class LeiosEbFollower {
         }
       }
     }
+  }
+
+  /**
+   * The per-connection half-quiet watchdog (AD110): sleeps {@code sleepMillis} at a time and, when
+   * no notification arrived for {@code inactivityMillis}, logs, marks the activity half-quiet and
+   * runs {@code closeMux}. The caller interrupts the returned thread when the connection ends, so
+   * it exits silently instead of reporting a connection that is already gone.
+   */
+  static Thread startInactivityWatchdog(
+      java.util.function.BooleanSupplier running,
+      long sleepMillis,
+      long inactivityMillis,
+      NotifyActivity activity,
+      Runnable closeMux,
+      Thread.UncaughtExceptionHandler onFailure) {
+    return Thread.ofVirtual()
+        .name("leios-eb-inactivity")
+        .uncaughtExceptionHandler(onFailure)
+        .start(
+            () -> {
+              long deadlineNanos = inactivityMillis * 1_000_000L;
+              try {
+                while (running.getAsBoolean()) {
+                  Thread.sleep(sleepMillis);
+                  if (System.nanoTime() - activity.lastNanos.get() > deadlineNanos) {
+                    LOG.log(
+                        System.Logger.Level.WARNING,
+                        String.format(
+                            "🌿 LeiosNotify: no notification for %ds on the standing EB"
+                                + " connection — the upstream is half-quiet (keepalive"
+                                + " answered, stream silent). Reconnecting.",
+                            inactivityMillis / 1000));
+                    activity.halfQuiet.set(true);
+                    closeMux.run();
+                    return;
+                  }
+                }
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+              }
+            });
   }
 
   /**

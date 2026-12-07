@@ -17,6 +17,7 @@
 package com.zw3rk.bean.network.protocols.peerselection;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
 import java.net.InetAddress;
@@ -176,5 +177,27 @@ final class CachingDnsResolverTest {
     CachingDnsResolver.CacheStats stats = cache.cacheStats();
     assertEquals(1, stats.hits(), "a fresh negative entry is still a cache hit");
     assertEquals(1, stats.misses());
+  }
+
+  // AD116 (-) and regression: the returned list is immutable, so a caller cannot poison the cache.
+  @Test
+  void returnedListIsImmutableOnMissAndOnHit() {
+    AtomicLong now = new AtomicLong(0);
+    java.util.ArrayList<PeerAddress> mutable = new java.util.ArrayList<>(oneAddr(3001));
+    CachingDnsResolver cache = new CachingDnsResolver(r -> mutable, 10_000, 2_000, now::get);
+    List<PeerAddress> miss = cache.resolve(host("a.example"));
+    assertThrows(UnsupportedOperationException.class, miss::clear);
+    List<PeerAddress> hit = cache.resolve(host("a.example"));
+    assertThrows(UnsupportedOperationException.class, hit::clear);
+    mutable.clear(); // the delegate's own list changing afterwards does not touch the entry
+    assertEquals(1, cache.resolve(host("a.example")).size());
+  }
+
+  // AD116 (+): contents are unchanged by the copy.
+  @Test
+  void returnedListHasTheResolvedContents() {
+    CachingDnsResolver cache =
+        new CachingDnsResolver(r -> oneAddr(3005), 10_000, 2_000, new AtomicLong()::get);
+    assertEquals(oneAddr(3005), cache.resolve(host("b.example")));
   }
 }

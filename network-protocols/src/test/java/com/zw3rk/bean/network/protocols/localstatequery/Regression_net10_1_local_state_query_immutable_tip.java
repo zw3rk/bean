@@ -151,4 +151,22 @@ final class Regression_net10_1_local_state_query_immutable_tip {
       serverMux.close();
     }
   }
+
+  // CN177 (+): at v16+ the version-aware encoders emit [10] / [11].
+  @Test
+  void cn177_versionAwareEncodersEmitTheImmutableTipMessagesFromV16() {
+    assertTrue(
+        java.util.Arrays.equals(
+            LocalStateQuery.acquireImmutableTip(), LocalStateQuery.acquireImmutableTip(16)));
+    assertTrue(
+        java.util.Arrays.equals(
+            LocalStateQuery.reAcquireImmutableTip(), LocalStateQuery.reAcquireImmutableTip(23)));
+  }
+
+  // CN177 (-) and regression: below LocalStateQuery_V2 the reference encoder errors.
+  @Test
+  void cn177_belowV16TheEncodersRefuse() {
+    assertThrows(IllegalArgumentException.class, () -> LocalStateQuery.acquireImmutableTip(15));
+    assertThrows(IllegalArgumentException.class, () -> LocalStateQuery.reAcquireImmutableTip(9));
+  }
 }

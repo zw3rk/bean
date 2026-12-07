@@ -138,4 +138,19 @@ final class TxSubmission2ServerPolicyTest {
         TxSubmission2Server.IdlePolicy.defaults().pollNanos() > 0,
         "and the production policy is a valid one");
   }
+
+  // AD120 (+): with a V2 window above the V1 10, 11..window txids are an honest reply.
+  @Test
+  void ad120_aWiderV2WindowAcceptsMoreThanTheV1Ten() {
+    assertDoesNotThrow(() -> TxSubmission2Server.checkOfferedTxIds(true, 11, 20));
+    assertDoesNotThrow(() -> TxSubmission2Server.checkOfferedTxIds(true, 20, 20));
+  }
+
+  // AD120 (-) and regression: more than the window is still convicted.
+  @Test
+  void ad120_moreThanTheWindowIsStillAFault() {
+    assertThrows(
+        TxSubmission2Server.TxIdsNotRequestedException.class,
+        () -> TxSubmission2Server.checkOfferedTxIds(true, 21, 20));
+  }
 }

@@ -753,6 +753,33 @@ final class TxSubmission2InboundV2Test {
     assertEquals(List.of(hex(a)), hexes(pool.admitted));
   }
 
+  // CN178 (+) and regression: with the pipeline flag, a head stuck at another peer does not stall
+  // txid gossip: an ack=0 non-blocking request still goes out; (-) after an empty reply it backs off.
+  @Test
+  @Timeout(30)
+  @DisplayName("(+/-) CN178: ack=0 pipelined request while the head is unackable, then backs off")
+  void cn178_anUnackableHeadStillRequestsMoreTxIdsThenBacksOffAfterAnEmptyReply()
+      throws Exception {
+    Pool pool = new Pool();
+    TxInboundLogic logic = v2(single(), l -> false);
+    Session one = start(logic, pool, "one");
+    TxSubmission2Server.IdlePolicy tenSeconds =
+        new TxSubmission2Server.IdlePolicy(10_000 * MS, 0, 0, 30_000 * MS);
+    Session two = start(logic, pool, "two", tenSeconds, true);
+    expectTxIds(one.provider());
+    expectTxIds(two.provider());
+    byte[] a = tx(1);
+    offer(one.provider(), ad(a));
+    expectTxs(one.provider()); // one never answers: a stays unresolved elsewhere
+    offer(two.provider(), ad(a));
+    TxSubmission2Message.RequestTxIds ahead = expectTxIds(two.provider());
+    assertTrue(!ahead.blocking(), "pipelined");
+    assertEquals(0, ahead.ackNo(), "nothing ackable yet");
+    assertEquals(9, ahead.reqNo(), "the window's room: 10 - 1 unacknowledged");
+    offer(two.provider()); // an empty reply: no progress
+    expectSilence(two.provider(), 400 * MS); // backed off, no ack=0 spin
+  }
+
   // ----- the per-peer in-flight bounds -------------------------------------------------------
 
   /** A tx of about {@code bytes} bytes: the body carries a byte string under a spare key. */

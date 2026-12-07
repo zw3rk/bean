@@ -60,7 +60,8 @@ public final class PublicAddressFilter {
    * True iff {@code address} is a routable public address we may dial: rejects loopback (127/8,
    * ::1), any-local ({@code 0.0.0.0}, ::), link-local (169.254/16, fe80::/10), multicast (224/4,
    * ff00::/8), site-local (RFC1918 10/8, 172.16/12, 192.168/16, + deprecated fec0::/10), IPv4 CGNAT
-   * (RFC 6598 100.64.0.0/10, #163), and IPv6 unique-local (fc00::/7).
+   * (RFC 6598 100.64.0.0/10, #163), IPv4 reserved/broadcast (240/4, AD117), and IPv6 unique-local
+   * (fc00::/7).
    */
   public static boolean isPublic(InetAddress address) {
     if (address == null) {
@@ -74,10 +75,22 @@ public final class PublicAddressFilter {
         || isCgnatV4(address)) { // 100.64.0.0/10 (RFC 6598) — #163
       return false;
     }
+    if (isReservedV4(address)) { // AD117: 240.0.0.0/4 incl. limited broadcast 255.255.255.255
+      return false;
+    }
     if (isUniqueLocalV6(address)) {
       return false;
     }
     return isPublicNat64(address);
+  }
+
+  /**
+   * AD117: IPv4 240.0.0.0/4 (reserved, RFC 1112) which contains the limited broadcast address
+   * 255.255.255.255; never a dialable peer.
+   */
+  private static boolean isReservedV4(InetAddress address) {
+    byte[] b = address.getAddress();
+    return b.length == 4 && (b[0] & 0xF0) == 0xF0;
   }
 
   /**

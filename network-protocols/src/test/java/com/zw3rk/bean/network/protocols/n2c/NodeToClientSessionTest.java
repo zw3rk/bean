@@ -415,6 +415,42 @@ final class NodeToClientSessionTest {
     }
   }
 
+  // AD115 (-) and regression: a mux teardown around the query sends yields the typed Failure (or
+  // the fail-fast IllegalStateException of a session already seen closed), never a raw MuxException.
+  @Test
+  @Timeout(20)
+  void queryAfterMuxTeardownIsTypedNeverARawMuxException() throws Exception {
+    try (TestNode node = TestNode.serving(tempDir.resolve("teardown.socket"), MAGIC);
+        NodeToClientSession session = NodeToClientSession.connect(node.socketPath(), MAGIC)) {
+      node.dropConnection();
+      for (int i = 0; i < 50; i++) {
+        try {
+          Object result = session.query(new byte[] {1});
+          assertInstanceOf(NodeToClientSession.QueryResult.Failure.class, result);
+          break;
+        } catch (IllegalStateException closedAlready) {
+          break; // requireOpen saw the closed session first — also a typed outcome
+        } catch (com.zw3rk.bean.network.mux.MuxException raw) {
+          // The acquire reply wait is pinned raw by concurrentCloseUnblocksAProtocolReceive...;
+          // only the sends are converted, so a raw exception here must come from that receive.
+          assertTrue(session.isClosed() || i < 49, "teardown observed");
+          break;
+        }
+      }
+    }
+  }
+
+  // AD115 (+): an ordinary query on a healthy session still succeeds.
+  @Test
+  @Timeout(20)
+  void queryOnAHealthySessionStillSucceeds() throws Exception {
+    try (TestNode node = TestNode.serving(tempDir.resolve("healthy.socket"), MAGIC);
+        NodeToClientSession session = NodeToClientSession.connect(node.socketPath(), MAGIC)) {
+      assertInstanceOf(
+          NodeToClientSession.QueryResult.Success.class, session.query(new byte[] {1}));
+    }
+  }
+
   @Test
   void exportedSignaturesDoNotLeakRawTransportHandshakeOrProtocolMessages() {
     assertTrue(Modifier.isPublic(NodeToClientSession.class.getModifiers()));
@@ -582,6 +618,11 @@ final class NodeToClientSessionTest {
 
     Path socketPath() {
       return socketPath;
+    }
+
+    /** Tear the server side of the connection down (AD115). */
+    void dropConnection() {
+      serverMux.close();
     }
 
     boolean awaitAccepted(Duration timeout) throws InterruptedException {

@@ -92,7 +92,6 @@ public final class LeiosOfferBook {
 
   private final AtomicLong bodyOffersRecorded = new AtomicLong();
   private final AtomicLong closureOffersRecorded = new AtomicLong();
-  private final AtomicLong pointsWithClosureOffer = new AtomicLong();
 
   private volatile OfferListener listener = OfferListener.NONE;
 
@@ -148,13 +147,9 @@ public final class LeiosOfferBook {
     boolean firstFromThisPeer;
     synchronized (this) {
       Offerers offerers = byPoint.computeIfAbsent(point, k -> new Offerers());
-      boolean firstForThisPoint = offerers.closure.isEmpty();
       firstFromThisPeer = offerers.closure.add(offerer);
       if (firstFromThisPeer) {
         closureOffersRecorded.incrementAndGet();
-        if (firstForThisPoint) {
-          pointsWithClosureOffer.incrementAndGet();
-        }
       }
     }
     if (!firstFromThisPeer) {
@@ -221,6 +216,20 @@ public final class LeiosOfferBook {
     byPoint.remove(point);
   }
 
+  /**
+   * AD111: points currently remembered that carry at least one closure offer — a gauge, so it
+   * falls with {@link #forget} and LRU turnover and stays comparable to {@link #trackedPoints}.
+   */
+  public synchronized int pointsWithClosureOffer() {
+    int n = 0;
+    for (Offerers o : byPoint.values()) {
+      if (!o.closure.isEmpty()) {
+        n++;
+      }
+    }
+    return n;
+  }
+
   /** Points currently remembered (tests/ops). */
   public synchronized int trackedPoints() {
     return byPoint.size();
@@ -239,6 +248,6 @@ public final class LeiosOfferBook {
         + " closure-offers="
         + closureOffersRecorded.get()
         + " closure-pts="
-        + pointsWithClosureOffer.get();
+        + pointsWithClosureOffer();
   }
 }

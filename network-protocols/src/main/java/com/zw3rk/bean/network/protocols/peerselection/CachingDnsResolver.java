@@ -102,7 +102,9 @@ public final class CachingDnsResolver implements DnsResolver {
       return cached.addresses();
     }
     misses.incrementAndGet();
-    List<PeerAddress> fresh = delegate.resolve(relay);
+    // AD116: an immutable copy, so a caller sorting/filtering the list it gets back cannot poison
+    // the cached entry.
+    List<PeerAddress> fresh = List.copyOf(delegate.resolve(relay));
     long ttl = fresh.isEmpty() ? negativeTtlMillis : positiveTtlMillis;
     // NET-14: a miss is already paying for a (possibly uninterruptible native) lookup, so a
     // full expired-sweep here is negligible — and it keeps dead hostnames from accumulating.

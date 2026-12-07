@@ -402,4 +402,130 @@ final class TxInboundV2RegistryTest {
     b.close();
     assertEquals(0, r.activeEntries());
   }
+
+  private static TxInboundV2Policy withBatchCap(TxInboundV2Policy d, long perBatch) {
+    return new TxInboundV2Policy(
+        d.maxNumTxIdsToRequest(),
+        d.maxUnacknowledgedTxIds(),
+        d.txsSizeInflightPerPeer(),
+        d.txInflightMultiplicity(),
+        d.bufferedTxsMinLifetimeNanos(),
+        d.scoreRate(),
+        d.scoreMax(),
+        d.scoreAcceptDecrement(),
+        d.interTxSpaceNanos(),
+        d.inflightTimeoutNanos(),
+        d.maxPeerClaimDelayNanos(),
+        d.txFastPeers(),
+        d.txSlowCadenceNanos(),
+        d.txSlowJitter(),
+        d.txTierRotationNanos(),
+        d.txSourceRate(),
+        d.txSourceWindowNanos(),
+        d.initDelayNanos(),
+        perBatch);
+  }
+
+  // CN174 (-) and regression: one request never claims past txsSizePerBatch, except its first tx.
+  @Test
+  void cn174_aBatchStopsAtTheHardPerBatchCap() {
+    TxInboundV2Registry r = registry(withBatchCap(TxInboundV2Policy.defaults(), 700), Set.of());
+    TxInboundV2Registry.Peer a = r.join("a");
+    var x = id(1, 300);
+    var y = id(2, 300);
+    var z = id(3, 300);
+    r.advertise(a, List.of(x, y, z), t -> false);
+    assertEquals(List.of(x, y), r.claim(a, List.of(x, y, z), List.of()), "900 B > the 700 B cap");
+  }
+
+  // CN174: the first tx of a batch is allowed even when it alone exceeds the cap.
+  @Test
+  void cn174_theFirstTxIsAllowedEvenAboveTheCap() {
+    TxInboundV2Registry r = registry(withBatchCap(TxInboundV2Policy.defaults(), 100), Set.of());
+    TxInboundV2Registry.Peer a = r.join("a");
+    var x = id(1, 300);
+    var y = id(2, 50);
+    r.advertise(a, List.of(x, y), t -> false);
+    assertEquals(List.of(x), r.claim(a, List.of(x, y), List.of()));
+  }
+
+  // CN174 (+): the default cap leaves the default window untouched.
+  @Test
+  void cn174_defaultCapDoesNotBindTheDefaultWindow() {
+    assertEquals(2_449_997L, TxInboundV2Policy.defaults().txsSizePerBatch());
+    TxInboundV2Registry r = registry();
+    TxInboundV2Registry.Peer a = r.join("a");
+    List<TxSubmission2Message.TxIdAndSize> ids = new ArrayList<>();
+    for (int i = 0; i < 10; i++) {
+      ids.add(id(i, 300));
+    }
+    r.advertise(a, ids, t -> false);
+    assertEquals(ids, r.claim(a, ids, List.of()));
+  }
+
+  /** x raised to cap 3 by a stuck lease, then a, b and c give up their attempts without acking. */
+  private void raiseCapAndAbandon(
+      TxInboundV2Registry r,
+      TxInboundV2Registry.Peer a,
+      TxInboundV2Registry.Peer b,
+      TxInboundV2Registry.Peer c,
+      TxSubmission2Message.TxIdAndSize x) {
+    r.advertise(a, List.of(x), t -> false);
+    r.claim(a, List.of(x), List.of());
+    r.advertise(b, List.of(x), t -> false);
+    r.advertise(c, List.of(x), t -> false);
+    advance(250 * MS);
+    r.claim(b, List.of(x), List.of());
+    r.deliver(b, key(x), false);
+    advance(600 * MS);
+    r.claim(b, List.of(), List.of(key(x)));
+    assertEquals(List.of(x), r.claim(c, List.of(x), List.of()), "cap 2 -> 3");
+    r.abandon(a, key(x));
+    r.abandon(b, key(x));
+    r.abandon(c, key(x));
+  }
+
+  private int claimsByThreeFreshPeers(TxInboundV2Registry r, TxSubmission2Message.TxIdAndSize x) {
+    TxInboundV2Registry.Peer d = r.join("d");
+    TxInboundV2Registry.Peer e = r.join("e");
+    TxInboundV2Registry.Peer f = r.join("f");
+    r.advertise(d, List.of(x), t -> false);
+    r.advertise(e, List.of(x), t -> false);
+    r.advertise(f, List.of(x), t -> false);
+    int claimed = r.claim(d, List.of(x), List.of()).size();
+    advance(250 * MS);
+    claimed += r.claim(e, List.of(x), List.of()).size();
+    advance(250 * MS);
+    claimed += r.claim(f, List.of(x), List.of()).size();
+    return claimed;
+  }
+
+  // CN176 (-) and regression: while a peer still holds the txid unacknowledged, its entry (with the
+  // raised cap 3) outlives the moment nobody advertises or attempts it.
+  @Test
+  void cn176_theEntryOutlivesItsAdvertisersWhileAcksArePending() {
+    TxInboundV2Registry r = registry();
+    var a = r.join("a");
+    var b = r.join("b");
+    var c = r.join("c");
+    var x = id(1);
+    raiseCapAndAbandon(r, a, b, c, x);
+    assertEquals(3, claimsByThreeFreshPeers(r, x), "the retained entry keeps cap 3");
+  }
+
+  // CN176 (+): once every holder acknowledges, the entry is dropped and a re-advertisement starts
+  // again at cap 2.
+  @Test
+  void cn176_afterTheAcksTheEntryIsGoneAndTheCapIsBackToTwo() {
+    TxInboundV2Registry r = registry();
+    var a = r.join("a");
+    var b = r.join("b");
+    var c = r.join("c");
+    var x = id(1);
+    raiseCapAndAbandon(r, a, b, c, x);
+    r.unadvertise(a, List.of(key(x)));
+    r.unadvertise(b, List.of(key(x)));
+    r.unadvertise(c, List.of(key(x)));
+    assertEquals(2, claimsByThreeFreshPeers(r, x));
+  }
 }

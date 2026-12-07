@@ -104,4 +104,33 @@ final class LeiosRelayStoreBacklogBoundTest {
     close(live);
     assertEquals(0, store.subscriptionsOpen());
   }
+
+  /** Force collection of abandoned subscriptions, pruning via appends, until the gauge settles. */
+  private static long gaugeAfterGc(LeiosRelayStore store, long expected) throws Exception {
+    for (int i = 0; i < 100 && store.subscriptionsOpen() != expected; i++) {
+      System.gc();
+      store.putVotes(votes(1, 1000 + i)); // an append prunes collected entries
+      Thread.sleep(20);
+    }
+    return store.subscriptionsOpen();
+  }
+
+  /** AD112 (-) and regression: a subscription collected without close() is no longer "open". */
+  @Test
+  void aCollectedAbandonedSubscriptionIsNotCountedOpenForever() throws Exception {
+    LeiosRelayStore store = new LeiosRelayStore(System::currentTimeMillis, 1L << 20, 100_000);
+    store.notificationSource(); // abandoned: no reference kept, never closed
+    assertEquals(0, gaugeAfterGc(store, 0));
+  }
+
+  /** AD112 (+): a closed-then-collected subscription is counted released exactly once. */
+  @Test
+  void aClosedThenCollectedSubscriptionIsNotCountedTwice() throws Exception {
+    LeiosRelayStore store = new LeiosRelayStore(System::currentTimeMillis, 1L << 20, 100_000);
+    close(store.notificationSource());
+    assertEquals(0, gaugeAfterGc(store, 0));
+    DemoLeiosNotifyServer.Source live = store.notificationSource();
+    assertEquals(1, gaugeAfterGc(store, 1));
+    close(live);
+  }
 }

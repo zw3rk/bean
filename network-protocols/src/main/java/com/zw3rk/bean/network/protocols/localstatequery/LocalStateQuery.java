@@ -87,6 +87,34 @@ public final class LocalStateQuery {
     return new CborWriter().writeArrayHeader(1).writeUInt(11).toByteArray();
   }
 
+  /** First N2C version that speaks LocalStateQuery_V2 (the immutable-tip acquire messages). */
+  public static final int IMMUTABLE_TIP_MIN_VERSION = 16;
+
+  /**
+   * CN177: {@link #acquireImmutableTip()} for a connection that negotiated {@code
+   * negotiatedVersion}; the reference encoder errors below LocalStateQuery_V2 (Codec.hs:89).
+   */
+  public static byte[] acquireImmutableTip(int negotiatedVersion) {
+    requireImmutableTipVersion(negotiatedVersion);
+    return acquireImmutableTip();
+  }
+
+  /** CN177: {@link #reAcquireImmutableTip()} for a connection that negotiated the given version. */
+  public static byte[] reAcquireImmutableTip(int negotiatedVersion) {
+    requireImmutableTipVersion(negotiatedVersion);
+    return reAcquireImmutableTip();
+  }
+
+  private static void requireImmutableTipVersion(int negotiatedVersion) {
+    if (negotiatedVersion < IMMUTABLE_TIP_MIN_VERSION) {
+      throw new IllegalArgumentException(
+          "MsgAcquire/MsgReAcquire immutable tip needs N2C v"
+              + IMMUTABLE_TIP_MIN_VERSION
+              + "+ (LocalStateQuery_V2), negotiated v"
+              + negotiatedVersion);
+    }
+  }
+
   /** {@code [7]} — done. */
   public static byte[] done() {
     return new CborWriter().writeArrayHeader(1).writeUInt(7).toByteArray();
