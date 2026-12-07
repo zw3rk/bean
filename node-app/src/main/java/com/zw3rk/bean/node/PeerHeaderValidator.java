@@ -497,6 +497,49 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     return OPCERT_WORD64_DISAGREEMENTS.sum();
   }
 
+  /**
+   * CN20 (a): headers whose leadership WAS judged (distribution in force and settled for the header's
+   * epoch) and refused or, under MONITOR, would be refused: an absent issuer (VRFKeyUnknown) or a
+   * failed leader-value threshold (VRFLeaderValueTooBig). Counted in ENFORCE and MONITOR.
+   */
+  private static final LongAdder LEADERSHIP_JUDGED_WOULD_REJECT = new LongAdder();
+
+  /**
+   * CN20 (b): headers ADMITTED without a leadership verdict because the stake distribution is
+   * unwired / unanswered for the epoch. The reference would hold such a header until forecastable.
+   */
+  private static final LongAdder LEADERSHIP_UNJUDGED_UNWIRED = new LongAdder();
+
+  /**
+   * CN20 (b): headers ADMITTED without a leadership verdict because the header's epoch is beyond the
+   * source's settled frontier (#149).
+   */
+  private static final LongAdder LEADERSHIP_UNJUDGED_UNSETTLED = new LongAdder();
+
+  /** CN20 (a): judged leadership refusals (or MONITOR would-be refusals). */
+  public static long leadershipJudgedWouldReject() {
+    return LEADERSHIP_JUDGED_WOULD_REJECT.sum();
+  }
+
+  /** CN20 (b): headers admitted unjudged because no distribution was wired for their epoch. */
+  public static long leadershipUnjudgedUnwired() {
+    return LEADERSHIP_UNJUDGED_UNWIRED.sum();
+  }
+
+  /** CN20 (b): headers admitted unjudged because their epoch is beyond the settled frontier. */
+  public static long leadershipUnjudgedUnsettled() {
+    return LEADERSHIP_UNJUDGED_UNSETTLED.sum();
+  }
+
+  /** CN20: bump {@code c} and log at WARNING when the count reaches a power of two (bounded noise). */
+  private static void countCn20(LongAdder c, String what) {
+    c.increment();
+    long n = c.sum();
+    if ((n & (n - 1)) == 0) {
+      LOG.log(System.Logger.Level.WARNING, "CN20 leadership disagreement counter: " + what + " = " + n);
+    }
+  }
+
   /** Every candidate's count, so /metrics can read it without holding each validator. */
   private static final LongAdder LEIOS_CERT_CROSS_EPOCH = new LongAdder();
 
@@ -962,7 +1005,7 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     }
     // CN20 (owner ruling 2026-12-06): the OFF/MONITOR operator switch (-Dcardano.bean.peer.leadership,
     // default ENFORCE) is KEPT as a safety switch for the #156/#149 σ-pipeline hazards. Open
-    // divergence, NEEDS_OWNER_DECISION: under ENFORCE a header whose leadership cannot be judged
+    // divergence, NEEDS_OWNER_DECISION (counted since Wave 4, see leadershipUnjudged*): under ENFORCE a header whose leadership cannot be judged
     // (distribution unwired, or beyond the settled frontier) is still admitted on the σ-independent
     // chain only. The reference holds such a header back until the ledger view can judge it; bean's
     // header-first follow has no "defer until forecastable" state, and refusing here would
@@ -1018,11 +1061,20 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
       // C26: enforce refuses an absent issuer whatever the chain answers, so monitor reports it
       // whatever the chain answers.
       if (issuerAbsent || !chainWouldPass) {
+        countCn20(LEADERSHIP_JUDGED_WOULD_REJECT, "judged-and-would-reject (monitor)");
         long srcEpoch =
             liveDistribution.map(PoolDistributionSource::currentEpoch).orElse(Long.MIN_VALUE);
         logMonitorWouldReject(
             slot, issuerHex, sigma, header.vrfOutput(), srcEpoch, settledFrontier, issuerAbsent);
       }
+    }
+
+    if (checkLeadership && opcertOk && (refuseAbsentIssuer || !cryptoOk)) {
+      // CN20 (a), ENFORCE: a refusal with leadership asserted against a settled distribution. The
+      // chain gives one verdict, so this may also count a forged-proof refusal (a second verify to
+      // split them would change the crypto call count the #156 tests pin); the absent-issuer
+      // share is exact. MONITOR counts the leadership-only verdict precisely (above).
+      countCn20(LEADERSHIP_JUDGED_WOULD_REJECT, "judged-and-refused (enforce)");
     }
 
     if (!opcertOk || !cryptoOk || refuseAbsentIssuer) {
@@ -1083,6 +1135,16 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
       nonces = prevNonces; // a rejected header must not advance the nonce
       currentEpoch = prevEpoch;
       return false;
+    }
+
+    // CN20 (b): admitted with no leadership verdict (fail-safe, #149). Counted, never refused: a
+    // "hold until forecastable" state needs an owner decision (see lode CN20 report).
+    if (leadershipMode != LeadershipMode.OFF && !leadershipApplicable) {
+      if (!distributionInForce) {
+        countCn20(LEADERSHIP_UNJUDGED_UNWIRED, "unjudgeable-admitted (distribution unwired)");
+      } else {
+        countCn20(LEADERSHIP_UNJUDGED_UNSETTLED, "unjudgeable-admitted (beyond settled frontier)");
+      }
     }
 
     // Admit: advance the opcert counter, fold the block into the nonce, and record the undo step.
