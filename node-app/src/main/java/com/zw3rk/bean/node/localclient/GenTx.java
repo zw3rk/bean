@@ -174,6 +174,10 @@ public final class GenTx {
     CborReader r = new CborReader(MemorySegment.ofArray(genTx));
     if (r.peekMajorType() == 4) {
       long elements = r.readArrayHeader();
+      if (elements < 0) {
+        // AD50: an indefinite-length array is never a valid GenTx envelope or standalone tx.
+        throw new CborException("indefinite-length GenTx envelope is not supported");
+      }
       if (elements == 2) {
         long era = r.readUInt(); // era index
         if (era != CONWAY_ERA_INDEX && era != DIJKSTRA_ERA_INDEX) {
@@ -228,6 +232,11 @@ public final class GenTx {
       return new GenTxWire.SourceTx(-1, genTx);
     }
     long elements = r.readArrayHeader();
+    if (elements < 0) {
+      // AD50: an indefinite-length array would otherwise fall through as a bare tip-era tx and
+      // skip the tag-24 unwrap and the LF2 era-7 refusal; reject it as a malformed envelope.
+      throw new CborException("indefinite-length GenTx envelope is not supported");
+    }
     if (elements != 2) {
       return new GenTxWire.SourceTx(-1, genTx);
     }

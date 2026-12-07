@@ -47,22 +47,61 @@ public final class LocalNodeMain {
   /** Default mempool byte budget (4 MiB), matching cardano-node's default. */
   private static final long DEFAULT_MEMPOOL_BYTES = 4L << 20;
 
+  /** The parsed command line. */
+  record Options(Path socket, long magic, AdmissionMode admissionMode) {}
+
+  /**
+   * AD51: parse the options; a missing value or a non-numeric {@code --magic} is an argument error
+   * ({@link IllegalArgumentException}), never an ArrayIndexOutOfBounds/NumberFormat crash.
+   */
+  static Options parseArgs(String[] args, AdmissionMode defaultMode) {
+    Path socket = Path.of("db/node.socket");
+    long magic = 2L; // Preview
+    AdmissionMode admissionMode = defaultMode;
+    for (int i = 0; i < args.length; i++) {
+      String arg = args[i];
+      switch (arg) {
+        case "--socket", "--magic", "--admission-mode" -> {
+          if (i + 1 >= args.length) {
+            throw new IllegalArgumentException("missing value for " + arg);
+          }
+          String value = args[++i];
+          switch (arg) {
+            case "--socket" -> socket = Path.of(value);
+            case "--magic" -> {
+              try {
+                magic = Long.parseLong(value);
+              } catch (NumberFormatException e) {
+                throw new IllegalArgumentException("--magic is not a number: " + value, e);
+              }
+            }
+            default -> admissionMode = AdmissionMode.parse(value);
+          }
+        }
+        default -> throw new IllegalArgumentException("unknown argument: " + arg);
+      }
+    }
+    return new Options(socket, magic, admissionMode);
+  }
+
   public static void main(String[] args) throws Exception {
     com.zw3rk.bean.node.NativeCrypto
         .requireLibsodiumEd25519(); // match cardano-node Ed25519 (CRY-1/POOLCRY-1)
     com.zw3rk.bean.node.NativeCrypto
         .installLibsodiumBlake2b(); // before any hashing latches BouncyCastle
-    Path socket = Path.of("db/node.socket");
-    long magic = 2L; // Preview
-    AdmissionMode admissionMode = AdmissionMode.parse(System.getenv("BEAN_ADMISSION_MODE"));
-    for (int i = 0; i < args.length; i++) {
-      switch (args[i]) {
-        case "--socket" -> socket = Path.of(args[++i]);
-        case "--magic" -> magic = Long.parseLong(args[++i]);
-        case "--admission-mode" -> admissionMode = AdmissionMode.parse(args[++i]);
-        default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
-      }
+    Options options;
+    try {
+      options = parseArgs(args, AdmissionMode.parse(System.getenv("BEAN_ADMISSION_MODE")));
+    } catch (IllegalArgumentException bad) {
+      System.err.println(bad.getMessage());
+      System.err.println(
+          "usage: LocalNodeMain [--socket <path>] [--magic <n>] [--admission-mode strict|lenient]");
+      System.exit(2);
+      return;
     }
+    Path socket = options.socket();
+    long magic = options.magic();
+    AdmissionMode admissionMode = options.admissionMode();
     if (socket.getParent() != null) {
       Files.createDirectories(socket.getParent());
     }

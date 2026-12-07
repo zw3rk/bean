@@ -364,8 +364,7 @@ public final class NodeToClientServer implements AutoCloseable {
       // within HANDSHAKE_TIMEOUT_MILLIS (SocketChannel streams ignore setSoTimeout), cancelled the
       // instant the handshake settles; the AtomicBoolean makes the cancel race-free.
       final SocketChannel armed = channel;
-      java.util.concurrent.atomic.AtomicBoolean settled =
-          new java.util.concurrent.atomic.AtomicBoolean(false);
+      HandshakeTimeoutArbiter settled = new HandshakeTimeoutArbiter(); // AD52
       Thread handshakeWatchdog =
           Thread.ofVirtual()
               .uncaughtExceptionHandler(
@@ -378,7 +377,7 @@ public final class NodeToClientServer implements AutoCloseable {
                     } catch (InterruptedException woken) {
                       return; // handshake settled in time
                     }
-                    if (settled.compareAndSet(false, true)) {
+                    if (settled.timeoutMayClose()) {
                       try {
                         armed.close(); // drops the connection → the handshake read throws
                       } catch (IOException ignored) {
@@ -389,8 +388,9 @@ public final class NodeToClientServer implements AutoCloseable {
       NodeToClientHandshake.Result handshake;
       try {
         handshake = NodeToClientHandshake.respond(mux.responderChannel(HANDSHAKE), networkMagic);
+        settled.handshakeReturned();
       } finally {
-        if (settled.compareAndSet(false, true)) {
+        if (settled.settleFromHandshake()) {
           handshakeWatchdog.interrupt(); // handshake settled first — cancel the watchdog
         }
       }
