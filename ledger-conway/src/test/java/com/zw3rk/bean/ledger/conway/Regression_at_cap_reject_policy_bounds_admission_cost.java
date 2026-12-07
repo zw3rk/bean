@@ -149,7 +149,7 @@ final class Regression_at_cap_reject_policy_bounds_admission_cost {
 
   @Test
   @DisplayName("(+) armed at the cap: re-submitting a held tx is refused as a held duplicate (CN78)")
-  void armedPolicyKeepsDuplicateResubmissionIdempotent() {
+  void armedPolicyRefusesAHeldDuplicateResubmission() {
     Map<Transaction.Input, UtxoEntry> base = countingBase(new AtomicLong(), 8);
     Mempool mempool = new Mempool(base, null, -1, 1 << 20);
     mempool.setMaxTxCount(2);
