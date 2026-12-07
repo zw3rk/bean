@@ -303,8 +303,8 @@ final class MempoolTxProviderLockFreeServeTest {
   }
 
   @Test
-  @DisplayName("a duplicate local submission immediately republishes relaxed diffusion eligibility")
-  void localResubmissionImmediatelyUpgradesTheLockFreeOriginSnapshot() {
+  @DisplayName("a duplicate local submission is refused (CN78) and does not upgrade the origin")
+  void localResubmissionIsRefusedAndDoesNotUpgradeTheLockFreeOriginSnapshot() {
     Mempool mempool = Mempool.witnessesValid(1 << 20);
     byte[] cbor = standaloneTx(filled(32, 0x03));
     MempoolTxProvider provider = new MempoolTxProvider(mempool);
@@ -312,13 +312,11 @@ final class MempoolTxProviderLockFreeServeTest {
     assertTrue(mempool.admit(cbor, false) instanceof Mempool.Accepted);
     assertTrue(provider.entriesFrom(0, 10).isEmpty(), "a relayed relaxed tx stays withheld");
 
-    assertTrue(mempool.admit(cbor, true) instanceof Mempool.Accepted);
-    List<TxProvider.Entry> served = provider.entriesFrom(0, 10);
+    // CN78: upstream refuses a held duplicate and has no origin notion, so there is no upgrade.
+    assertTrue(mempool.admit(cbor, true) instanceof Mempool.Rejected);
 
-    assertEquals(1, mempool.size(), "the origin upgrade is idempotent, not a duplicate insert");
-    assertEquals(1, served.size(), "the local upgrade is visible without another held-set change");
-    assertEquals(
-        java.util.HexFormat.of().formatHex(Mempool.Tx.decode(cbor).transaction().txId()),
-        java.util.HexFormat.of().formatHex(served.get(0).txId()));
+    assertEquals(1, mempool.size(), "the refused duplicate is not a second insert");
+    assertTrue(
+        provider.entriesFrom(0, 10).isEmpty(), "the refused resubmission does not upgrade origin");
   }
 }

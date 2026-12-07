@@ -240,6 +240,13 @@ public final class MempoolTxConsumer implements TxConsumer {
     // indistinguishable in the log from a node whose peers offered nothing.
     // A throw here is not a verdict: do not emit Processed and do not invent a rejection.
     if (admitNodeWide(mempool, arm, tx, false) instanceof Mempool.Rejected rejected) {
+      if (Mempool.isHeldDuplicate(rejected)) {
+        // CN78: a body for a txid we already hold. Upstream drops it as late (State.hs
+        // handleReceivedTxs, mempoolHasTx) without offering it to the mempool; it is resolved, not
+        // a refusal, so no REJECTED penalty is invented for the peer.
+        emitProcessed(0, 1);
+        return Verdict.UNKNOWN;
+      }
       long n = rejectedByMempool.incrementAndGet();
       emitProcessed(0, 1);
       if ((n & (n - 1)) == 0) {

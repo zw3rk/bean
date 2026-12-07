@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.localclient;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.ledger.conway.ConwayApplyTxErr;
 import com.zw3rk.bean.ledger.conway.HardForkApplyTxErrCodec;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Mempool;
@@ -45,6 +46,7 @@ import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -538,17 +540,21 @@ public final class NodeToClientServer implements AutoCloseable {
       // issue#1: upstream's HardForkApplyTxErrWrongEra, encodeEitherMismatch's Left.
       return LocalTxSubmitHandler.Verdict.reject(rejected.wrongEra().get().encode());
     }
-    byte[] rejectReason =
-        rejected
-            .structured()
-            .map(
-                err ->
-                    mempool.protocolMajor() >= 12
-                        ? HardForkApplyTxErrCodec.encode(
-                            err, mempool.admissionGeneration().orElse(LeiosPrototype.NONE))
-                        : HardForkApplyTxErrCodec.encode(err))
-            .orElseGet(() -> new CborWriter().writeText(rejected.reason()).toByteArray());
-    return LocalTxSubmitHandler.Verdict.reject(rejectReason);
+    // CN99/CN105: the reference ApplyTxError is the whole list of predicate failures in the order
+    // the rules raise them, so every collected structured failure goes on the wire, not the first.
+    return LocalTxSubmitHandler.Verdict.reject(rejectReasonBytes(mempool, rejected));
+  }
+
+  /** The MsgRejectTx payload for {@code rejected}: the full failure list, or the legacy text. */
+  static byte[] rejectReasonBytes(Mempool mempool, Mempool.Rejected rejected) {
+    List<ConwayApplyTxErr> failures = rejected.allStructuredErrors();
+    if (failures.isEmpty()) {
+      return new CborWriter().writeText(rejected.reason()).toByteArray();
+    }
+    return mempool.protocolMajor() >= 12
+        ? HardForkApplyTxErrCodec.encode(
+            failures, mempool.admissionGeneration().orElse(LeiosPrototype.NONE))
+        : HardForkApplyTxErrCodec.encode(failures);
   }
 
   @Override
