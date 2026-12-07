@@ -88,9 +88,16 @@ class LeiosEbNetworkTrackerTest {
             rb -> Optional.ofNullable(children.get(hex(rb))),
             () -> CAP,
             stats,
-            rb -> Optional.ofNullable(sizes.get(hex(rb))),
+            rb -> {
+              if (hex(rb).equals(throwingSizeProbeFor)) {
+                throw new IllegalStateException("probe boom");
+              }
+              return Optional.ofNullable(sizes.get(hex(rb)));
+            },
             wall::get);
   }
+
+  private volatile String throwingSizeProbeFor;
 
   private static String hex(byte[] h) {
     return HexFormat.of().formatHex(h);
@@ -381,5 +388,66 @@ class LeiosEbNetworkTrackerTest {
         wall::get);
     off.onNetworkReview(new ForgeEbAdaptive.NetTarget(0, 1000, 0, Long.MAX_VALUE), wall.get());
     assertEquals(CAP, off.wouldTxs(), "steer defaults to off");
+  }
+
+  // AD43: a throwing probe costs one EB one tick; the other EBs are still decided (+), the
+  // failure is counted (-), and the throwing EB itself recovers once the probe heals (regression).
+  @Test
+  void ad43ThrowingProbeDoesNotAbortTheTickForOtherEbs() {
+    otherEb(1, 4000, 30, true);
+    otherEb(2, 4000, 30, true);
+    throwingSizeProbeFor = hex(h(1));
+    decide();
+    assertTrue(tracker.probeFailureCount() >= 1, "the failure is counted");
+    assertEquals(1, bucket().certified(), 1e-9, "EB 2 decided despite EB 1's probe throwing");
+    assertEquals(1, tracker.pendingCount(), "EB 1 stays pending");
+    throwingSizeProbeFor = null;
+    decide();
+    assertEquals(2, bucket().certified(), 1e-9, "EB 1 decided once the probe heals");
+    assertEquals(0, tracker.pendingCount());
+  }
+
+  // AD42 (+): the carry-over keeps the votes seen before our own EB's append callback.
+  @Test
+  void ad42CarryOverKeepsEarlierVotes() {
+    otherEb(1, 4000, 3, false);
+    tracker.noteOwnEb(h(101), (int) CAP, CAP * 800);
+    assertEquals(3, tracker.voteSamples(h(1)));
+    tracker.noteVote(h(1), ONSET_MS + 1000);
+    assertEquals(4, tracker.voteSamples(h(1)), "later votes land on the replacement entry");
+  }
+
+  // AD42 (-/regression): votes racing the carry-over are never lost.
+  @Test
+  void ad42ConcurrentVotesAreNotLostAcrossTheCarryOver() throws Exception {
+    for (int round = 0; round < 200; round++) {
+      byte[] rb2 = new byte[32];
+      rb2[0] = 10;
+      rb2[1] = (byte) (round + 1);
+      byte[] eb2 = new byte[32];
+      eb2[0] = 11;
+      eb2[1] = (byte) (round + 1);
+      sizes.put(hex(rb2), new LeiosEbAdaptiveTracker.Size(1200, 1_000_000));
+      tracker.noteAnnounced(rb2, ANNOUNCE, eb2);
+      int votes = 200;
+      java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
+      Thread voter =
+          new Thread(
+              () -> {
+                try {
+                  go.await();
+                } catch (InterruptedException e) {
+                  return;
+                }
+                for (int v = 0; v < votes; v++) {
+                  tracker.noteVote(rb2, ONSET_MS + 100);
+                }
+              });
+      voter.start();
+      go.countDown();
+      tracker.noteOwnEb(eb2, (int) CAP, CAP * 800);
+      voter.join();
+      assertEquals(votes, tracker.voteSamples(rb2), "round " + round + ": no vote lost");
+    }
   }
 }

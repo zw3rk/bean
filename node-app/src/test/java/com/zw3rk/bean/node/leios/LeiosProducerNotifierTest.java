@@ -383,4 +383,38 @@ final class LeiosProducerNotifierTest {
     EndorserBlock eb = notifier.forgeFrom(100L, candidates, 10_000L).orElseThrow();
     assertEquals(1, eb.referenceCount(), "unlimited budgets pack everything, as before");
   }
+
+  // AD48 (+): a publish under a live reservation works, and commit then keeps it.
+  @Test
+  void ad48PublishUnderLiveReservationIsUnaffected() {
+    Mempool mempool = mempoolWith(filled(32, 0x0A));
+    LeiosProducerStore store = new LeiosProducerStore();
+    LeiosProducerNotifier notifier = new LeiosProducerNotifier(mempool, store, 1 << 20);
+    LeiosProducerNotifier.UnpublishedEb u =
+        notifier.forgeUnpublished(10, mempool.snapshot(), 20, 1 << 20, WireGeneration.W36, 0L, Long.MAX_VALUE, Long.MAX_VALUE).orElseThrow();
+    notifier.publish(10, u);
+    notifier.commit(u.eb().id());
+    assertTrue(store.block(u.eb().id()).isPresent());
+  }
+
+  // AD48 (-/regression): a stalled announce past the TTL is refused and nothing is offered; the
+  // freed txs are forgeable again.
+  @Test
+  void ad48StalledPublishPastTheTtlIsRefused() {
+    Mempool mempool = mempoolWith(filled(32, 0x0A));
+    LeiosProducerStore store = new LeiosProducerStore();
+    LeiosProducerNotifier notifier = new LeiosProducerNotifier(mempool, store, 1 << 20);
+    LeiosProducerNotifier.UnpublishedEb stalled =
+        notifier.forgeUnpublished(
+                10, mempool.snapshot(), 12, 1 << 20, WireGeneration.W36, 0L, Long.MAX_VALUE, Long.MAX_VALUE)
+            .orElseThrow();
+    notifier.releaseExpired(13); // the stall: the reservation TTL passed and the txs were freed
+    org.junit.jupiter.api.Assertions.assertThrows(
+        IllegalStateException.class, () -> notifier.publish(10, stalled));
+    assertTrue(store.block(stalled.eb().id()).isEmpty(), "the stalled EB is never served");
+    assertTrue(store.poll(10).isEmpty(), "and never offered");
+    assertTrue(
+        notifier.forgeFrom(13, mempool.snapshot(), 20).isPresent(),
+        "the freed txs are forgeable again");
+  }
 }

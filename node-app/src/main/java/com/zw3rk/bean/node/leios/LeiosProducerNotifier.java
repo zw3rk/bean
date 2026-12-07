@@ -133,7 +133,7 @@ public final class LeiosProducerNotifier {
    * #isTransactionReserved} answers in O(1) when every reservation still covers {@code slot}.
    */
   private record PublishedReservations(
-      Set<Key> allTxIds, long minDeadlineSlot, List<Reservation> reservations) {}
+      Set<Key> allTxIds, long minDeadlineSlot, List<Reservation> reservations, Set<Key> ebIds) {}
 
   /** EB id → bounded reservation; live entries are never evicted to admit newer work. */
   private final LinkedHashMap<Key, Reservation> reservations = new LinkedHashMap<>();
@@ -146,7 +146,7 @@ public final class LeiosProducerNotifier {
    * owns {@link #reservations}; readers traverse this bounded copy without taking its monitor.
    */
   private volatile PublishedReservations publishedReservations =
-      new PublishedReservations(Set.of(), Long.MAX_VALUE, List.of());
+      new PublishedReservations(Set.of(), Long.MAX_VALUE, List.of(), Set.of());
 
   public LeiosProducerNotifier(Mempool mempool, LeiosProducerStore store, long maxEbTxBytes) {
     if (maxEbTxBytes < 0) {
@@ -273,11 +273,27 @@ public final class LeiosProducerNotifier {
 
   /** Publish an EB from {@link #forgeUnpublished} into the producer store (offers it to peers). */
   public void publish(long slot, UnpublishedEb unpublished) {
+    requireLiveReservation(unpublished);
     store.publishEb(slot, unpublished.eb(), unpublished.closure());
+  }
+
+  /**
+   * AD48: an announce-to-append stall past the reservation TTL lets {@link #releaseExpired} free
+   * the EB's txs, and a concurrent forge may re-pack them into a second EB. Publishing the first
+   * EB then would announce two EBs over the same txs, so a released reservation refuses.
+   */
+  private void requireLiveReservation(UnpublishedEb unpublished) {
+    // Lock-free (the published view): publish must not queue on the notifier monitor, which the
+    // phase timers attribute to commit. The check-then-publish window left is microseconds.
+    if (!publishedReservations.ebIds().contains(Key.of(unpublished.eb().id()))) {
+      throw new IllegalStateException(
+          "EB reservation expired or released before publish; refusing to publish");
+    }
   }
 
   /** As {@link #publish}, reporting the store's sub-steps to the default-off phase timers. */
   public void publish(long slot, UnpublishedEb unpublished, PhaseMarks marks) {
+    requireLiveReservation(unpublished);
     store.publishEb(slot, unpublished.eb(), unpublished.closure(), marks);
   }
 
@@ -956,7 +972,9 @@ public final class LeiosProducerNotifier {
         min = reservation.deadlineSlot();
       }
     }
-    publishedReservations = new PublishedReservations(Set.copyOf(all), min, List.copyOf(snap));
+    publishedReservations =
+        new PublishedReservations(
+            Set.copyOf(all), min, List.copyOf(snap), Set.copyOf(reservations.keySet()));
   }
 
   /** The bytes an EB serves for one transaction under one wire generation, and their reference. */

@@ -425,6 +425,29 @@ public final class LeiosFollowMain {
   /** Cap on distinct announcing-RB keys in the vote tally of this diagnostic follower (ZD182). */
   static final int MAX_VOTE_TALLY_KEYS = 4096;
 
+  /** Cap on queued LeiosFetch jobs; a flooding relay's surplus offers are dropped (AD45). */
+  static final int MAX_FETCH_QUEUE = 1024;
+
+  private static final java.util.concurrent.atomic.LongAdder FETCH_QUEUE_DROPPED =
+      new java.util.concurrent.atomic.LongAdder();
+
+  /** Offers dropped because the fetch queue was full (AD45). */
+  static long fetchQueueDropped() {
+    return FETCH_QUEUE_DROPPED.sum();
+  }
+
+  /** Queue a fetch job; a full queue drops it (counted, never blocks the notify thread). AD45. */
+  static boolean enqueueFetch(LinkedBlockingQueue<FetchJob> queue, FetchJob job) {
+    if (queue.offer(job)) {
+      return true;
+    }
+    if (FETCH_QUEUE_DROPPED.sum() % 1000 == 0) {
+      LOG.log(System.Logger.Level.WARNING, "[leios-notify] fetch queue full; dropping offers");
+    }
+    FETCH_QUEUE_DROPPED.increment();
+    return false;
+  }
+
   /** Count a vote for {@code rbKey}; a new key beyond the cap is not tracked (remote-fed map). */
   static void tallyVote(
       java.util.concurrent.ConcurrentHashMap<String, Integer> tally, String rbKey) {
@@ -485,6 +508,13 @@ public final class LeiosFollowMain {
                 // connection ended — the outer loop reconnects
               } catch (Throwable t) {
                 LOG.log(System.Logger.Level.WARNING, "[leios-notify] stopped: " + t);
+                // AD46: the EB layer is dead; end the connection so the outer loop reconnects
+                // instead of following the RB chain alone until an unrelated error.
+                try {
+                  mux.close();
+                } catch (RuntimeException ignored) {
+                  // already closing
+                }
               }
             });
 
@@ -676,13 +706,13 @@ public final class LeiosFollowMain {
           LOG.log(
               System.Logger.Level.INFO,
               String.format("  ⊕ EB offer slot=%d size=%d", o.point().slot(), o.ebSize()));
-          toFetch.offer(new FetchJob(o.point(), false));
+          enqueueFetch(toFetch, new FetchJob(o.point(), false));
         }
         case DemoLeiosNotify.BlockTxsOffer to -> {
           LOG.log(
               System.Logger.Level.INFO,
               String.format("  ⊞ EB tx-offer slot=%d", to.point().slot()));
-          toFetch.offer(new FetchJob(to.point(), true));
+          enqueueFetch(toFetch, new FetchJob(to.point(), true));
         }
         case DemoLeiosNotify.Votes v -> {
           for (DemoLeiosNotify.Vote vote : v.votes()) {

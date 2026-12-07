@@ -501,4 +501,17 @@ final class LeiosProducerServiceVoteClosureCheckTest {
     assertEquals(
         "", LeiosProducerService.statesFragment(LeiosVoteClosureCheck.Outcome.VALID_OUTCOME));
   }
+
+  // AD49 (+) a monotone pulse advances the fallback clock; (-/regression) a delayed concurrent
+  // tick with an older slot never regresses it.
+  @Test
+  void ad49VotePulseClockNeverRegresses() {
+    Harness h = new Harness();
+    h.svc.onVoteTick(7000);
+    assertEquals(7000, h.svc.lastVotePulseSlotForTest());
+    h.svc.onVoteTick(7005);
+    assertEquals(7005, h.svc.lastVotePulseSlotForTest(), "monotone case advances");
+    h.svc.onVoteTick(7002); // a delayed tick
+    assertEquals(7005, h.svc.lastVotePulseSlotForTest(), "an out-of-order tick must not regress");
+  }
 }

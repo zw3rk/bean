@@ -152,6 +152,8 @@ public final class LeiosEbAdaptiveTracker {
     volatile long announceSlot = -1;
     /** Guarded by {@code this}: vote arrival offsets (ms after the announce slot's onset). */
     final List<Long> offsetsMs = new ArrayList<>();
+    /** Set under this monitor once an own-EB carry-over copied the samples to a successor (AD42). */
+    boolean retired;
     // The fields below are touched only by tick (one at a time).
     long firstSeenTick = -1;
     Tally atDeadline;
@@ -202,6 +204,7 @@ public final class LeiosEbAdaptiveTracker {
   private final AtomicLong unknown = new AtomicLong();
   /** Other pools' EBs not decided (orphaned, uncertifiable child, no child, no tally). */
   private final AtomicLong netSkipped = new AtomicLong();
+  private final AtomicLong probeFailures = new AtomicLong();
 
   /**
    * @param slotStartMillis the wall-clock epoch milliseconds a slot starts at (the onset)
@@ -306,19 +309,25 @@ public final class LeiosEbAdaptiveTracker {
     fresh.capBytesAtForge = slot < 0 ? 0L : appliedBytesAtSlot.applyAsLong(slot);
     Pending old = byEb.put(k, fresh);
     if (old != null && old.rbKey != null) {
-      byRb.remove(old.rbKey, old); // do not leak the replaced entry's RB index
-      if (!old.own && old.rbHash != null) {
+      boolean carry = !old.own && old.rbHash != null;
+      if (!carry) {
+        byRb.remove(old.rbKey, old); // do not leak the replaced entry's RB index
+      }
+      if (carry) { // AD42: the carry-over below repoints byRb (no gap where votes find nothing)
         // The announcement was observed before the append callback ran: it was followed as
         // another pool's EB. Carry the observation (and the votes seen so far) over to ours.
         fresh.announceSlot = old.announceSlot;
         fresh.rbKey = old.rbKey;
         fresh.rbHash = old.rbHash;
+        // AD42: repoint the index first so new votes land on `fresh`; then copy under both
+        // monitors and retire `old`, so a vote that resolved `old` earlier re-resolves (noteVote).
+        byRb.put(fresh.rbKey, fresh);
         synchronized (old) {
           synchronized (fresh) {
             fresh.offsetsMs.addAll(old.offsetsMs);
           }
+          old.retired = true;
         }
-        byRb.put(fresh.rbKey, fresh);
         if (byEb.get(k) != fresh) {
           byRb.remove(fresh.rbKey, fresh);
         }
@@ -399,14 +408,22 @@ public final class LeiosEbAdaptiveTracker {
 
   /** A peer vote on {@code rbHash} was ACCEPTED by the tally at {@code arrivalMillis}. */
   public void noteVote(byte[] rbHash, long arrivalMillis) {
-    Pending p = byRb.get(key(rbHash));
-    if (p == null) {
-      return;
-    }
-    long offset = arrivalMillis - slotStartMillis.applyAsLong(p.announceSlot);
-    synchronized (p) {
-      if (p.offsetsMs.size() < MAX_VOTES) {
-        p.offsetsMs.add(offset);
+    String k = key(rbHash);
+    // AD42: a Pending retired by noteOwnEb's carry-over is re-resolved, never written to.
+    for (int attempt = 0; attempt < 4; attempt++) {
+      Pending p = byRb.get(k);
+      if (p == null) {
+        return;
+      }
+      long offset = arrivalMillis - slotStartMillis.applyAsLong(p.announceSlot);
+      synchronized (p) {
+        if (p.retired) {
+          continue;
+        }
+        if (p.offsetsMs.size() < MAX_VOTES) {
+          p.offsetsMs.add(offset);
+        }
+        return;
       }
     }
   }
@@ -521,6 +538,39 @@ public final class LeiosEbAdaptiveTracker {
     List<Map.Entry<String, Pending>> candidates = new ArrayList<>(byEb.entrySet());
     List<ForgeEbAdaptive.Outcome> ready = new ArrayList<>();
     for (Map.Entry<String, Pending> entry : candidates) {
+      try {
+        tickEntry(entry, nowSlot, ready);
+      } catch (RuntimeException e) {
+        // AD43: a throwing probe costs this EB one tick, never the other EBs' decisions.
+        probeFailures.incrementAndGet();
+        LOG.log(System.Logger.Level.WARNING, "eb-adaptive: probe failed for one EB: " + e);
+      }
+    }
+    for (ForgeEbAdaptive.Outcome o : ready) {
+      controller.onOutcome(o);
+    }
+    reviewNetwork();
+  }
+
+  /** The vote-timing samples held for the announcing RB (test and diagnostics). AD42. */
+  int voteSamples(byte[] rbHash) {
+    Pending p = byRb.get(key(rbHash));
+    if (p == null) {
+      return -1;
+    }
+    synchronized (p) {
+      return p.offsetsMs.size();
+    }
+  }
+
+  /** Probe failures survived by the tick (AD43). */
+  public long probeFailureCount() {
+    return probeFailures.get();
+  }
+
+  private void tickEntry(
+      Map.Entry<String, Pending> entry, long nowSlot, List<ForgeEbAdaptive.Outcome> ready) {
+    {
       Pending p = entry.getValue();
       if (p.firstSeenTick < 0) {
         p.firstSeenTick = nowSlot;
@@ -531,11 +581,11 @@ public final class LeiosEbAdaptiveTracker {
           drop(entry.getKey(), p); // its announcement never arrived
           expired.incrementAndGet();
         }
-        continue;
+        return;
       }
       long deadline = window.deadlineSlot(p.announceSlot);
       if (nowSlot <= deadline) {
-        continue;
+        return;
       }
       if (p.atDeadline == null) {
         p.atDeadline = tallies.at(rb).orElse(null);
@@ -557,7 +607,7 @@ public final class LeiosEbAdaptiveTracker {
                 });
       }
       if (nowSlot < evalSlot) {
-        continue;
+        return;
       }
       boolean giveUp = nowSlot > evalSlot + EXPIRE_SLOTS;
       if (p.atDeadline == null) {
@@ -565,7 +615,7 @@ public final class LeiosEbAdaptiveTracker {
           drop(entry.getKey(), p);
           skip(p, expired);
         }
-        continue;
+        return;
       }
       Tally now = tallies.at(rb).orElse(null);
       if (now != null) {
@@ -579,7 +629,7 @@ public final class LeiosEbAdaptiveTracker {
               System.Logger.Level.INFO,
               "📐 eb-adaptive: ignoring orphaned rb=" + shortHex(rb) + " (not on our chain)");
         }
-        continue;
+        return;
       }
       Optional<Child> child = chain.childOf(rb);
       if (child.isEmpty() || nowSlot < child.get().slot() + FOLD_SLOTS) {
@@ -587,7 +637,7 @@ public final class LeiosEbAdaptiveTracker {
           drop(entry.getKey(), p);
           skip(p, unknown);
         }
-        continue; // no child yet, or its fold has not run: UNKNOWN for now
+        return; // no child yet, or its fold has not run: UNKNOWN for now
       }
       Child c = child.get();
       // By HASH: the current child must be one of the blocks seen carrying the certificate. A
@@ -629,13 +679,13 @@ public final class LeiosEbAdaptiveTracker {
                 "📐 eb-adaptive: ignoring rb=" + shortHex(rb) + ": " + why);
           }
           recordNetwork(p, netKind, offsets, tau);
-          continue;
+          return;
         }
       }
       drop(entry.getKey(), p);
       recordNetwork(p, netKind, offsets, tau);
       if (!p.own) {
-        continue; // another pool's EB teaches the estimator only, never the controller
+        return; // another pool's EB teaches the estimator only, never the controller
       }
       long lateAfter = controller.config().lateAfterMs();
       int late = (int) java.util.Arrays.stream(offsets).filter(o -> o > lateAfter).count();
@@ -653,10 +703,6 @@ public final class LeiosEbAdaptiveTracker {
               ForgeEbAdaptive.p90(offsets),
               late));
     }
-    for (ForgeEbAdaptive.Outcome o : ready) {
-      controller.onOutcome(o);
-    }
-    reviewNetwork();
   }
 
   /**

@@ -4160,6 +4160,11 @@ public final class LeiosProducerService {
     return committeeLifecycle.getReadHoldCount();
   }
 
+  /** The recheck's fallback clock. Package-private purely as a test seam (AD49). */
+  long lastVotePulseSlotForTest() {
+    return lastVotePulseSlot.get();
+  }
+
   /**
    * The per-slot vote pulse (WP5): run the respin vote gate against {@code now} AND sweep every
    * live announcing-RB context whose vote deadline has passed, classifying a missed window ONCE —
@@ -4168,7 +4173,9 @@ public final class LeiosProducerService {
    * #startVotePulse} (and on each forge tick); idempotent within a slot for the sweep half.
    */
   public void onVoteTick(long now) {
-    lastVotePulseSlot.set(now); // CON7-2: the recheck's fallback clock — the freshest pulse slot
+    // CON7-2: the recheck's fallback clock — the freshest pulse slot. AD49: monotone, so a
+    // delayed concurrent tick cannot regress it (a regressed clock lets a TooLate vote through).
+    lastVotePulseSlot.accumulateAndGet(now, Math::max);
     tryVoteRespin(now);
     long previous = lastSweptSlot.getAndAccumulate(now, Math::max);
     if (now > previous) {
