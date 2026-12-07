@@ -33,7 +33,10 @@ import java.util.Objects;
 final class NonPipelinedFollowAdapter implements N2nFollowSession {
 
   private final Delegate delegate;
-  private boolean pending;
+  // AD161: atomic, not guarded by the adapter monitor, so close() never waits behind a blocked
+  // requestNext().
+  private final java.util.concurrent.atomic.AtomicBoolean pending =
+      new java.util.concurrent.atomic.AtomicBoolean();
 
   NonPipelinedFollowAdapter(Delegate delegate) {
     this.delegate = Objects.requireNonNull(delegate, "delegate");
@@ -45,19 +48,17 @@ final class NonPipelinedFollowAdapter implements N2nFollowSession {
   }
 
   @Override
-  public synchronized void sendRequestNext() {
-    if (pending) {
+  public void sendRequestNext() {
+    if (!pending.compareAndSet(false, true)) {
       throw new IllegalStateException("non-pipelined session already has a pending request");
     }
-    pending = true;
   }
 
   @Override
-  public synchronized ChainSyncMessage receiveNext() {
-    if (!pending) {
+  public ChainSyncMessage receiveNext() {
+    if (!pending.compareAndSet(true, false)) {
       throw new IllegalStateException("non-pipelined session has no pending request");
     }
-    pending = false;
     ChainSyncMessage reply = delegate.requestNext();
     if (reply instanceof ChainSyncMessage.AwaitReply) {
       throw new ProtocolException(
@@ -72,8 +73,8 @@ final class NonPipelinedFollowAdapter implements N2nFollowSession {
   }
 
   @Override
-  public synchronized void close() {
-    pending = false;
+  public void close() {
+    pending.set(false);
     delegate.close();
   }
 

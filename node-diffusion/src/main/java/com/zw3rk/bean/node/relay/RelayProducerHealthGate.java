@@ -97,7 +97,7 @@ public final class RelayProducerHealthGate {
       Duration probeTimeout,
       Duration pollInterval,
       Consumer<String> progressLog) {
-    long deadline = System.nanoTime() + startupTimeout.toNanos();
+    long deadline = System.nanoTime() + RelayHealthCheck.saturatedNanos(startupTimeout);
     Verdict last = new Verdict(false, Point.ORIGIN, List.of(), "relay-health gate not yet checked");
     while (true) {
       last = check(fanouts, networkMagic, producerTip.get(), probeTimeout);

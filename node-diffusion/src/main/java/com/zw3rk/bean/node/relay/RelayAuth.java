@@ -172,7 +172,14 @@ public final class RelayAuth {
 
     /** Decode from a mux {@code receive} reader (a {@code CborDecoder}). */
     public static Challenge decodeFrom(CborReader r) {
-      return new Challenge(CborSegments.bytes(r.readByteString()));
+      byte[] nonce = CborSegments.bytes(r.readByteString());
+      // AD163: the protocol's nonce is exactly NONCE_SIZE bytes; the producer signs it verbatim, so
+      // an attacker-chosen length must not reach respond().
+      if (nonce.length != NONCE_SIZE) {
+        throw new IllegalArgumentException(
+            "relay-auth challenge: expected a " + NONCE_SIZE + "-byte nonce, got " + nonce.length);
+      }
+      return new Challenge(nonce);
     }
   }
 

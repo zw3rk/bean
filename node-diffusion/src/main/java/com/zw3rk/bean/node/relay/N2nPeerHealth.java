@@ -471,24 +471,18 @@ public class N2nPeerHealth {
     }
 
     // probe mode
-    String region = System.getenv().getOrDefault("FLY_REGION", "-");
-    Point ourTip = Point.ORIGIN;
-    Duration timeout = Duration.ofSeconds(10);
-    boolean asTable = false;
-    List<Target> targets = new ArrayList<>();
-
-    for (int i = 0; i < args.length; i++) {
-      switch (args[i]) {
-        case "--region" -> region = args[++i];
-        case "--timeout" -> timeout = Duration.ofSeconds(Long.parseLong(args[++i]));
-        case "--table" -> asTable = true;
-        case "--tip" -> {
-          String[] tp = args[++i].split(":", 2);
-          ourTip = Point.at(Long.parseLong(tp[0]), HexFormat.of().parseHex(tp[1]));
-        }
-        default -> targets.add(parseTarget(args[i]));
-      }
+    ProbeArgs parsed;
+    try {
+      parsed = parseProbeArgs(args, System.getenv().getOrDefault("FLY_REGION", "-"));
+    } catch (IllegalArgumentException e) {
+      LOG.log(System.Logger.Level.WARNING, "bad argument: " + e.getMessage());
+      parsed = new ProbeArgs("-", Point.ORIGIN, Duration.ofSeconds(10), false, List.of());
     }
+    String region = parsed.region();
+    Point ourTip = parsed.ourTip();
+    Duration timeout = parsed.timeout();
+    boolean asTable = parsed.asTable();
+    List<Target> targets = parsed.targets();
 
     if (targets.isEmpty()) {
       LOG.log(
@@ -512,6 +506,51 @@ public class N2nPeerHealth {
         LOG.log(System.Logger.Level.INFO, toTsv(r));
       }
     }
+  }
+
+  /** Parsed probe-mode command line. */
+  record ProbeArgs(
+      String region, Point ourTip, Duration timeout, boolean asTable, List<Target> targets) {}
+
+  /**
+   * AD162: parse the probe-mode flags. A trailing flag with no value, or a malformed {@code --tip}
+   * / {@code --timeout}, is an {@link IllegalArgumentException} (the caller prints usage) rather
+   * than a raw ArrayIndexOutOfBounds/NumberFormat crash.
+   */
+  static ProbeArgs parseProbeArgs(String[] args, String defaultRegion) {
+    String region = defaultRegion;
+    Point ourTip = Point.ORIGIN;
+    Duration timeout = Duration.ofSeconds(10);
+    boolean asTable = false;
+    List<Target> targets = new ArrayList<>();
+    try {
+      for (int i = 0; i < args.length; i++) {
+        switch (args[i]) {
+          case "--region" -> region = valueOf(args, ++i, "--region");
+          case "--timeout" ->
+              timeout = Duration.ofSeconds(Long.parseLong(valueOf(args, ++i, "--timeout")));
+          case "--table" -> asTable = true;
+          case "--tip" -> {
+            String[] tp = valueOf(args, ++i, "--tip").split(":", 2);
+            if (tp.length != 2) {
+              throw new IllegalArgumentException("--tip expects slot:hash");
+            }
+            ourTip = Point.at(Long.parseLong(tp[0]), HexFormat.of().parseHex(tp[1]));
+          }
+          default -> targets.add(parseTarget(args[i]));
+        }
+      }
+    } catch (NumberFormatException e) {
+      throw new IllegalArgumentException("numeric argument expected: " + e.getMessage(), e);
+    }
+    return new ProbeArgs(region, ourTip, timeout, asTable, targets);
+  }
+
+  private static String valueOf(String[] args, int i, String flag) {
+    if (i >= args.length) {
+      throw new IllegalArgumentException(flag + " needs a value");
+    }
+    return args[i];
   }
 
   private static boolean contains(String[] args, String flag) {

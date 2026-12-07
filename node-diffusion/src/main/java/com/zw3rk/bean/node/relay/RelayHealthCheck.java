@@ -114,7 +114,20 @@ public final class RelayHealthCheck {
    * treats 0 as "no connect timeout" and a zero-duration probe would park forever (ZD227).
    */
   static int connectTimeoutMillis(Duration timeout) {
-    return (int) Math.max(1L, Math.min(Integer.MAX_VALUE, timeout.toMillis()));
+    return (int) Math.max(1L, Math.min(Integer.MAX_VALUE, saturatedNanos(timeout) / 1_000_000L));
+  }
+
+  /**
+   * AD164/AD165: {@code d} in nanoseconds, saturated at a quarter of {@code Long.MAX_VALUE} so an
+   * absurd configured timeout neither throws {@link ArithmeticException} nor overflows a deadline.
+   */
+  static long saturatedNanos(Duration d) {
+    final long cap = Long.MAX_VALUE / 4;
+    try {
+      return Math.min(cap, d.toNanos());
+    } catch (ArithmeticException e) {
+      return d.isNegative() ? 0L : cap;
+    }
   }
 
   /**
@@ -148,7 +161,7 @@ public final class RelayHealthCheck {
     int port = Integer.parseInt(endpoint.get()[1]);
     String label = host + ":" + port;
     long start = System.nanoTime();
-    long budgetNanos = Math.max(1L, timeout.toNanos());
+    long budgetNanos = Math.max(1L, saturatedNanos(timeout));
     long deadlineNanos = start + budgetNanos;
     try (Mux mux = Mux.connectTcp(host, port, connectTimeoutMillis(timeout))) {
       long hsRemaining = deadlineNanos - System.nanoTime();

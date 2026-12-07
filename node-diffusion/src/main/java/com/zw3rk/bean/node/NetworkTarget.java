@@ -133,12 +133,29 @@ public record NetworkTarget(String host, int port, long magic) {
             "expected peerless:<magic> with numeric magic: " + spec);
       }
     }
-    String[] parts = spec.split(":");
-    if (parts.length != 3) {
+    // AD160: split from the right so a bracketed IPv6 host ("[::1]:3001:42") keeps its colons;
+    // validate the host and the port range here instead of failing later at dial.
+    int magicAt = spec.lastIndexOf(':');
+    int portAt = magicAt <= 0 ? -1 : spec.lastIndexOf(':', magicAt - 1);
+    if (portAt <= 0) {
       throw new IllegalArgumentException("expected host:port:magic, got: " + spec);
     }
+    String host = spec.substring(0, portAt);
+    if (host.startsWith("[") && host.endsWith("]")) {
+      host = host.substring(1, host.length() - 1);
+    } else if (host.indexOf(':') >= 0) {
+      throw new IllegalArgumentException(
+          "expected host:port:magic (an IPv6 host must be bracketed), got: " + spec);
+    }
+    if (host.isBlank()) {
+      throw new IllegalArgumentException("expected a non-empty host in host:port:magic: " + spec);
+    }
     try {
-      return new NetworkTarget(parts[0], Integer.parseInt(parts[1]), Long.parseLong(parts[2]));
+      int port = Integer.parseInt(spec.substring(portAt + 1, magicAt));
+      if (port < 1 || port > 65535) {
+        throw new IllegalArgumentException("port out of range 1..65535 in: " + spec);
+      }
+      return new NetworkTarget(host, port, Long.parseLong(spec.substring(magicAt + 1)));
     } catch (NumberFormatException e) {
       throw new IllegalArgumentException(
           "expected host:port:magic with numeric port+magic: " + spec);
