@@ -123,6 +123,18 @@ final class ParamHistorySidecarStoreTest {
     assertFalse(ParamHistorySidecarStore.probe(dir, point(500, 7)).present());
   }
 
+  /** AD154: the read itself refuses a symlink (swapped in after the probe's check) and reads a file. */
+  @Test
+  void ad154_boundedReadRefusesASymlinkAndReadsARegularFile() throws IOException {
+    Path real = dir.resolve("real.bin");
+    Files.write(real, PAYLOAD);
+    assertArrayEquals(PAYLOAD, ParamHistorySidecarStore.readBoundedNoFollow(real)); // (+)
+    Path link = dir.resolve("link.bin");
+    Files.createSymbolicLink(link, real);
+    org.junit.jupiter.api.Assertions.assertThrows(
+        IOException.class, () -> ParamHistorySidecarStore.readBoundedNoFollow(link)); // (-)
+  }
+
   @Test
   void aSecondWriteReplacesTheFirstAndLeavesNoTempFile() throws IOException {
     ParamHistorySidecarStore.write(dir, point(500, 7), PAYLOAD);

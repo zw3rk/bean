@@ -169,20 +169,34 @@ public final class CheckpointVerifyingBlockSink implements BlockSink {
     // The WHOLE body is one try: maybeVerify must never throw (a verify harness must never
     // perturb the boot fold), so even the "have we reached the settled point yet" read is covered,
     // not just the comparison below it.
+    guarded(this::checkAndCompare);
+  }
+
+  /**
+   * Runs {@code body} so that nothing it throws reaches the fold. AD152: an {@link Error} (e.g. an
+   * {@link OutOfMemoryError} from the settled-point re-encode) is caught too, not just a {@link
+   * RuntimeException}; either way the verdict becomes {@link Verdict#ERROR}. Package-visible so a
+   * test can drive the Error path, which a real in-memory re-encode cannot provoke on demand.
+   */
+  void guarded(Runnable body) {
     try {
-      LedgerPoint sp = validated.settledPoint();
-      Optional<LedgerPoint> at = liveSigma.trackerPoint();
-      if (at.isEmpty()
-          || at.get().slot() != sp.slot()
-          || !Arrays.equals(at.get().hash(), sp.hash())) {
-        return; // not yet exactly at the settled point
-      }
-      fired = true; // one shot either way — do not retry a throwing comparison every block
-      compareAtSettledPoint(sp);
-    } catch (RuntimeException best) {
+      body.run();
+    } catch (RuntimeException | Error best) {
       fired = true; // do not retry a throwing comparison every block
       recordError(best);
     }
+  }
+
+  private void checkAndCompare() {
+    LedgerPoint sp = validated.settledPoint();
+    Optional<LedgerPoint> at = liveSigma.trackerPoint();
+    if (at.isEmpty()
+        || at.get().slot() != sp.slot()
+        || !Arrays.equals(at.get().hash(), sp.hash())) {
+      return; // not yet exactly at the settled point
+    }
+    fired = true; // one shot either way — do not retry a throwing comparison every block
+    compareAtSettledPoint(sp);
   }
 
   /** The byte-exact comparison itself — split out so {@link #maybeVerify} has one narrow try. */
@@ -234,7 +248,7 @@ public final class CheckpointVerifyingBlockSink implements BlockSink {
    * than taking it as a parameter, so this stays correct however far {@link #maybeVerify}'s try got
    * before throwing.
    */
-  void recordError(RuntimeException cause) {
+  void recordError(Throwable cause) {
     verdict = Verdict.ERROR;
     System.err.printf(
         "🚨 #157 VERIFY ERROR at settled slot %d — the cross-check itself failed before it could"

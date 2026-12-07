@@ -120,7 +120,7 @@ final class Regression_z_w36guard_folded_in_block_validator {
    * The {@code script_data_hash} a guarded single-level body must declare now that the Dijkstra
    * hierarchy judge enforces L-SDH like the ordinary block path (Audit Wave A2/D3): the Blake2b-256
    * of the {@code redeemer(6, 0)} the guarding witness carries and the language views of the
-   * frozen deployed models ({@link AuthoritativeCostModels#VAN_ROSSEM_V3}), for a guard that needs
+   * frozen deployed models ({@link AuthoritativeCostModels#vanRossemV3()}), for a guard that needs
    * no Plutus language ({@link #WELLFORMED}, {@link #FAILS}).
    */
   private static final byte[] GUARD_SCRIPT_DATA_HASH =
@@ -477,7 +477,7 @@ final class Regression_z_w36guard_folded_in_block_validator {
     // The fixtures declare script-data hashes computed under the deployed W42 (plutus 1.71)
     // models: use the frozen deployed vectors, not a live-template flatten (whose 1.73 values and
     // batch-7 leaves do not match the declared hashes).
-    long[] v3 = AuthoritativeCostModels.VAN_ROSSEM_V3.clone();
+    long[] v3 = AuthoritativeCostModels.vanRossemV3();
     Map<Integer, long[]> models = new HashMap<>();
     models.put(CostModels.PLUTUS_V3, v3);
     // No V4 param-order resource exists: V4 shares the variant-E V3 vector (j4 pattern).
@@ -761,7 +761,7 @@ final class Regression_z_w36guard_folded_in_block_validator {
 
   private static ProtocolParams conservedParams(Ratio exUnitPrice) {
     // Frozen deployed models, as in pparams() above: the conserved-fee fixtures predate 1.73.
-    long[] v3 = AuthoritativeCostModels.VAN_ROSSEM_V3.clone();
+    long[] v3 = AuthoritativeCostModels.vanRossemV3();
     Map<Integer, long[]> models = new HashMap<>();
     models.put(CostModels.PLUTUS_V3, v3);
     return new ProtocolParams(

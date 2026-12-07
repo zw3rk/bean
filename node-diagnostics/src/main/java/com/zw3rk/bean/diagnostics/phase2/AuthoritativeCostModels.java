@@ -106,7 +106,7 @@ public final class AuthoritativeCostModels {
 
   // Package-visible, not public: resolved only through forRef (below) internally and by
   // AuthoritativeCostModelsTest (same package). node-app never references these by name — it reads
-  // VAN_ROSSEM_V1/V2 directly (see those fields' own visibility note).
+  // vanRossemV1()/V2() (defensive copies).
 
   /** {@code "alonzo-genesis"} — {@link #alonzoV1ForNetwork}. */
   static final String REF_ALONZO_V1 = "alonzo-genesis";
@@ -161,29 +161,43 @@ public final class AuthoritativeCostModels {
    * leaves, so the current template flattens to a 351-vector that does not match the deployed
    * chain. History must not follow the live template.
    *
-   * <p>Public: {@code node-app}'s {@code ChainDerivedCostModels} reads this field directly as the
-   * from-genesis V1 seed.
+   * <p>Private (AD155): read through {@link #vanRossemV1()}, which returns a defensive copy.
    */
-  public static final long[] VAN_ROSSEM_V1 = readDeployedVector("vanrossem-v1.json", 332);
+  private static final long[] VAN_ROSSEM_V1 = readDeployedVector("vanrossem-v1.json", 332);
 
   /**
    * PlutusV2 vanRossem (PV11) — the deployed 332-coefficient on-chain vector (frozen history):
    * plutus 1.71.0.0 variant-D values in the canonical V2 ParamName order. Read from the vendored
    * {@code vanrossem-v2.json} flat vector, for the same reason as {@link #VAN_ROSSEM_V1}.
    *
-   * <p>Public for the same reason as {@link #VAN_ROSSEM_V1}.
+   * <p>Private for the same reason as {@link #VAN_ROSSEM_V1}; see {@link #vanRossemV2()}.
    */
-  public static final long[] VAN_ROSSEM_V2 = readDeployedVector("vanrossem-v2.json", 332);
+  private static final long[] VAN_ROSSEM_V2 = readDeployedVector("vanrossem-v2.json", 332);
 
   /**
    * PlutusV3 vanRossem (PV11) — the deployed 350-coefficient on-chain vector (frozen history):
    * plutus 1.71.0.0 variant-E values in the canonical V3 ParamName order. Read from the vendored
    * {@code vanrossem-v3.json} flat vector, for the same reason as {@link #VAN_ROSSEM_V1}.
    *
-   * <p>Public like V1/V2: {@code node-app} W42 fixture tests pin script-data hashes computed under
-   * these deployed models, so they build their synthetic pparams from this field directly.
+   * <p>Private like V1/V2 (AD155); {@code node-app} W42 fixture tests build their synthetic pparams
+   * from {@link #vanRossemV3()}.
    */
-  public static final long[] VAN_ROSSEM_V3 = readDeployedVector("vanrossem-v3.json", 350);
+  private static final long[] VAN_ROSSEM_V3 = readDeployedVector("vanrossem-v3.json", 350);
+
+  /** A defensive copy of the deployed PlutusV1 vanRossem vector (AD155). */
+  public static long[] vanRossemV1() {
+    return VAN_ROSSEM_V1.clone();
+  }
+
+  /** A defensive copy of the deployed PlutusV2 vanRossem vector (AD155). */
+  public static long[] vanRossemV2() {
+    return VAN_ROSSEM_V2.clone();
+  }
+
+  /** A defensive copy of the deployed PlutusV3 vanRossem vector (AD155). */
+  public static long[] vanRossemV3() {
+    return VAN_ROSSEM_V3.clone();
+  }
 
   /**
    * Read a vendored frozen deployed vector ({@code {"params": [...]}}) from the {@code cost-model}

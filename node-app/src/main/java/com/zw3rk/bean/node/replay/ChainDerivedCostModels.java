@@ -84,8 +84,8 @@ import java.util.TreeMap;
  * <p><b>The vanRossem V1/V2 — now authoritative.</b> V1/V2 are not governance, so their vanRossem
  * (PV ≥ 11) growth (166->332 / 175->332) is a hard-fork-config constant the gov fold cannot enact.
  * It is, however, the <em>current upstream default</em> — the plutus variant-D flatten — so {@link
- * #forSlot} overlays {@link AuthoritativeCostModels#VAN_ROSSEM_V1}/{@link
- * AuthoritativeCostModels#VAN_ROSSEM_V2} once the enacted PV reaches vanRossem ({@link
+ * #forSlot} overlays {@link AuthoritativeCostModels#vanRossemV1()}/{@link
+ * AuthoritativeCostModels#vanRossemV2()} once the enacted PV reaches vanRossem ({@link
  * Phase2CostModelTracker#enactedProtocolMajor}), making V1/V2 byte-exact at PV11 on ANY network
  * without a vendored table (verified by {@code AuthoritativeCostModelsTest}). V3 is byte-exact from
  * genesis already (the gov fold applies every Conway V3 cost_models change, incl. the vanRossem
@@ -503,8 +503,8 @@ public final class ChainDerivedCostModels implements Phase2GenesisSoak.PerEpochC
    */
   private ProtocolParams withVanRossemV1V2(ProtocolParams base) {
     Map<Integer, long[]> models = new LinkedHashMap<>();
-    models.put(CostModels.PLUTUS_V1, AuthoritativeCostModels.VAN_ROSSEM_V1.clone());
-    models.put(CostModels.PLUTUS_V2, AuthoritativeCostModels.VAN_ROSSEM_V2.clone());
+    models.put(CostModels.PLUTUS_V1, AuthoritativeCostModels.vanRossemV1());
+    models.put(CostModels.PLUTUS_V2, AuthoritativeCostModels.vanRossemV2());
     // Keep the gov-tracked V3 (already byte-exact, incl. the vanRossem V3 enacted by governance).
     base.costModels()
         .forLanguage(CostModels.PLUTUS_V3)

@@ -55,6 +55,77 @@ final class SnapshotUtxoStoresTest {
     assertFalse(stores.overlayResumed());
   }
 
+  /**
+   * AD158: an IOException while opening/creating the overlay (here the overlay path is a regular
+   * file) must still close the already-opened raw base store; (+) the normal build path is covered
+   * by the neighbouring tests, (-) the failure propagates, (regression) the raw base is released.
+   */
+  @Test
+  void ad158_overlayIOExceptionClosesTheRawBase(@TempDir Path dbDir) throws Exception {
+    Path tables = Files.write(dbDir.resolve("tables"), new byte[] {1});
+    Files.write(dbDir.resolve("utxo-overlay-lsm"), new byte[] {1}); // a file where a dir belongs
+    LedgerPoint base = new LedgerPoint(1, new byte[32]);
+    List<RawUtxoStore> built = new ArrayList<>();
+    SnapshotUtxoStores.RawBaseFactory factory =
+        new SnapshotUtxoStores.RawBaseFactory() {
+          @Override
+          public RawUtxoStore fromTables(Path ignored, int networkId, Path utxoDir)
+              throws IOException {
+            RawUtxoStore store =
+                RawUtxoStore.build(
+                    utxoDir,
+                    List.of(new RawUtxoStore.Entry(new byte[32], 0, new byte[] {1})).iterator());
+            built.add(store);
+            return store;
+          }
+
+          @Override
+          public RawUtxoStore fromGenesis(Path genesis, Path utxoDir) {
+            throw new AssertionError("tables-backed test must not use genesis");
+          }
+        };
+
+    assertThrows(
+        IOException.class,
+        () -> SnapshotUtxoStores.build(dbDir, tables, 0, null, base, base, factory));
+    assertEquals(1, built.size());
+    assertThrows(IllegalStateException.class, () -> built.get(0).get(new byte[32], 0));
+  }
+
+  /**
+   * AD157: an oversized CURRENT is refused with an IOException (bounded read) instead of being
+   * materialised in full; (+) a well-formed CURRENT is covered by the reuse tests.
+   */
+  @Test
+  void ad157_oversizedCurrentIsRefusedBounded(@TempDir Path root) throws Exception {
+    Path tables = Files.write(root.resolve("tables"), new byte[] {1});
+    Path baseCache = root.resolve("base-cache");
+    Files.createDirectories(baseCache);
+    byte[] huge = new byte[1 << 20];
+    java.util.Arrays.fill(huge, (byte) 'a');
+    Files.write(baseCache.resolve(SnapshotGeneration.CURRENT), huge);
+    LedgerPoint base = new LedgerPoint(1, new byte[32]);
+    SnapshotUtxoStores.RawBaseFactory factory =
+        new SnapshotUtxoStores.RawBaseFactory() {
+          @Override
+          public RawUtxoStore fromTables(Path ignored, int networkId, Path utxoDir) {
+            throw new AssertionError("must be refused before any build");
+          }
+
+          @Override
+          public RawUtxoStore fromGenesis(Path genesis, Path utxoDir) {
+            throw new AssertionError("tables-backed test must not use genesis");
+          }
+        };
+    IOException e =
+        assertThrows(
+            IOException.class,
+            () ->
+                SnapshotUtxoStores.build(
+                    root.resolve("run"), baseCache, tables, 0, null, base, base, factory));
+    assertTrue(e.getMessage().contains("oversized"), e.getMessage());
+  }
+
   @Test
   void closingTheAggregateReleasesRawMappingsAndOverlayLocks(@TempDir Path dbDir) throws Exception {
     Path tables = Files.write(dbDir.resolve("tables"), new byte[] {1});

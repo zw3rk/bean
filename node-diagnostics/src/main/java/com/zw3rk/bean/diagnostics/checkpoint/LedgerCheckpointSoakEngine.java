@@ -354,7 +354,7 @@ public final class LedgerCheckpointSoakEngine {
           // A settled epoch boundary: freeze the fresh fold's σ+gov here (the checkpoint content).
           byte[] freshSig = LedgerStateCheckpointCodec.encode(freshSigma.ledgerState().snapshot());
           byte[] freshGovB =
-              GovStateCheckpointCodec.encode(freshGov.govState(), freshGov.delegationState());
+              encodeGov(freshGov);
 
           // (a) tail-fold gate — every shadow already alive has just crossed this boundary, so its
           // re-derived incremental stake is now baked into the frozen mark: assert byte-exact vs
@@ -369,7 +369,7 @@ public final class LedgerCheckpointSoakEngine {
             shadowCrossings++;
             byte[] shSig = LedgerStateCheckpointCodec.encode(s.sigma.ledgerState().snapshot());
             byte[] shGov =
-                GovStateCheckpointCodec.encode(s.gov.govState(), s.gov.delegationState());
+                encodeGov(s.gov);
             if (!Arrays.equals(shSig, freshSig)) {
               shadowSigmaMiss++;
               shadowDivergences++;
@@ -446,7 +446,7 @@ public final class LedgerCheckpointSoakEngine {
               rt.sigma().setCollateralFeeSource(feeSource); // WS44: a σ-only shadow
               byte[] rSig = LedgerStateCheckpointCodec.encode(rt.sigma().ledgerState().snapshot());
               byte[] rGov =
-                  GovStateCheckpointCodec.encode(rt.gov().govState(), rt.gov().delegationState());
+                  encodeGov(rt.gov());
               // Settled-point encode compare: a WEAK check (the blob omits incremental stake), but
               // it
               // proves the store round-trip + validate predicates + the non-incremental restored
@@ -510,11 +510,11 @@ public final class LedgerCheckpointSoakEngine {
     // Tip: every live shadow must match the fresh fold at the tip (the tails landed identically).
     byte[] freshSigmaAtTip = LedgerStateCheckpointCodec.encode(freshSigma.ledgerState().snapshot());
     byte[] freshGovAtTip =
-        GovStateCheckpointCodec.encode(freshGov.govState(), freshGov.delegationState());
+        encodeGov(freshGov);
     boolean tipShadowMatch = true;
     for (Shadow s : shadows) {
       byte[] shSig = LedgerStateCheckpointCodec.encode(s.sigma.ledgerState().snapshot());
-      byte[] shGov = GovStateCheckpointCodec.encode(s.gov.govState(), s.gov.delegationState());
+      byte[] shGov = encodeGov(s.gov);
       boolean sigOk = Arrays.equals(shSig, freshSigmaAtTip);
       boolean govOk = Arrays.equals(shGov, freshGovAtTip);
       if (!sigOk || !govOk) {
@@ -567,6 +567,16 @@ public final class LedgerCheckpointSoakEngine {
         br.blockNo(),
         rederive,
         shadow);
+  }
+
+  /**
+   * AD153: the governance checkpoint bytes the way production writes them — INCLUDING the snapshot
+   * pulser epoch/raw (WS87), so a soak comparison can see a pulser restore bug. The 2-arg codec
+   * overload encodes an empty pulser and would make both sides of every comparison blind to it.
+   */
+  static byte[] encodeGov(GovernanceTracker gov) {
+    return GovStateCheckpointCodec.encode(
+        gov.govState(), gov.delegationState(), gov.snapshotPulserEpoch(), gov.snapshotPulserRaw());
   }
 
   /**

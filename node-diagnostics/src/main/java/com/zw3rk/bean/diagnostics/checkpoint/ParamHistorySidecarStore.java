@@ -137,6 +137,26 @@ public final class ParamHistorySidecarStore {
     return probe(dir, expected).payload();
   }
 
+  /**
+   * AD154: size and read through ONE NOFOLLOW handle, so a symlink swapped in after the caller's
+   * regular-file check is refused (the open fails with an IOException) rather than followed.
+   * Returns {@code null} when the file exceeds {@link #MAX_FILE_BYTES}.
+   */
+  static byte[] readBoundedNoFollow(Path file) throws IOException {
+    try (java.nio.channels.SeekableByteChannel ch =
+        Files.newByteChannel(
+            file, java.nio.file.StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
+      if (ch.size() > MAX_FILE_BYTES) {
+        return null;
+      }
+      java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocate((int) ch.size());
+      while (buf.hasRemaining() && ch.read(buf) >= 0) {
+        // keep reading until full or EOF
+      }
+      return Arrays.copyOf(buf.array(), buf.position());
+    }
+  }
+
   /** As {@link #load}, with the reason a payload is absent (for the boot log). Never throws. */
   public static Probe probe(Path dir, Point expected) {
     if (dir == null || expected == null) {
@@ -151,10 +171,10 @@ public final class ParamHistorySidecarStore {
       if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
         return none(FILE_NAME + " is not a regular file");
       }
-      if (Files.size(file) > MAX_FILE_BYTES) {
+      byte[] bytes = readBoundedNoFollow(file);
+      if (bytes == null) {
         return none(FILE_NAME + " is larger than " + MAX_FILE_BYTES + " bytes");
       }
-      byte[] bytes = Files.readAllBytes(file);
       if (bytes.length < SHA256_LEN) {
         return none(FILE_NAME + " is truncated");
       }

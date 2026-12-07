@@ -586,8 +586,11 @@ public final class RealDbSoakRunner {
     LedgerCheckpoint loaded = LedgerCheckpointStore.load(settledDirectory).orElseThrow();
     byte[] expectedSigma = LedgerStateCheckpointCodec.encode(freshSigma.ledgerState().snapshot());
     byte[] expectedGovernance =
-        GovStateCheckpointCodec.encode(
-            freshGovernance.govState(), freshGovernance.delegationState());
+        GovStateCheckpointCodec.encode( // AD153: include the snapshot pulser, as production does
+            freshGovernance.govState(),
+            freshGovernance.delegationState(),
+            freshGovernance.snapshotPulserEpoch(),
+            freshGovernance.snapshotPulserRaw());
     boolean sigmaMatch = Arrays.equals(loaded.sigma(), expectedSigma);
     boolean governanceMatch = Arrays.equals(loaded.governance(), expectedGovernance);
     observer.onEvent(

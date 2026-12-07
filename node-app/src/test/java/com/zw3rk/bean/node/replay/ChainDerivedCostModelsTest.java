@@ -79,15 +79,15 @@ final class ChainDerivedCostModelsTest {
         ChainDerivedCostModels.paramsForCostModels(
             new java.util.LinkedHashMap<>(
                 Map.of(
-                    CostModels.PLUTUS_V1, AuthoritativeCostModels.VAN_ROSSEM_V1.clone(),
-                    CostModels.PLUTUS_V2, AuthoritativeCostModels.VAN_ROSSEM_V2.clone(),
+                    CostModels.PLUTUS_V1, AuthoritativeCostModels.vanRossemV1(),
+                    CostModels.PLUTUS_V2, AuthoritativeCostModels.vanRossemV2(),
                     CostModels.PLUTUS_V3, v3)));
     assertArrayEquals(
-        AuthoritativeCostModels.VAN_ROSSEM_V1,
+        AuthoritativeCostModels.vanRossemV1(),
         p.costModels().forLanguage(CostModels.PLUTUS_V1).orElseThrow(),
         "PV11 V1 (variant-D flatten, 332) reaches ProtocolParams byte-exact");
     assertArrayEquals(
-        AuthoritativeCostModels.VAN_ROSSEM_V2,
+        AuthoritativeCostModels.vanRossemV2(),
         p.costModels().forLanguage(CostModels.PLUTUS_V2).orElseThrow(),
         "PV11 V2 (variant-D flatten, 332) reaches ProtocolParams byte-exact");
     assertArrayEquals(

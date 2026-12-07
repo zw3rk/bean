@@ -192,6 +192,25 @@ public final class EpochCostModelTable {
         throw new IllegalArgumentException(
             "cost-model table: 'epochCostModels' must be ascending by effectiveFromEpoch");
       }
+      // AD156: contiguous, non-overlapping — each segment starts right after the previous ends, or
+      // forEpoch would silently serve the wrong epoch's cost models for a gap/overlap.
+      if (out.get(i).fromEpoch() != out.get(i - 1).throughEpoch() + 1) {
+        throw new IllegalArgumentException(
+            "cost-model table: segment effectiveFromEpoch="
+                + out.get(i).fromEpoch()
+                + " is not contiguous with the previous throughEpoch="
+                + out.get(i - 1).throughEpoch());
+      }
+    }
+    for (Segment seg : out) {
+      if (seg.throughEpoch() < seg.fromEpoch()) {
+        throw new IllegalArgumentException(
+            "cost-model table: segment effectiveFromEpoch="
+                + seg.fromEpoch()
+                + " has throughEpoch="
+                + seg.throughEpoch()
+                + " before it");
+      }
     }
     return new EpochCostModelTable(schedule, out);
   }

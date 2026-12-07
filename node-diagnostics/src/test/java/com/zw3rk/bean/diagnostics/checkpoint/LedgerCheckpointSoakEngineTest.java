@@ -512,6 +512,41 @@ final class LedgerCheckpointSoakEngineTest {
         .toByteArray();
   }
 
+  /**
+   * AD153: the soak's governance comparison bytes include the snapshot pulser, so a restore that
+   * drops it mismatches. (+) identical pulser-bearing trackers agree, (-) a tracker without the
+   * pulser differs, (regression) the 2-arg codec bytes (the old blind comparison) do NOT differ.
+   */
+  @Test
+  void ad153_soakGovEncodingSeesTheSnapshotPulser() {
+    GovernanceTracker withPulser = new GovernanceTracker();
+    GovernanceTracker without = new GovernanceTracker();
+    GovernanceTracker alsoWith = new GovernanceTracker();
+    Map<com.zw3rk.bean.ledger.conway.Governance.GovActionId, byte[]> raw =
+        Map.of(
+            new com.zw3rk.bean.ledger.conway.Governance.GovActionId(fill(32, 7), 0),
+            new byte[] {1, 2, 3});
+    withPulser.seedSnapshotPulser(5, raw);
+    alsoWith.seedSnapshotPulser(5, raw);
+
+    assertTrue(
+        Arrays.equals(
+            LedgerCheckpointSoakEngine.encodeGov(withPulser),
+            LedgerCheckpointSoakEngine.encodeGov(alsoWith)));
+    assertFalse(
+        Arrays.equals(
+            LedgerCheckpointSoakEngine.encodeGov(withPulser),
+            LedgerCheckpointSoakEngine.encodeGov(without)),
+        "a dropped pulser must be visible to the soak comparison");
+    assertTrue(
+        Arrays.equals(
+            com.zw3rk.bean.ledger.conway.governance.GovStateCheckpointCodec.encode(
+                withPulser.govState(), withPulser.delegationState()),
+            com.zw3rk.bean.ledger.conway.governance.GovStateCheckpointCodec.encode(
+                without.govState(), without.delegationState())),
+        "the old 2-arg encoding was blind to the pulser");
+  }
+
   private static byte[] enterpriseAddr(int fillByte) {
     byte[] a = new byte[29];
     a[0] = 0x60;

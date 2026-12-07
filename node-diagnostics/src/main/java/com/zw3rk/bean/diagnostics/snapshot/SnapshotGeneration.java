@@ -94,6 +94,9 @@ final class SnapshotGeneration {
   private static final int MAGIC = 0x4253474e; // BSGN
   private static final int SCHEMA = 1;
   private static final int MAX_MANIFEST_BYTES = 4096;
+  /** AD157: CURRENT / overlay-identity files hold one 64-hex id plus a newline; cap far above. */
+  private static final int MAX_ID_FILE_BYTES = 256;
+
   private static final Pattern ID = Pattern.compile("[0-9a-f]{64}");
   private static final Pattern SELECTION_TEMPORARY =
       Pattern.compile(Pattern.quote(CURRENT) + "\\.[0-9]+\\.tmp");
@@ -349,7 +352,11 @@ final class SnapshotGeneration {
     if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
       return false;
     }
-    return Files.readString(file).trim().equals(identity);
+    try {
+      return readIdFile(file, "overlay identity").equals(identity);
+    } catch (IOException oversized) {
+      return false; // AD157: an oversized identity file cannot match; rebuilt as for a mismatch
+    }
   }
 
   static void removeCheckpoint(Path dbDir, Path checkpoint) throws IOException {
@@ -509,6 +516,18 @@ final class SnapshotGeneration {
     }
   }
 
+  /** AD157: bounded read of a small id file; an oversized file is an IOException, never an OOM. */
+  private static String readIdFile(Path file, String description) throws IOException {
+    try {
+      return new String(
+              BoundedFileReader.read(file, MAX_ID_FILE_BYTES, description),
+              java.nio.charset.StandardCharsets.UTF_8)
+          .trim();
+    } catch (IllegalArgumentException oversized) {
+      throw new IOException(description + " is oversized or not a regular file: " + file, oversized);
+    }
+  }
+
   private static String readSelection(Path root) throws IOException {
     Path current = root.resolve(CURRENT);
     if (!Files.exists(current, LinkOption.NOFOLLOW_LINKS)) {
@@ -517,7 +536,7 @@ final class SnapshotGeneration {
     if (!Files.isRegularFile(current, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(current)) {
       throw new IOException("snapshot generation selection is linked or non-regular: " + current);
     }
-    String identity = Files.readString(current).trim();
+    String identity = readIdFile(current, "snapshot generation selection");
     if (!ID.matcher(identity).matches()) {
       throw new IOException("invalid snapshot generation selection: " + identity);
     }

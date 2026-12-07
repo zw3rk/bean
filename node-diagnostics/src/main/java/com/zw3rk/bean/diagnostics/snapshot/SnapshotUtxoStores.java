@@ -353,7 +353,8 @@ public final class SnapshotUtxoStores {
         liveUtxo.attachBaseStore(rawUtxo);
       }
       return new Stores(rawUtxo, liveUtxo, lsmOverlay, overlayResumed);
-    } catch (RuntimeException failure) {
+    } catch (IOException | RuntimeException failure) {
+      // AD158: an IOException from LsmUtxoStore.open/create must also release the raw base.
       try {
         new Stores(rawUtxo, null, lsmOverlay, overlayResumed).close();
       } catch (RuntimeException cleanupFailure) {

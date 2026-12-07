@@ -108,15 +108,15 @@ final class AuthoritativeCostModelsTest {
       int epoch = (int) nv[1];
       assertArrayEquals(
           koiosVector(net, epoch, "PlutusV1"),
-          AuthoritativeCostModels.VAN_ROSSEM_V1,
+          AuthoritativeCostModels.vanRossemV1(),
           net + " e" + epoch + ": variant-D V1 flatten == koios vanRossem V1");
       assertArrayEquals(
           koiosVector(net, epoch, "PlutusV2"),
-          AuthoritativeCostModels.VAN_ROSSEM_V2,
+          AuthoritativeCostModels.vanRossemV2(),
           net + " e" + epoch + ": variant-D V2 flatten == koios vanRossem V2");
       assertArrayEquals(
           koiosVector(net, epoch, "PlutusV3"),
-          AuthoritativeCostModels.VAN_ROSSEM_V3,
+          AuthoritativeCostModels.vanRossemV3(),
           net + " e" + epoch + ": variant-E V3 flatten == koios vanRossem V3");
     }
   }
@@ -197,13 +197,13 @@ final class AuthoritativeCostModelsTest {
         AuthoritativeCostModels.v3Growth297ForNetwork("preprod"),
         AuthoritativeCostModels.forRef(AuthoritativeCostModels.REF_V3_GROWTH_297, "preprod"));
     assertArrayEquals(
-        AuthoritativeCostModels.VAN_ROSSEM_V1,
+        AuthoritativeCostModels.vanRossemV1(),
         AuthoritativeCostModels.forRef(AuthoritativeCostModels.REF_VAN_ROSSEM_V1, "preprod"));
     assertArrayEquals(
-        AuthoritativeCostModels.VAN_ROSSEM_V2,
+        AuthoritativeCostModels.vanRossemV2(),
         AuthoritativeCostModels.forRef(AuthoritativeCostModels.REF_VAN_ROSSEM_V2, "preview"));
     assertArrayEquals(
-        AuthoritativeCostModels.VAN_ROSSEM_V3,
+        AuthoritativeCostModels.vanRossemV3(),
         AuthoritativeCostModels.forRef(AuthoritativeCostModels.REF_VAN_ROSSEM_V3, "preprod"));
     assertArrayEquals(
         AuthoritativeCostModels.BABBAGE_PV7_V1,
@@ -275,17 +275,17 @@ final class AuthoritativeCostModelsTest {
               || java.util.Arrays.equals(koios, AuthoritativeCostModels.BABBAGE_PV7_V1)
               || java.util.Arrays.equals(koios, AuthoritativeCostModels.PV8_VALENTINE_V1)
               || java.util.Arrays.equals(koios, AuthoritativeCostModels.CONWAY_PV9_V1)
-              || java.util.Arrays.equals(koios, AuthoritativeCostModels.VAN_ROSSEM_V1);
+              || java.util.Arrays.equals(koios, AuthoritativeCostModels.vanRossemV1());
       case "PlutusV2" ->
           java.util.Arrays.equals(koios, AuthoritativeCostModels.BABBAGE_PV7_V2)
               || java.util.Arrays.equals(koios, AuthoritativeCostModels.PV8_SECP_ENABLED_V2)
               || java.util.Arrays.equals(koios, AuthoritativeCostModels.PV8_VALENTINE_V2)
               || java.util.Arrays.equals(koios, AuthoritativeCostModels.CONWAY_PV9_V2)
-              || java.util.Arrays.equals(koios, AuthoritativeCostModels.VAN_ROSSEM_V2);
+              || java.util.Arrays.equals(koios, AuthoritativeCostModels.vanRossemV2());
       case "PlutusV3" ->
           java.util.Arrays.equals(koios, AuthoritativeCostModels.conwayV3Initial(net))
               || java.util.Arrays.equals(koios, AuthoritativeCostModels.v3Growth297ForNetwork(net))
-              || java.util.Arrays.equals(koios, AuthoritativeCostModels.VAN_ROSSEM_V3);
+              || java.util.Arrays.equals(koios, AuthoritativeCostModels.vanRossemV3());
       default -> false;
     };
   }

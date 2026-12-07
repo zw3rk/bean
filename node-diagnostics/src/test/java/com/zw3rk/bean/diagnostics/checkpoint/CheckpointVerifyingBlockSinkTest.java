@@ -184,6 +184,31 @@ final class CheckpointVerifyingBlockSinkTest {
         "ERROR must be a distinct, unsafe verdict");
   }
 
+  /**
+   * (-) AD152: an {@link Error} (OutOfMemoryError from the settled-point re-encode) must be
+   * contained like a RuntimeException: the verdict becomes ERROR and the fold is not perturbed.
+   * (+) a clean body leaves the verdict untouched; (regression) the Error does not escape.
+   */
+  @Test
+  void ad152_anErrorFromTheComparisonIsContainedAndRecordedAsError() {
+    Blk mid = chain(fill(28, 0xAA)).get(1);
+    LedgerCheckpoint cp =
+        new LedgerCheckpoint(Point.at(mid.slot, mid.hash), new byte[0], new byte[0]);
+    Validated validated = new Validated(cp, new LedgerPoint(mid.slot, mid.hash));
+    CheckpointVerifyingBlockSink verify =
+        new CheckpointVerifyingBlockSink(
+            new CompositeBlockSink(List.of()), validated, seededTracker(), new GovernanceTracker());
+
+    verify.guarded(() -> {}); // (+)
+    assertEquals(Verdict.PENDING, verify.verdict());
+
+    verify.guarded(
+        () -> {
+          throw new OutOfMemoryError("simulated re-encode OOM");
+        });
+    assertEquals(Verdict.ERROR, verify.verdict());
+  }
+
   // ── fixtures
   // ────────────────────────────────────────────────────────────────────────────────────
 
