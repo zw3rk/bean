@@ -59,6 +59,11 @@ public final class LedgerHandle {
    * A successor handle with {@code diffs} (a block's created={@code Present} / spent={@code
    * Tombstone} changes) applied as a new layer at {@code slot}. O(diffs); the parent chain is
    * shared, so the receiver is unchanged and remains a valid fork point.
+   *
+   * <p>Ownership (AD146): the layer keeps the map's {@link UtxoLookup.Present} value arrays by
+   * reference (only the map itself is copied). The caller hands them over and must not mutate them
+   * afterwards. This is deliberate: a defensive deep copy would cost O(diff bytes) per folded block
+   * on the hot path, and no production caller retains them (see {@link UtxoLookup.Present}).
    */
   public LedgerHandle apply(Map<UtxoKey, UtxoLookup> diffs, long slot) {
     return new LedgerHandle(new OverlayLayer(head, slot, diffs), settled);

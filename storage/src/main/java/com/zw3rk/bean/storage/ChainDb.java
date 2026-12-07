@@ -671,6 +671,9 @@ public final class ChainDb implements AutoCloseable {
       throw new IllegalArgumentException(
           "bootstrapParent must be null or the verified anchor (admission context, not position)");
     }
+    if (k < 0) {
+      throw new IllegalArgumentException("k must not be negative, was " + k); // AD144
+    }
     this.immutable = immutable;
     this.k = k;
     this.volatileFragmentFile = volatileFragmentFile;
@@ -725,6 +728,28 @@ public final class ChainDb implements AutoCloseable {
    * disk.
    */
   public boolean addBlock(Block block) {
+    return addBlockOutcome(block) == AddOutcome.ADDED;
+  }
+
+  /** CN193: why {@link #addBlockOutcome} did or did not extend the chain. */
+  public enum AddOutcome {
+    /** The block extended the chain; the tip advanced. */
+    ADDED,
+    /**
+     * The block is already stored (volatile or settled): nothing changed. Upstream's {@code
+     * ChainSel} resolves this as a successful add with the tip unchanged ({@code isMember}).
+     */
+    ALREADY_PRESENT,
+    /** The block does not link to the tip (or fails the extension checks); nothing changed. */
+    REJECTED
+  }
+
+  /**
+   * As {@link #addBlock}, but distinguishes an already-stored block ({@link
+   * AddOutcome#ALREADY_PRESENT}) from a genuinely unlinked one ({@link AddOutcome#REJECTED}); the
+   * store itself is changed in exactly the same cases as {@code addBlock}.
+   */
+  public AddOutcome addBlockOutcome(Block block) {
     // Safety valve only; a no-op in normal operation (see MAX_SETTLE_BACKLOG). #197: the park
     // happens OFF the `this` monitor (so it is a plain LockSupport park on a virtual thread and
     // the settler is free to drain meanwhile); the check-then-insert is therefore no longer atomic
@@ -733,7 +758,12 @@ public final class ChainDb implements AutoCloseable {
     // 4096-block watermark.
     awaitBacklogRoom(null);
     synchronized (this) {
-      return countAppend(addBlockLocked(block), block);
+      if (countAppend(addBlockLocked(block), block)) {
+        return AddOutcome.ADDED;
+      }
+      return fragment.byHash(block.hash()) != null || immutable.contains(block.hash())
+          ? AddOutcome.ALREADY_PRESENT
+          : AddOutcome.REJECTED;
     }
   }
 
@@ -1022,7 +1052,7 @@ public final class ChainDb implements AutoCloseable {
         if (monitorWaitOut != null) {
           monitorWaitOut[TIMED_MONITOR] += System.nanoTime() - tEnter;
         }
-        if (fragment.count() <= k + MAX_SETTLE_BACKLOG) {
+        if (fragment.count() <= (long) k + MAX_SETTLE_BACKLOG) { // AD144: no int overflow
           return;
         }
       }

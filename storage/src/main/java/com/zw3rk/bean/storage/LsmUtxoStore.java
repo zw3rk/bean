@@ -170,8 +170,19 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
     return create(dir, bitsPerKey, DEFAULT_FANOUT);
   }
 
+  /**
+   * AD147: a fanout below 2 would make {@code compactOnce} merge a single run one level up forever
+   * and {@code compactFully} never terminate.
+   */
+  private static void requireFanout(int fanout) {
+    if (fanout < 2) {
+      throw new IllegalArgumentException("fanout must be at least 2, was " + fanout);
+    }
+  }
+
   /** A fresh, empty store with an explicit compaction fanout. */
   public static LsmUtxoStore create(Path dir, int bitsPerKey, int fanout) throws IOException {
+    requireFanout(fanout);
     RollbackUtxoStoreSupport.SecureDirectory directory = openStandaloneDirectory(dir);
     try {
       return create(directory, bitsPerKey, fanout, true);
@@ -216,6 +227,7 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
 
   /** Open an existing store with an explicit compaction fanout. */
   public static LsmUtxoStore open(Path dir, int bitsPerKey, int fanout) throws IOException {
+    requireFanout(fanout);
     RollbackUtxoStoreSupport.SecureDirectory directory = openStandaloneDirectory(dir);
     try {
       return open(directory, bitsPerKey, fanout, null, true, true);
@@ -306,6 +318,7 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
   public static LsmUtxoStore bootstrap(
       Path dir, int bitsPerKey, int fanout, Iterator<UtxoRun.Entry> base, long baseSlot)
       throws IOException {
+    requireFanout(fanout);
     RollbackUtxoStoreSupport.SecureDirectory directory = openStandaloneDirectory(dir);
     try {
       return bootstrap(directory, bitsPerKey, fanout, base, -1, baseSlot, false, true);

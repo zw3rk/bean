@@ -34,6 +34,8 @@ public sealed interface UtxoLookup
 
   /**
    * The value is present in this layer. The array is owned by the result; treat it as read-only.
+   * The constructor does NOT copy: whoever builds a {@code Present} hands the array over and must
+   * not mutate it afterwards (AD146; see {@link LedgerHandle#apply}).
    */
   record Present(byte[] value) implements UtxoLookup {}
 

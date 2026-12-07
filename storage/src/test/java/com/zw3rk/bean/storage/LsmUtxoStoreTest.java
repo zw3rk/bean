@@ -360,4 +360,22 @@ class LsmUtxoStoreTest {
         refused.getMessage().contains("disagrees"),
         "the refusal must name the disagreement: " + refused.getMessage());
   }
+
+  /** AD147: an explicit fanout below 2 is refused by every factory; 2 (the minimum) still works. */
+  @Test
+  void ad147_fanoutBelowTwoIsRefused(@TempDir Path dir) throws Exception {
+    for (int bad : new int[] {1, 0, -3}) {
+      assertThrows(IllegalArgumentException.class, () -> LsmUtxoStore.create(dir, BPK, bad));
+      assertThrows(IllegalArgumentException.class, () -> LsmUtxoStore.open(dir, BPK, bad));
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> LsmUtxoStore.bootstrap(dir, BPK, bad, java.util.Collections.emptyIterator(), 0));
+    }
+    try (var store = LsmUtxoStore.create(dir, BPK, 2)) { // (+)
+      store.put(txId(1), 0, new byte[] {1}, 10);
+      store.flush(10);
+      store.compactFully(); // terminates
+      assertArrayEquals(new byte[] {1}, store.get(txId(1), 0).orElseThrow());
+    }
+  }
 }

@@ -639,4 +639,41 @@ final class ChainDbTest {
       }
     }
   }
+
+  /**
+   * CN193: an already-stored block is ALREADY_PRESENT, a genuinely unlinked one REJECTED; the
+   * boolean {@code addBlock} stays false for both (nothing changes), and a fresh block is ADDED.
+   */
+  @Test
+  void cn193_addBlockOutcomeDistinguishesDuplicateFromUnlinked(@TempDir Path dir) {
+    try (ChainDb db = open(dir, 5)) {
+      assertEquals(ChainDb.AddOutcome.ADDED, db.addBlockOutcome(block(0))); // (+)
+      assertEquals(ChainDb.AddOutcome.ADDED, db.addBlockOutcome(block(1)));
+      assertEquals(ChainDb.AddOutcome.ALREADY_PRESENT, db.addBlockOutcome(block(1))); // (-)
+      assertEquals(ChainDb.AddOutcome.ALREADY_PRESENT, db.addBlockOutcome(block(0)));
+      assertFalse(db.addBlock(block(1)), "addBlock stays false for a duplicate");
+      ChainDb.Block unlinked =
+          new ChainDb.Block(2, 200, hash(2), hash(99), new byte[] {102}, new byte[] {2});
+      assertEquals(ChainDb.AddOutcome.REJECTED, db.addBlockOutcome(unlinked));
+      assertEquals(1, db.tip().orElseThrow().blockNo(), "tip unchanged by both refusals");
+    }
+  }
+
+  /** AD144: a negative k is refused; a huge k does not overflow the settle-backlog valve. */
+  @Test
+  void ad144_kIsValidatedAndTheBacklogValveDoesNotOverflow(@TempDir Path dir) {
+    org.junit.jupiter.api.Assertions.assertThrows(
+        IllegalArgumentException.class, () -> open(dir.resolve("neg"), -1)); // (-)
+    try (ChainDb db = open(dir.resolve("big"), Integer.MAX_VALUE)) { // regression: k+4096 wrapped
+      org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(
+          java.time.Duration.ofSeconds(20),
+          () -> {
+            assertTrue(db.addBlock(block(0))); // (+) would park forever before the fix
+            assertTrue(db.addBlock(block(1)));
+          });
+    }
+    try (ChainDb db = open(dir.resolve("zero"), 0)) {
+      assertTrue(db.addBlock(block(0)));
+    }
+  }
 }
