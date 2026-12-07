@@ -1998,7 +1998,7 @@ public final class LedgerState implements RewardAccountView {
 
   /**
    * Reap pools whose scheduled retirement epoch has been reached: at the boundary into {@code
-   * newEpoch}, remove every pool with {@code pendingRetirements ≤ newEpoch} from the
+   * newEpoch}, remove every pool with {@code pendingRetirements == newEpoch} from the
    * registered-pool set, its parameters, and the pending map — so it drops out of the per-epoch
    * {@link PoolDistribution} (which is filtered by {@link #registeredPools}) — refund its deposit,
    * and <b>clear the delegations pointing at it</b> ({@link #clearDelegationsTo}). cardano-ledger's
@@ -2014,7 +2014,9 @@ public final class LedgerState implements RewardAccountView {
   private void reapRetiredPools(long newEpoch, boolean dijkstraEpochRule) {
     List<String> due = new ArrayList<>();
     for (Map.Entry<String, Long> e : pendingRetirements.entrySet()) {
-      if (e.getValue() <= newEpoch) {
+      // CN160: only the entered epoch is due (PoolReap.hs:172 `v == e`); a stale entry below it
+      // (legacy/seeded state) stays pending exactly as the reference keeps it.
+      if (e.getValue() == newEpoch) {
         due.add(e.getKey());
       }
     }

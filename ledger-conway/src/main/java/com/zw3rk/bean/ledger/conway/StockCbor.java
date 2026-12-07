@@ -136,6 +136,9 @@ public final class StockCbor {
         if (gcd.signum() == 0) {
           throw new CborException("rational 0/0");
         }
+        if (nd[1].signum() == 0) { // AD95: decodeRational fails a zero denominator
+          throw new CborException("rational zero denominator");
+        }
         if (nd[1].signum() < 0) {
           gcd = gcd.negate(); // Haskell's (%) keeps the sign on the numerator
         }

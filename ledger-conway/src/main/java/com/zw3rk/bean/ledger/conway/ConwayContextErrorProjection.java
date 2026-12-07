@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
@@ -311,7 +312,11 @@ final class ConwayContextErrorProjection {
    */
   private static List<Transaction.Input> readTxInSet(CborReader r) {
     if (r.peekMajorType() == 6) {
-      r.readTag(); // 258 (set)
+      // AD79: only the set tag 258 is valid here; any other tag is a malformed payload.
+      long tag = r.readTag();
+      if (tag != 258) {
+        throw new CborException("ContextError TxIn set: expected tag 258, got " + tag);
+      }
     }
     List<Transaction.Input> inputs = new ArrayList<>();
     HardForkApplyTxErrCodec.readArrayElements(

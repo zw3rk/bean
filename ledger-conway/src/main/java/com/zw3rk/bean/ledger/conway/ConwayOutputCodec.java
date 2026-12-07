@@ -477,7 +477,7 @@ final class ConwayOutputCodec {
       if (!r.tryReadBreak()) {
         datum = new Transaction.Output.OutputDatum(legacyDatumHash(r, atRest), null);
         if (atRest) {
-          RecordFraming.end(r, len, 3);
+          RecordFraming.skipRest(r, len, 3); // AD80: a stored output never throws
         } else if (!r.tryReadBreak()) {
           throw new TxFieldRefused("legacy output has more than 3 terms");
         }

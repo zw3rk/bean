@@ -387,8 +387,15 @@ public record ForecastHorizon(long endSlot, OptionalLong endEpoch, Kind kind) {
   /**
    * The highest slot {@code s} that is within the horizon ({@code endSlot - 1}). Any slot &ge;
    * {@link #endSlot()} is past the horizon.
+   *
+   * @throws IllegalStateException for a zero-length horizon ({@code endSlot == 0}): no slot is
+   *     within it, so there is no last valid slot (AD82; {@code -1} would be a slot {@link
+   *     #isWithinHorizon} rejects)
    */
   public long lastValidSlot() {
+    if (endSlot == 0L) {
+      throw new IllegalStateException("zero-length horizon has no valid slot");
+    }
     return endSlot - 1L;
   }
 

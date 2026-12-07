@@ -19,6 +19,7 @@ package com.zw3rk.bean.ledger.conway;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Arrays;
@@ -223,5 +224,26 @@ final class CertStateTest {
     byte[] hash = new byte[28];
     Arrays.fill(hash, (byte) b);
     return hash;
+  }
+
+  // AD78: an indefinite-length array in a persisted cert state fails closed instead of reloading
+  // as an empty map.
+  @Test
+  void ad78_indefiniteOuterArrayRejected() {
+    assertThrows(IllegalStateException.class, () -> CertState.decode(new byte[] {(byte) 0x9f, 0x02, (byte) 0xff}));
+  }
+
+  @Test
+  void ad78_indefiniteMapRejected() {
+    // arity 6, version 2, then an indefinite-length stake map (9f ff) that used to read as empty.
+    assertThrows(
+        IllegalStateException.class,
+        () -> CertState.decode(new byte[] {(byte) 0x86, 0x02, (byte) 0x9f, (byte) 0xff}));
+  }
+
+  @Test
+  void ad78_definiteRoundTripStillDecodes() {
+    CertState empty = CertState.EMPTY;
+    assertArrayEquals(empty.encode(), CertState.decode(empty.encode()).encode());
   }
 }

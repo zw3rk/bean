@@ -98,4 +98,19 @@ class ConwayOutputCodecTest {
         BigInteger.valueOf(250),
         outerOverwritten.quantities().get(new AssetId(P1, new byte[] {0x62})));
   }
+
+  // AD80: a stored (at-rest) legacy output framed indefinite with an excess term reads like the
+  // definite excess-term case: the output is returned, nothing throws on held bytes.
+  @Test
+  void ad80_atRestIndefiniteLegacyOutputWithExcessTermIsRead() {
+    String addr = "581d61" + "22".repeat(28);
+    String hash = "5820" + "33".repeat(32);
+    String indef = "9f " + addr + " 1a000f4240 " + hash + " 01 ff";
+    String indefNoExcess = "9f " + addr + " 1a000f4240 " + hash + " ff";
+    String definiteExcess = "84 " + addr + " 1a000f4240 " + hash + " 01";
+    for (String h : new String[] {indef, indefNoExcess, definiteExcess}) {
+      byte[] b = HexFormat.of().parseHex(h.replace(" ", ""));
+      assertEquals(1_000_000L, ConwayOutputCodec.decodeTxOutEntry(b).coin(), h);
+    }
+  }
 }

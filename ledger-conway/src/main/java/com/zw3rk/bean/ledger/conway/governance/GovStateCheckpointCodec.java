@@ -766,7 +766,14 @@ public final class GovStateCheckpointCodec {
 
   private static UnitInterval readUnitInterval(CborReader r) {
     LedgerStateCheckpointCodec.requireArray(r, 2, "unit interval");
-    return new UnitInterval(r.readBigInteger(), r.readBigInteger());
+    BigInteger num = r.readBigInteger();
+    BigInteger den = r.readBigInteger();
+    // AD97: an enacted committee quorum is a UnitInterval (upstream decodes it bounded to [0, 1]);
+    // a corrupt checkpoint must fail the resume, not install [1,0] or [-1,2].
+    if (den.signum() <= 0 || num.signum() < 0 || num.compareTo(den) > 0) {
+      throw new IllegalStateException("checkpoint unit interval out of range: " + num + "/" + den);
+    }
+    return new UnitInterval(num, den);
   }
 
   private static CommitteeMember readCommitteeMember(CborReader r) {
@@ -836,6 +843,13 @@ public final class GovStateCheckpointCodec {
         List<Long> coins = readLongList(r);
         BigInteger total = readUnsignedInteger(r);
         Optional<byte[]> guardrail = readOptBytes(r);
+        if (accounts.size() != coins.size()) { // AD98: parallel lists must pair up
+          throw new IllegalStateException(
+              "TreasuryWithdrawals accounts/coins length mismatch: "
+                  + accounts.size()
+                  + " vs "
+                  + coins.size());
+        }
         yield new GovAction.TreasuryWithdrawals(accounts, coins, total, guardrail);
       }
       case 3 -> {

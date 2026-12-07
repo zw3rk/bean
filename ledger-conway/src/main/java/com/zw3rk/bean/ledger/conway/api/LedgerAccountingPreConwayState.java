@@ -521,8 +521,14 @@ final class LedgerAccountingPreConwayState {
       Map<Integer, byte[]> present = new LinkedHashMap<>();
       tally.winner().orElseThrow().fields().forEach((key, value) -> present.put(key, value.raw()));
       PreConwayUpdateResult applied = Enact.applyPreConwayUpdateInShape(array, present);
-      array = withShapeOnlySlots(applied.pparamsArray(), present);
-      winnerApplied = true;
+      byte[] updated = withShapeOnlySlots(applied.pparamsArray(), present);
+      // CN182: Ppup.hs:236-243 (votedFuturePParams) adopts the voted parameters only when
+      // maxTxSize + maxBHSize < maxBBSize on the PROPOSED values; otherwise nothing is adopted
+      // (the proposals are cleared above either way).
+      if (blockSizesConsistent(updated)) {
+        array = updated;
+        winnerApplied = true;
+      }
     }
 
     boolean hardForkApplied = false;
@@ -532,6 +538,28 @@ final class LedgerAccountingPreConwayState {
       hardForkApplied = true;
     }
     return new BoundaryResult(winnerApplied, hardForkApplied, arrayIsConway());
+  }
+
+  /**
+   * Whether {@code maxTxSize + maxBHSize < maxBBSize} holds in a pre-Conway parameter array (array
+   * indices 2 {@code maxBBSize}, 3 {@code maxTxSize}, 4 {@code maxBHSize}, common to every
+   * pre-Conway shape), the guard of {@code votedFuturePParams} ({@code
+   * eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Ppup.hs:236-243}). Summed as {@code
+   * BigInteger}s like the reference's {@code toInteger}, as the values are unsigned 64-bit.
+   */
+  static boolean blockSizesConsistent(byte[] pparamsArray) {
+    CborReader r = new CborReader(MemorySegment.ofArray(pparamsArray));
+    r.readArrayHeader();
+    r.readUInt(); // minFeeA
+    r.readUInt(); // minFeeB
+    java.math.BigInteger bb = unsignedBig(r.readUInt());
+    java.math.BigInteger tx = unsignedBig(r.readUInt());
+    java.math.BigInteger bh = unsignedBig(r.readUInt());
+    return tx.add(bh).compareTo(bb) < 0;
+  }
+
+  private static java.math.BigInteger unsignedBig(long value) {
+    return new java.math.BigInteger(Long.toUnsignedString(value));
   }
 
   /**

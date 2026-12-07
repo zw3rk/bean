@@ -1314,7 +1314,7 @@ public final class SnapshotGovStateLoader {
               e.getKey(),
               e.getValue(),
               defaultVote == null ? VoteTally.DefaultVote.NO : defaultVote));
-      totalActiveStake += e.getValue();
+      totalActiveStake = Math.addExact(totalActiveStake, e.getValue()); // AD90: no silent wrap
     }
 
     List<CommitteeMember> members = new ArrayList<>(seed.committeeMembers().size());

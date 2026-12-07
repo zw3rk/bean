@@ -436,4 +436,38 @@ final class LedgerSnapshotTest {
     assertArrayEquals(refScript.scriptHash(), loadedInline.referenceScriptHash());
     assertArrayEquals(encoded, LedgerSnapshot.encode(loaded.tip(), loaded.utxo()));
   }
+
+  // AD84: decode enforces the same uint64 range as encode; an out-of-range quantity fails closed.
+  @Test
+  void ad84_outOfRangeAssetQuantityIsRefusedOnDecode() {
+    AssetId asset = new AssetId(fill(28, 0x44), new byte[] {0x5A});
+    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    utxo.put(
+        in(0x0D),
+        new UtxoEntry(
+            7000,
+            Credential.keyHash(fill(28, 0x55)),
+            new MultiAsset(Map.of(asset, BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE)))));
+    byte[] good = LedgerSnapshot.encode(new LedgerPoint(200, fill(32, 0xCD)), utxo);
+    // (+) the max Word64 still loads.
+    assertEquals(1, LedgerSnapshot.decode(good).utxo().size());
+    // (-) splice 1b ffffffffffffffff -> 20 (CBOR -1): the reader yields a negative BigInteger
+    // (a bignum tag is not read by readBigInteger at all), which encode would have refused.
+    byte[] needle = new byte[9];
+    needle[0] = 0x1b;
+    Arrays.fill(needle, 1, 9, (byte) 0xff);
+    int at = -1;
+    for (int i = 0; i + 9 <= good.length && at < 0; i++) {
+      if (Arrays.equals(Arrays.copyOfRange(good, i, i + 9), needle)) {
+        at = i;
+      }
+    }
+    assertTrue(at >= 0);
+    byte[] big = new byte[] {0x20};
+    byte[] evil = new byte[good.length - 9 + big.length];
+    System.arraycopy(good, 0, evil, 0, at);
+    System.arraycopy(big, 0, evil, at, big.length);
+    System.arraycopy(good, at + 9, evil, at + big.length, good.length - at - 9);
+    assertThrows(IllegalStateException.class, () -> LedgerSnapshot.decode(evil));
+  }
 }

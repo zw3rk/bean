@@ -61,6 +61,6 @@ public record LedgerPoint(long slot, byte[] hash) {
 
   @Override
   public String toString() {
-    return slot + ":" + HexFormat.of().formatHex(hash);
+    return slot + ":" + (hash == null ? "null" : HexFormat.of().formatHex(hash)); // AD83
   }
 }

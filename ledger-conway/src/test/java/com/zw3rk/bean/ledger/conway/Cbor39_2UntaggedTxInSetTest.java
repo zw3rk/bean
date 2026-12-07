@@ -17,8 +17,10 @@
 package com.zw3rk.bean.ledger.conway;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import java.lang.foreign.MemorySegment;
@@ -93,5 +95,25 @@ final class Cbor39_2UntaggedTxInSetTest {
         HardForkApplyTxErrCodec.readConwayContextError(
                 new CborReader(MemorySegment.ofArray(emptySet)))
             .isEmpty());
+  }
+
+  // AD79 / CN162 (tag part): a non-258 tag before the TxIn list is malformed, not skipped.
+  @Test
+  void ad79_wrongSetTagRejected() {
+    byte[] tag259 =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(15)
+            .writeTag(259)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(filled(32, 0xAB))
+            .writeUInt(3)
+            .toByteArray();
+    assertThrows(
+        CborException.class,
+        () ->
+            HardForkApplyTxErrCodec.readConwayContextError(
+                new CborReader(MemorySegment.ofArray(tag259))));
   }
 }

@@ -255,6 +255,17 @@ final class LedgerSnapshotCodecTest {
     return result;
   }
 
+  // AD96: the CompactValue u16 offsets are little-endian like the Word64s, on any JVM host order.
+  @Test
+  void ad96_u16NativeIsLittleEndian() throws Exception {
+    java.lang.reflect.Method m =
+        LedgerSnapshotCodec.class.getDeclaredMethod("u16Native", MemorySegment.class, long.class);
+    m.setAccessible(true);
+    MemorySegment seg = MemorySegment.ofArray(new byte[] {0x34, 0x12, (byte) 0xff, 0x01});
+    assertEquals(0x1234, (int) m.invoke(null, seg, 0L));
+    assertEquals(0x01ff, (int) m.invoke(null, seg, 2L)); // offsets above 255 keep both bytes
+  }
+
   @SuppressWarnings("unused")
   private static byte[] bytes(MemorySegment segment) {
     return segment.toArray(ValueLayout.JAVA_BYTE);

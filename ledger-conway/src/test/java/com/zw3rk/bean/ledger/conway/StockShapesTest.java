@@ -123,4 +123,14 @@ class StockShapesTest {
   void anUnknownGovActionIsRefused() {
     assertThrows(CborException.class, () -> stock(StockShapes.GOV_ACTION, "8107"));
   }
+
+  /** AD95: a rational with a zero denominator fails like upstream decodeRational; 0/n stays. */
+  @Test
+  void ad95_aZeroDenominatorRationalIsRefused() {
+    org.junit.jupiter.api.Assertions.assertThrows(
+        com.zw3rk.bean.cbor.CborException.class, () -> stock(StockCbor.RATIONAL, "d81e820100"));
+    org.junit.jupiter.api.Assertions.assertThrows(
+        com.zw3rk.bean.cbor.CborException.class, () -> stock(StockCbor.RATIONAL, "d81e820000"));
+    assertEquals("d81e820001", stock(StockCbor.RATIONAL, "d81e820001"));
+  }
 }

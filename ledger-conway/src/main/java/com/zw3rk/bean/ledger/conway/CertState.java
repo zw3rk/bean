@@ -1288,7 +1288,7 @@ public record CertState(
    */
   public static CertState decode(byte[] bytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(bytes));
-    long arity = r.readArrayHeader();
+    long arity = definiteArray(r);
     long version = r.readUInt();
     if (version != 1 && version != 2) {
       throw new IllegalStateException("unknown cert-state version " + version);
@@ -1361,8 +1361,17 @@ public record CertState(
     }
   }
 
-  private static Map<Credential, Long> readCredLongMap(CborReader r) {
+  /** AD78: a persisted array is always definite-length; the indefinite sentinel fails closed. */
+  private static long definiteArray(CborReader r) {
     long n = r.readArrayHeader();
+    if (n < 0) {
+      throw new IllegalStateException("cert-state: indefinite-length array");
+    }
+    return n;
+  }
+
+  private static Map<Credential, Long> readCredLongMap(CborReader r) {
+    long n = definiteArray(r);
     Map<Credential, Long> m = new HashMap<>();
     for (long i = 0; i < n; i++) {
       r.readArrayHeader();
@@ -1372,7 +1381,7 @@ public record CertState(
   }
 
   private static Map<Credential, String> readDelegations(CborReader r) {
-    long n = r.readArrayHeader();
+    long n = definiteArray(r);
     Map<Credential, String> m = new HashMap<>();
     for (long i = 0; i < n; i++) {
       r.readArrayHeader();
@@ -1383,7 +1392,7 @@ public record CertState(
   }
 
   private static Map<String, Long> readPoolDeposits(CborReader r) {
-    long n = r.readArrayHeader();
+    long n = definiteArray(r);
     Map<String, Long> m = new HashMap<>();
     for (long i = 0; i < n; i++) {
       r.readArrayHeader();
@@ -1406,7 +1415,7 @@ public record CertState(
 
   /** LED8-2: read back {@link #writeStringBytesMap}. */
   private static Map<String, String> readStringBytesMap(CborReader r) {
-    long n = r.readArrayHeader();
+    long n = definiteArray(r);
     Map<String, String> m = new HashMap<>();
     for (long i = 0; i < n; i++) {
       r.readArrayHeader();
@@ -1444,7 +1453,7 @@ public record CertState(
   }
 
   private static Map<Credential, Cert.DRep> readVoteDelegations(CborReader r) {
-    long n = r.readArrayHeader();
+    long n = definiteArray(r);
     Map<Credential, Cert.DRep> m = new HashMap<>();
     for (long i = 0; i < n; i++) {
       r.readArrayHeader();

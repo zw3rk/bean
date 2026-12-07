@@ -1934,7 +1934,7 @@ public final class Mempool {
   private final LinkedHashMap<String, Drained> drainedAtTip = new LinkedHashMap<>();
 
   /** A transaction drained at the volatile tip, with the slot of the block that confirmed it. */
-  private record Drained(Tx tx, long confirmingSlot, boolean localOrigin) {}
+  private record Drained(Tx tx, long confirmingSlot, boolean localOrigin, Long admittedSlot) {}
 
   /**
    * Cap on the re-admit buffer size — enough for one supported 13,888-reference Leios EB while
@@ -5884,6 +5884,7 @@ public final class Mempool {
     evictExpiredLocked(false); // prompt TTL eviction; it republishes the forge snapshot itself
     if (accepted.containsKey(HEX.formatHex(txId))
         || bytes + measure(tx) > maxBytes
+        || (maxTxCount > 0 && accepted.size() >= maxTxCount) // AD85: the armed count cap
         || !fitsExtraDimensions(tx)) { // CN19: exUnits / reference-script budgets
       return false;
     }
@@ -5897,6 +5898,9 @@ public final class Mempool {
       return false;
     }
     tx = tx.withWithdrawalRule(withdrawalRuleFor(tx)); // finding 2 — see admitInternal
+    // AD86: store the canonical envelope of the tip's era, as admitInternal does, so a direct add()
+    // never holds or serves a shape the tip era's decoder rejects.
+    tx = tx.withDerivedValidity(true).asCanonicalShape(dijkstraTip.getAsBoolean());
     store(tx, txId);
     refreshForgeSnapshot(); // T22: publish the grown held set to the lock-free forge reader
     return true;
@@ -7544,7 +7548,7 @@ public final class Mempool {
       if (tx != null) {
         localOriginIds.remove(idHex);
         diffusedIds.remove(idHex);
-        unstampAdmitted(idHex);
+        Long admittedSlot = unstampAdmitted(idHex); // AD87: carried to the re-admit buffer
         bytes -= measure(tx);
         removed++;
         if (traceCounts) {
@@ -7553,7 +7557,7 @@ public final class Mempool {
         // Buffer the drained tx so a rollback of its confirming block can bring it back. Re-insert
         // to keep it in most-recently-drained order (LinkedHashMap eviction is oldest-first).
         drainedAtTip.remove(idHex);
-        drainedAtTip.put(idHex, new Drained(tx, confirmingSlot, local));
+        drainedAtTip.put(idHex, new Drained(tx, confirmingSlot, local, admittedSlot));
       }
     }
     // drift (defect B): housekeep the drained-tx re-admit buffer (independent of
@@ -7632,7 +7636,7 @@ public final class Mempool {
           held++;
           localOriginIds.remove(idHex);
           diffusedIds.remove(idHex);
-          unstampAdmitted(idHex);
+          Long admittedSlot = unstampAdmitted(idHex); // AD87: carried to the re-admit buffer
           bytes -= measure(tx);
           if (traceCounts) {
             traced = noteCount(traced, tx);
@@ -7640,7 +7644,7 @@ public final class Mempool {
           // Buffer the drained tx so a rollback of its confirming block can bring it back; keep
           // most-recently-drained order (LinkedHashMap eviction is oldest-first). Mirrors remove().
           drainedAtTip.remove(idHex);
-          drainedAtTip.put(idHex, new Drained(tx, confirmingSlot, local));
+          drainedAtTip.put(idHex, new Drained(tx, confirmingSlot, local, admittedSlot));
         }
       }
       evictSettledDrained();
@@ -8011,14 +8015,14 @@ public final class Mempool {
       if (removed != null) {
         localOriginIds.remove(idHex);
         diffusedIds.remove(idHex);
-        unstampAdmitted(idHex);
+        Long admittedSlot = unstampAdmitted(idHex); // AD87: carried to the re-admit buffer
         bytes -= measure(removed);
         if (traceCounts) {
           traced = noteCount(traced, removed);
         }
         // Same rollback bookkeeping the full pass does: a reorg of the confirming block re-admits.
         drainedAtTip.remove(idHex);
-        drainedAtTip.put(idHex, new Drained(removed, confirmingSlot, local));
+        drainedAtTip.put(idHex, new Drained(removed, confirmingSlot, local, admittedSlot));
       }
     }
     evictSettledDrained();
@@ -8445,6 +8449,13 @@ public final class Mempool {
           continue; // no room right now (or the tx-count cap is reached); leave buffered for a
           // later attempt
         }
+        // AD87: the TTL/age backstop counts from FIRST admission; a drain/rollback cycle must not
+        // reset the clock, so an over-age drained tx does not return.
+        if (d.admittedSlot() != null
+            && isStale(tx, Map.of(idHex, d.admittedSlot()), effectiveSlot())) {
+          drainedAtTip.remove(idHex);
+          continue;
+        }
         tx = redecodeAtCurrentMajor(tx, idHex, d.localOrigin());
         if (tx == null) {
           drainedAtTip.remove(idHex); // no longer decodes at this major — it will not return
@@ -8459,6 +8470,9 @@ public final class Mempool {
         // validate() already applied the tx delta onto `working` on success; just record it as
         // held.
         store(tx, tx.transaction().txId(), d.localOrigin());
+        if (d.admittedSlot() != null) {
+          stampAdmitted(idHex, d.admittedSlot()); // AD87: keep the original first-admission slot
+        }
         drainedAtTip.remove(idHex);
         readmitted++;
         if (traceCounts) {
@@ -10563,11 +10577,13 @@ public final class Mempool {
     bump(admittedBuckets, slot);
   }
 
-  private void unstampAdmitted(String idHex) {
+  /** Removes the stamp and returns the first-admission slot it held (null when none). */
+  private Long unstampAdmitted(String idHex) {
     Long prior = admittedAtSlot.remove(idHex);
     if (prior != null) {
       drop(admittedBuckets, prior);
     }
+    return prior;
   }
 
   private void clearAdmittedStamps() {

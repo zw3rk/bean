@@ -231,7 +231,11 @@ public final class LedgerSnapshot {
             new AssetId(
                 CborSegments.bytes(r.readByteString()), CborSegments.bytes(r.readByteString()));
         // unsigned: snapshot quantities span the uint64 range
-        if (assets.put(asset, r.readBigInteger()) != null) {
+        BigInteger qty = r.readBigInteger();
+        if (qty.signum() < 0 || qty.bitLength() > 64) { // AD84: mirrors the encode guard
+          throw new IllegalStateException("asset quantity out of uint64 range: " + qty);
+        }
+        if (assets.put(asset, qty) != null) {
           throw new IllegalStateException("duplicate asset id in a snapshot UTxO entry");
         }
       }

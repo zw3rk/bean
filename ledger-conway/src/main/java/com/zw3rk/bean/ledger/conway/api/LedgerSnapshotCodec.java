@@ -1198,8 +1198,8 @@ final class LedgerSnapshotCodec {
 
   private static int u16Native(MemorySegment segment, long offset) {
     requireSlice(segment, offset, 2, "native u16");
-    return segment.get(ValueLayout.JAVA_SHORT_UNALIGNED.withOrder(ByteOrder.nativeOrder()), offset)
-        & 0xFFFF;
+    return segment.get(ValueLayout.JAVA_SHORT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN), offset)
+        & 0xFFFF; // AD96: little-endian like longNative, whatever the JVM's host order
   }
 
   private static void requireSlice(MemorySegment segment, long offset, long length, String label) {
