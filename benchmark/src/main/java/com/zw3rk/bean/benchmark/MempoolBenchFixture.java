@@ -120,18 +120,23 @@ final class MempoolBenchFixture {
       if (store != null) {
         store.close();
       }
-      if (dir != null && Files.exists(dir)) {
-        try (var walk = Files.walk(dir)) {
-          walk.sorted((a, b) -> b.compareTo(a))
-              .forEach(
-                  p -> {
-                    try {
-                      Files.deleteIfExists(p);
-                    } catch (IOException ignored) {
-                      // best-effort temp cleanup
-                    }
-                  });
-        }
+      deleteTree(dir);
+    }
+  }
+
+  /** Best-effort removal of a temp directory tree (shared by {@link Fixture#close} and build). */
+  static void deleteTree(Path dir) throws IOException {
+    if (dir != null && Files.exists(dir)) {
+      try (var walk = Files.walk(dir)) {
+        walk.sorted((a, b) -> b.compareTo(a))
+            .forEach(
+                p -> {
+                  try {
+                    Files.deleteIfExists(p);
+                  } catch (IOException ignored) {
+                    // best-effort temp cleanup
+                  }
+                });
       }
     }
   }
@@ -178,6 +183,7 @@ final class MempoolBenchFixture {
     long fillNanos = System.nanoTime() - fillStart;
     if (admitted != loaded) {
       store.close();
+      deleteTree(dir); // AD189: no Fixture is returned, so nothing else removes the temp dir
       throw new IllegalStateException(
           "fixture built only " + admitted + "/" + loaded + " held txs");
     }

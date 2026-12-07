@@ -289,6 +289,7 @@ public class MempoolRevalidationBench {
       }
     }
     if (admitted != txs) {
+      tearDown(); // AD190: JMH never runs @TearDown after a failed @Setup
       throw new IllegalStateException("fixture built only " + admitted + "/" + txs + " held txs");
     }
   }
