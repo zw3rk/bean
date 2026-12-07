@@ -312,7 +312,7 @@ public final class LocliTraceHookup {
     try {
       attachMempool(mempool, emitter, previouslyInstalled);
       ScheduledExecutorService resources = startResourcesLoop(emitter, resourcesPeriod());
-      return new Installation(emitter, resources, mempool);
+      return new Installation(emitter, resources, mempool, previouslyInstalled);
     } catch (RuntimeException failed) {
       if (installed == emitter) {
         installed = null;
@@ -472,12 +472,22 @@ public final class LocliTraceHookup {
    * it owns.
    */
   public record Installation(
-      LocliTraceEmitter emitter, ScheduledExecutorService resources, Mempool mempool)
+      LocliTraceEmitter emitter,
+      ScheduledExecutorService resources,
+      Mempool mempool,
+      TxObserver previouslyInstalled)
       implements AutoCloseable {
+    /** An installation that remembers no previous observer (restored to none on close). */
+    public Installation(
+        LocliTraceEmitter emitter, ScheduledExecutorService resources, Mempool mempool) {
+      this(emitter, resources, mempool, null);
+    }
+
     /**
      * Stops the {@code Resources} loop and flushes the emitter (process streams stay open).
-     * Unpublishes the seam emitter first, then clears the count listener, so a later removal
-     * allocates no id list and no further seam line lands on a closed writer.
+     * Unpublishes the seam emitter first, then clears the count listener and the admit observer
+     * (restoring the previously installed one), so a later removal allocates no id list and no
+     * further seam line lands on a closed writer.
      */
     @Override
     public void close() throws IOException {
@@ -486,6 +496,9 @@ public final class LocliTraceHookup {
       }
       if (mempool != null) {
         mempool.setCountTrace(null);
+        // AD20: detach the admit observer attachMempool added, re-installing what was
+        // there before it, so a later admit does not emit into the closed writer and warn.
+        mempool.observe(previouslyInstalled);
       }
       resources.shutdownNow();
       emitter.close();

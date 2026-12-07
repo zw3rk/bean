@@ -164,6 +164,16 @@ final class FollowParamsTest {
     }
   }
 
+  /** AD9: withDumpDir(null) means the documented default, like every other withX(null). */
+  @Test
+  void ad9WithDumpDirNullBuildsWithTheDefault(@TempDir Path dir) {
+    try (ChainDb chainDb = chainDb(dir)) {
+      assertEquals(Path.of("db"), minimal(chainDb).withDumpDir(null).build().dumpDir());
+      Path custom = dir.resolve("dumps");
+      assertEquals(custom, minimal(chainDb).withDumpDir(custom).build().dumpDir());
+    }
+  }
+
   @Test
   void reproducesTheOldElevenArgShapeUsedByTheHash124Regression(@TempDir Path dir) {
     // The #124 single-peer stall regression called the 11-arg overload: a short reconnect backoff,

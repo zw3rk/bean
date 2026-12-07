@@ -1086,12 +1086,14 @@ public final class RatifyMonitor implements BlockSink {
     }
   }
 
-  /** WS58: undo every remembered boundary whose block is newer than {@code point}, newest first. */
-  private void undoBoundariesAfter(LedgerPoint point) {
-    // SEC-F-2: fail closed BEFORE mutating any state. A rollback older than the oldest remembered
-    // boundary cannot be undone correctly — popping the undos first and only complaining after
-    // would leave the monitor half-reverted (committee, pparams, relation partially restored)
-    // while the caller believes the rollback completed.
+  /**
+   * AD30 / SEC-F-2: fail closed BEFORE mutating any state — including the governed-schedule rollback
+   * hook, which {@link #rollbackTo} used to fire first. A rollback older than the oldest remembered
+   * boundary cannot be undone correctly: popping the undos first (or discarding the schedules'
+   * epochs) and only complaining after would leave the monitor half-reverted while the caller
+   * believes the rollback completed.
+   */
+  private void requireRollbackWithinMemory(LedgerPoint point) {
     if (point.slot() < evictedBoundarySlot) {
       LOG.log(
           System.Logger.Level.ERROR,
@@ -1106,6 +1108,11 @@ public final class RatifyMonitor implements BlockSink {
               + evictedBoundarySlot
               + ") — refusing a partial undo");
     }
+  }
+
+  /** WS58: undo every remembered boundary whose block is newer than {@code point}, newest first. */
+  private void undoBoundariesAfter(LedgerPoint point) {
+    requireRollbackWithinMemory(point);
     while (!boundaryUndos.isEmpty() && boundaryUndos.peekLast().slot() > point.slot()) {
       BoundaryUndo u = boundaryUndos.removeLast();
       guardrails = u.guardrails();
@@ -3138,6 +3145,7 @@ public final class RatifyMonitor implements BlockSink {
     // WS58: a rollback that crosses a boundary puts back the relation, the committee and the
     // parameter array from before it, as the rest of the state is put back by its own journal.
     if (point != null) {
+      requireRollbackWithinMemory(point); // AD30: refuse before any hook mutates a schedule
       try {
         rolledBackToEpoch.accept(epochs.epochOf(point.slot()));
       } catch (RuntimeException e) {

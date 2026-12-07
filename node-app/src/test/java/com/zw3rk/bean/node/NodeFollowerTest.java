@@ -33,6 +33,8 @@ import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolException;
+import com.zw3rk.bean.network.protocols.Tip;
+import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.node.bench.RecordingStageTimer;
@@ -52,6 +54,31 @@ final class NodeFollowerTest {
     byte[] a = new byte[n];
     Arrays.fill(a, (byte) b);
     return a;
+  }
+
+  /**
+   * AD22 (-): a RollBackward carries the peer's current tip, so the tracked tip FOLLOWS it down; a
+   * RollForward only ever raises the high-water mark (+, regression).
+   */
+  @Test
+  void ad22TheTrackedPeerTipFollowsARollBackwardDownAndARollForwardUp() {
+    Tip peer = new Tip(Point.at(10, filled(32, 0x11)), 7);
+    assertEquals(
+        7L,
+        NodeFollower.peerTipAfter(
+            100L, new ChainSyncMessage.RollBackward(Point.at(5, filled(32, 0x22)), peer)),
+        "a downward reorg lowers the mark to the peer's advertised tip");
+    assertEquals(
+        100L,
+        NodeFollower.peerTipAfter(
+            100L, new ChainSyncMessage.RollForward(new byte[] {0x01}, peer)),
+        "a roll-forward at a lower tip never lowers the mark");
+    assertEquals(
+        120L,
+        NodeFollower.peerTipAfter(
+            100L,
+            new ChainSyncMessage.RollForward(
+                new byte[] {0x01}, new Tip(Point.at(11, filled(32, 0x33)), 120))));
   }
 
   @Test

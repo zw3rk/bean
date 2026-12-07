@@ -2234,7 +2234,20 @@ final class GovernanceBoot {
         mempool.setProtocolMajor(major);
       }
       byte[] served = servedNow == null ? null : servedNow.get();
-      if (serve != null && served != null && !version.equals(Enact.protocolVersionOf(served))) {
+      if (serve == null || served == null) {
+        return;
+      }
+      // AD18: a present-but-undecodable served array is guarded like the candidate above: "an
+      // unreadable version changes nothing". The validator and mempool majors are already
+      // updated; only the serve step is skipped, so a corrupt served blob cannot throw out of the
+      // boundary or rollback sink.
+      boolean differs;
+      try {
+        differs = !version.equals(Enact.protocolVersionOf(served));
+      } catch (RuntimeException unreadable) {
+        return;
+      }
+      if (differs) {
         serve.accept(effectiveEpoch, Enact.applyHardFork(served, version));
       }
     };

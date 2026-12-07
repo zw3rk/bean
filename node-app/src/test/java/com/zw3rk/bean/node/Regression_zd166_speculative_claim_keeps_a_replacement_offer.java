@@ -92,6 +92,39 @@ final class Regression_zd166_speculative_claim_keeps_a_replacement_offer {
     assertEquals(1, s.stats().count("eligible"));
   }
 
+  /**
+   * AD33 (-): after the claim, a replacement offer registers and publishes ITS candidate; the older
+   * claim must not take it (it would judge it against the older parent). (+, regression): the
+   * candidate built for the claimed offer itself is still taken.
+   */
+  @Test
+  void ad33TheClaimDoesNotTakeAReplacementOffersCandidate() {
+    SpeculativeShadow s = shadow();
+    s.onPendingParent(SLOT, parent(1));
+    s.afterClaim =
+        once(
+            () -> {
+              s.onPendingParent(SLOT, parent(2));
+              s.publishCandidateForCurrentOfferForTesting(hex(2));
+            });
+
+    s.atSlot(SLOT, hex(1), List.of(), List.of());
+
+    assertTrue(s.candidateHeld(), "AD33: the newer offer's candidate was not taken");
+    assertEquals(1, s.stats().count("eligible"));
+  }
+
+  @Test
+  void ad33TheClaimedOffersOwnCandidateIsStillTaken() {
+    SpeculativeShadow s = shadow();
+    s.onPendingParent(SLOT, parent(1));
+    s.publishCandidateForCurrentOfferForTesting(hex(1));
+
+    s.atSlot(SLOT, hex(1), List.of(), List.of());
+
+    assertFalse(s.candidateHeld(), "the claimed offer's own candidate is consumed");
+  }
+
   private static Runnable once(Runnable r) {
     boolean[] done = {false};
     return () -> {

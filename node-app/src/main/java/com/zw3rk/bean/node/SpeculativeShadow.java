@@ -156,7 +156,8 @@ final class SpeculativeShadow {
       List<RawTx> txs,
       List<Mempool.Tx> selected,
       List<Mempool.Tx> ebOverflow,
-      Object preparedEb) {}
+      Object preparedEb,
+      Seen offer) {}
 
   /** What the feed told us for one slot, and how far the build got. */
   private static final class Seen {
@@ -192,6 +193,21 @@ final class SpeculativeShadow {
 
   boolean offerRegistered() {
     return seen.get() != null;
+  }
+
+  // Test seam (AD33): runs right after atSlot claimed its offer, before it takes the candidate.
+  volatile Runnable afterClaim;
+
+  /** Test seam (AD33): publish a candidate for the CURRENT offer, as its build would. */
+  void publishCandidateForCurrentOfferForTesting(String parentHex) {
+    Seen cur = seen.get();
+    candidate.set(
+        new Candidate(cur.slot, parentHex, null, List.of(), List.of(), List.of(), null, cur));
+  }
+
+  /** Test seam (AD33): whether a candidate is currently held. */
+  boolean candidateHeld() {
+    return candidate.get() != null;
   }
   private final AtomicReference<Candidate> candidate = new AtomicReference<>();
   // At most one queued task: it always builds the LATEST offer (the queue is bounded to one).
@@ -508,7 +524,8 @@ final class SpeculativeShadow {
             txs,
             ctx.selected(),
             ebOverflow == null ? List.of() : ebOverflow,
-            preparedEb));
+            preparedEb,
+            s));
     s.status = "built";
     stats.inc("built");
   }
@@ -549,7 +566,20 @@ final class SpeculativeShadow {
         stats.inc("superseded");
         return;
       }
-      Candidate c = candidate.getAndSet(null);
+      Runnable afterClaimHook = afterClaim;
+      if (afterClaimHook != null) {
+        afterClaimHook.run();
+      }
+      // AD33: take only the candidate built for the offer just claimed. A replacement offer that
+      // registered after the claim owns the candidate slot (and the candidate its build is about to
+      // publish): taking that one judged it against this older parent, a spurious disagree:gate.
+      Candidate seenCandidate = candidate.get();
+      final Candidate c =
+          seenCandidate != null
+                  && seenCandidate.offer() == s
+                  && candidate.compareAndSet(seenCandidate, null)
+              ? seenCandidate
+              : null;
       stats.inc("eligible");
       // Reads taken on the forge thread, judged on the worker: the post-H state at this slot.
       List<Mempool.Tx> held = mempool.forgeSnapshot();

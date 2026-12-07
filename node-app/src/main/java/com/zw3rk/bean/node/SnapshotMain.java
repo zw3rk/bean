@@ -35,9 +35,9 @@ public final class SnapshotMain {
     String artifact = null;
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
-        case "--network" -> network = args[++i];
-        case "--db" -> dbRoot = Path.of(args[++i]);
-        case "--artifact" -> artifact = args[++i];
+        case "--network" -> network = value(args, i++);
+        case "--db" -> dbRoot = Path.of(value(args, i++));
+        case "--artifact" -> artifact = value(args, i++);
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
@@ -45,5 +45,16 @@ public final class SnapshotMain {
       dbRoot = Path.of("db", network, "db");
     }
     SnapshotDownloader.download(network, dbRoot, artifact);
+  }
+
+  /** AD32: the value of the flag at {@code args[flagIndex]}, or a usage error when it is missing. */
+  static String value(String[] args, int flagIndex) {
+    if (flagIndex + 1 >= args.length) {
+      throw new IllegalArgumentException(
+          args[flagIndex]
+              + " needs a value. usage: SnapshotMain [--network <preview|preprod|mainnet>]"
+              + " [--db <dir>] [--artifact <hash>]");
+    }
+    return args[flagIndex + 1];
   }
 }

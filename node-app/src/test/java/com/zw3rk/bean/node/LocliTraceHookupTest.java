@@ -219,6 +219,35 @@ final class LocliTraceHookupTest {
     }
   }
 
+  /**
+   * AD20 (-): closing the installation detaches the trace observer and puts back the previously
+   * installed one, so a later admit emits nothing into the closed writer. (+): the previous
+   * observer keeps running after close, and the trace saw the admit made while installed.
+   */
+  @Test
+  void ad20CloseDetachesTheAdmitObserverAndRestoresThePreviousOne(@TempDir Path dir)
+      throws Exception {
+    Mempool mempool = Mempool.witnessesValid(1 << 20);
+    List<TxObserver.Observation> previous = new ArrayList<>();
+    Path trace = dir.resolve("node.jsonl");
+    LocliTraceHookup.clearInstalledForTests();
+    var install = LocliTraceHookup.maybeInstall(mempool, trace.toString(), previous::add);
+    assertNotNull(install);
+    mempool.admit(new byte[] {0x01, 0x02});
+    LocliTraceHookup.installed().flush();
+    assertEquals(1, previous.size());
+    assertEquals(
+        1,
+        occurrences(
+            Files.readString(trace, StandardCharsets.UTF_8), "\"ns\":\"Mempool.RejectedTx\""));
+    install.close();
+    String afterClose = Files.readString(trace, StandardCharsets.UTF_8);
+    mempool.admit(new byte[] {0x03, 0x04});
+    assertEquals(2, previous.size(), "AD20: the previously installed observer runs on");
+    assertEquals(afterClose, Files.readString(trace, StandardCharsets.UTF_8));
+    assertNull(LocliTraceHookup.installed(), "close unpublishes the seam emitter");
+  }
+
   @Test
   void resourcesLoopEmitsLiveSnapshot(@TempDir Path dir) throws Exception {
     StringBuilder sink = new StringBuilder();

@@ -495,7 +495,8 @@ public final class ForgeSyncGate {
 
   /**
    * leios-512 fix #1 (see {@code lode/plan/forge-veto-ahead-on-private-fork.md}): is bean
-   * <b>strictly AHEAD of the network on a private fork</b>? This is the one case every other
+   * <b>AHEAD of the network (or level with it) on a private fork</b>? This is the one case every
+   * other
    * forge/fork-choice gate fails open on — {@link #behindNetworkByHeight}, {@link
    * #onBestValidatedChain} and {@link #caughtUp} all pass when bean is ahead — so once bean pulls
    * ahead it forges its own chain deeper without limit (the ~512-block leios fork → genesis
@@ -514,7 +515,9 @@ public final class ForgeSyncGate {
    * MultiPeerFollower#BLIND_RECOVERY_EXPECTED_BLOCKS}, 12).
    *
    * <p><b>Fail-open:</b> a {@code null} baseline (no delivery yet — fresh boot / devnet), bean not
-   * ahead ({@code ourBlockNo < bestCandidateBlockNo}, which the existing behind/worse gates own),
+   * ahead ({@code ourBlockNo < bestCandidateBlockNo}, which the existing behind/worse gates own; an
+   * equal-height tip is NOT failed open: with a drought and a competing chain at the same height it
+   * vetoes, as {@code Regression_E53_ahead_fork_veto_needs_fork_evidence} asserts — AD12),
    * or zero self-forges since the last delivery (bean is frozen, not deepening a fork) all return
    * false.
    *

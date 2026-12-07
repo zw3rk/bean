@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import org.junit.jupiter.api.Test;
@@ -77,5 +78,33 @@ final class ProtocolVersionEnactorTest {
     ProtocolVersionEnactor e = new ProtocolVersionEnactor(() -> served[0]);
     e.observe(11, 0);
     assertArrayEquals(before, served[0]);
+  }
+
+  /** AD26 (-): the same signalled major logs once; a later, higher one logs again. */
+  @Test
+  void ad26ASecondHigherSignalledMajorLogsAgainTheSameOneOnce() {
+    byte[][] served = {pparams(11)};
+    ProtocolVersionEnactor e = new ProtocolVersionEnactor(() -> served[0]);
+    e.observe(12, 0);
+    e.observe(12, 0);
+    assertEquals(1, e.signalsLogged(), "the same signalled major logs once");
+    e.observe(13, 0);
+    assertEquals(2, e.signalsLogged(), "a higher signalled major is a new heads-up");
+    e.observe(13, 0);
+    assertEquals(2, e.signalsLogged());
+  }
+
+  /** AD26 (+): once governance enacts the signalled major the alarm re-arms for the next fork. */
+  @Test
+  void ad26EnactmentRearmsTheAlarm() {
+    byte[][] served = {pparams(11)};
+    ProtocolVersionEnactor e = new ProtocolVersionEnactor(() -> served[0]);
+    e.observe(12, 0);
+    assertEquals(1, e.signalsLogged());
+    served[0] = pparams(12); // governance enacted 12
+    e.observe(12, 0); // nothing above the enacted major: silent
+    assertEquals(1, e.signalsLogged());
+    e.observe(13, 0); // the next fork is signalled
+    assertEquals(2, e.signalsLogged());
   }
 }

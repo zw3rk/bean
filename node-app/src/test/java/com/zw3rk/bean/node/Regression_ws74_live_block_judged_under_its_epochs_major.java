@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -223,6 +224,52 @@ final class Regression_ws74_live_block_judged_under_its_epochs_major {
         pinned.judgeBranchFromLiveTip(
             List.of(new BlockValidator.BranchBlock(slotIn(NEXT_EPOCH), block(0x65, SPENT))));
     assertEquals(List.of(), judged.phase1());
+  }
+
+  /**
+   * AD3 (+): a chunk whose last block is two boundaries past the parent has the rules of that third
+   * epoch pinned too, so its block there is judged under its own major (12), not the live 10.
+   */
+  @Test
+  void ad3AChunkCrossingTwoBoundariesPinsTheThirdEpochsRules() {
+    BlockValidator v = live(new AtomicInteger(10), true);
+    v.scheduleProtocolParams(NEXT_EPOCH, PARAMS, 10);
+    v.scheduleProtocolParams(NEXT_EPOCH + 1, PARAMS, 12);
+
+    BlockValidator pinned =
+        v.captureParentFork(
+            new LedgerPoint(slotIn(TIP_EPOCH), filled(32, 0x0A)), slotIn(NEXT_EPOCH + 1));
+
+    assertTrue(
+        pinned.judgeBranchFromLiveTip(
+                List.of(
+                    new BlockValidator.BranchBlock(
+                        slotIn(NEXT_EPOCH + 1), block(0x66, SPENT))))
+            .phase1()
+            .isEmpty());
+  }
+
+  /**
+   * AD3 (-, regression): without the last slot the capture keeps the two-epoch pin, so the third
+   * epoch falls back to the live rules (major 10 binds the withdrawal rule): the unchanged
+   * single-argument behaviour.
+   */
+  @Test
+  void ad3TheSingleArgumentCaptureStillPinsTwoEpochs() {
+    BlockValidator v = live(new AtomicInteger(10), true);
+    v.scheduleProtocolParams(NEXT_EPOCH, PARAMS, 10);
+    v.scheduleProtocolParams(NEXT_EPOCH + 1, PARAMS, 12);
+
+    BlockValidator pinned =
+        v.captureParentFork(new LedgerPoint(slotIn(TIP_EPOCH), filled(32, 0x0A)));
+
+    assertFalse(
+        pinned.judgeBranchFromLiveTip(
+                List.of(
+                    new BlockValidator.BranchBlock(
+                        slotIn(NEXT_EPOCH + 1), block(0x67, SPENT))))
+            .phase1()
+            .isEmpty());
   }
 
   /** (+) A block in the tip's own epoch is judged under the live major, as before. */

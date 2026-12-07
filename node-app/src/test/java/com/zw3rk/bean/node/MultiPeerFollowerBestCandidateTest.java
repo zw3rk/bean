@@ -16,9 +16,14 @@
  */
 package com.zw3rk.bean.node;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
+import com.zw3rk.bean.consensus.CandidateFragment;
 import com.zw3rk.bean.consensus.SelectView;
+import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import java.util.Arrays;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
@@ -50,5 +55,52 @@ final class MultiPeerFollowerBestCandidateTest {
   @Test
   void singleCandidateIsItsOwnMax() {
     assertEquals(7L, MultiPeerFollower.maxBlockNo(Map.of("only", tipAt(7))), "one peer ⇒ its tip");
+  }
+
+  // ── AD21: the (view, hash) pair is one read ─────────────────────────────────────────────────
+
+  private static byte[] filled(int n, int b) {
+    byte[] a = new byte[n];
+    Arrays.fill(a, (byte) b);
+    return a;
+  }
+
+  private static BlockHeader header(long blockNo, byte[] prev, int tag) {
+    return new BlockHeader(
+        BlockHeader.CONWAY_ERA,
+        blockNo,
+        blockNo,
+        prev,
+        filled(28, 0x11),
+        filled(64, 0x33),
+        1L,
+        filled(32, 0x44),
+        0L,
+        9L,
+        0L,
+        new byte[] {(byte) blockNo, (byte) tag});
+  }
+
+  /** AD21 (+): the pair describes the fragment's current tip header, before and after an extend. */
+  @Test
+  void ad21ThePairedTipIsOneHeader() {
+    byte[] anchor = filled(32, 0x00);
+    CandidateFragment frag = new CandidateFragment(anchor, h -> true, 100);
+    BlockHeader first = header(1, anchor, 1);
+    frag.extend(first);
+    ForgeSyncGate.BestCandidateTip a = MultiPeerFollower.pairedTip(frag);
+    assertEquals(1L, a.view().blockNo());
+    assertArrayEquals(frag.tipHash().orElseThrow(), a.tipHash());
+    BlockHeader second = header(2, frag.tipHash().orElseThrow(), 2);
+    frag.extend(second);
+    ForgeSyncGate.BestCandidateTip b = MultiPeerFollower.pairedTip(frag);
+    assertEquals(2L, b.view().blockNo());
+    assertArrayEquals(frag.tipHash().orElseThrow(), b.tipHash());
+  }
+
+  /** AD21 (-): an empty fragment (a rollback emptied it) has no pair. */
+  @Test
+  void ad21AnEmptyFragmentHasNoPairedTip() {
+    assertNull(MultiPeerFollower.pairedTip(new CandidateFragment(filled(32, 0), h -> true, 100)));
   }
 }

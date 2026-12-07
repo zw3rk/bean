@@ -195,7 +195,7 @@ final class RelayClientWiring {
         if (host.startsWith("[") && host.endsWith("]")) {
           host = host.substring(1, host.length() - 1); // bracketed IPv6
         }
-        int port = Integer.parseInt(relay.substring(c + 1));
+        int port = relayPort(relay, c);
         final String dialHost = host;
         // P3.2 (6.3): a per-relay egress-health status the serve loop updates (UP/served/DOWN); the
         // loop emits a 📤 heartbeat + a sustained-DOWN ALARM off it, making a dead egress visible.
@@ -234,6 +234,20 @@ final class RelayClientWiring {
                 relay, badRelay));
       }
     }
+  }
+
+  /**
+   * AD31: the port of a {@code host:port} {@code --relay} entry, whose last colon is at {@code
+   * colon}. The same 1..65535 check the sibling dial path enforces ({@code
+   * OutboundPeerSessions.parseHostPort}): an out-of-range port throws, so the RELAY-4 per-relay
+   * catch skips the entry with its alarm instead of spawning a thread that redials it forever.
+   */
+  static int relayPort(String relay, int colon) {
+    int port = Integer.parseInt(relay.substring(colon + 1));
+    if (port < 1 || port > 65_535) {
+      throw new IllegalArgumentException("--relay port out of range 1..65535: " + relay);
+    }
+    return port;
   }
 
   /**

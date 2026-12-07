@@ -51,7 +51,14 @@ public final class ProtocolVersionEnactor implements BlockSink {
   private static final System.Logger LOG = System.getLogger(ProtocolVersionEnactor.class.getName());
 
   private final Supplier<byte[]> currentPParams;
-  private boolean loggedSignal;
+  /**
+   * AD26: the highest major already logged as signalled, or -1 when none is pending. Once per
+   * signalled major, not once per process: a later, higher fork is a new heads-up, and a signalled
+   * major the served version has reached (enacted) is cleared.
+   */
+  private long lastSignalledMajor = -1;
+
+  private long signalsLogged;
 
   /**
    * @param currentPParams reads the current served PParams CBOR (the Conway positional array), kept
@@ -107,8 +114,12 @@ public final class ProtocolVersionEnactor implements BlockSink {
       return; // no served pparams (from-genesis, no snapshot) — no enacted major to compare against
     }
     long enactedMajor = Enact.protocolVersionOf(served).major();
-    if (newMajor > enactedMajor && !loggedSignal) {
-      loggedSignal = true;
+    if (enactedMajor >= lastSignalledMajor) {
+      lastSignalledMajor = -1; // AD26: the signalled fork was enacted; the alarm is armed again
+    }
+    if (newMajor > enactedMajor && newMajor > lastSignalledMajor) {
+      lastSignalledMajor = newMajor;
+      signalsLogged++;
       LOG.log(
           System.Logger.Level.INFO,
           String.format(
@@ -116,6 +127,11 @@ public final class ProtocolVersionEnactor implements BlockSink {
                   + " served version follows GOVERNANCE enactment, not the header",
               newMajor, enactedMajor));
     }
+  }
+
+  /** How many hard-fork signalling lines were logged (for tests). */
+  synchronized long signalsLogged() {
+    return signalsLogged;
   }
 
   @Override

@@ -138,6 +138,24 @@ final class GenesisParamStateTest {
     assertEquals(0, s.staleDistinctTotal());
   }
 
+  /**
+   * AD17: the distinct count survives more pairs than the old 4096 backstop: a pair re-enacted
+   * after a rollback is still counted once, however many distinct pairs came between.
+   */
+  @Test
+  void ad17ADistinctCountSurvivesThousandsOfPairsAndARecrossing() {
+    GenesisParamState s = new GenesisParamState(base());
+    for (long epoch = 10; epoch < 10 + 5_000; epoch++) {
+      s.enact(epoch, List.of(update(17, 4_000)));
+    }
+    assertEquals(5_000, s.staleDistinctTotal(), "one distinct (epoch, key) per epoch");
+    s.discardAfter(9);
+    s.enact(10, List.of(update(17, 4_000))); // the oldest pair, re-enacted after a rollback
+    assertEquals(5_000, s.staleDistinctTotal(), "AD17: a re-enacted pair is not counted again");
+    s.enact(10, List.of(update(8, 200))); // a genuinely new pair is
+    assertEquals(5_001, s.staleDistinctTotal());
+  }
+
   @Test
   void rollbackIsExactAndARecrossingIsIdempotent() {
     GenesisParamState s = new GenesisParamState(base());

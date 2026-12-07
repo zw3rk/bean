@@ -782,7 +782,11 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
       return null;
     }
     BooleanSupplier pinStale = forwardExtend ? validator.parentPinStaleAt(ancestor) : null;
-    BlockValidator pinned = forwardExtend ? validator.captureParentFork(ancestor) : null;
+    // AD3: pin the rules of every epoch the chunk spans, up to its last block.
+    BlockValidator pinned =
+        forwardExtend
+            ? validator.captureParentFork(ancestor, branch.get(branch.size() - 1).point().slot())
+            : null;
     if (forwardExtend
         && ancestor != null
         && ancestors != null

@@ -105,6 +105,60 @@ final class DiffusionTrackerTest {
     assertEquals("1", c[5]); // the one pull, still recorded
   }
 
+  /**
+   * AD8 (-): register() lands between an announce's registry miss and its stash write (after the
+   * stash drain). The announce is backfilled onto the entry instead of being orphaned in the stash.
+   */
+  @Test
+  void ad8AnAnnounceRacingRegisterIsBackfilled() {
+    Fixture f = new Fixture();
+    f.now.set(0);
+    f.tracker.registryMissHook =
+        () -> {
+          f.now.set(1_000_000); // the forge instant, before the announce was stamped
+          f.tracker.register(HASH, 1L, 1L);
+        };
+    f.now.set(3_000_000);
+    f.tracker.onAnnounce(HASH, 1L, "peerA");
+    f.tracker.registryMissHook = () -> {};
+    f.tracker.flush(HASH_HEX);
+    String[] c = f.rows.get(0).trim().split(",", -1);
+    assertEquals("2.000", c[4], "the raced announce is captured");
+  }
+
+  /** AD8 (-): the same race for a pull: it is attached to the entry, not left in the stash. */
+  @Test
+  void ad8APullRacingRegisterIsBackfilled() {
+    Fixture f = new Fixture();
+    f.now.set(0);
+    f.tracker.registryMissHook =
+        () -> {
+          f.now.set(1_000_000); // the forge instant, before the pull was stamped
+          f.tracker.register(HASH, 1L, 1L);
+        };
+    f.now.set(4_000_000);
+    f.tracker.onPull(HASH, 1L, "peerA");
+    f.tracker.registryMissHook = () -> {};
+    f.tracker.flush(HASH_HEX);
+    String[] c = f.rows.get(0).trim().split(",", -1);
+    assertEquals("1", c[5], "the raced pull is counted");
+    assertEquals("3.000", c[6]);
+  }
+
+  /** AD8 (+, regression): a stash that register() drains later is still backfilled once. */
+  @Test
+  void ad8NormalOrderStillBackfillsOnce() {
+    Fixture f = new Fixture();
+    f.now.set(3_000_000);
+    f.tracker.onAnnounce(HASH, 1L, "peerA");
+    f.tracker.onPull(HASH, 1L, "peerA");
+    f.now.set(5_000_000);
+    f.tracker.register(HASH, 1L, 1L);
+    f.tracker.flush(HASH_HEX);
+    String[] c = f.rows.get(0).trim().split(",", -1);
+    assertEquals("1", c[5], "one pull, not duplicated");
+  }
+
   @Test
   void announceBlankWhenNeverServedAsHeader() {
     Fixture f = new Fixture();

@@ -2339,6 +2339,20 @@ public final class BlockValidator {
    * pin.
    */
   BlockValidator captureParentFork(LedgerPoint parent) {
+    return captureParentFork(parent, parent == null ? 0L : parent.slot());
+  }
+
+  /** Most epochs past the parent's whose rules one capture pins (AD3): a bound on peer-chosen slots. */
+  private static final long MAX_PINNED_EPOCH_SPAN = 64;
+
+  /**
+   * As {@link #captureParentFork(LedgerPoint)}, for a chunk whose last block is at {@code
+   * lastSlot}. AD3: the rules are pinned for every epoch from the parent's through the last block's
+   * (and always the parent's next one), not for two epochs on the premise that a chunk of at most k/4
+   * blocks spans one boundary: a sparse-slot chunk can cross several, and an epoch left out is judged
+   * under the live rules.
+   */
+  BlockValidator captureParentFork(LedgerPoint parent, long lastSlot) {
     Map<Transaction.Input, UtxoEntry> utxo;
     if (parentUtxoPin != null) {
       utxo = parentUtxoPin.get();
@@ -2366,17 +2380,18 @@ public final class BlockValidator {
     fork.setTreasury(frozenTreasury(parent));
     fork.setDRepDelegations(frozenDrep());
     // WS74: the worker judges later, when the live tip (and with it the live major and the
-    // pulser's notion of the tip) may have moved on. Pin, now, the rules of the parent's epoch and
-    // of the next one: a handed-off chunk is at most a quarter of k blocks, far shorter than an
-    // epoch, so it spans at most one boundary.
+    // pulser's notion of the tip) may have moved on. Pin, now, the rules of every epoch from the
+    // parent's through the chunk's last block's (at least the next one): a chunk of sparse slots
+    // can cross more than one boundary (AD3).
     if (parent != null && epochOfSlot != null) {
       long parentEpoch = epochOfSlot.applyAsLong(parent.slot());
-      fork.capturedRules =
-          Map.of(
-              parentEpoch,
-              rulesForEpoch(parentEpoch),
-              parentEpoch + 1,
-              rulesForEpoch(parentEpoch + 1));
+      long lastEpoch = Math.max(parentEpoch + 1, epochOfSlot.applyAsLong(lastSlot));
+      lastEpoch = Math.min(lastEpoch, parentEpoch + MAX_PINNED_EPOCH_SPAN);
+      Map<Long, Rules> pinnedRules = new java.util.HashMap<>();
+      for (long e = parentEpoch; e <= lastEpoch; e++) {
+        pinnedRules.put(e, rulesForEpoch(e));
+      }
+      fork.capturedRules = Map.copyOf(pinnedRules);
       // FS-J2: the pinned views hold the parent's epoch. A leg in the next epoch reads state the
       // transition changes, and by the time the worker judges it the live state has moved past the
       // parent, so the state after the transition cannot be asked for then. Record what is needed

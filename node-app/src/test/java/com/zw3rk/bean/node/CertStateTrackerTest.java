@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
@@ -190,5 +191,51 @@ final class CertStateTrackerTest {
     assertTrue(
         t.state().isPoolRegistered(poolHex),
         "a Dijkstra-era block folds its Conway-shaped certificates");
+  }
+
+  // ── AD7: same-slot identity is by point (slot and hash), fail loud like the wired siblings ──
+
+  /** AD7 (-): a different block at the current slot is a fork folded without a switch. */
+  @Test
+  void ad7ASameSlotForkSiblingFailsLoud() {
+    CertStateTracker t = tracker();
+    byte[] poolId = fill(28, 0xAB);
+    t.applyBlock(
+        new LedgerPoint(100, fill(32, 0x11)), dijkstraBlock(poolRegBody(poolId, fill(32, 0xCD))));
+    assertThrows(
+        IllegalStateException.class,
+        () ->
+            t.applyBlock(
+                new LedgerPoint(100, fill(32, 0x99)),
+                dijkstraBlock(poolRegBody(fill(28, 0xAC), fill(32, 0xCD)))));
+    assertFalse(
+        t.state().isPoolRegistered(HexFormat.of().formatHex(fill(28, 0xAC))),
+        "the sibling was not folded");
+  }
+
+  /** AD7 (+, regression): re-delivery of the very same point stays an idempotent skip. */
+  @Test
+  void ad7TheSamePointRedeliveredIsSkipped() {
+    CertStateTracker t = tracker();
+    byte[] block = dijkstraBlock(poolRegBody(fill(28, 0xAB), fill(32, 0xCD)));
+    t.applyBlock(new LedgerPoint(100, fill(32, 0x11)), block);
+    CertState before = t.state();
+    t.applyBlock(new LedgerPoint(100, fill(32, 0x11)), block);
+    assertTrue(before == t.state(), "re-delivery folds nothing");
+    t.rollbackTo(new LedgerPoint(100, fill(32, 0x11))); // idempotent rollback to the tip
+    assertTrue(before == t.state());
+  }
+
+  /** AD7 (-): a same-slot rollback target that is not the tip fails loud and changes nothing. */
+  @Test
+  void ad7ASameSlotRollbackToASiblingFailsLoud() {
+    CertStateTracker t = tracker();
+    t.applyBlock(
+        new LedgerPoint(100, fill(32, 0x11)),
+        dijkstraBlock(poolRegBody(fill(28, 0xAB), fill(32, 0xCD))));
+    CertState before = t.state();
+    assertThrows(
+        IllegalStateException.class, () -> t.rollbackTo(new LedgerPoint(100, fill(32, 0x99))));
+    assertTrue(before == t.state());
   }
 }

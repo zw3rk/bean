@@ -401,13 +401,6 @@ public final class AnchoredBranchLedger {
             diag, "validator.forkForEpoch(epoch=" + epoch + ")", anchor, branch, epochOfSlot);
         return Outcome.STATE_UNAVAILABLE;
       }
-      if (pastAnchorEpoch && blocks.committeeWired()) {
-        // The abstention is a judgement left out, so it is counted where the leg path of the same
-        // validator counts its own (BlockValidator#boundaryAbstained): one per transaction that
-        // reads the committee state. NDC-B18 fix4 (m4): only for a leg that is judged below; a
-        // STATE_UNAVAILABLE leg judges nothing and abstains from nothing.
-        blocks.noteBoundaryAbstained(committeeReaders(body, levels, generation));
-      }
       ProtocolParams params = effectiveParams.orElseThrow();
       BlockValidator validator = fork.orElseThrow();
       if (!judge.accept(validator, block)) {
@@ -421,8 +414,10 @@ public final class AnchoredBranchLedger {
           }
           return Outcome.STATE_UNAVAILABLE;
         }
+        countBoundaryAbstention(blocks, body, levels, generation, pastAnchorEpoch);
         return Outcome.INVALID;
       }
+      countBoundaryAbstention(blocks, body, levels, generation, pastAnchorEpoch);
       for (ConwayBlockBody.BlockTransaction transaction : body.transactions()) {
         if (!transaction.valid()) {
           continue;
@@ -573,6 +568,24 @@ public final class AnchoredBranchLedger {
       legs.add(new Leg(block, closure.toApply(), false, block.slot()));
     }
     return legs;
+  }
+
+  /**
+   * The abstention is a judgement left out, so it is counted where the leg path of the same
+   * validator counts its own (BlockValidator#boundaryAbstained): one per transaction that reads the
+   * committee state. NDC-B18 fix4 (m4) / AD1: only for a leg that was judged (accepted or INVALID);
+   * a STATE_UNAVAILABLE leg, including the C5-PP uncertainty arm, judges nothing and abstains from
+   * nothing, so the caller counts only after that arm has been passed.
+   */
+  private static void countBoundaryAbstention(
+      BlockValidator blocks,
+      ConwayBlockBody body,
+      TxLevelProjection levels,
+      LeiosPrototype generation,
+      boolean pastAnchorEpoch) {
+    if (pastAnchorEpoch && blocks.committeeWired()) {
+      blocks.noteBoundaryAbstained(committeeReaders(body, levels, generation));
+    }
   }
 
   /** The chain-valid transactions and hierarchy levels of {@code body} that read the committee. */

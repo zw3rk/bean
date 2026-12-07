@@ -76,4 +76,21 @@ final class Regression_leios_mempool_default_is_the_prototype_formula {
     assertEquals(def, FullNodeMain.mempoolCapacityBytes(0, () -> def));
     assertEquals(25049024L, FullNodeMain.mempoolCapacityBytes(24_090_112L, () -> def));
   }
+
+  /** AD14 (-): a Leios genesis whose sizes leave no room fails fast, like CN47's stock sibling. */
+  @org.junit.jupiter.api.Test
+  void ad14ANonPositiveBudgetFailsFastNamingTheOverride() {
+    LeiosParams tiny = new LeiosParams(1, 4, 7, 1_000, 100_000, 10, 1, 1, 3, 4);
+    IllegalArgumentException e =
+        org.junit.jupiter.api.Assertions.assertThrows(
+            IllegalArgumentException.class, () -> FullNodeMain.leiosMempoolBytes(tiny));
+    assertTrue(e.getMessage().contains("--mempool-capacity-bytes"), e.getMessage());
+  }
+
+  /** AD14 (+, regression): sizeRb below the overhead is fine while the EB reservation covers it. */
+  @org.junit.jupiter.api.Test
+  void ad14APositiveSumStillResolves() {
+    LeiosParams ok = new LeiosParams(1, 4, 7, 1_000, 100_000, 5_000, 1, 1, 3, 4);
+    assertEquals(2L * ((1_000 - 1_024) + 5_000), FullNodeMain.leiosMempoolBytes(ok));
+  }
 }

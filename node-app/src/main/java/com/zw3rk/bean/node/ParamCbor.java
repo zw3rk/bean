@@ -158,11 +158,24 @@ final class ParamCbor {
       }
       case 6 -> {
         long tag = r.readTag();
-        if (tag == 30 && r.readArrayHeader() == 2) {
-          Ratio ratio = new Ratio(r.readBigInteger(), r.readBigInteger());
-          out.append(ratio.numerator()).append('/').append(ratio.denominator());
+        if (tag == 30 && r.peekMajorType() == 4) {
+          long n = r.readArrayHeader();
+          if (n == 2) {
+            Ratio ratio = new Ratio(r.readBigInteger(), r.readBigInteger());
+            out.append(ratio.numerator()).append('/').append(ratio.denominator());
+          } else {
+            // AD23: a tag-30 array of another arity names the tag only; its items are skipped, not
+            // rendered as phantom siblings of the enclosing array.
+            out.append("tag30");
+            for (long k = 0; n < 0 ? !r.tryReadBreak() : k < n; k++) {
+              r.skipValue();
+            }
+          }
         } else {
+          // AD23: name the tag and skip its payload (walk() walks it), so the payload is not
+          // rendered as a phantom sibling inside an enclosing array or map.
           out.append("tag").append(tag);
+          r.skipValue();
         }
       }
       default -> {

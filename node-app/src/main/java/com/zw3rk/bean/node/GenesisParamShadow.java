@@ -390,9 +390,12 @@ final class GenesisParamShadow {
     } else {
       skip(Who.RATIFY, src.ratifyHolder() == null ? "no RATIFY seed" : "RATIFY holder empty");
     }
-    if (boot && src.n2c() != null) {
-      observe(Who.N2C, epoch, compareArrays(state.servedArrayFor(0), src.n2c()), true);
-    } else if (src.n2c() == null) {
+    if (src.n2c() != null) {
+      // AD16: at every boundary, not only at boot: the served array N2C holds is compared with what
+      // B1 serves for THIS epoch, so the consumer's gauge follows B1 instead of freezing at the boot
+      // value. At boot the epoch is 0, as before.
+      observe(Who.N2C, epoch, compareArrays(state.servedArrayFor(epoch), src.n2c()), boot);
+    } else {
       skip(Who.N2C, "no served array");
     }
     ProtocolParams b1 = SnapshotLoader.protocolParamsFromArray(state.servedArrayFor(epoch));

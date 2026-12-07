@@ -392,8 +392,26 @@ public final class DiffusionTracker implements DiffusionObserver {
     // backfills it. Bounded — most stashed hashes are non-forged catch-up serves that are never
     // registered, so evict oldest.
     Map<String, Long> stash = relay ? pendingRelayAnnounce : pendingAnnounce;
+    registryMissHook.run();
     stash.putIfAbsent(key, t);
+    // AD8: register() may have run between the miss above and the stash write, after it drained the
+    // stash: the entry is then in the registry and nobody would ever backfill this announce. Look
+    // again and backfill it here (a remove is atomic, so only one side consumes the stash value).
+    Entry late = entries.get(key);
+    if (late != null) {
+      Long stashed = stash.remove(key);
+      if (stashed != null) {
+        (relay ? late.relayAnnounceNanos : late.announceNanos)
+            .compareAndSet(Long.MIN_VALUE, stashed);
+      }
+    }
   }
+
+  /**
+   * Test seam (AD8): run between a registry miss and the stash write of an announce or pull. A
+   * no-op in production.
+   */
+  volatile Runnable registryMissHook = () -> {};
 
   /** Append a pull time for {@code key} into the direct or relay bucket (capped at MAX_PULLS). */
   private void recordPull(String key, long slot, boolean relay, String peer) {
@@ -412,7 +430,18 @@ public final class DiffusionTracker implements DiffusionObserver {
     double rttMillis = rttMillisForPeer.applyAsDouble(peer);
     PullDetail detail = new PullDetail(t, peer, rttMillis, classifyPullPath(peer, relay));
     if (e == null) {
+      registryMissHook.run();
       recordPendingPull(key, relay, detail, external);
+      // AD8: as in recordAnnounce, a register() that ran in the window has already drained the
+      // stash; take back what this call just parked and attach it to the entry.
+      Entry late = entries.get(key);
+      if (late != null) {
+        Map<String, PendingPulls> stash = relay ? pendingRelayPull : pendingPull;
+        PendingPulls parked = stash.remove(key);
+        if (parked != null) {
+          late.addPulls(relay, parked.snapshot());
+        }
+      }
       return;
     }
     e.addPull(relay, detail, external);

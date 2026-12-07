@@ -814,6 +814,29 @@ final class ParamRestoreTest {
     assertEquals(List.of(1005L), told, "a cleared sink is not called");
   }
 
+  /**
+   * AD30 (-): a rollback older than the oldest remembered boundary is refused (SEC-F-2) BEFORE the
+   * governed-schedule hook runs, so the schedules are not mutated by a refused rollback. (+,
+   * regression): a rollback within memory still tells the sink.
+   */
+  @Test
+  void ad30ARefusedRollbackNeverFiresTheScheduleHook() throws Exception {
+    EpochSchedule epochs = EpochSchedule.forNetwork("preview");
+    RatifyMonitor m = monitor(epochs);
+    List<Long> told = new ArrayList<>();
+    m.setRolledBackToEpochSink(told::add);
+    long evicted = epochs.firstSlotOf(1005);
+    var field = RatifyMonitor.class.getDeclaredField("evictedBoundarySlot");
+    field.setAccessible(true);
+    field.setLong(m, evicted); // four boundaries were remembered; older ones were evicted
+    org.junit.jupiter.api.Assertions.assertThrows(
+        IllegalStateException.class,
+        () -> m.rollbackTo(new LedgerPoint(epochs.firstSlotOf(1003) + 1, new byte[32])));
+    assertEquals(List.of(), told, "AD30: the refused rollback left the schedules untouched");
+    m.rollbackTo(new LedgerPoint(evicted + 5, new byte[32])); // inside the remembered window
+    assertEquals(List.of(1005L), told, "a rollback within memory still tells the sink");
+  }
+
   @Test
   void theStageSinkDropsLaterEntriesFromBothSchedules() {
     LeiosParamsSchedule l = leios();

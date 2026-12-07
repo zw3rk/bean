@@ -284,7 +284,22 @@ public final class FullNodeMain {
    * reachable.
    */
   static long leiosMempoolBytes(LeiosParams params) {
-    return 2L * ((params.sizeRb() - FIXED_BLOCK_BODY_OVERHEAD) + params.sizeEbTx());
+    long capacity = 2L * ((params.sizeRb() - FIXED_BLOCK_BODY_OVERHEAD) + params.sizeEbTx());
+    // AD14: the same fail-fast as stockMempoolCapacityBytes (CN47). LeiosParams only requires
+    // sizeRb > 0, so a genesis with 0 < sizeRb <= the block body overhead and a small EB-tx size
+    // would yield a zero or negative budget, and a node whose mempool rejects every transaction.
+    if (capacity <= 0) {
+      throw new IllegalArgumentException(
+          "Leios sizeRb "
+              + params.sizeRb()
+              + " and sizeEbTx "
+              + params.sizeEbTx()
+              + " leave no room for a transaction after the "
+              + FIXED_BLOCK_BODY_OVERHEAD
+              + "-byte block body overhead, so the Leios mempool capacity is empty — set"
+              + " --mempool-capacity-bytes");
+    }
+    return capacity;
   }
 
   /** System property (ops/stress-test knob) that overrides the mempool byte budget. */

@@ -7106,12 +7106,20 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     if (fragment == null) {
       return null; // the peer vanished between the tips snapshot and here
     }
-    Optional<SelectView> view = fragment.tip();
-    Optional<byte[]> hash = fragment.tipHash();
-    if (view.isEmpty() || hash.isEmpty()) {
-      return null; // the fragment emptied (a rollback) between the snapshot and here
-    }
-    return new ForgeSyncGate.BestCandidateTip(view.get(), hash.get());
+    return pairedTip(fragment); // null: the fragment emptied (a rollback) since the snapshot
+  }
+
+  /**
+   * AD21: the fragment's tip as ONE (view, hash) pair, read together under the fragment's monitor
+   * (ZD168). Reading {@code tip()} and {@code tipHash()} separately can straddle a concurrent
+   * {@code extend} and publish a view and a hash of different headers. {@code null} when the
+   * fragment holds no header.
+   */
+  static ForgeSyncGate.BestCandidateTip pairedTip(CandidateFragment fragment) {
+    return fragment
+        .tipWithHash()
+        .map(t -> new ForgeSyncGate.BestCandidateTip(t.view(), t.hash()))
+        .orElse(null);
   }
 
   /**

@@ -86,6 +86,18 @@ public final class CertStateTracker implements BlockSink {
       return; // pre-Conway / unknown eras carry no Conway-shaped certificates
     }
     if (currentPoint != null && point.slot() <= currentPoint.slot()) {
+      // AD7: the guard compares slots, but a point carries a hash. A DIFFERENT block at the CURRENT
+      // slot with no intervening rollbackTo is a same-slot fork folded without a switch, not a
+      // re-delivery: fail loud like the wired siblings (LedgerStateTracker, GovernanceTracker)
+      // instead of silently dropping it.
+      if (point.slot() == currentPoint.slot() && !point.equals(currentPoint)) {
+        throw new IllegalStateException(
+            "applyBlock: a different block at the current slot ("
+                + point
+                + " vs already-applied "
+                + currentPoint
+                + ") with no intervening rollbackTo — same-slot fork folded without a switch");
+      }
       return; // idempotent per point — the follow loop can re-deliver a block
     }
     // A Dijkstra ranking block folds its Conway-shaped transactions — the legacy segregated first
@@ -134,6 +146,13 @@ public final class CertStateTracker implements BlockSink {
   public synchronized void rollbackTo(LedgerPoint point) {
     if (point == null) {
       return;
+    }
+    if (currentPoint != null && point.slot() == currentPoint.slot() && !point.equals(currentPoint)) {
+      // AD7: a same-slot rollback target that is not our tip names a sibling this tracker never
+      // folded; treating it as idempotent would leave the state on the losing branch silently.
+      throw new IllegalStateException(
+          "rollbackTo: target " + point + " is a different block at the current slot (" + currentPoint
+              + ")");
     }
     if (currentPoint != null && point.slot() >= currentPoint.slot()) {
       return; // forward / idempotent — not a real rewind

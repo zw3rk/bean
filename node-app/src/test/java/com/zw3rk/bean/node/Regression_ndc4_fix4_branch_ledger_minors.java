@@ -186,6 +186,43 @@ final class Regression_ndc4_fix4_branch_ledger_minors {
     assertEquals(1L, validator.boundaryAbstained());
   }
 
+  /**
+   * AD1 (-): a leg refused under parameters that may not be the chain's is STATE_UNAVAILABLE (the
+   * C5-PP arm) and abstains from nothing: the abstention is not counted before that verdict.
+   */
+  @Test
+  void ad1AnUncertainParamsLegCountsNoBoundaryAbstention() {
+    follow();
+    long nextEpoch = EPOCHS.firstSlotOf(EPOCHS.epochOf(300) + 1);
+    BlockValidator validator = validator(AUTHORISED, point -> Optional.of(AUTHORISED));
+    validator.markProtocolParamsUncertain(EPOCHS.epochOf(nextEpoch), "AD1: uncertain");
+    AnchoredBranchLedger.Outcome outcome =
+        judgeRefused(committeeVote(nextEpoch + 10), validator);
+    assertEquals(AnchoredBranchLedger.Outcome.STATE_UNAVAILABLE, outcome);
+    assertEquals(0L, validator.boundaryAbstained(), "AD1: not judged, so nothing abstained");
+  }
+
+  /** AD1 (+, regression): a refusal with certain parameters is INVALID and still counts. */
+  @Test
+  void ad1ACertainRefusalIsInvalidAndStillCountsItsAbstention() {
+    follow();
+    long nextEpoch = EPOCHS.firstSlotOf(EPOCHS.epochOf(300) + 1);
+    BlockValidator validator = validator(AUTHORISED, point -> Optional.of(AUTHORISED));
+    AnchoredBranchLedger.Outcome outcome =
+        judgeRefused(committeeVote(nextEpoch + 10), validator);
+    assertEquals(AnchoredBranchLedger.Outcome.INVALID, outcome);
+    assertEquals(1L, validator.boundaryAbstained());
+  }
+
+  private AnchoredBranchLedger.Outcome judgeRefused(BuiltBlock block, BlockValidator validator) {
+    List<BlockValidator.BranchBlock> blocks =
+        List.of(
+            new BlockValidator.BranchBlock(
+                block.point().slot(), ConwayShapedBody.of(BlockView.decode(block.raw()))));
+    return new AnchoredBranchLedger(sink, validator, tracker, governance)
+        .judge(own2.point(), blocks, EPOCHS::epochOf, (fork, branchBlock) -> false);
+  }
+
   // ── Fixture ──────────────────────────────────────────────────────────────────────────────────
 
   private Counted judge(BuiltBlock block, BlockValidator validator, LedgerStateTracker accounts) {

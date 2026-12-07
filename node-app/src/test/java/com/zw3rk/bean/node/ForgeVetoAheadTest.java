@@ -93,6 +93,24 @@ final class ForgeVetoAheadTest {
         "behind the best candidate must NOT trip the ahead-veto (existing gates cover it)");
   }
 
+  /**
+   * AD12 (regression, pins the documented posture): an EQUAL-height tip is not "behind", so the
+   * ahead veto still evaluates the drought for it (E53 asserts the competing-chain veto at equal
+   * height); only strictly behind fails open.
+   */
+  @Test
+  void ad12EqualHeightIsEvaluatedStrictlyBehindFailsOpen() {
+    assertTrue(
+        ForgeSyncGate.aheadOnPrivateFork(95, 95, stamp(300_000, 95), 5, true, NOW, F),
+        "equal height with a sustained drought and self-forges is evaluated, not failed open");
+    assertFalse(
+        ForgeSyncGate.aheadOnPrivateFork(95, 96, stamp(300_000, 95), 5, true, NOW, F),
+        "strictly behind fails open");
+    assertFalse(
+        ForgeSyncGate.aheadOnPrivateFork(95, 95, stamp(20_000, 95), 1, true, NOW, F),
+        "equal height with a fresh delivery does not veto");
+  }
+
   @Test
   void noBaselineStamp_failsOpen() {
     // No network delivery has ever been recorded (fresh boot / devnet) ⇒ fail open, never block.

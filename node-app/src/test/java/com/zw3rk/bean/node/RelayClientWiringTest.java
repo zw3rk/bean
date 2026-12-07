@@ -17,7 +17,9 @@
 package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
@@ -60,6 +62,28 @@ final class RelayClientWiringTest {
                 /* announceBuffer= */ null,
                 /* pushSource= */ null),
         "no relays ⇒ a no-op that never dereferences the (here null) wiring parts");
+  }
+
+  /** AD31 (-): an out-of-range --relay port throws (the RELAY-4 catch skips it with its alarm). */
+  @Test
+  void ad31AnOutOfRangeRelayPortIsRefused() {
+    for (String bad : new String[] {"relay.example:70000", "relay.example:0", "relay.example:-1"}) {
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> RelayClientWiring.relayPort(bad, bad.lastIndexOf(':')),
+          bad);
+    }
+    assertThrows(
+        NumberFormatException.class,
+        () -> RelayClientWiring.relayPort("relay.example:abc", "relay.example:abc".lastIndexOf(':')));
+  }
+
+  /** AD31 (+, regression): a valid port is returned as before, including the range ends. */
+  @Test
+  void ad31AValidRelayPortIsAccepted() {
+    assertEquals(3001, RelayClientWiring.relayPort("relay.example:3001", 13));
+    assertEquals(1, RelayClientWiring.relayPort("h:1", 1));
+    assertEquals(65_535, RelayClientWiring.relayPort("h:65535", 1));
   }
 
   @Test

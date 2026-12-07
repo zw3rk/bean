@@ -269,7 +269,7 @@ public record FollowParams(
      * (the historical cwd-relative behaviour) when never called.
      */
     public Builder withDumpDir(Path dumpDir) {
-      this.dumpDir = dumpDir;
+      this.dumpDir = dumpDir == null ? Path.of("db") : dumpDir; // AD9: null means the default
       return this;
     }
 

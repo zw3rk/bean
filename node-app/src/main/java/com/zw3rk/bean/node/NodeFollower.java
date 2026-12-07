@@ -159,6 +159,21 @@ public final class NodeFollower {
    */
   private static final long DEFAULT_FOLLOW_STALL_SAMPLE_MILLIS = 2_000L;
 
+  /**
+   * AD22: the peer's tip block number the follow loop tracks after a Roll* reply. A RollForward
+   * only raises the high-water mark; a RollBackward carries the peer's CURRENT tip, which after a
+   * downward reorg is lower, and the mark follows it down.
+   */
+  static long peerTipAfter(long previous, ChainSyncMessage update) {
+    if (update instanceof ChainSyncMessage.RollBackward rollBackward) {
+      return rollBackward.tip().blockNo();
+    }
+    if (update instanceof ChainSyncMessage.RollForward rollForward) {
+      return Math.max(previous, rollForward.tip().blockNo());
+    }
+    return previous;
+  }
+
   private static long followStallMillis() {
     return Long.getLong("cardano.bean.follow.stall.millis", DEFAULT_FOLLOW_STALL_MILLIS);
   }
@@ -857,7 +872,7 @@ public final class NodeFollower {
             if (update instanceof ChainSyncMessage.RollForward rollForward) {
               cursorPositioned = true;
               BlockHeader header = BlockHeader.decode(rollForward.header());
-              tip = Math.max(tip, rollForward.tip().blockNo());
+              tip = peerTipAfter(tip, rollForward);
               // FOLLOW-8: keep the watchdog's peer-ahead gate current with the peer's advertised
               // tip.
               peerBestBlockNo.set(tip);
@@ -974,6 +989,11 @@ public final class NodeFollower {
               // leave the ChainDb and the ledger rewound while the header state still carries
               // the rolled-off blocks — a desync no reconnect heals.
               guardHeaderStateRewindable(headerMonitor, rollBackward.point());
+              // AD22: the RollBackward carries the peer's CURRENT tip, which after a downward reorg
+              // is lower than the high-water mark RollForward kept. Follow it, so a quiet window
+              // after the reorg does not arm the FOLLOW-8 peer-ahead gate on a stale block number.
+              tip = peerTipAfter(tip, rollBackward);
+              peerBestBlockNo.set(tip);
               // A reorg abandons the buffered (not-yet-adopted) blocks — they were on the old fork,
               // so
               // discard them WITHOUT adopting; the remaining in-flight requests deliver the new

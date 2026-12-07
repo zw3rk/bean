@@ -148,6 +148,23 @@ public final class ProducerWiring {
   }
 
   /**
+   * AD25: the enacted protocol major of the served pparams array, or {@link
+   * java.util.OptionalLong#empty()} when the array is null, empty or undecodable, so the
+   * hard-fork refuse gate degrades (fails open, like every sibling reader of the served pparams)
+   * instead of throwing on the forge thread.
+   */
+  static java.util.OptionalLong enactedMajorOf(byte[] servedPParams) {
+    if (servedPParams == null || servedPParams.length == 0) {
+      return java.util.OptionalLong.empty();
+    }
+    try {
+      return java.util.OptionalLong.of(Enact.protocolVersionOf(servedPParams).major());
+    } catch (RuntimeException unreadable) {
+      return java.util.OptionalLong.empty();
+    }
+  }
+
+  /**
    * FORGE-4: enforce, <b>in code</b>, that the {@link LeadershipScheduleProvider} elects leadership
    * with the exact consensus parameters the forge signs with. The #129 optimization treats a
    * schedule cache HIT as proof of leadership and skips the live {@code isLeader} re-check, so if
@@ -5523,8 +5540,9 @@ public final class ProducerWiring {
           // (governance-enacted, signalling-clean — see ProtocolVersionEnactor), never a header's
           // signalled major.
           if (servedPParams != null) {
-            long enactedMajor = Enact.protocolVersionOf(servedPParams.get()).major();
-            if (refuseForgeForEnactedMajor(enactedMajor)) {
+            java.util.OptionalLong enactedMajorOpt = enactedMajorOf(servedPParams.get());
+            long enactedMajor = enactedMajorOpt.orElse(0L);
+            if (enactedMajorOpt.isPresent() && refuseForgeForEnactedMajor(enactedMajor)) {
               if (warnedTooOld.compareAndSet(false, true)) {
                 LOG.log(
                     System.Logger.Level.WARNING,

@@ -23,7 +23,7 @@ import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.GenesisPParams;
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -127,9 +127,6 @@ public final class GenesisParamState {
     "refInputsCostPerDatumByte"
   };
 
-  /** Backstop on remembered (epoch, key) pairs; the oldest is forgotten first. */
-  private static final int SEEN_CAP = 4096;
-
   /** Dijkstra-keyed updates skipped on a Conway-width state (no slot holds them). */
   private static final AtomicLong conwaySkippedDijkstraKeys = new AtomicLong();
 
@@ -146,8 +143,14 @@ public final class GenesisParamState {
   /** Entering epoch to the protocol version [major, minor] the monitor enacted. */
   private final TreeMap<Long, byte[]> versions = new TreeMap<>();
 
-  /** Every (epoch, key) reported stale this process, for the one-log and distinct-count rule. */
-  private final Set<Long> seenStale = new LinkedHashSet<>();
+  /**
+   * Every (epoch, key) reported stale this process, for the one-log and distinct-count rule. AD17:
+   * never evicted. It holds at most one id per (enacting epoch, deferred key), so it is bounded by
+   * the chain's epochs times the deferred keys; evicting the oldest made a re-enacted pair (after
+   * {@code discardAfter}) count again and {@link #staleDistinctTotal()} stop counting distinct
+   * pairs.
+   */
+  private final Set<Long> seenStale = new HashSet<>();
 
   private long staleDistinct;
   private long foldFailures;
@@ -350,11 +353,6 @@ public final class GenesisParamState {
       return;
     }
     staleDistinct++;
-    if (seenStale.size() > SEEN_CAP) {
-      var it = seenStale.iterator();
-      it.next();
-      it.remove();
-    }
     Set<String> who = Enact.followersOf(key);
     LOG.log(
         System.Logger.Level.WARNING,

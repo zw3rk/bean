@@ -123,6 +123,41 @@ final class GenesisParamShadowTest {
     assertTrue(has(r, "bean_genesis_params_stale_keys_total 0"));
   }
 
+  /**
+   * AD16: the N2C consumer is compared at every boundary, not only at boot. N2C holds a fixed
+   * array; after an enactment B1 serves another value for the key, which is a new fact at that
+   * epoch: it is logged for the n2c consumer at epoch 24 (before: never, past boot).
+   */
+  @Test
+  void ad16TheN2cConsumerIsComparedAtEveryBoundary() throws Exception {
+    Rig r = rig(() -> ConwayProtocolParams.pparams());
+    List<String> lines = new java.util.ArrayList<>();
+    r.shadow().tapForTesting(lines::add);
+    r.shadow().onEnacted(24, List.of(update(34, 777)));
+    assertTrue(
+        lines.stream().anyMatch(l -> l.contains("DISAGREE consumer=n2c") && l.contains("epoch=24")),
+        "AD16: the n2c consumer was compared at the epoch-24 boundary: " + lines);
+  }
+
+  /** AD16 (+, regression): with no enactment the N2C consumer keeps agreeing at the boundary. */
+  @Test
+  void ad16WithoutAnEnactmentTheN2cConsumerKeepsItsBootCount() throws Exception {
+    Rig r = rig(() -> ConwayProtocolParams.pparams());
+    long atBoot = n2cDisagreeing(r);
+    r.shadow().onEnacted(24, List.of());
+    assertEquals(atBoot, n2cDisagreeing(r));
+  }
+
+  private static long n2cDisagreeing(Rig r) {
+    return r.shadow()
+        .prometheus()
+        .lines()
+        .filter(l -> l.startsWith("bean_genesis_params_disagreeing_keys{consumer=\"n2c\"}"))
+        .mapToLong(l -> Long.parseLong(l.substring(l.lastIndexOf(' ') + 1).trim()))
+        .findFirst()
+        .orElse(0L);
+  }
+
   /** A schedule that missed the enactment is reported, once. */
   @Test
   void aScheduleThatMissedAnEnactmentIsReportedOnce() throws Exception {
