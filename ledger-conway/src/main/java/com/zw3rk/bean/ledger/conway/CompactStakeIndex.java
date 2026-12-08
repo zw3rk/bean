@@ -110,9 +110,20 @@ final class CompactStakeIndex {
       return byId.get(id - 1);
     }
 
-    /** The canonical instance equal to {@code c} (registering {@code c} itself when new). */
+    /**
+     * The canonical instance equal to {@code c} (registering {@code c} itself when new). A single
+     * map lookup: the old {@code byId.get(idOf(c) - 1)} re-entered the monitor and navigated the
+     * map twice for the same key.
+     */
     synchronized Credential canonical(Credential c) {
-      return byId.get(idOf(c) - 1);
+      Integer id = ids.get(c);
+      if (id == null) {
+        byId.add(c);
+        int fresh = byId.size();
+        ids.put(c, fresh);
+        return c;
+      }
+      return byId.get(id - 1);
     }
 
     synchronized int size() {

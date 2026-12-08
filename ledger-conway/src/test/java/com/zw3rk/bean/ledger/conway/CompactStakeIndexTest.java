@@ -508,6 +508,46 @@ final class CompactStakeIndexTest {
   }
 
   @Test
+  void canonicalReturnsTheSameInstanceForEqualCredentials() {
+    CompactStakeIndex index = new CompactStakeIndex();
+    Credential first = cred(7);
+    index.put(in(1, 0), first, 5);
+    // An equal-but-distinct instance resolves to the registered canonical one.
+    Credential probe = cred(7);
+    assertFalse(probe == first);
+    CompactStakeIndex.CredentialDict dict = index.dict();
+    assertSame(first, dict.canonical(first));
+    assertSame(first, dict.canonical(probe));
+    // Registering through canonical itself interns the instance it is given.
+    Credential fresh = cred(9);
+    assertSame(fresh, dict.canonical(fresh));
+    assertSame(fresh, dict.canonical(cred(9)));
+  }
+
+  @Test
+  void canonicalHitThroughputSanity() {
+    CompactStakeIndex index = new CompactStakeIndex();
+    for (int i = 0; i < 20_000; i++) {
+      index.put(in(i, 0), cred(i % 251), i);
+    }
+    CompactStakeIndex.CredentialDict dict = index.dict();
+    Credential[] probes = new Credential[20_000];
+    Random rnd = new Random(0xCA90);
+    for (int i = 0; i < probes.length; i++) {
+      probes[i] = cred(rnd.nextInt(251));
+    }
+    long start = System.nanoTime();
+    for (int round = 0; round < 10; round++) {
+      for (Credential probe : probes) {
+        dict.canonical(probe);
+      }
+    }
+    long millis = (System.nanoTime() - start) / 1_000_000;
+    System.out.println("canonical: 200,000 interned hits took " + millis + "ms");
+    assertTrue(millis < 30_000, "200,000 canonical hits must take well under 30s");
+  }
+
+  @Test
   void viewOfASharedIndexListsEachEntryOnceWithTheDeltaWinning() {
     CompactStakeIndex live = new CompactStakeIndex();
     for (int i = 0; i < 100; i++) {

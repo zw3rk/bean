@@ -55,6 +55,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
@@ -90,9 +91,18 @@ public final class LedgerAccountingProvider {
   private static final int CHECKPOINT_PAYLOAD_ARITY = 21;
   private static final HexFormat HEX = HexFormat.of();
   private static final Comparator<byte[]> UNSIGNED_BYTES = Arrays::compareUnsigned;
-  // Package-private: also referenced from LedgerAccountingProviderCheckpointCodec's map codecs.
+  // Package-private: also referenced from LedgerAccountingProviderCheckpointCodec's map codecs
+  // and LedgerAccountingRewardPulser. Ordering is the historical one (a key hash before a script
+  // hash, then the 28 hash bytes unsigned ascending); the lambda below is exactly that order
+  // without the per-comparison {@code hash()} clones of the old
+  // {@code comparing(isScript).thenComparing(hash)} chain.
   static final Comparator<Credential> CREDENTIAL_ORDER =
-      Comparator.comparing(Credential::isScript).thenComparing(Credential::hash, UNSIGNED_BYTES);
+      (left, right) -> {
+        int script = Boolean.compare(left.isScript(), right.isScript());
+        return script != 0
+            ? script
+            : Arrays.compareUnsigned(left.hashReadOnly(), right.hashReadOnly());
+      };
   static final Comparator<Transaction.Input> INPUT_ORDER =
       Comparator.comparing(Transaction.Input::txId, UNSIGNED_BYTES)
           .thenComparingLong(Transaction.Input::index);
@@ -114,6 +124,18 @@ public final class LedgerAccountingProvider {
   private final Map<String, Long> lifetimeBlocks = new HashMap<>();
   private final Map<String, Long> lifetimePoolRewards = new HashMap<>();
   private final Map<Transaction.Input, Long> liveOutputCoins = new HashMap<>();
+
+  /**
+   * Immutable snapshots of the maps {@link #state()} serves, rebuilt lazily and invalidated on the
+   * single writer's next mutation (boundary merges and rollback for the lifetime maps; every
+   * applied block and rollback for the per-epoch block counts). Sharing one immutable instance
+   * across {@link StateView}s is safe: it is never mutated after publication, so a view never
+   * observes a later mutation, and {@code Map.copyOf} on it is an O(1) no-op. Plain fields like
+   * the rest of this class: callers serialize mutations.
+   */
+  private Map<String, Long> cachedBlocksThisEpoch;
+  private Map<String, Long> cachedLifetimeBlocks;
+  private Map<String, Long> cachedLifetimePoolRewards;
 
   /**
    * TEST-ONLY (S6) equivalence switch. When false (the production default) the per-block {@code
@@ -694,10 +716,11 @@ public final class LedgerAccountingProvider {
 
   /**
    * {@link #apply(Block, List)} for a block that states the closure of the Endorser Block it
-   * certifies. A Dijkstra block (protocol major 12) MUST state it ({@code List.of()} when it
-   * certifies none): the fold cannot tell "certifies nothing" from "the caller forgot the closure",
-   * and would silently drop the closure's stake flow, fees and withdrawals. {@code null} is "not
-   * stated", which only an earlier era's block may be.
+   * certifies, with the default sorted reward-delta emission. A Dijkstra block (protocol major 12)
+   * MUST state it ({@code List.of()} when it certifies none): the fold cannot tell "certifies
+   * nothing" from "the caller forgot the closure", and would silently drop the closure's stake
+   * flow, fees and withdrawals. {@code null} is "not stated", which only an earlier era's block may
+   * be.
    *
    * <p>The closure's transactions are folded onto the parent state BEFORE the epoch tick and before
    * the block's own transactions, as the node folds them ({@code LedgerStateTracker.apply}, WS92:
@@ -715,6 +738,28 @@ public final class LedgerAccountingProvider {
    */
   public ApplyResult apply(
       Block block, List<byte[]> transactionWitnessSets, List<BlockTransaction> certifiedClosure) {
+    return apply(block, transactionWitnessSets, certifiedClosure, null);
+  }
+
+  /**
+   * As {@link #apply(Block, List, List)}, optionally streaming every epoch-boundary reward delta to
+   * {@code rewardConsumer} as it is collected, in ledger-map iteration order, without sorting.
+   * Indexers that persist deltas into an order-insensitive store (e.g. RocksDB) can supply a
+   * consumer and skip sorting ~1M entries in Java per boundary; the per-credential multiset
+   * delivered is exactly the sorted path's.
+   *
+   * <p>A {@code null} consumer (or the three-argument overload) keeps the historical behavior: the
+   * deltas are sorted by credential ({@link #CREDENTIAL_ORDER}) and no streaming happens. With a
+   * non-null consumer the {@link BoundaryResult#rewardDeltas} lists of the returned result carry
+   * the same deltas in delivery (unsorted) order instead of credential order.
+   *
+   * @param rewardConsumer the per-delta sink, or {@code null} for the default sorted emission
+   */
+  public ApplyResult apply(
+      Block block,
+      List<byte[]> transactionWitnessSets,
+      List<BlockTransaction> certifiedClosure,
+      RewardDeltaConsumer rewardConsumer) {
     Objects.requireNonNull(block, "block");
     List<BlockTransaction> stated = certifiedClosure == null ? null : List.copyOf(certifiedClosure);
     if (stated != null) {
@@ -810,7 +855,6 @@ public final class LedgerAccountingProvider {
         preConwayState.observeBlockEra(block.protocolMajor());
       }
       List<BoundaryResult> boundaryResults = new ArrayList<>();
-      List<RewardDelta> rewardDeltas = new ArrayList<>();
       List<WithdrawalDelta> withdrawals = new ArrayList<>();
       List<LedgerTransactionProjection.TransactionView> transactionViews = new ArrayList<>();
       // WS92: a certified Endorser Block's closure belongs to the epoch of the parent state it is
@@ -887,6 +931,9 @@ public final class LedgerAccountingProvider {
                         pool,
                         lifetimeBlocks));
         completedBlocks.forEach((pool, count) -> lifetimeBlocks.merge(pool, count, Long::sum));
+        // The lifetime maps changed: drop their cached StateView snapshots (rebuilt lazily).
+        cachedLifetimeBlocks = null;
+        cachedLifetimePoolRewards = null;
         if (rewards != null) {
           rewards
               .poolRewards()
@@ -1002,13 +1049,7 @@ public final class LedgerAccountingProvider {
         List<RewardDelta> emitted =
             rewards == null
                 ? List.of()
-                : rewards.rewards().entrySet().stream()
-                    .sorted(Map.Entry.comparingByKey(CREDENTIAL_ORDER))
-                    .map(
-                        entry ->
-                            new RewardDelta(neutralCredential(entry.getKey()), entry.getValue()))
-                    .toList();
-        rewardDeltas.addAll(emitted);
+                : emitRewardDeltas(rewards.rewards(), rewardConsumer);
         EpochView completed =
             new EpochView(
                 completedEpoch,
@@ -1138,6 +1179,8 @@ public final class LedgerAccountingProvider {
       if (blockEra != null) {
         era = blockEra;
       }
+      // The ledger's epoch block counts may have changed (block production, boundary rotation).
+      cachedBlocksThisEpoch = null;
       return new ApplyResult(state(), boundaryResults, withdrawals, transactionViews);
     } catch (RuntimeException | Error failure) {
       ledger.rollbackTo(new LedgerPoint(block.point().slot(), block.point().hash()));
@@ -1675,21 +1718,60 @@ public final class LedgerAccountingProvider {
         rawProtocol == null
             ? Optional.empty()
             : Optional.of(new ProtocolIdentity(era, sha256(rawProtocol), protocolComplete));
-    // StateView's compact constructor copies once more, so read the view here and skip the
-    // redundant first copy on this per-block path.
+    // The three pool maps are cached immutable snapshots: the lifetime maps only change at epoch
+    // boundaries and the epoch's block counts only at most once per applied block, so repeated
+    // reads between mutations share one instance. StateView's compact constructor Map.copyOfs an
+    // already-immutable map as an O(1) no-op — no 3k-5k copy per block anymore.
+    Map<String, Long> blocksView = cachedBlocksThisEpoch;
+    if (blocksView == null) {
+      blocksView = Map.copyOf(ledger.blocksThisEpochView());
+      cachedBlocksThisEpoch = blocksView;
+    }
+    Map<String, Long> lifetimeView = cachedLifetimeBlocks;
+    if (lifetimeView == null) {
+      lifetimeView = Map.copyOf(lifetimeBlocks);
+      cachedLifetimeBlocks = lifetimeView;
+    }
+    Map<String, Long> rewardsView = cachedLifetimePoolRewards;
+    if (rewardsView == null) {
+      rewardsView = Map.copyOf(lifetimePoolRewards);
+      cachedLifetimePoolRewards = rewardsView;
+    }
     return new StateView(
         identity,
         era,
         frontier,
         ledger.currentEpoch(),
         txThisEpoch,
-        ledger.blocksThisEpochView(),
-        lifetimeBlocks,
-        lifetimePoolRewards,
+        blocksView,
+        lifetimeView,
+        rewardsView,
         pots,
         ledger.circulation(configuration.maxLovelaceSupply()),
         protocol,
         Optional.of(pendingTreasuryDonation));
+  }
+
+  /**
+   * The current frontier (tip), without copying any pool map. Backfill/indexer loops that poll the
+   * tip once per block should read this instead of {@link #state()} when they need nothing else.
+   */
+  public Frontier frontier() {
+    return frontier;
+  }
+
+  /**
+   * The current accounting epoch, without copying any pool map. See {@link #frontier()}.
+   */
+  public long currentEpoch() {
+    return ledger.currentEpoch();
+  }
+
+  /**
+   * The era of the last applied block, without copying any pool map. See {@link #frontier()}.
+   */
+  public String era() {
+    return era;
   }
 
   /** Immutable accounting data for one staking credential. */
@@ -2603,6 +2685,10 @@ public final class LedgerAccountingProvider {
     lifetimeBlocks.putAll(undo.lifetimeBlocks());
     undo.lifetimeRewardInserted().forEach(lifetimePoolRewards::remove);
     lifetimePoolRewards.putAll(undo.lifetimePoolRewards());
+    // Rollback restored both the lifetime maps and the ledger's epoch block counts.
+    cachedLifetimeBlocks = null;
+    cachedLifetimePoolRewards = null;
+    cachedBlocksThisEpoch = null;
     rawProtocol = copy(undo.rawProtocol());
     protocolComplete = undo.protocolComplete();
     govState = undo.govState();
@@ -3198,6 +3284,53 @@ public final class LedgerAccountingProvider {
 
   private static LedgerStateEventProjection.Credential neutralCredential(Credential credential) {
     return new LedgerStateEventProjection.Credential(credential.isScript(), credential.hash());
+  }
+
+  /**
+   * Entry counts at and above which the sorted reward-delta emission switches from {@link
+   * Arrays#sort} to {@link Arrays#parallelSort}. Both are deterministic for the total {@link
+   * #CREDENTIAL_ORDER} over distinct map keys; the parallel path only engages on mainnet-scale
+   * updates (hundreds of thousands of credentials) where it wins by multiples.
+   */
+  private static final int REWARD_SORT_PARALLEL_THRESHOLD = 1 << 15;
+
+  /**
+   * One boundary's reward deltas from the reward update's credential map. With a {@code null}
+   * consumer this is the historical emission: the deltas sorted by credential ({@link
+   * #CREDENTIAL_ORDER}), built from a flat array sort with no stream, collector, or
+   * per-comparison allocation. With a consumer each delta is also delivered to it in ledger-map
+   * iteration order and the returned list carries that delivery order instead (same multiset, no
+   * sort). Package-visible so the equivalence tests exercise this exact path.
+   */
+  static List<RewardDelta> emitRewardDeltas(
+      Map<Credential, Long> rewardMap, RewardDeltaConsumer rewardConsumer) {
+    if (rewardMap.isEmpty()) {
+      return List.of();
+    }
+    if (rewardConsumer != null) {
+      List<RewardDelta> delivered = new ArrayList<>(rewardMap.size());
+      for (Map.Entry<Credential, Long> entry : rewardMap.entrySet()) {
+        LedgerStateEventProjection.Credential credential = neutralCredential(entry.getKey());
+        rewardConsumer.accept(credential, entry.getValue());
+        delivered.add(new RewardDelta(credential, entry.getValue()));
+      }
+      return Collections.unmodifiableList(delivered);
+    }
+    @SuppressWarnings("unchecked")
+    Map.Entry<Credential, Long>[] entries =
+        rewardMap.entrySet().toArray(new Map.Entry[0]);
+    Comparator<Map.Entry<Credential, Long>> byCredential =
+        (left, right) -> CREDENTIAL_ORDER.compare(left.getKey(), right.getKey());
+    if (entries.length >= REWARD_SORT_PARALLEL_THRESHOLD) {
+      Arrays.parallelSort(entries, byCredential);
+    } else {
+      Arrays.sort(entries, byCredential);
+    }
+    List<RewardDelta> emitted = new ArrayList<>(entries.length);
+    for (Map.Entry<Credential, Long> entry : entries) {
+      emitted.add(new RewardDelta(neutralCredential(entry.getKey()), entry.getValue()));
+    }
+    return Collections.unmodifiableList(emitted);
   }
 
   private static LedgerGovernanceProjection.ActionId neutralActionId(GovActionId actionId) {
@@ -3837,7 +3970,12 @@ public final class LedgerAccountingProvider {
     }
   }
 
-  /** Candidate boundary result; the installed flag records monitor versus enforce behavior. */
+  /**
+   * Candidate boundary result; the installed flag records monitor versus enforce behavior. {@code
+   * rewardDeltas} is in credential order under the default {@link #apply(Block, List, List)}
+   * emission, and in delivery (ledger-map iteration) order when a {@link RewardDeltaConsumer} is
+   * supplied — the same multiset either way.
+   */
   public record BoundaryResult(
       long enteredEpoch,
       ProtocolIdentity candidateProtocol,
@@ -3951,7 +4089,25 @@ public final class LedgerAccountingProvider {
     }
   }
 
-  /** One ordered reward credit emitted at an epoch boundary. */
+  /**
+   * A per-credential reward-delta sink for {@link #apply(Block, List, List, RewardDeltaConsumer)}.
+   * Indexers that persist deltas into an order-insensitive store supply one to skip the
+   * credential sort; the delivered multiset is exactly the default emission's.
+   */
+  @FunctionalInterface
+  public interface RewardDeltaConsumer {
+    /**
+     * Receives one epoch-boundary reward credit, in ledger-map iteration order (unsorted). Called
+     * once per credited credential of each boundary the applied block crosses, before {@link
+     * #apply(Block, List, List, RewardDeltaConsumer)} returns.
+     */
+    void accept(LedgerStateEventProjection.Credential credential, long amount);
+  }
+
+  /**
+   * One reward credit emitted at an epoch boundary. Ordered by credential under the default
+   * emission; see {@link BoundaryResult} when a {@link RewardDeltaConsumer} is supplied.
+   */
   public record RewardDelta(LedgerStateEventProjection.Credential credential, long amount) {
 
     public RewardDelta {
