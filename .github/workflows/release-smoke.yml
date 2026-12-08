@@ -346,7 +346,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/standalone-bin"
-          for tool in bash env cat dirname uname sed head tr grep sleep seq mktemp mkdir rm; do
+          for tool in bash env cat dirname uname sed head tr grep sleep seq mktemp mkdir rm ln; do
             ln -sf "$(command -v "$tool")" "$RUNNER_TEMP/standalone-bin/$tool"
           done
           export PATH="$RUNNER_TEMP/standalone-bin"
