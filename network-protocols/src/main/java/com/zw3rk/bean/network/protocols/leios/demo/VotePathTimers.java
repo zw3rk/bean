@@ -117,6 +117,9 @@ public final class VotePathTimers {
     long perTxP99;
     long perTxMax;
     int perTxCount;
+    // Witness triples the shared verification cache answered during this validation (no Ed25519
+    // ran for them); -1 = an older caller that did not report one.
+    long cacheHits = -1;
     long emitWall; // when the batch was handed over; the end of announce-to-vote
     boolean validateOnPath;
     long signNanos = -1;
@@ -290,6 +293,14 @@ public final class VotePathTimers {
 
   /** The vote-time closure check ran: {@code nanos} total over {@code sink}'s transactions. */
   public void validated(byte[] rbHash, long nanos, TxSink perTx, boolean onPath) {
+    validated(rbHash, nanos, perTx, onPath, -1);
+  }
+
+  /**
+   * As {@link #validated(byte[], long, TxSink, boolean)}, also recording {@code cacheHits} —
+   * witness triples the shared verification cache answered, so no Ed25519 ran for them.
+   */
+  public void validated(byte[] rbHash, long nanos, TxSink perTx, boolean onPath, long cacheHits) {
     synchronized (lock) {
       Vote v = voteFor(rbHash);
       if (v.validated) {
@@ -298,6 +309,7 @@ public final class VotePathTimers {
       v.validated = true;
       v.validateNanos = nanos;
       v.validateOnPath = onPath;
+      v.cacheHits = cacheHits;
       if (perTx != null && perTx.n > 0) {
         long[] t = Arrays.copyOf(perTx.ns, perTx.n);
         Arrays.sort(t);
@@ -496,9 +508,11 @@ public final class VotePathTimers {
       } else {
         sb.append(" (perTx n/a");
       }
-      // No transaction cache or mempool reuse exists on the vote-time path: every entry is decoded
-      // from raw bytes and applied against the announcer ledger (LeiosEbValidatingGate.validateForVote).
-      sb.append(", cacheHits=0)");
+      // The vote-time pre-verify consults the shared witness verification cache (populated by
+      // mempool admission and earlier validations), so entries whose witnesses already verified
+      // skip Ed25519; every entry is still decoded from raw bytes and applied in order against
+      // the announcer ledger (LeiosEbValidatingGate.validateForVote).
+      sb.append(", cacheHits=").append(v.cacheHits < 0 ? 0 : v.cacheHits).append(')');
       sb.append(" validateOnPath=").append(v.validateOnPath ? "yes" : "no(post-vote monitor)");
     } else {
       sb.append(" validate=n/a (perTx n/a, cacheHits=0)");

@@ -6373,7 +6373,11 @@ public final class LeiosProducerService {
       long micros = elapsedNanos / 1_000;
       if (pathTimers != null && closure != null) {
         pathTimers.validated(
-            ctx.rbHash, elapsedNanos, txSink, check.mode() == LeiosVoteClosureCheck.Mode.ENFORCE);
+            ctx.rbHash,
+            elapsedNanos,
+            txSink,
+            check.mode() == LeiosVoteClosureCheck.Mode.ENFORCE,
+            check.lastCacheHits());
       }
       closureLatency.closureValidated(micros);
       voteChecksRun.incrementAndGet();

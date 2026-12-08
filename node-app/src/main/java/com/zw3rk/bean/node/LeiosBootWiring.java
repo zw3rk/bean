@@ -126,6 +126,11 @@ final class LeiosBootWiring {
                   // tells a bean-side false-reject from a genuinely invalid closure.
                   : Outcome.invalid(verdict.reason(), verdict.detail());
             }
+
+            @Override
+            public long lastCacheHits() {
+              return voteGate.consumeVoteCacheHits();
+            }
           });
       LOG.log(
           System.Logger.Level.INFO,
