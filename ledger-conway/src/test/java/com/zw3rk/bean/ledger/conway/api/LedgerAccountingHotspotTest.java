@@ -242,7 +242,7 @@ final class LedgerAccountingHotspotTest {
   }
 
   @Test
-  void unsortedConsumerEmitsSameMultiset() {
+  void unsortedConsumerStreamsSameMultisetWithZeroListReturn() {
     Map<Credential, Long> rewards = randomRewards(50_000, 0xBABE);
     Map<LedgerStateEventProjection.Credential, Long> expected = new HashMap<>();
     rewards.forEach(
@@ -258,22 +258,17 @@ final class LedgerAccountingHotspotTest {
             rewards, (credential, amount) -> seen.merge(credential, amount, Long::sum));
 
     assertEquals(expected, seen, "the consumer must see every credential exactly once");
-    assertEquals(rewards.size(), delivered.size());
-    Map<LedgerStateEventProjection.Credential, Long> fromDelivered = new HashMap<>();
-    delivered.forEach(delta -> fromDelivered.put(delta.credential(), delta.amount()));
-    assertEquals(expected, fromDelivered, "the returned list must carry the same multiset");
+    assertTrue(
+        delivered.isEmpty(),
+        "P1-2 zero-list streaming: no list is retained when a consumer is supplied");
 
+    // The streamed multiset is exactly the sorted path's.
     List<LedgerAccountingProvider.RewardDelta> sorted =
         LedgerAccountingProvider.emitRewardDeltas(rewards, null);
-    List<LedgerAccountingProvider.RewardDelta> resorted = new ArrayList<>(delivered);
-    resorted.sort(
-        Comparator.comparing(
-            LedgerAccountingProvider.RewardDelta::credential, this::compareNeutral));
-    List<LedgerAccountingProvider.RewardDelta> expectedSorted = new ArrayList<>(sorted);
-    expectedSorted.sort(
-        Comparator.comparing(
-            LedgerAccountingProvider.RewardDelta::credential, this::compareNeutral));
-    assertEquals(expectedSorted, resorted, "sorted and unsorted paths agree as multisets");
+    assertEquals(rewards.size(), sorted.size());
+    Map<LedgerStateEventProjection.Credential, Long> fromSorted = new HashMap<>();
+    sorted.forEach(delta -> fromSorted.put(delta.credential(), delta.amount()));
+    assertEquals(expected, fromSorted, "sorted and streamed paths agree as multisets");
   }
 
   // ---- helpers --------------------------------------------------------------------------

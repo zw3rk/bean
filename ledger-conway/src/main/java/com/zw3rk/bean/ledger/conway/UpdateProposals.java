@@ -29,6 +29,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.SortedMap;
 import java.util.TreeMap;
@@ -337,6 +338,22 @@ public final class UpdateProposals {
       r.skipValue();
     }
     return Optional.empty();
+  }
+
+  /**
+   * Decode the {@code update} value (tx body key 6) from its already-cut raw value bytes — the
+   * same value {@link #fromTxBody(byte[], int)} hands to {@code decodeUpdate}, decoded the same
+   * way. The single-pass body decoder cuts each key's value once per body and decodes key 6
+   * through here, so the update is decoded exactly once and exactly as {@link #fromTxBody}
+   * decodes it.
+   *
+   * @param rawUpdateValue the body's exact key-6 value bytes
+   */
+  public static Optional<Update> updateFromValue(byte[] rawUpdateValue, int protocolMajor) {
+    CborReader r =
+        new CborReader(
+            MemorySegment.ofArray(Objects.requireNonNull(rawUpdateValue, "rawUpdateValue")));
+    return Optional.of(decodeUpdate(r, protocolMajor));
   }
 
   /**

@@ -467,13 +467,21 @@ public final class Governance {
   }
 
   /**
-   * The governance carried by a transaction body from its already-cut key-19/key-20 items: {@code
+   * As {@link #fromTxBody}, from the body's already-cut key-19/key-20 value items: {@code
    * rawVotingProcedures} (key 19) and {@code rawProposalProcedures} (key 20), each {@code null}
-   * when the body does not carry it. Decodes them in exact encounter order ({@code proposalsFirst}
-   * when key 20 precedes key 19), the order {@link #fromTxBody} meets them in — so a body whose
-   * both parts are malformed fails on the same part either path reads. The items are the body's own
-   * (normalized) bytes, decoded in place without re-scanning the body map.
+   * when the body does not carry it. The single-pass body decoder cuts both keys once per body
+   * and decodes them through here, so governance is decoded exactly once. The items are the
+   * body's own (normalized) bytes, decoded in place without re-scanning the body map, in exact
+   * encounter order ({@code proposalsFirst} when key 20 precedes key 19) — the order {@link
+   * #fromTxBody} meets them in, so a body whose both parts are malformed fails on the same part
+   * either path reads.
    */
+  public static TxGovernance fromBodyParts(
+      byte[] rawVotingProcedures, byte[] rawProposalProcedures, boolean proposalsFirst) {
+    return fromTxParts(rawVotingProcedures, rawProposalProcedures, proposalsFirst, Rules.LENIENT);
+  }
+
+  /** As {@link #fromBodyParts}, under {@code rules}. */
   static TxGovernance fromTxParts(
       byte[] rawVotingProcedures,
       byte[] rawProposalProcedures,

@@ -138,6 +138,17 @@ public final class LedgerAccountingProvider {
   private Map<String, Long> cachedLifetimePoolRewards;
 
   /**
+   * P1-2: the SHA-256 of {@link #rawProtocol}, recomputed only when the parameters change. A
+   * mainnet fold crosses 13.6M blocks but fewer than 20 protocol-parameter changes, so hashing
+   * per {@link #state()} call cost one SHA-256 per block for a value that never moved. The digest
+   * is cleared eagerly wherever {@code rawProtocol} is assigned (see {@link #setRawProtocol}) and
+   * rechecked by content ({@link #protocolSha256}), so an in-place mutation of a retained array
+   * cannot serve a stale digest either.
+   */
+  private byte[] cachedProtocolBytes;
+  private byte[] cachedProtocolSha256;
+
+  /**
    * TEST-ONLY (S6) equivalence switch. When false (the production default) the per-block {@code
    * LocalUndo} frame is a diff: per-key priors for the lifetime maps, and the protocol bytes and
    * block fingerprint kept by reference. When true the legacy whole-copy frame is built instead, so
@@ -156,6 +167,15 @@ public final class LedgerAccountingProvider {
   private String era;
   private Frontier frontier = Frontier.origin();
   private Frontier rollbackFloor = Frontier.origin();
+
+  /**
+   * P1-2: latched when a settled {@link #applySettled} fold fails mid-block. Without a per-block
+   * undo frame the partial fold cannot be rewound, so the provider halts fail-closed ({@link
+   * #ensureUsable}) until it is restored from a checkpoint. Validation failures before the fold
+   * starts never latch this: they change nothing.
+   */
+  private boolean settledFailed;
+
   private byte[] lastBlockFingerprint;
   private long txThisEpoch;
   private byte[] rawProtocol;
@@ -219,7 +239,7 @@ public final class LedgerAccountingProvider {
     // it fails the block instead of being clamped.
     ledger.setStrictTreasury(true);
     this.levels = TxLevelProjection.active();
-    this.rawProtocol = copy(rawProtocol);
+    setRawProtocol(copy(rawProtocol));
     this.protocolComplete = protocolComplete;
     this.govState = Objects.requireNonNull(govState, "govState");
     this.voteDelegation = Objects.requireNonNull(voteDelegation, "voteDelegation");
@@ -246,6 +266,37 @@ public final class LedgerAccountingProvider {
         rawProtocol == null
             ? -1L
             : SnapshotLoader.protocolParamsFromArray(rawProtocol).keyDeposit());
+  }
+
+  /**
+   * Assign the protocol parameters, invalidating the cached SHA-256. Every {@code rawProtocol}
+   * mutation funnels through here (epoch boundaries, rollback restore, construction) so {@link
+   * #protocolSha256} can never serve a digest of older parameters.
+   */
+  private void setRawProtocol(byte[] next) {
+    rawProtocol = next;
+    cachedProtocolBytes = null;
+    cachedProtocolSha256 = null;
+  }
+
+  /**
+   * The SHA-256 of the current protocol parameters, hashing only when they actually changed (see
+   * {@link #cachedProtocolSha256}). Returns {@code null} when no parameters are in force. The
+   * returned array is the live cache: every caller passes it straight into {@link
+   * ProtocolIdentity}, whose compact constructor clones it.
+   */
+  private byte[] protocolSha256() {
+    byte[] raw = rawProtocol;
+    if (raw == null) {
+      return null;
+    }
+    byte[] digest = cachedProtocolSha256;
+    if (digest == null || !Arrays.equals(raw, cachedProtocolBytes)) {
+      digest = sha256(raw);
+      cachedProtocolBytes = raw.clone();
+      cachedProtocolSha256 = digest;
+    }
+    return digest;
   }
 
   /**
@@ -750,8 +801,15 @@ public final class LedgerAccountingProvider {
    *
    * <p>A {@code null} consumer (or the three-argument overload) keeps the historical behavior: the
    * deltas are sorted by credential ({@link #CREDENTIAL_ORDER}) and no streaming happens. With a
-   * non-null consumer the {@link BoundaryResult#rewardDeltas} lists of the returned result carry
-   * the same deltas in delivery (unsorted) order instead of credential order.
+   * non-null consumer each delta is delivered to the consumer instead and the {@link
+   * BoundaryResult#rewardDeltas} lists of the returned result are empty (zero-list streaming: no
+   * ~1M-entry list is ever allocated); the streamed multiset is exactly the sorted path's. Callers
+   * that need the deltas after the call must either pass {@code null} or retain them in their own
+   * consumer.
+   *
+   * <p>Streamed deltas are provisional until the call returns normally: a failure later in the
+   * same block means the consumer already saw deltas the fold never commits, and there is no
+   * committed copy to check a retry against — redelivering the block resends them.
    *
    * @param rewardConsumer the per-delta sink, or {@code null} for the default sorted emission
    */
@@ -760,6 +818,85 @@ public final class LedgerAccountingProvider {
       List<byte[]> transactionWitnessSets,
       List<BlockTransaction> certifiedClosure,
       RewardDeltaConsumer rewardConsumer) {
+    FoldOutcome outcome =
+        applyInternal(block, transactionWitnessSets, certifiedClosure, rewardConsumer, false);
+    return new ApplyResult(
+        state(), outcome.boundaries(), outcome.withdrawals(), outcome.transactions());
+  }
+
+  /**
+   * Fold one settled block during backfill, without per-block live-follow overhead: no
+   * full-block CBOR re-encoding and SHA-256 ({@code blockFingerprint}, only needed for live
+   * redelivery detection), no per-block {@code LocalUndo} allocation ({@link #snapshotLocal},
+   * only needed when a later rollback is possible), and no {@link #state()} snapshot (no
+   * per-block {@code Map.copyOf(blocksThisEpoch)} or protocol hash; read {@link #frontier()},
+   * {@link #currentEpoch()} and {@link #era()} for the tip instead).
+   *
+   * <p>The fold itself — validation, decoding, epoch ticks, reward computation — is exactly
+   * {@link #apply(Block, List, List, RewardDeltaConsumer)}'s: same accepted blocks, same {@link
+   * BoundaryResult}s, same withdrawals and transaction views, same frontier. What changes is only
+   * provenance bookkeeping, and it is fail-closed:
+   *
+   * <ul>
+   *   <li>Any retained rollback journal is cleared and the rollback floor advances to the applied
+   *       tip, so a later {@link #rollbackTo} below the settled floor refuses cleanly.
+   *   <li>No block fingerprint is stored, so a later live {@link #apply} redelivery of a settled
+   *       tip is refused (it cannot prove byte-exactness); a settled redelivery of the settled
+   *       tip is accepted by {@code (blockNo, point)} — without re-comparing validity flags,
+   *       witness sets or the certified closure — and returns an empty outcome without refolding.
+   *   <li>Transitioning from {@code applySettled} to live {@code apply} is seamless: the frontier,
+   *       era and epoch the next live block must extend are exact.
+   *   <li>A mid-fold failure halts the provider ({@link #settledFailed}, see {@link
+   *       #ensureUsable}): without a per-block undo frame a partial settled fold cannot be rewound,
+   *       so the failure is rethrown and every later call fails closed until the provider is
+   *       restored from a checkpoint. Validation failures before the fold starts do not halt.
+   * </ul>
+   *
+   * @param rewardConsumer as {@link #apply(Block, List, List, RewardDeltaConsumer)}: every
+   *     boundary delta is streamed to it and the outcome's delta lists are empty. Streamed deltas
+   *     are provisional until this call returns normally: a later failure in the same block means
+   *     the consumer already saw deltas the fold never commits, and a retry resends them.
+   */
+  public SettledApplyResult applySettled(
+      Block block,
+      List<byte[]> transactionWitnessSets,
+      List<BlockTransaction> certifiedClosure,
+      RewardDeltaConsumer rewardConsumer) {
+    FoldOutcome outcome =
+        applyInternal(block, transactionWitnessSets, certifiedClosure, rewardConsumer, true);
+    return new SettledApplyResult(
+        outcome.appliedFrontier(),
+        outcome.era(),
+        outcome.currentEpoch(),
+        outcome.boundaries(),
+        outcome.withdrawals(),
+        outcome.transactions());
+  }
+
+  /**
+   * As {@link #applySettled(Block, List, List, RewardDeltaConsumer)} with the default sorted
+   * reward-delta emission (no streaming).
+   */
+  public SettledApplyResult applySettled(
+      Block block,
+      List<byte[]> transactionWitnessSets,
+      List<BlockTransaction> certifiedClosure) {
+    return applySettled(block, transactionWitnessSets, certifiedClosure, null);
+  }
+
+  /**
+   * The shared fold behind {@link #apply} and {@link #applySettled}: identical validation,
+   * decoding and ledger effects in both postures. {@code settled} selects only the provenance
+   * bookkeeping (fingerprint, undo journal, floor, result snapshot) described on {@link
+   * #applySettled}.
+   */
+  private FoldOutcome applyInternal(
+      Block block,
+      List<byte[]> transactionWitnessSets,
+      List<BlockTransaction> certifiedClosure,
+      RewardDeltaConsumer rewardConsumer,
+      boolean settled) {
+    ensureUsable();
     Objects.requireNonNull(block, "block");
     List<BlockTransaction> stated = certifiedClosure == null ? null : List.copyOf(certifiedClosure);
     if (stated != null) {
@@ -784,16 +921,26 @@ public final class LedgerAccountingProvider {
               + ledger.leiosPrototype());
     }
     requireClosureStatement(block, blockEra, stated);
-    byte[] fingerprint = blockFingerprint(block, witnessSets, stated);
+    // P1-2: settled backfill never proves a redelivery byte-exact (nothing downstream can roll it
+    // back to), so the full-block CBOR re-encoding + SHA-256 is skipped for settled blocks. The
+    // live path takes its fingerprint eagerly here; a block number already at the tip then
+    // compares it below.
+    byte[] fingerprint = settled ? null : blockFingerprint(block, witnessSets, stated);
     long currentBlockNo = frontier.blockNo().orElse(-1L);
     Point tip = frontier.point().orElse(null);
     if (block.blockNo() <= currentBlockNo) {
-      if (block.blockNo() == currentBlockNo
-          && tip != null
-          && tip.equals(block.point())
-          && lastBlockFingerprint != null
-          && MessageDigest.isEqual(lastBlockFingerprint, fingerprint)) {
-        return new ApplyResult(state(), List.of(), List.of(), List.of());
+      if (block.blockNo() == currentBlockNo && tip != null && tip.equals(block.point())) {
+        if (settled) {
+          // Settled redeliveries replay from immutable storage, where (blockNo, point) already
+          // identifies the delivery: no hash is spent re-proving it, and the validity flags,
+          // witness sets and certified closure are not re-compared. The outcome is empty,
+          // exactly as a live exact redelivery's, and nothing is refolded.
+          return FoldOutcome.emptyAt(frontier, era, ledger.currentEpoch());
+        }
+        if (lastBlockFingerprint != null
+            && MessageDigest.isEqual(lastBlockFingerprint, fingerprint)) {
+          return FoldOutcome.emptyAt(frontier, era, ledger.currentEpoch());
+        }
       }
       throw new IllegalArgumentException(
           "block "
@@ -848,7 +995,10 @@ public final class LedgerAccountingProvider {
         returnsRedeemStash && preConwayState.redeemStash() != null
             ? preConwayState.redeemStash()
             : Set.of();
-    LocalUndo before = snapshotLocal(appliedFrontier, everyTransaction, stashTouched);
+    // P1-2: settled backfill cannot roll back (the floor advances to the tip below), so no
+    // per-block LocalUndo is allocated: no touched/prior-output sets and no pre-Conway snapshot.
+    LocalUndo before =
+        settled ? null : snapshotLocal(appliedFrontier, everyTransaction, stashTouched);
     ledger.beginBlock(new LedgerPoint(block.point().slot(), block.point().hash()));
     try {
       if (preConwayState != null && block.protocolMajor() >= 0) {
@@ -921,30 +1071,36 @@ public final class LedgerAccountingProvider {
         // S6: per-key priors for the diff frame, captured where the boundary merges. In the
         // legacy copy mode the frame already holds the whole pre-image, so the prior puts are
         // no-ops; the inserted sets are still recorded so both modes restore identically.
-        completedBlocks
-            .keySet()
-            .forEach(
-                pool ->
-                    recordLifetimePrior(
-                        before.lifetimeBlocks(),
-                        before.lifetimeBlockInserted(),
-                        pool,
-                        lifetimeBlocks));
+        // P1-2: settled backfill keeps no undo frame (there is nothing to roll back to), so the
+        // prior capture is skipped while the merge itself folds identically.
+        if (!settled) {
+          completedBlocks
+              .keySet()
+              .forEach(
+                  pool ->
+                      recordLifetimePrior(
+                          before.lifetimeBlocks(),
+                          before.lifetimeBlockInserted(),
+                          pool,
+                          lifetimeBlocks));
+        }
         completedBlocks.forEach((pool, count) -> lifetimeBlocks.merge(pool, count, Long::sum));
         // The lifetime maps changed: drop their cached StateView snapshots (rebuilt lazily).
         cachedLifetimeBlocks = null;
         cachedLifetimePoolRewards = null;
         if (rewards != null) {
-          rewards
-              .poolRewards()
-              .keySet()
-              .forEach(
-                  pool ->
-                      recordLifetimePrior(
-                          before.lifetimePoolRewards(),
-                          before.lifetimeRewardInserted(),
-                          pool,
-                          lifetimePoolRewards));
+          if (!settled) {
+            rewards
+                .poolRewards()
+                .keySet()
+                .forEach(
+                    pool ->
+                        recordLifetimePrior(
+                            before.lifetimePoolRewards(),
+                            before.lifetimeRewardInserted(),
+                            pool,
+                            lifetimePoolRewards));
+          }
           rewards
               .poolRewards()
               .forEach((pool, amount) -> lifetimePoolRewards.merge(pool, amount, Long::sum));
@@ -956,7 +1112,7 @@ public final class LedgerAccountingProvider {
           LedgerAccountingPreConwayState.BoundaryResult preConwayBoundary =
               preConwayState.atEpochBoundary(completedEpoch);
           if (preConwayBoundary.changed()) {
-            rawProtocol = preConwayState.currentArray();
+            setRawProtocol(preConwayState.currentArray());
             protocolComplete = preConwayBoundary.conwayReached();
             ledger.seedPoolDeposit(
                 SnapshotLoader.protocolParamsFromArray(rawProtocol).poolDeposit());
@@ -1050,6 +1206,17 @@ public final class LedgerAccountingProvider {
             rewards == null
                 ? List.of()
                 : emitRewardDeltas(rewards.rewards(), rewardConsumer);
+        // P1-2: with a streaming consumer the outcome's delta list is empty (zero-list
+        // streaming), so the paid total is summed from the reward map itself — the same
+        // multiset, and wrapping addition commutes, so the total is identical either way.
+        // Without a consumer the emitted list already holds every delta: sum it instead of
+        // walking the ~1M-entry map a second time.
+        long rewardsPaid =
+            rewards == null
+                ? 0L
+                : rewardConsumer != null
+                    ? rewards.rewards().values().stream().mapToLong(Long::longValue).sum()
+                    : emitted.stream().mapToLong(RewardDelta::amount).sum();
         EpochView completed =
             new EpochView(
                 completedEpoch,
@@ -1060,7 +1227,7 @@ public final class LedgerAccountingProvider {
                     .map(com.zw3rk.bean.ledger.conway.PoolDistribution::totalActiveStake)
                     .orElse(0L),
                 distribution.map(value -> value.pools().size()).orElse(0),
-                emitted.stream().mapToLong(RewardDelta::amount).sum(),
+                rewardsPaid,
                 distribution
                     .map(
                         value -> {
@@ -1099,7 +1266,7 @@ public final class LedgerAccountingProvider {
           govState = governanceState.govState();
           voteDelegation = governanceState.voteDelegation();
           relation = governanceState.relation();
-          rawProtocol = governanceBoundary.candidateProtocol();
+          setRawProtocol(governanceBoundary.candidateProtocol());
           protocolComplete = true;
           ledger.seedPoolDeposit(SnapshotLoader.protocolParamsFromArray(rawProtocol).poolDeposit());
           seedLedgerKeyDeposit();
@@ -1131,7 +1298,7 @@ public final class LedgerAccountingProvider {
             new BoundaryResult(
                 completedEpoch + 1,
                 new ProtocolIdentity(
-                    blockEra == null ? era : blockEra, sha256(rawProtocol), protocolComplete),
+                    blockEra == null ? era : blockEra, protocolSha256(), protocolComplete),
                 enacted,
                 expired,
                 installed,
@@ -1164,28 +1331,75 @@ public final class LedgerAccountingProvider {
           && rewardPulser.startsBefore(ledger.currentEpoch(), block.point().slot())) {
         rewardPulser = rewardPulser.started(ledger.registeredStakeCredentials());
       }
-      if (block.issuerPoolId() != null && !isOverlaySlot(block)) {
+      boolean poolBlockRecorded =
+          block.issuerPoolId() != null && !isOverlaySlot(block);
+      if (poolBlockRecorded) {
         ledger.recordBlock(HEX.formatHex(block.issuerPoolId()));
       }
       foldTransactions(block, transactions, closure.size(), withdrawals, transactionViews);
       ledger.commitBlock();
 
-      localJournal.addLast(before);
-      while (localJournal.size() > configuration.maxRollbackDepth()) {
-        rollbackFloor = localJournal.removeFirst().appliedFrontier();
+      if (settled) {
+        // Settled backfill never rolls back: drop any retained live journal and pin the floor at
+        // the tip, so a later rollbackTo below it refuses cleanly (see applySettled).
+        localJournal.clear();
+        rollbackFloor = appliedFrontier;
+      } else {
+        localJournal.addLast(before);
+        while (localJournal.size() > configuration.maxRollbackDepth()) {
+          rollbackFloor = localJournal.removeFirst().appliedFrontier();
+        }
       }
       frontier = appliedFrontier;
+      // No fingerprint is stored for a settled block (none was taken): a later live redelivery of
+      // it is refused fail-closed, while a settled redelivery is tolerated by (blockNo, point).
       lastBlockFingerprint = fingerprint;
       if (blockEra != null) {
         era = blockEra;
       }
-      // The ledger's epoch block counts may have changed (block production, boundary rotation).
-      cachedBlocksThisEpoch = null;
-      return new ApplyResult(state(), boundaryResults, withdrawals, transactionViews);
+      // P1-2: the epoch block counts only move when this block made one (a pool block outside an
+      // overlay slot) or rotated the epoch at a boundary; every other block — Byron, epoch-0, or
+      // pool-less — keeps the cached StateView snapshot instead of copying ~3k pool entries.
+      if (poolBlockRecorded || !boundaryResults.isEmpty()) {
+        cachedBlocksThisEpoch = null;
+      }
+      return new FoldOutcome(
+          appliedFrontier,
+          era,
+          ledger.currentEpoch(),
+          boundaryResults,
+          withdrawals,
+          transactionViews);
     } catch (RuntimeException | Error failure) {
+      if (settled) {
+        // Without a per-block undo frame a partial settled fold cannot be rewound: latch the
+        // halt first, so a failing ledger rewind still leaves the provider fail-closed (see
+        // applySettled). The ledger core rewind is attempted next; the provider-level maps may
+        // hold the partial fold, so nothing may read them again either way.
+        settledFailed = true;
+        try {
+          ledger.rollbackTo(new LedgerPoint(block.point().slot(), block.point().hash()));
+        } catch (RuntimeException | Error rollbackFailure) {
+          failure.addSuppressed(rollbackFailure);
+        }
+        throw failure;
+      }
       ledger.rollbackTo(new LedgerPoint(block.point().slot(), block.point().hash()));
       restoreLocal(before);
       throw failure;
+    }
+  }
+
+  /**
+   * Fail-closed guard for a provider halted by a failed settled fold (see {@link #settledFailed}):
+   * anything that would read or advance the possibly partial in-memory fold refuses instead. Every
+   * public reader and writer calls this, except {@link #frontier()}, {@link #currentEpoch()} and
+   * {@link #era()}, which a failure never assigns and so stay open as the halted tip's identity.
+   */
+  private void ensureUsable() {
+    if (settledFailed) {
+      throw new IllegalStateException(
+          "provider halted after a failed settled apply; restore from a checkpoint");
     }
   }
 
@@ -1250,6 +1464,7 @@ public final class LedgerAccountingProvider {
    */
   public void rollbackTo(Frontier target) {
     Objects.requireNonNull(target, "target");
+    ensureUsable();
     if (compareFrontierPosition(target, frontier) > 0) {
       throw new IllegalArgumentException(
           "rollback target " + target + " is after frontier " + frontier);
@@ -1309,8 +1524,9 @@ public final class LedgerAccountingProvider {
    * <p>Empty means the point is not retained: the journal holds no frame applied at it (that
    * includes the tip once the journal is empty, e.g. right after a rollback to the floor), it is
    * after the tip, or it is off the folded chain. A view held while further blocks apply keeps
-   * answering for its own point; once the point's priors have left the window, the lazy reads fail closed with
-   * {@link StateUnavailable} (today's {@code historyPinStale} → {@code STATE_UNAVAILABLE} rule).
+   * answering for its own point; once the point's priors have left the window, the lazy reads
+   * fail closed with {@link StateUnavailable} (today's {@code historyPinStale} →
+   * {@code STATE_UNAVAILABLE} rule).
    * The eager values never throw.
    *
    * <p>No behaviour change: this is not wired to any consumer (S8/S9 do that). The header
@@ -1324,6 +1540,7 @@ public final class LedgerAccountingProvider {
    */
   public Optional<PointView> viewAt(Frontier target) {
     Objects.requireNonNull(target, "target");
+    ensureUsable();
     if (!retains(target)) {
       return Optional.empty();
     }
@@ -1644,12 +1861,14 @@ public final class LedgerAccountingProvider {
    * ChainIdentity, Path)} reads it back.
    */
   public void checkpointTo(Path file) throws IOException {
+    ensureUsable();
     Objects.requireNonNull(file, "file");
     LedgerAccountingCheckpointCodec.writeTo(file, checkpointSections());
   }
 
   /** The checkpoint payload, as the consecutive sections of its CBOR array. */
   private List<byte[]> checkpointSections() {
+    ensureUsable();
     List<byte[]> sections = new ArrayList<>();
     CborWriter payload = new CborWriter();
     payload.writeArrayHeader(CHECKPOINT_PAYLOAD_ARITY);
@@ -1712,12 +1931,13 @@ public final class LedgerAccountingProvider {
 
   /** Current immutable provider state and provenance. */
   public StateView state() {
+    ensureUsable();
     Optional<PotsView> pots =
         ledger.pots().map(value -> new PotsView(value.treasury(), value.reserves(), value.fees()));
     Optional<ProtocolIdentity> protocol =
         rawProtocol == null
             ? Optional.empty()
-            : Optional.of(new ProtocolIdentity(era, sha256(rawProtocol), protocolComplete));
+            : Optional.of(new ProtocolIdentity(era, protocolSha256(), protocolComplete));
     // The three pool maps are cached immutable snapshots: the lifetime maps only change at epoch
     // boundaries and the epoch's block counts only at most once per applied block, so repeated
     // reads between mutations share one instance. StateView's compact constructor Map.copyOfs an
@@ -1776,6 +1996,7 @@ public final class LedgerAccountingProvider {
 
   /** Immutable accounting data for one staking credential. */
   public AccountView account(LedgerStateEventProjection.Credential credential) {
+    ensureUsable();
     Credential internal = internalCredential(credential);
     return new AccountView(
         credential,
@@ -1786,6 +2007,7 @@ public final class LedgerAccountingProvider {
 
   /** Immutable pool distribution for {@code epoch}, when that snapshot is available. */
   public Optional<PoolDistributionView> poolDistribution(long epoch) {
+    ensureUsable();
     return ledger
         .poolDistributionForEpoch(epoch)
         .map(
@@ -1807,6 +2029,7 @@ public final class LedgerAccountingProvider {
 
   /** The 12-field protocol-parameter view needed by network/accounting consumers. */
   public Optional<ProtocolView> protocol() {
+    ensureUsable();
     if (rawProtocol == null) {
       return Optional.empty();
     }
@@ -1821,7 +2044,7 @@ public final class LedgerAccountingProvider {
             : new RationalView(params.priceSteps().numerator(), params.priceSteps().denominator());
     return Optional.of(
         new ProtocolView(
-            new ProtocolIdentity(era, sha256(rawProtocol), protocolComplete),
+            new ProtocolIdentity(era, protocolSha256(), protocolComplete),
             params.minFeeA(),
             params.minFeeB(),
             params.keyDeposit(),
@@ -1839,6 +2062,7 @@ public final class LedgerAccountingProvider {
 
   /** Current live and set-snapshot accounting for one registered pool. */
   public Optional<CurrentPoolView> currentPool(byte[] poolId) {
+    ensureUsable();
     Objects.requireNonNull(poolId, "poolId");
     if (poolId.length != 28) {
       throw new IllegalArgumentException("poolId must be 28 bytes");
@@ -1882,6 +2106,7 @@ public final class LedgerAccountingProvider {
 
   /** Committee state is absent when the source checkpoint did not contain that facet. */
   public Optional<CommitteeView> committee() {
+    ensureUsable();
     return governanceState.committee();
   }
 
@@ -1905,6 +2130,7 @@ public final class LedgerAccountingProvider {
    * carries no anchors.
    */
   public Map<LedgerStateEventProjection.Credential, byte[]> committeeResignationAnchors() {
+    ensureUsable();
     Map<LedgerStateEventProjection.Credential, byte[]> out = new LinkedHashMap<>();
     governanceState
         .committeeResignationAnchors()
@@ -1917,6 +2143,7 @@ public final class LedgerAccountingProvider {
    * vsDReps}). A defensive copy; empty when governance is unavailable.
    */
   public Map<LedgerStateEventProjection.Credential, Long> drepExpiries() {
+    ensureUsable();
     Map<LedgerStateEventProjection.Credential, Long> out = new LinkedHashMap<>();
     governanceState
         .govState()
@@ -1931,6 +2158,7 @@ public final class LedgerAccountingProvider {
    * refuses while false.
    */
   public boolean nonMyopicSeeded() {
+    ensureUsable();
     return nonMyopicFold.seeded();
   }
 
@@ -1939,6 +2167,7 @@ public final class LedgerAccountingProvider {
    * while {@link #nonMyopicSeeded} is false.
    */
   public long nonMyopicRewardPot() {
+    ensureUsable();
     if (!nonMyopicFold.seeded()) {
       throw new IllegalStateException("NonMyopic fold is not seeded");
     }
@@ -1946,10 +2175,11 @@ public final class LedgerAccountingProvider {
   }
 
   /**
-   * DEBUG-EPOCHSTATE live assembly: the fold's current per-pool histories (pool id → 100 weights),
-   * defensively copied. Throws while {@link #nonMyopicSeeded} is false.
+   * DEBUG-EPOCHSTATE live assembly: the fold's current per-pool histories (pool id to 100
+   * weights), defensively copied. Throws while {@link #nonMyopicSeeded} is false.
    */
   public Map<byte[], java.util.List<Float>> nonMyopicHistories() {
+    ensureUsable();
     if (!nonMyopicFold.seeded()) {
       throw new IllegalStateException("NonMyopic fold is not seeded");
     }
@@ -1958,6 +2188,7 @@ public final class LedgerAccountingProvider {
 
   /** Governance tallies are absent when the source checkpoint did not contain that facet. */
   public Optional<ActionTallyView> actionTally(LedgerGovernanceProjection.ActionId actionId) {
+    ensureUsable();
     Objects.requireNonNull(actionId, "actionId");
     return governanceState.actionTally(actionId, ledger, rawProtocol);
   }
@@ -1967,6 +2198,7 @@ public final class LedgerAccountingProvider {
    * that the checkpoint had no set snapshot or the DRep is unknown.
    */
   public OptionalLong drepVotingPower(LedgerStateEventProjection.Credential credential) {
+    ensureUsable();
     Objects.requireNonNull(credential, "credential");
     if (governanceState.supplementalAvailable()) {
       return governanceState.drepVotingPower(credential, ledger);
@@ -2155,6 +2387,7 @@ public final class LedgerAccountingProvider {
    * consumer that never reads it may turn it off. Not checkpointed: a restored provider starts on.
    */
   public void setBoundaryReadout(boolean on) {
+    ensureUsable();
     this.boundaryReadout = on;
   }
 
@@ -2171,11 +2404,13 @@ public final class LedgerAccountingProvider {
    * across a boundary leaves the read-out of the rolled-back boundary).
    */
   public Optional<BoundaryState> lastBoundaryState() {
+    ensureUsable();
     return Optional.ofNullable(lastBoundaryState);
   }
 
   /** The fold's divergence counters ({@link LedgerState#withdrawalMismatches}). */
   public Diagnostics diagnostics() {
+    ensureUsable();
     return new Diagnostics(
         ledger.withdrawalMismatches(),
         ledger.withdrawalMismatchDelta(),
@@ -2187,6 +2422,7 @@ public final class LedgerAccountingProvider {
    * sorted copy. Costs a full copy of the reward map: for occasional dumps, not per block.
    */
   public Map<LedgerStateEventProjection.Credential, Long> rewardBalances() {
+    ensureUsable();
     Map<LedgerStateEventProjection.Credential, Long> out = new LinkedHashMap<>();
     ledger.rewardBalancesView().entrySet().stream()
         .sorted(Map.Entry.comparingByKey(CREDENTIAL_ORDER))
@@ -2202,6 +2438,7 @@ public final class LedgerAccountingProvider {
    * not per block. Credential keys are {@code k:<hex>} / {@code s:<hex>}; pools lower-case hex.
    */
   public LedgerDump dump() {
+    ensureUsable();
     LedgerState.Snapshot snap = ledger.snapshot();
     Map<String, Long> balances = new java.util.TreeMap<>();
     Map<String, String> pools = new java.util.TreeMap<>();
@@ -2689,7 +2926,7 @@ public final class LedgerAccountingProvider {
     cachedLifetimeBlocks = null;
     cachedLifetimePoolRewards = null;
     cachedBlocksThisEpoch = null;
-    rawProtocol = copy(undo.rawProtocol());
+    setRawProtocol(copy(undo.rawProtocol()));
     protocolComplete = undo.protocolComplete();
     govState = undo.govState();
     voteDelegation = undo.voteDelegation();
@@ -2711,6 +2948,177 @@ public final class LedgerAccountingProvider {
     rewardPulser = undo.rewardPulser();
     undo.absentOutputCoins().forEach(liveOutputCoins::remove);
     liveOutputCoins.putAll(undo.priorOutputCoins());
+  }
+
+  /**
+   * The auxiliary per-transaction decodings of one body (everything {@link #decodeTransactions}
+   * reads off {@code rawBody} besides the base {@link ConwayTx#decodeBody} and the already-decoded
+   * projection): the stake and vote-delegation certificates, the governance procedures and
+   * votes, the explicit total collateral, and — pre-Conway only — the protocol-parameter update
+   * and the genesis delegations.
+   */
+  static record AuxiliaryEffects(
+      TxStakeCerts stakeCertificates,
+      DelegationCerts.TxDelegations voteDelegations,
+      Governance.TxGovernance governance,
+      OptionalLong explicitTotalCollateral,
+      Optional<UpdateProposals.Update> preConwayUpdate,
+      List<GenesisDelegations.Certificate> genesisDelegations) {}
+
+  /**
+   * P1-3: decode every auxiliary part of one normalized transaction body in a single map walk, so
+   * each CBOR key of {@code rawBody} is decoded once instead of once per decoder. Keys 4
+   * (certificates), 6 (update), 17 (total collateral), 19 (votes) and 20 (proposals) are cut as
+   * raw value slices in the walk and then decoded through each helper's own value-level decoder,
+   * so every well-formed body and every body with a single malformed part behaves exactly as the
+   * legacy six-decoder bundle did (missing keys, malformed values, set-tag tolerance, {@code
+   * TxPartGrammar} normalization, era gating).
+   *
+   * <p>One deliberate difference: the legacy bundle ran its collateral decoder last, after the
+   * update, certificate, delegation and governance decoders, while this walk reads key 17 during
+   * the scan, before any value decoder runs — and the two governance values decode in encounter
+   * order ({@code proposalsFirst}). A body that is malformed in two places at once is refused
+   * either way, but the reported error (which decoder's exception surfaces) can differ from the
+   * legacy order. No folded block can carry such a body: {@link ConwayTx#decodeBody} runs first
+   * in both postures and already refuses every repeated top-level body key.
+   *
+   * <p>Two shapes the legacy bundle itself disagrees on never reach the value decoders here: a
+   * repeated key of interest, or a key outside the {@code int} range (which {@code
+   * Governance.fromTxBody} range-checks while the others skip). Either falls back to {@link
+   * #decodeAuxiliaryLegacy} — literally the old six-decoder bundle — so those inputs behave
+   * bit-for-bit as before, including standalone inputs no fold ever sees.
+   *
+   * @param normalizedBody the body bytes after {@code TxPartGrammar.normalize(..., BODY)}
+   */
+  static AuxiliaryEffects decodeAuxiliarySinglePass(
+      byte[] normalizedBody, int protocolMajor, boolean preConway) {
+    CborReader r = new CborReader(MemorySegment.ofArray(normalizedBody));
+    long n = r.readMapHeader();
+    boolean indefinite = n < 0;
+    byte[] certsValue = null;
+    boolean seenCerts = false;
+    byte[] updateValue = null;
+    boolean seenUpdate = false;
+    byte[] votesValue = null;
+    boolean seenVotes = false;
+    byte[] proposalsValue = null;
+    boolean seenProposals = false;
+    // Encounter order of the governance keys: a body whose key 20 precedes key 19 decodes
+    // proposals first, the order Governance.fromTxBody meets them in.
+    boolean proposalsFirst = false;
+    boolean seenGov = false;
+    OptionalLong totalCollateral = OptionalLong.empty();
+    for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
+      long key = r.readUInt();
+      // readUInt returns a negative long for keys >= 2^63; without the low-end check such a
+      // key would wrap through the (int) cast below and alias a small key.
+      if (key < 0 || key > Integer.MAX_VALUE) {
+        return decodeAuxiliaryLegacy(normalizedBody, protocolMajor, preConway);
+      }
+      switch ((int) key) {
+        case 4 -> {
+          if (seenCerts) {
+            return decodeAuxiliaryLegacy(normalizedBody, protocolMajor, preConway);
+          }
+          seenCerts = true;
+          certsValue = CborSegments.bytes(r.readRawItem());
+        }
+        case 6 -> {
+          if (seenUpdate) {
+            return decodeAuxiliaryLegacy(normalizedBody, protocolMajor, preConway);
+          }
+          seenUpdate = true;
+          if (preConway) {
+            updateValue = CborSegments.bytes(r.readRawItem());
+          } else {
+            r.skipValue();
+          }
+        }
+        case 17 -> {
+          if (totalCollateral.isPresent()) {
+            throw new IllegalStateException("duplicate transaction_body key 17");
+          }
+          totalCollateral = OptionalLong.of(r.readUInt());
+        }
+        case 19 -> {
+          if (seenVotes) {
+            return decodeAuxiliaryLegacy(normalizedBody, protocolMajor, preConway);
+          }
+          seenVotes = true;
+          votesValue = CborSegments.bytes(r.readRawItem());
+          if (!seenGov) {
+            seenGov = true;
+            proposalsFirst = false;
+          }
+        }
+        case 20 -> {
+          if (seenProposals) {
+            return decodeAuxiliaryLegacy(normalizedBody, protocolMajor, preConway);
+          }
+          seenProposals = true;
+          proposalsValue = CborSegments.bytes(r.readRawItem());
+          if (!seenGov) {
+            seenGov = true;
+            proposalsFirst = true;
+          }
+        }
+        default -> r.skipValue();
+      }
+    }
+    if (r.hasRemaining()) {
+      throw new IllegalStateException("trailing bytes after transaction_body");
+    }
+    // Decode phase: key 17 was already read during the scan above, so unlike the legacy
+    // bundle (collateral last) a body malformed in key 17 and one other part fails here on the
+    // key-17 error. Bodies with at most one malformed part fail on the same decoder either way.
+    // Governance keeps encounter order (see proposalsFirst): both parts malformed fails on the
+    // first-encountered one, as fromTxBody does.
+    Optional<UpdateProposals.Update> update = Optional.empty();
+    if (preConway && updateValue != null) {
+      update = UpdateProposals.updateFromValue(updateValue, protocolMajor);
+    }
+    List<GenesisDelegations.Certificate> genesis =
+        preConway && certsValue != null
+            ? GenesisDelegations.certificatesFromValue(certsValue)
+            : List.of();
+    TxStakeCerts stake = TxStakeCerts.EMPTY;
+    DelegationCerts.TxDelegations delegations = DelegationCerts.TxDelegations.EMPTY;
+    if (certsValue != null) {
+      stake =
+          StakeDelegationCerts.decodeCertificates(
+              new CborReader(MemorySegment.ofArray(certsValue)));
+      delegations =
+          DelegationCerts.decodeCertificates(new CborReader(MemorySegment.ofArray(certsValue)));
+    }
+    Governance.TxGovernance governance =
+        Governance.fromBodyParts(votesValue, proposalsValue, proposalsFirst);
+    return new AuxiliaryEffects(
+        stake, delegations, governance, totalCollateral, update, genesis);
+  }
+
+  /**
+   * The pre-P1-3 auxiliary bundle: the six legacy per-key decoders over the same body, each
+   * walking the whole map on its own. Kept as the exact behavioral oracle for {@link
+   * #decodeAuxiliarySinglePass} (equivalence tests and timing baselines) and as its fallback for
+   * repeated or out-of-range keys. Package-visible so the tests exercise this exact path.
+   *
+   * @param normalizedBody the body bytes after {@code TxPartGrammar.normalize(..., BODY)} (each
+   *     legacy decoder normalizes idempotently, so passing already-normalized bytes changes
+   *     nothing)
+   */
+  static AuxiliaryEffects decodeAuxiliaryLegacy(
+      byte[] normalizedBody, int protocolMajor, boolean preConway) {
+    Optional<UpdateProposals.Update> update =
+        preConway
+            ? UpdateProposals.fromTxBody(normalizedBody, protocolMajor)
+            : Optional.empty();
+    List<GenesisDelegations.Certificate> genesis =
+        preConway ? GenesisDelegations.certificatesOf(normalizedBody) : List.of();
+    TxStakeCerts stake = StakeDelegationCerts.fromTxBody(normalizedBody);
+    DelegationCerts.TxDelegations delegations = DelegationCerts.fromTxBody(normalizedBody);
+    Governance.TxGovernance governance = Governance.fromTxBody(normalizedBody);
+    OptionalLong collateral = explicitTotalCollateral(normalizedBody);
+    return new AuxiliaryEffects(stake, delegations, governance, collateral, update, genesis);
   }
 
   /**
@@ -2781,43 +3189,44 @@ public final class LedgerAccountingProvider {
         if (!preConway
             && block.protocolMajor() >= DIJKSTRA_MAJOR
             && levels.foldsAsLevels(body.bodyCbor())) {
-          decoded.addAll(decodeLevels(body));
+          decoded.addAll(decodeLevels(block, body));
           continue;
         }
         Transaction transaction = ConwayTx.decodeBody(body.bodyCbor(), preConway);
         byte[] rawBody = body.bodyCbor();
+        // P1-3: the six auxiliary per-key decodings below used to walk rawBody six separate
+        // times; one shared walk cuts each key's value once (see decodeAuxiliarySinglePass).
         // L1: the update names only parameters of the block's era (its protocol major).
-        Optional<UpdateProposals.Update> update =
-            preConway
-                ? UpdateProposals.fromTxBody(rawBody, block.protocolMajor())
-                : Optional.empty();
-        List<GenesisDelegations.Certificate> genesisDelegations =
-            preConway ? GenesisDelegations.certificatesOf(rawBody) : List.of();
+        AuxiliaryEffects auxiliary =
+            decodeAuxiliarySinglePass(
+                TxPartGrammar.normalize(rawBody, TxPartGrammar.Part.BODY),
+                block.protocolMajor(),
+                preConway);
         decoded.add(
             new DecodedEffects(
                 transaction,
                 body.phase2Valid(),
                 LedgerTransactionProjection.fromDecodedBody(
                     transaction, rawBody, body.phase2Valid()),
-                StakeDelegationCerts.fromTxBody(rawBody),
-                DelegationCerts.fromTxBody(rawBody),
-                Governance.fromTxBody(rawBody),
+                auxiliary.stakeCertificates(),
+                auxiliary.voteDelegations(),
+                auxiliary.governance(),
                 body.phase2Valid()
                     ? LedgerStateEventProjection.fromTransaction(transaction)
                     : LedgerStateEventProjection.Events.EMPTY,
                 body.bodyFormat(),
-                explicitTotalCollateral(rawBody),
+                auxiliary.explicitTotalCollateral(),
                 withdrawalDeltas(transaction),
-                update,
-                genesisDelegations,
+                auxiliary.preConwayUpdate(),
+                auxiliary.genesisDelegations(),
                 witnessesOf(
                     block,
                     witnessSets,
                     index,
                     body.phase2Valid(),
                     transaction,
-                    update,
-                    genesisDelegations)));
+                    auxiliary.preConwayUpdate(),
+                    auxiliary.genesisDelegations())));
       } else if (input instanceof ByronTransaction byron) {
         // CN34: Byron's UTxO validation takes the inputs as a SET (Validation.hs:227 `S.fromList`),
         // so a repeated input counts once in the fee balance and each copy passes the membership
@@ -2901,7 +3310,7 @@ public final class LedgerAccountingProvider {
    * arm (the invalid arm applies no sub level, CN35), as does a single-level body marked invalid.
    * Levels need the W42 generation.
    */
-  private List<DecodedEffects> decodeLevels(BodyTransaction body) {
+  private List<DecodedEffects> decodeLevels(Block block, BodyTransaction body) {
     // The level rules (a sub level's withdrawal subtracts the declared amount, direct deposits) are
     // the W42 generation's. A projection armed under an earlier generation would fold them with
     // Conway's arithmetic, silently: refuse instead.
@@ -2927,19 +3336,26 @@ public final class LedgerAccountingProvider {
     for (TxLevelProjection.TxLevel level : projected) {
       Transaction transaction = level.tx();
       byte[] rawBody = level.rawBody();
+      // P1-3: same single-pass auxiliary decode as ordinary bodies (levels are Dijkstra bodies,
+      // never pre-Conway, so no update or genesis delegation is decoded — exactly as before).
+      AuxiliaryEffects auxiliary =
+          decodeAuxiliarySinglePass(
+              TxPartGrammar.normalize(rawBody, TxPartGrammar.Part.BODY),
+              block.protocolMajor(),
+              false);
       decodedLevels.add(
           new DecodedEffects(
               transaction,
               valid,
               LedgerTransactionProjection.fromDecodedBody(transaction, rawBody, valid),
-              StakeDelegationCerts.fromTxBody(rawBody),
-              DelegationCerts.fromTxBody(rawBody),
-              Governance.fromTxBody(rawBody),
+              auxiliary.stakeCertificates(),
+              auxiliary.voteDelegations(),
+              auxiliary.governance(),
               valid
                   ? LedgerStateEventProjection.fromTransaction(transaction)
                   : LedgerStateEventProjection.Events.EMPTY,
               body.bodyFormat(),
-              explicitTotalCollateral(rawBody),
+              auxiliary.explicitTotalCollateral(),
               withdrawalDeltas(transaction),
               Optional.empty(),
               List.of(),
@@ -3298,9 +3714,10 @@ public final class LedgerAccountingProvider {
    * One boundary's reward deltas from the reward update's credential map. With a {@code null}
    * consumer this is the historical emission: the deltas sorted by credential ({@link
    * #CREDENTIAL_ORDER}), built from a flat array sort with no stream, collector, or
-   * per-comparison allocation. With a consumer each delta is also delivered to it in ledger-map
-   * iteration order and the returned list carries that delivery order instead (same multiset, no
-   * sort). Package-visible so the equivalence tests exercise this exact path.
+   * per-comparison allocation. With a consumer each delta is delivered to it in ledger-map
+   * iteration order and the returned list is empty (P1-2 zero-list streaming: the ~1M-entry list
+   * is never allocated; the streamed multiset is exactly the sorted path's). Package-visible so
+   * the equivalence tests exercise this exact path.
    */
   static List<RewardDelta> emitRewardDeltas(
       Map<Credential, Long> rewardMap, RewardDeltaConsumer rewardConsumer) {
@@ -3308,13 +3725,10 @@ public final class LedgerAccountingProvider {
       return List.of();
     }
     if (rewardConsumer != null) {
-      List<RewardDelta> delivered = new ArrayList<>(rewardMap.size());
       for (Map.Entry<Credential, Long> entry : rewardMap.entrySet()) {
-        LedgerStateEventProjection.Credential credential = neutralCredential(entry.getKey());
-        rewardConsumer.accept(credential, entry.getValue());
-        delivered.add(new RewardDelta(credential, entry.getValue()));
+        rewardConsumer.accept(neutralCredential(entry.getKey()), entry.getValue());
       }
-      return Collections.unmodifiableList(delivered);
+      return List.of();
     }
     @SuppressWarnings("unchecked")
     Map.Entry<Credential, Long>[] entries =
@@ -3973,8 +4387,8 @@ public final class LedgerAccountingProvider {
   /**
    * Candidate boundary result; the installed flag records monitor versus enforce behavior. {@code
    * rewardDeltas} is in credential order under the default {@link #apply(Block, List, List)}
-   * emission, and in delivery (ledger-map iteration) order when a {@link RewardDeltaConsumer} is
-   * supplied — the same multiset either way.
+   * emission, and empty when a {@link RewardDeltaConsumer} is supplied (zero-list streaming: the
+   * deltas were delivered to the consumer instead — the same multiset).
    */
   public record BoundaryResult(
       long enteredEpoch,
@@ -4006,6 +4420,53 @@ public final class LedgerAccountingProvider {
       boundaries = List.copyOf(boundaries);
       withdrawals = List.copyOf(withdrawals);
       transactions = List.copyOf(transactions);
+    }
+  }
+
+  /**
+   * Result of one settled block fold ({@link #applySettled}): the same boundaries, withdrawals
+   * and transaction views {@link #apply} would return, without the per-block {@link StateView}
+   * snapshot. Backfill loops that apply thousands of blocks per second read the tip from {@link
+   * #frontier()}, {@link #currentEpoch()} and {@link #era()} instead of paying a {@code
+   * Map.copyOf(blocksThisEpoch)} and a protocol hash per block.
+   */
+  public record SettledApplyResult(
+      Frontier frontier,
+      String era,
+      long currentEpoch,
+      List<BoundaryResult> boundaries,
+      List<WithdrawalDelta> withdrawals,
+      List<LedgerTransactionProjection.TransactionView> transactions) {
+
+    public SettledApplyResult {
+      Objects.requireNonNull(frontier, "frontier");
+      era = requireEra(era);
+      boundaries = List.copyOf(boundaries);
+      withdrawals = List.copyOf(withdrawals);
+      transactions = List.copyOf(transactions);
+    }
+
+    /** Convenience view of the frontier point; empty only at origin. */
+    public Optional<Point> tip() {
+      return frontier.point();
+    }
+  }
+
+  /**
+   * The shared fold outcome behind {@link #apply} and {@link #applySettled}: what the fold
+   * computed, before each posture wraps it in its own result snapshot.
+   */
+  private record FoldOutcome(
+      Frontier appliedFrontier,
+      String era,
+      long currentEpoch,
+      List<BoundaryResult> boundaries,
+      List<WithdrawalDelta> withdrawals,
+      List<LedgerTransactionProjection.TransactionView> transactions) {
+
+    /** An empty outcome at the current tip: a redelivery that refolds nothing. */
+    static FoldOutcome emptyAt(Frontier tip, String era, long currentEpoch) {
+      return new FoldOutcome(tip, era, currentEpoch, List.of(), List.of(), List.of());
     }
   }
 
@@ -4092,7 +4553,9 @@ public final class LedgerAccountingProvider {
   /**
    * A per-credential reward-delta sink for {@link #apply(Block, List, List, RewardDeltaConsumer)}.
    * Indexers that persist deltas into an order-insensitive store supply one to skip the
-   * credential sort; the delivered multiset is exactly the default emission's.
+   * credential sort; the delivered multiset is exactly the default emission's. Every delivery is
+   * provisional until the {@code apply} / {@code applySettled} call returns normally: a later
+   * failure in the same block leaves delivered deltas uncommitted, and a retry resends them.
    */
   @FunctionalInterface
   public interface RewardDeltaConsumer {

@@ -449,6 +449,26 @@ public final class GenesisDelegations {
     return List.copyOf(certificates);
   }
 
+  /**
+   * Decode the {@code certificates} value (tx body key 4) from its already-cut raw value bytes —
+   * the same value {@link #certificatesOf} hands to the certificate loop, read the same way. The
+   * single-pass body decoder cuts key 4 once per body and decodes the genesis delegations through
+   * here, so they are decoded exactly once and exactly as {@link #certificatesOf} decodes them.
+   *
+   * @param rawCertificatesValue the body's exact key-4 value bytes
+   */
+  public static List<Certificate> certificatesFromValue(byte[] rawCertificatesValue) {
+    CborReader r =
+        new CborReader(
+            MemorySegment.ofArray(Objects.requireNonNull(rawCertificatesValue, "rawValue")));
+    List<Certificate> certificates = new ArrayList<>();
+    if (r.peekMajorType() == 6) {
+      r.readTag(); // the optional set tag, as StakeDelegationCerts tolerates it
+    }
+    StrictCborReader.forEachItem(r, () -> readCertificate(r, certificates));
+    return List.copyOf(certificates);
+  }
+
   private static void readCertificate(CborReader r, List<Certificate> certificates) {
     long length = r.readArrayHeader(); // [tag, ...fields]
     long tag = r.readUInt();
