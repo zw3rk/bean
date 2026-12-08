@@ -745,13 +745,45 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
         continue; // skip only unparsed (pre-Conway) eras; Conway AND Dijkstra fold into η/σ state
       }
       tickTo(epochs.epochOf(h.slot()));
-      opcertCounters.put(HEX.formatHex(h.issuerVkeyHash()), h.opcertCounter());
+      String issuerHex = HEX.formatHex(h.issuerVkeyHash());
+      if (!opcertCounters.containsKey(issuerHex)) {
+        // OCERT-BASELINE, count only: a stored header is recorded unchecked, as before.
+        OcertBaselineGate.observeFastForward(
+            h, issuerHex, firstSeenVerdictAtCurrentEpoch(h, issuerHex));
+      }
+      opcertCounters.put(issuerHex, h.opcertCounter());
       if (h.slot() > lastFoldedSlot) {
         // LF4: the trusted header is the predecessor of the next one (folded only once, as η).
         leiosPredecessor = HeaderValidator.leiosPredecessorAfter(h);
       }
       foldBlock(h);
     }
+  }
+
+  /**
+   * OCERT-BASELINE for {@link #fastForwardThrough}: the same distribution lookup {@link #verify}
+   * makes (live source first, the snapshot map in the snapshot epoch), at the current epoch.
+   */
+  private OcertBaselineGate.Verdict firstSeenVerdictAtCurrentEpoch(
+      BlockHeader h, String issuerHex) {
+    Optional<PoolDistribution> livePd =
+        liveDistribution.flatMap(src -> src.poolDistributionForEpoch(currentEpoch));
+    boolean inForce;
+    boolean staked;
+    if (livePd.isPresent()) {
+      inForce = true;
+      staked = livePd.get().poolForId(h.issuerVkeyHash()) != null;
+    } else if (currentEpoch == snapshotEpoch) {
+      inForce = true;
+      staked = stakeByPoolId.get(issuerHex) != null;
+    } else {
+      inForce = false;
+      staked = false;
+    }
+    long frontier =
+        liveDistribution.map(PoolDistributionSource::leadershipSettledEpoch).orElse(Long.MAX_VALUE);
+    return OcertBaselineGate.judge(
+        h.opcertCounter(), inForce, staked, inForce && currentEpoch <= frontier);
   }
 
   @Override
@@ -918,8 +950,10 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     // stated as membership in `{m, m + 1 mod 2^64}` — exact for every word64 value, since Java
     // `long` addition wraps exactly like word64 addition and equality is representation equality.
     // HC11: an issuer with no recorded counter is judged against upstream's default baseline 0
-    // (`{0, 1}`) when the seed map is complete; otherwise its first counter is recorded as is.
+    // (`{0, 1}`) when the seed map is complete. Otherwise OCERT-BASELINE judges it below, once the
+    // stake lookup is known (OcertBaselineGate: counted always, refused only under its switch).
     boolean opcertOk;
+    boolean firstSeenUnbaselined = m == null && !ocertBaselineComplete;
     if (m == null) {
       opcertOk = !ocertBaselineComplete || counter == 0 || counter == 1;
     } else {
@@ -992,6 +1026,20 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     // without reading the stake (TPraos/BlockHeader.hs:381-388). The σ = 0 below is still what the
     // chain is handed for such an issuer, but no verdict rests on it.
     boolean issuerAbsent = leadershipApplicable && stake == null;
+    // OCERT-BASELINE: upstream's first-seen rule (PolyPraos.hs@d6856cd1:1090-1097, 1072-1079) on
+    // an issuer the possibly-incomplete seed map does not hold. Staked means present in the
+    // distribution this header's leadership is judged against; with none in force the arm cannot
+    // be chosen and the header is admitted as undecidable.
+    String opcertFailure = "opcert-counter (CONS-5)";
+    if (firstSeenUnbaselined) {
+      OcertBaselineGate.Verdict baseline =
+          OcertBaselineGate.judge(
+              counter, distributionInForce, stake != null, leadershipApplicable);
+      if (!OcertBaselineGate.admit(header, issuerHex, baseline)) {
+        opcertOk = false;
+        opcertFailure = "opcert-counter (OCERT-BASELINE, " + baseline.upstream(counter) + ")";
+      }
+    }
     // The pool's exact relative stake, cached per pool id on the live distribution: the same
     // Ratio.of the pool list walk would build, without rebuilding the BigIntegers per header.
     Ratio sigma =
@@ -1092,7 +1140,7 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
         // CON-11: when the crypto chain was skipped its verdict is absent, so name only the
         // cheap failure. (`!opcertOk` always skips, so the old "opcert-counter + crypto-chain"
         // shape is unreachable now.)
-        failed = !opcertOk ? "opcert-counter (CONS-5)" : "KES/VRF/op-cert crypto chain";
+        failed = !opcertOk ? opcertFailure : "KES/VRF/op-cert crypto chain";
       }
       violations.record(
           new ProtocolViolation(

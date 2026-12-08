@@ -24,6 +24,7 @@ import com.zw3rk.bean.network.mux.PeerThreadFailures;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxIngestActivity;
 import com.zw3rk.bean.node.BlockValidator;
 import com.zw3rk.bean.node.MultiPeerBranchLedgerGate;
+import com.zw3rk.bean.node.OcertBaselineGate;
 import com.zw3rk.bean.node.localclient.LedgerHandleTxApplier;
 import com.zw3rk.bean.node.perf.LiveMetrics.Snapshot;
 import com.zw3rk.bean.node.relay.TxDiffuseFailures;
@@ -720,6 +721,26 @@ public final class MetricsServer implements AutoCloseable {
             + " -Dcardano.bean.leiosInvalidArm.blockEnforce is not true (W42-6 D2;"
             + " the follower's BlockValidator; cumulative)",
         leiosInvalidArm);
+    counter(
+        b,
+        "bean_opcert_baseline_would_reject_total",
+        "Headers from an issuer with no recorded op-cert counter (seed map not complete) whose"
+            + " first counter upstream refuses (CounterOverIncrementedOCERT 0 n or"
+            + " NoCounterForKeyHashOCERT); admitted unless -Dcardano.bean.opcert.baseline.enforce"
+            + "=true (OCERT-BASELINE; every PeerHeaderValidator; cumulative)",
+        OcertBaselineGate.wouldRejectCount());
+    counter(
+        b,
+        "bean_opcert_baseline_undecidable_total",
+        "Headers from an issuer with no recorded op-cert counter admitted because no settled stake"
+            + " distribution chooses upstream's staked/unstaked arm (OCERT-BASELINE; cumulative)",
+        OcertBaselineGate.undecidableCount());
+    counter(
+        b,
+        "bean_opcert_baseline_fastforward_would_reject_total",
+        "Stored headers fast-forwarded without the op-cert check whose first-seen counter"
+            + " upstream refuses; recorded anyway (OCERT-BASELINE; cumulative)",
+        OcertBaselineGate.fastForwardWouldRejectCount());
     counter(
         b,
         "bean_phase2_eb_refusals_total",
