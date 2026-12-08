@@ -153,12 +153,10 @@ check_standalone_jdk_version() {
     target_major=$(sed -n 's/^JAVA_VERSION="\([0-9][0-9]*\)\..*/\1/p' "$release" | head -n 1)
     [[ -n "$target_major" ]] || fail "cannot read JAVA_VERSION from $release"
   else
-    local class_major=
-    class_major=$(unzip -p "$jmods/java.base.jmod" classes/java/lang/Object.class 2>/dev/null \
-      | od -An -j6 -N2 -tu1 | tr -d ' \n')
-    [[ "$class_major" =~ ^[0-9]+$ ]] \
-      || fail "cannot read the java.base class version from $jmods"
-    target_major=$((class_major - 44))
+    target_major=$(jmod describe "$jmods/java.base.jmod" 2>/dev/null \
+      | sed -n '1s/^java\.base@\([0-9][0-9]*\).*/\1/p')
+    [[ "$target_major" =~ ^[0-9]+$ ]] \
+      || fail "cannot read the java.base version from $jmods/java.base.jmod"
   fi
   [[ "$host_major" == "$target_major" ]] \
     || fail "host jlink is Java $host_major but the --standalone-jdk target is Java $target_major"
@@ -352,8 +350,8 @@ if [[ -n "$STANDALONE_JDK" ]]; then
     || fail "jlink is not on PATH; run inside the Nix dev shell"
   command -v jdeps >/dev/null 2>&1 \
     || fail "jdeps is not on PATH; run inside the Nix dev shell"
-  command -v unzip >/dev/null 2>&1 \
-    || fail "unzip is not on PATH; run inside the Nix dev shell"
+  command -v jmod >/dev/null 2>&1 \
+    || fail "jmod is not on PATH; run inside the Nix dev shell"
   STANDALONE_JMODS=$(resolve_standalone_jmods "$STANDALONE_JDK")
   check_standalone_jdk_version "$STANDALONE_JMODS"
   STANDALONE_MODULES=$(standalone_java_modules "$BUNDLE/lib")
