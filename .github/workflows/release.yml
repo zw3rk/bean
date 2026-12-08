@@ -50,6 +50,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          sparse-checkout: |
+            docs/releases
+          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           path: assets
@@ -70,5 +75,9 @@ jobs:
             tag="draft-${GITHUB_SHA:0:12}"
             target_args=(--target "$GITHUB_SHA")
           fi
+          notes_args=(--notes "Draft build of $GITHUB_SHA. Not public; the owner reviews it and makes it public.")
+          if [ -f "docs/releases/${tag}.md" ]; then
+            notes_args=(--notes-file "docs/releases/${tag}.md")
+          fi
           gh release create "$tag" assets/* --draft "${target_args[@]}" \
-            --title "$tag" --notes "Draft build of $GITHUB_SHA. Not public; the owner reviews it and makes it public."
+            --title "$tag" "${notes_args[@]}"
