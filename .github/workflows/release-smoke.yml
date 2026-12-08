@@ -239,13 +239,16 @@ jobs:
             *) echo "unknown platform: $PLATFORM" >&2; exit 2 ;;
           esac
           url="https://api.adoptium.net/v3/binary/version/$TEMURIN_JMODS_VERSION/$jmods_os/$jmods_arch/jmods/hotspot/normal/eclipse"
-          curl -fsSL --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/jmods.tar.gz" "$url"
+          curl -fsSL --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/jmods.archive" "$url"
           mkdir -p "$RUNNER_TEMP/jmods"
-          tar -xzf "$RUNNER_TEMP/jmods.tar.gz" -C "$RUNNER_TEMP/jmods"
-          top=$(tar -tzf "$RUNNER_TEMP/jmods.tar.gz" | head -n 1 | cut -d/ -f1)
-          test "$top" = "$TEMURIN_JMODS_VERSION-jmods"
-          test -f "$RUNNER_TEMP/jmods/$top/java.base.jmod"
-          echo "JMODS_DIR=$RUNNER_TEMP/jmods/$top" >>"$GITHUB_ENV"
+          if [ "$jmods_os" = windows ]; then
+            unzip -q "$RUNNER_TEMP/jmods.archive" -d "$RUNNER_TEMP/jmods"
+          else
+            tar -xzf "$RUNNER_TEMP/jmods.archive" -C "$RUNNER_TEMP/jmods"
+          fi
+          jmods_dir="$RUNNER_TEMP/jmods/$TEMURIN_JMODS_VERSION-jmods"
+          test -f "$jmods_dir/java.base.jmod"
+          echo "JMODS_DIR=$jmods_dir" >>"$GITHUB_ENV"
       - name: Assemble the package at the exact checked-out sha
         env:
           VERSION_INPUT: ${{ inputs.version }}
