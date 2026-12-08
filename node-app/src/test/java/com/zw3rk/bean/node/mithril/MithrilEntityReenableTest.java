@@ -78,7 +78,8 @@ final class MithrilEntityReenableTest {
                 ImmutableChunkInfo.forNetwork("mainnet"),
                 764_824_073L,
                 mithril(),
-                true),
+                true,
+                null),
             props::get);
     assertTrue(built.isPresent());
     built.get().close();

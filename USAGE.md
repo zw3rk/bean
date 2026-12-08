@@ -10,8 +10,19 @@ Full runbook: `lode/runbooks/mithril-full-signer.md`. Properties:
 `lode/research/multi-network/system-properties.md`.
 
 The signer starts with `--mithril-sign --mithril-aggregator <url> --mithril-party-id <id>
---pool-keys <dir>` (`NodeConfig.java`). The three optional entities are JVM system properties,
-read once at start:
+--pool-keys <dir>` (`NodeConfig.java`), plus `--mithril-mode <sigma-only|full|additive>`
+(default `full` on archival `[0, N]` nodes, `sigma-only` on snapshot-booted/pruned ones):
+
+- `sigma-only`: `MithrilStakeDistribution` + `CardanoStakeDistribution` from live σ only.
+- `full`: all four entity types, validated from genesis.
+- `additive` (explicit opt-in for pruned nodes): `CardanoTransactions` and `CardanoDatabase`
+  v2 chain off a certified Merkle frontier at the snapshot height instead of from-genesis history.
+  Both entities fail closed when their frontier is missing (`CardanoTransactions` /
+  `CardanoDatabase` report `UNAVAILABLE`); `sigma-only` entities keep signing.
+
+The active mode and every entity's resolved posture are logged once at signer boot. An explicit
+per-entity flag below still wins for that entity; the mode only sets the defaults. The three
+optional entities are JVM system properties, read once at start:
 
 ```
 -Dcardano.bean.mithril.csd.mode=off|shadow|sign     # CardanoStakeDistribution, default off
@@ -25,8 +36,13 @@ read once at start:
 
 Runtime paths under `<db>/mithril` (`<db>` is `--db-dir`): `ledger/entries.log`,
 `policy/state.log`, `held/<Kind>.held`, `ctx-ranges.bin`, `ctx-ranges.ckpt`, `cdb-digests.bin`,
-`cdb-digests.bin.crc`. A refused store disables only its entity; copy the two stores again from
-the off-box backfill.
+`cdb-digests.bin.crc`, and — on an additive node with bootstrapped frontiers —
+`ctx-frontier.bin`, `ctx-frontier.ckpt` (the `CardanoTransactions` frontier from certified
+block-range roots at `B0`, instead of `ctx-ranges.*`) and `cdb-frontier.bin`, `cdb-frontier.ckpt`
+(the `CardanoDatabase` v2 frontier: certified MMR peaks at chunk `K` plus one record per sealed
+chunk `K+1 .. N`, instead of `cdb-digests.bin*`). A refused store disables only its entity;
+copy the two stores again from the off-box backfill (or re-bootstrap the frontier from the
+certified digest list at the base beacon and let the node re-append sealed chunks).
 
 Off-box history backfill (never on a producer; about 56 GB download on mainnet):
 
@@ -135,6 +151,31 @@ every listed certificate is above it. Use the `certificate_hash` of an older row
 same command again to resume (a cursor from before the ZD203/ZD204 checks is refused, exit 2:
 use a fresh `--work-dir`). Output: `ctx-ranges.bin/.ckpt`, `cdb-digests.bin/.crc`,
 `backfill.cursor` (do not copy the cursor to the producer).
+
+Additive frontier bootstrap, one-shot (off-box; seeds the `< 5 MB` state a pruned
+`--mithril-mode additive` node signs `CardanoDatabase` v2 and `CardanoTransactions` off instead
+of the 56 GB backfill above). Every seeded root is proven against the aggregator's
+chain-verified certificate before anything is written; any mismatch, gap, or uncovered block
+fails closed and writes nothing (exit 1; 2 = usage):
+
+```
+java -Xmx2g -cp 'node-app/build/install/node-app/lib/*' \
+  com.zw3rk.bean.node.mithril.MithrilFrontierBootstrapMain \
+  --network preprod --db-dir <node's mithril dir> \
+  [--aggregator <url>] \
+  [--cdb-certificate <hash> [--cdb-digests-file <f> | --cdb-digests-url <url>]] \
+  [--ctx-certificate <hash> --ctx-store <dir with ctx-ranges.bin(+.ckpt)>]
+  # at least one of --cdb-certificate / --ctx-certificate is required
+```
+
+`--cdb-certificate` needs the certified digest list at that certificate (default: the
+aggregator's `/artifact/cardano-database/digests`): the list's MMR root must equal the
+certificate's signed `cardano_database_merkle_root` at the list's last chunk, bound to the
+certificate's beacon. `--ctx-certificate` needs a backfill-verified `ctx-ranges.bin` prefix
+covering the certificate's signed block: the prefix's root at that block must equal the
+certificate's signed `cardano_transactions_merkle_root`; the frontier starts at the prefix tip.
+An existing frontier is never overwritten. The node opens the written files with
+`MithrilEntityWiring` in `additive` mode (`CardanoDatabaseFrontier` / `CardanoTransactionsFrontier`).
 
 Metrics on `/metrics` (`--metrics-bind <addr>` for an off-box scrape): `bean_mithril_shadow_total`,
 `bean_mithril_responses_total`, `bean_mithril_entity_enabled`, `bean_mithril_timer_seconds`,

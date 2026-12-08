@@ -376,6 +376,14 @@ public final class MithrilSignerLoop {
   /** The new entities' runtime, or null when every one is OFF (the default): no new code runs. */
   private final MithrilEntityRuntime entities;
 
+  /**
+   * The {@code --mithril-mode} signing scope, or null for the pre-mode behaviour (the registration
+   * gate checks MSD-or-CardanoDatabase only). Set by {@link MithrilSignerService} from {@code
+   * NodeConfig}; tests that drive the loop directly leave it null. Written once at construction,
+   * read by the signer thread only.
+   */
+  private final MithrilMode mode;
+
   // Mutable loop state, confined to the single signer thread (never shared). registeredEpoch tracks
   // the last REGISTRATION (recording) epoch we posted for — the aggregator-advertised current epoch
   // + SIGNER_RECORDING_OFFSET — so re-registration fires when the aggregator's round advances, not
@@ -426,6 +434,25 @@ public final class MithrilSignerLoop {
       Config config,
       LotteryParamsSource lottery,
       MithrilEntityRuntime entities) {
+    this(observer, aggregator, custody, context, config, lottery, entities, null);
+  }
+
+  /**
+   * As the seven-argument constructor, with the {@code --mithril-mode} signing scope ({@code
+   * lode/plan/2026-12-05-mithril-additive-signing.md} §2): the registration gate admits the round
+   * when the aggregator advertises any of the mode's entity types (a null {@code mode} keeps the
+   * pre-mode MSD-or-CardanoDatabase check verbatim). Per-entity signing itself stays flag-driven
+   * in {@link MithrilEntityRuntime}; the mode only widens what counts as "advertised".
+   */
+  MithrilSignerLoop(
+      MithrilChainObserver observer,
+      SignerAggregatorClient aggregator,
+      MithrilSignerKeyCustody custody,
+      SignerContext context,
+      Config config,
+      LotteryParamsSource lottery,
+      MithrilEntityRuntime entities,
+      MithrilMode mode) {
     this.observer = observer;
     this.aggregator = aggregator;
     this.custody = custody;
@@ -434,6 +461,7 @@ public final class MithrilSignerLoop {
     this.lottery =
         lottery != null ? lottery : new LotteryParamsSource(new SeedPartsProvider(aggregator));
     this.entities = entities;
+    this.mode = mode;
   }
 
   /** Whether the loop has registered the aggregator's round whose recording epoch is given. */
@@ -630,6 +658,26 @@ public final class MithrilSignerLoop {
   }
 
   /**
+   * Whether the aggregator advertises at least one entity type this signer may attempt. Without a
+   * mode (null — every direct test driver and the pre-mode service path) this is the historical
+   * MSD-or-CardanoDatabase check verbatim; with a mode it is the union of that mode's entity
+   * types, so a {@code sigma-only} signer registers on a CSD advertisement and a {@code
+   * full}/{@code additive} one on a CTx advertisement too. Per-entity flags still decide what is
+   * actually signed — this only admits the registration round.
+   */
+  private boolean anyModeEntityAdvertised(SignerAggregatorClient.AggregatorFeatures features) {
+    if (mode == null) {
+      return features.signs(MITHRIL_STAKE_DISTRIBUTION) || features.signs(CARDANO_DATABASE);
+    }
+    for (SignedEntityKind kind : SignedEntityKind.values()) {
+      if (mode.defaultFor(kind) != Mode.OFF && features.signs(kind.wireTag())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
    * Register (or re-register) the aggregator's registration round. {@code registrationEpoch} is the
    * aggregator-advertised {@code /epoch-settings.epoch} plus the recording offset (see {@link
    * #SIGNER_RECORDING_OFFSET}); {@code signingEpoch} is bean's own current ledger epoch (the one it
@@ -641,7 +689,7 @@ public final class MithrilSignerLoop {
       throws java.io.IOException {
     if (config.requireEntityAdvertised()) {
       SignerAggregatorClient.AggregatorFeatures features = aggregator.features();
-      if (!features.signs(MITHRIL_STAKE_DISTRIBUTION) && !features.signs(CARDANO_DATABASE)) {
+      if (!anyModeEntityAdvertised(features)) {
         return TickOutcome.ENTITY_NOT_ADVERTISED;
       }
     }

@@ -125,6 +125,44 @@ public final class MithrilSignerService {
       Path dbDir,
       EntityInputs entityInputs,
       MithrilEntityFlags flags) {
+    return startIfEnabled(
+        enabled,
+        aggregatorBaseUrl,
+        partyId,
+        stakeSource,
+        immutableDb,
+        networkMagic,
+        poolKeysDirs,
+        currentSlot,
+        dbDir,
+        entityInputs,
+        flags,
+        null);
+  }
+
+  /**
+   * As the eleven-argument form, plus the {@code --mithril-mode} signing scope ({@code
+   * lode/plan/2026-12-05-mithril-additive-signing.md} §2). A non-null {@code mode} re-resolves the
+   * per-entity flags from the live system properties with the mode's defaults ({@link
+   * MithrilEntityFlags#resolve(java.util.function.Function, MithrilMode)}), so an explicit {@code
+   * cardano.bean.mithril.<entity>.mode} still wins for its entity while every unset one follows
+   * the mode; a null {@code mode} keeps the given {@code flags} verbatim (the pre-mode behaviour
+   * every existing caller and test relies on). The active mode and the enabled entities are logged
+   * once at boot.
+   */
+  public static Optional<MithrilSignerLoop> startIfEnabled(
+      boolean enabled,
+      String aggregatorBaseUrl,
+      String partyId,
+      PoolDistributionSource stakeSource,
+      ImmutableDb immutableDb,
+      long networkMagic,
+      List<Path> poolKeysDirs,
+      LongSupplier currentSlot,
+      Path dbDir,
+      EntityInputs entityInputs,
+      MithrilEntityFlags flags,
+      MithrilMode mode) {
     if (!enabled) {
       return Optional.empty();
     }
@@ -149,6 +187,11 @@ public final class MithrilSignerService {
               + " key, so pool keys are required; NOT starting the signer");
       return Optional.empty();
     }
+    // With a --mithril-mode the unset per-entity flags follow the mode (an explicit
+    // cardano.bean.mithril.<entity>.mode still wins for its entity); without one the given flags
+    // stand as resolved by the caller.
+    MithrilEntityFlags effectiveFlags =
+        mode == null ? flags : MithrilEntityFlags.resolve(System::getProperty, mode);
     // ImmutableChunkInfo.forNetwork only has a verified chunk size for mainnet/preprod/preview —
     // but EpochSchedule.networkName maps EVERY OTHER magic (e.g. 164, the Leios proto-devnet) to
     // "preview" (many non-mithril callers rely on that fallback), so without this guard bean would
@@ -213,7 +256,7 @@ public final class MithrilSignerService {
       Optional<MithrilEntityRuntime> entities =
           MithrilEntityWiring.build(
               new MithrilEntityWiring.Inputs(
-                  flags,
+                  effectiveFlags,
                   aggregator,
                   observer,
                   custody,
@@ -229,16 +272,37 @@ public final class MithrilSignerService {
                   chunkInfo,
                   networkMagic,
                   dbDir.resolve("mithril"),
-                  loopConfig.requireEntityAdvertised()));
+                  loopConfig.requireEntityAdvertised(),
+                  mode));
       MithrilSignerLoop loop =
           new MithrilSignerLoop(
-              observer, aggregator, custody, context, loopConfig, lottery, entities.orElse(null));
+              observer,
+              aggregator,
+              custody,
+              context,
+              loopConfig,
+              lottery,
+              entities.orElse(null),
+              mode);
       loopRef.set(loop);
       loop.start();
+      // The --mithril-mode boot line: the active mode plus every entity's resolved posture, so an
+      // operator (or a log grep) sees what this signer will attempt without guessing defaults.
+      MithrilEntityFlags loggedFlags = effectiveFlags;
       LOG.log(
           Level.INFO,
           () ->
-              "mithril: signer started — aggregator="
+              "mithril: signer started — mode="
+                  + (mode == null ? "(flags only)" : mode.wireName())
+                  + " entities=[MSD:"
+                  + loggedFlags.msd()
+                  + ",CSD:"
+                  + loggedFlags.csd()
+                  + ",CDB:"
+                  + loggedFlags.cdb()
+                  + ",CTx:"
+                  + loggedFlags.ctx()
+                  + "] aggregator="
                   + aggregatorBaseUrl
                   + " party_id="
                   + partyId

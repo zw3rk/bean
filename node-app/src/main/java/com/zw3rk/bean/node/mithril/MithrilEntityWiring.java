@@ -42,7 +42,9 @@ import java.util.function.LongPredicate;
  *
  * <p>Layout under {@code <db>/mithril}: {@code ledger/} ({@link FileBeaconLedger}), {@code policy/}
  * ({@link EntityPolicy}), {@code ctx-ranges.*} ({@link TxRangeRootStoreFile}), {@code
- * cdb-digests.bin*} ({@link FileImmutableDigestCache}).
+ * cdb-digests.bin*} ({@link FileImmutableDigestCache}) — or, on a node with a bootstrapped {@code
+ * CardanoDatabase} frontier, {@code cdb-frontier.bin} + {@code cdb-frontier.ckpt} ({@link
+ * CardanoDatabaseFrontier}) instead of {@code cdb-digests.bin*}.
  */
 final class MithrilEntityWiring {
 
@@ -71,7 +73,8 @@ final class MithrilEntityWiring {
       ImmutableChunkInfo chunkInfo,
       long networkMagic,
       Path mithrilDir,
-      boolean requireEntityAdvertised) {}
+      boolean requireEntityAdvertised,
+      MithrilMode mode) {}
 
   /** Whether {@code flags} ask for anything beyond today's MSD-only behaviour. */
   static boolean wanted(MithrilEntityFlags flags) {
@@ -124,20 +127,41 @@ final class MithrilEntityWiring {
           notWired(SignedEntityKind.CARDANO_DATABASE, "no immutable db given");
         } else {
           try {
-            List<FileImmutableDigestCache> opened = new ArrayList<>();
+            List<AutoCloseable> opened = new ArrayList<>();
             closers.add(() -> closeAll(opened));
+            boolean frontier = CardanoDatabaseFrontier.exists(dir);
+            if (!frontier && in.mode() == MithrilMode.ADDITIVE) {
+              throw new java.io.IOException(
+                  "no certified CardanoDatabase frontier at "
+                      + dir
+                      + " ("
+                      + CardanoDatabaseFrontier.dataFile(dir)
+                      + " missing) — an additive node signs off a frontier bootstrapped from"
+                      + " certified per-chunk digests at K, never from an empty cache");
+            }
+            if (frontier) {
+              LOG.log(
+                  Level.INFO,
+                  () ->
+                      "mithril: CardanoDatabase uses the certified frontier at "
+                          + dir
+                          + " (additive chaining off its base peaks)");
+            }
             extender =
                 new CdbCacheExtender(
                     in.immutableDb(),
                     new IncrementalTrioDigester(in.chunkInfo()),
                     () -> {
-                      FileImmutableDigestCache c = FileImmutableDigestCache.open(dir, magic);
-                      opened.add(c);
+                      ImmutableDigestCache c =
+                          frontier
+                              ? CardanoDatabaseFrontier.open(dir, magic)
+                              : FileImmutableDigestCache.open(dir, magic);
+                      opened.add((AutoCloseable) c);
                       return c;
                     },
                     EXTENDER_CHUNKS_PER_RUN);
             builders.put(SignedEntityKind.CARDANO_DATABASE, new CdbMessageBuilder(extender));
-          } catch (RuntimeException e) {
+          } catch (java.io.IOException | RuntimeException e) {
             extender = null;
             notWired(SignedEntityKind.CARDANO_DATABASE, e.toString());
           }
@@ -150,8 +174,10 @@ final class MithrilEntityWiring {
               in.chainDb() == null ? "no chain db given" : "no immutable db given");
         } else {
           try {
-            TxRangeRootStoreFile store = TxRangeRootStoreFile.open(dir, magic);
-            closers.add(store);
+            TxRangeRootStore store = openCtxStore(dir, magic, in.mode());
+            if (store instanceof AutoCloseable c) {
+              closers.add(c);
+            }
             builders.put(
                 SignedEntityKind.CARDANO_TRANSACTIONS,
                 new CtxMessageBuilder(in.chainDb(), store, in.aggregator()));
@@ -226,6 +252,36 @@ final class MithrilEntityWiring {
                   + previous.map(p -> " " + p + " -- cleared").orElse(" was not disabled")
                   + "; remove the property after this boot so a later fault is not cleared again");
     }
+  }
+
+  /**
+   * The {@code CardanoTransactions} store for this boot ({@code
+   * lode/plan/2026-12-05-mithril-additive-signing.md} §3.2): a bootstrapped {@link
+   * CardanoTransactionsFrontier} whenever one is available (both {@link MithrilMode#FULL} and
+   * {@link MithrilMode#ADDITIVE} reuse it — the MMR append is identical either way); otherwise, in
+   * {@code full} (or with no mode, the pre-mode behaviour), the from-genesis {@link
+   * TxRangeRootStoreFile}. In {@code additive} with no frontier there is nothing to append to — a
+   * pruned node holds no genesis history and must not silently sign a partial tree — so the
+   * caller reports the entity UNAVAILABLE instead of opening an empty store.
+   */
+  private static TxRangeRootStore openCtxStore(Path dir, int magic, MithrilMode mode)
+      throws java.io.IOException {
+    if (CardanoTransactionsFrontier.exists(dir)) {
+      return CardanoTransactionsFrontier.open(dir, magic);
+    }
+    // An explicit ctx=sign under any mode still gets the from-genesis store (the operator asked
+    // for it); only additive refuses, because its whole point is frontier-chaining and an empty
+    // from-zero store on a pruned node would silently sign a partial tree.
+    if (mode == MithrilMode.ADDITIVE) {
+      throw new java.io.IOException(
+        "no certified CardanoTransactions frontier at "
+            + dir
+            + " ("
+            + CardanoTransactionsFrontier.dataFile(dir)
+            + " missing) — an additive node signs off a frontier bootstrapped from certified"
+            + " block-range roots at B0, never from an empty store");
+    }
+    return TxRangeRootStoreFile.open(dir, magic);
   }
 
   private static void notWired(SignedEntityKind kind, String why) {

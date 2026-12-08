@@ -277,6 +277,15 @@ public final class NodeFlags {
           of(MITHRIL, "--mithril-party-id", "POOL_ID", null,
               "The pool's registered bech32 pool1... identifier, used as the signer party id.")
               .env("BEAN_MITHRIL_PARTY_ID"),
+          of(MITHRIL, "--mithril-mode", "sigma-only|full|additive",
+              "auto (full on archival [0, N] nodes, sigma-only on snapshot-booted/pruned ones)",
+              "Which signed entity types the signer attempts. sigma-only signs"
+                  + " MithrilStakeDistribution + CardanoStakeDistribution from live sigma only;"
+                  + " full signs all four entity types from genesis; additive (explicit opt-in for"
+                  + " pruned nodes) chains CardanoTransactions and CardanoDatabase v2 off certified"
+                  + " Merkle frontiers. Per-entity -Dcardano.bean.mithril.<entity>.mode flags"
+                  + " override the mode's default for that entity.")
+              .env("BEAN_MITHRIL_MODE"),
           // LEIOS
           of(LEIOS, "--leios", null, "off",
               "Enable the Dijkstra era and the Leios prototype together. Off means a Conway node."

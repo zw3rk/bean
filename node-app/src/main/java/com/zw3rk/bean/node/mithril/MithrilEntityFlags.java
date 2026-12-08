@@ -177,6 +177,54 @@ public record MithrilEntityFlags(Mode msd, Mode csd, Mode cdb, Mode ctx) {
         resolveOne(propertyLookup, SignedEntityKind.CARDANO_TRANSACTIONS));
   }
 
+  /**
+   * As {@link #resolve(Function)}, with {@code mode}'s per-entity defaults ({@link
+   * MithrilMode#defaultFor(SignedEntityKind)}) instead of {@link #defaultMode}: an explicitly set
+   * property still wins for its entity; an unset one follows the mode. The MSD-never-OFF rule
+   * applies on top (a {@code sigma-only} or explicit default never turns MSD off either way).
+   */
+  public static MithrilEntityFlags resolve(
+      Function<String, String> propertyLookup, MithrilMode mode) {
+    if (mode == null) {
+      return resolve(propertyLookup);
+    }
+    return new MithrilEntityFlags(
+        resolveOne(propertyLookup, SignedEntityKind.MITHRIL_STAKE_DISTRIBUTION, mode),
+        resolveOne(propertyLookup, SignedEntityKind.CARDANO_STAKE_DISTRIBUTION, mode),
+        resolveOne(propertyLookup, SignedEntityKind.CARDANO_DATABASE, mode),
+        resolveOne(propertyLookup, SignedEntityKind.CARDANO_TRANSACTIONS, mode));
+  }
+
+  private static Mode resolveOne(
+      Function<String, String> propertyLookup, SignedEntityKind kind, MithrilMode mode) {
+    String property = propertyName(kind);
+    String raw = propertyLookup.apply(property);
+    Mode fallback = mode.defaultFor(kind);
+    if (raw != null && !isRecognised(raw)) {
+      LOG.log(
+          Level.ERROR,
+          "mithril: unrecognised value '"
+              + raw
+              + "' for "
+              + property
+              + " (expected off/shadow/sign) — using this mode's default for this entity ("
+              + fallback
+              + "); every other entity's flag is unaffected");
+    }
+    Mode resolved = parse(raw, fallback);
+    if (kind == SignedEntityKind.MITHRIL_STAKE_DISTRIBUTION && resolved == Mode.OFF) {
+      LOG.log(
+          Level.WARNING,
+          "mithril: "
+              + property
+              + "=off is logged and ignored — MithrilStakeDistribution is never turned off this"
+              + " way (round-2 architect decision item 8: 'MSD and forging are never affected');"
+              + " forcing SIGN");
+      return Mode.SIGN;
+    }
+    return resolved;
+  }
+
   private static Mode resolveOne(Function<String, String> propertyLookup, SignedEntityKind kind) {
     String property = propertyName(kind);
     String raw = propertyLookup.apply(property);

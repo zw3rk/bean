@@ -441,7 +441,8 @@ final class BootServices {
                                   liveLedger == null ? () -> null : liveLedger,
                                   LedgerReadGate.over(
                                       ledgerStateTracker, ledgerStateTracker::ledgerState))),
-                      com.zw3rk.bean.node.mithril.MithrilEntityFlags.fromSystemProperties())
+                      com.zw3rk.bean.node.mithril.MithrilEntityFlags.fromSystemProperties(),
+                      cfg.mithrilMode())
                   .map(loop -> () -> loop.stopAndJoin(MithrilSignerLoop.SHUTDOWN_JOIN_TIMEOUT)));
     }
   }

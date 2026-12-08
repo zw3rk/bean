@@ -18,6 +18,7 @@ package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.ledger.conway.AdmissionMode;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
+import com.zw3rk.bean.node.mithril.MithrilMode;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -173,6 +174,11 @@ public record NodeConfig(
     boolean mithrilSign,
     String mithrilAggregator,
     String mithrilPartyId,
+    // --mithril-mode <sigma-only|full|additive> (lode/plan/2026-12-05-mithril-additive-signing.md
+    // §2): which signed entity types the signer attempts. Always resolved (never null): an
+    // explicit flag wins, otherwise full on archival [0, N] nodes, sigma-only on snapshot-booted
+    // or --history-retention (pruned) nodes. See MithrilMode.
+    MithrilMode mithrilMode,
     // LF1 --mempool-capacity-bytes <N>: the mempool's byte budget, exact. 0 ⇒ not given: the older
     // -Dcardano.bean.mempool.bytes, else the stock node's default (2 × the block's transaction
     // capacity), else the Leios sizing for a --leios node on a Leios wire. See
@@ -708,6 +714,9 @@ public record NodeConfig(
     boolean mithrilSign = isEnvTrue(env.get("BEAN_MITHRIL_SIGN"));
     String mithrilAggregator = env.get("BEAN_MITHRIL_AGGREGATOR");
     String mithrilPartyId = env.get("BEAN_MITHRIL_PARTY_ID");
+    // --mithril-mode (env BEAN_MITHRIL_MODE): the raw flag, resolved against the history posture
+    // after the arg loop (an explicit flag always wins; see MithrilMode).
+    String mithrilModeRaw = trimToNull(env.get("BEAN_MITHRIL_MODE"));
     // LF1 --mempool-capacity-bytes <N> (exact bytes, N >= 1): 0 ⇒ not given (see the record field).
     long mempoolCapacityBytes = 0;
     // LF4 --leios-min-offer-lead <slots> (N >= 0): see the record field.
@@ -824,6 +833,7 @@ public record NodeConfig(
         case "--mithril-sign" -> mithrilSign = true;
         case "--mithril-aggregator" -> mithrilAggregator = args[++i];
         case "--mithril-party-id" -> mithrilPartyId = args[++i];
+        case "--mithril-mode" -> mithrilModeRaw = trimToNull(args[++i]);
         case "--mempool-capacity-bytes" ->
             mempoolCapacityBytes =
                 requireRange(
@@ -907,6 +917,11 @@ public record NodeConfig(
     }
     LOG.log(leios ? System.Logger.Level.WARNING : System.Logger.Level.INFO, leiosBanner(leios));
     LOG.log(System.Logger.Level.INFO, followPipelineDepthBanner(followPipelineDepth));
+    // --mithril-mode resolves here (not in the arg loop): the default depends on --snapshot and
+    // --history-retention, which may come after --mithril-mode on the command line. Unknown values
+    // fail fast (MithrilMode.parse throws) rather than silently signing a different entity set.
+    MithrilMode mithrilMode =
+        MithrilMode.resolve(mithrilModeRaw, snapshotState != null, historyRetention != null);
     return new NodeConfig(
         network,
         socket,
@@ -967,6 +982,7 @@ public record NodeConfig(
         mithrilSign,
         mithrilAggregator,
         mithrilPartyId,
+        mithrilMode,
         mempoolCapacityBytes,
         leiosMinOfferLead,
         nodeConfigFile,

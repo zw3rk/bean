@@ -59,7 +59,8 @@ final class MithrilEntityWiringTest {
         ImmutableChunkInfo.forNetwork("mainnet"),
         764_824_073L,
         mithrilDir,
-        true);
+        true,
+        null);
   }
 
   @Test
