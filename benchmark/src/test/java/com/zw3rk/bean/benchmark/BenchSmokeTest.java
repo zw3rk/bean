@@ -238,6 +238,28 @@ class BenchSmokeTest {
         assertTrue(out.contains("contended\t"), "must print the contended row:\n" + out);
     }
 
+    @Test
+    void outputAssetDecodeBenchmarkDecodesEverySynthesisedAsset() {
+        OutputAssetDecodeBench b = new OutputAssetDecodeBench();
+        b.assets = 16;
+        b.setup();
+        assertEquals(16, b.decode(), "every synthesised asset must survive the decode round-trip");
+    }
+
+    @Test
+    void stakeSnapshotBenchmarkFreezesAndAggregatesTheFullCredentialSet() {
+        StakeSnapshotBench b = new StakeSnapshotBench();
+        b.size = 64;
+        b.setup();
+        assertEquals(64, b.freeze().stake().size(), "the freeze must carry every credential");
+        assertEquals(8, b.stakeByPool().size(), "eight pools share the 64 credentials round-robin");
+        long expected = 0;
+        for (int i = 0; i < 64; i++) {
+            expected += 1_000_000L + i;
+        }
+        assertEquals(expected, b.totalStake(), "the total must sum every credential's stake");
+    }
+
     /** End-to-end negative case: too little spare must fail loudly with no misleading row. */
     @Test
     void mempoolContentionMainNeverPrintsARowForAPhaseSpareCannotCover() {
