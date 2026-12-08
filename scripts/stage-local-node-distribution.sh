@@ -167,16 +167,16 @@ check_standalone_jdk_version() {
 # image is deterministic). Prints the comma-separated set.
 STANDALONE_BASELINE_MODULES='java.base,java.logging,java.management,java.naming,java.net.http,java.sql,jdk.crypto.ec,jdk.httpserver,jdk.management,jdk.unsupported'
 standalone_java_modules() {
-  local lib=$1 jar found
+  local lib=$1 found
+  local jars=("$lib"/*.jar)
+  [[ -f "${jars[0]}" ]] || fail "no runtime jars in $lib"
+  found=$(jdeps --multi-release 25 --ignore-missing-deps --print-module-deps \
+    --class-path "$lib/*" "${jars[@]}" 2>/dev/null) \
+    || fail "jdeps cannot analyze staged jars in $lib"
+  [[ -n "$found" ]] || fail "jdeps resolved no modules for staged jars in $lib"
   {
     printf '%s\n' "$STANDALONE_BASELINE_MODULES" | tr ',' '\n'
-    for jar in "$lib"/*.jar; do
-      [[ -f "$jar" ]] || fail "no runtime jars in $lib"
-      found=$(jdeps --multi-release 25 --ignore-missing-deps --print-module-deps "$jar" 2>/dev/null) \
-        || fail "jdeps cannot analyze ${jar##*/}"
-      [[ -n "$found" ]] || fail "jdeps resolved no modules for ${jar##*/}"
-      printf '%s\n' "$found" | tr ',' '\n'
-    done
+    printf '%s\n' "$found" | tr ',' '\n'
   } | sed 's/[[:space:]]//g' | grep -E '^[a-z][a-z0-9._]*$' | LC_ALL=C sort -u | paste -sd, -
 }
 
