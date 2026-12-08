@@ -375,7 +375,9 @@ if [[ -n "$STANDALONE_JDK" ]]; then
   fi
   STANDALONE_BUNDLE="$WORK/standalone-bundle"
   cp -R "$BUNDLE" "$STANDALONE_BUNDLE"
-  cp -R "$WORK/standalone-runtime" "$STANDALONE_BUNDLE/runtime"
+  # Dereference jlink's internal POSIX symlinks (e.g. runtime/legal/*/LICENSE -> ../java.base/*)
+  # so the staged standalone archive contains only regular files.
+  cp -RL "$WORK/standalone-runtime" "$STANDALONE_BUNDLE/runtime"
   cat >"$STANDALONE_BUNDLE/README.md" <<README
 # cardano-bean node $VERSION — $OS/$ARCH — standalone
 
