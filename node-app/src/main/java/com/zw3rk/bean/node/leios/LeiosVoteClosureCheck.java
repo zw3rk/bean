@@ -128,4 +128,14 @@ public interface LeiosVoteClosureCheck {
       long announceSlot, byte[] ebHash, List<byte[]> closure, LedgerHandle announcerLedger) {
     return check(announceSlot, ebHash, closure);
   }
+
+  /**
+   * Witness triples the shared verification cache answered (no Ed25519 ran for them) during the
+   * current thread's last {@link #check(long, byte[], List, LedgerHandle)}. The producer reads
+   * this right after the check returns, on the same thread, to log the vote-path line's {@code
+   * cacheHits=}. The default (test doubles that verify nothing) reports zero.
+   */
+  default long lastCacheHits() {
+    return 0;
+  }
 }

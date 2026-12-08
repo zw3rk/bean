@@ -25,9 +25,11 @@ import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Set;
+import java.util.Collection;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.ForkJoinWorkerThread;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.function.Supplier;
 
 /**
@@ -85,12 +87,32 @@ public final class Witnessing {
    * Scoped memo of exact {@code (vkey, txId, sig)} byte triples verified before taking the mempool
    * monitor. Inside the monitor, only exact matches in this memo skip Ed25519 verification; every
    * non-matching or unverified witness is verified for real.
+   *
+   * <p>Public so the vote-time EB pre-verify ({@link #preverifyBatch}) can hand the sequential
+   * UTxO fold the triples it already verified, exactly like the mempool hands its admission
+   * decision the triples its pre-decode verified.
    */
-  static final class Preverified {
+  public static final class Preverified {
     private final Set<VerifiedTriple> verified;
 
     Preverified(Set<VerifiedTriple> verified) {
       this.verified = verified;
+    }
+
+    /** An empty memo: nothing is pre-verified. */
+    public static Preverified empty() {
+      return new Preverified(Set.of());
+    }
+
+    /** The union of several memos — every triple any of them verified. */
+    public static Preverified union(Collection<Preverified> memos) {
+      Set<VerifiedTriple> all = new HashSet<>();
+      for (Preverified memo : memos) {
+        if (memo != null) {
+          all.addAll(memo.verified);
+        }
+      }
+      return new Preverified(all);
     }
 
     boolean isVerified(byte[] vkey, byte[] txId, byte[] signature) {
@@ -118,7 +140,14 @@ public final class Witnessing {
     if (obs != null) {
       obs.run();
     }
-    return Ed25519.verify(vkey, txId, signature);
+    boolean ok = Ed25519.verify(vkey, txId, signature);
+    if (ok) {
+      // Publish the verdict process-wide: a triple that verified is a pure mathematical fact,
+      // so the vote-time EB pre-verify (or any later admission) may skip re-running it. Records
+      // only passes — a failure is simply absent, and the path that saw it reports it as usual.
+      WitnessVerificationCache.installed().noteVerified(vkey, txId, signature);
+    }
+    return ok;
   }
 
   static boolean bootstrapSignatureValid(WitnessSet.BootstrapWitness.Valid witness, byte[] txId) {
@@ -166,7 +195,14 @@ public final class Witnessing {
     return new Preverified(verified);
   }
 
-  static <T> T withPreverified(Preverified preverified, Supplier<T> action) {
+  /**
+   * Run {@code action} with {@code preverified} installed as the current thread's skip-memo: any
+   * exact triple it contains skips Ed25519 verification in {@link #vkeyWitnessesValid}, {@link
+   * #invalidVkeys} and {@link #bootstrapSignatureValid}. The vote-time EB fold uses this to skip
+   * the crypto its parallel pre-verify already ran; the completeness and state-dependent checks
+   * still run, so skipping is purely a performance hint and never changes a verdict.
+   */
+  public static <T> T withPreverified(Preverified preverified, Supplier<T> action) {
     if (preverified == null) {
       return action.get();
     }
@@ -181,6 +217,88 @@ public final class Witnessing {
         CURRENT_PREVERIFIED.set(previous);
       }
     }
+  }
+
+  /** The result of one vote-time witness pre-verify batch. */
+  public record BatchPreverify(Preverified preverified, long cacheHits, int pairs) {}
+
+  /**
+   * Verify one transaction's vkey and bootstrap witnesses against the shared {@link
+   * WitnessVerificationCache}, consulting it before reaching for Ed25519.
+   *
+   * <p>Only exact triples the cache remembers skip verification; every other witness is verified
+   * for real (which also records the pass for the next caller). An invalid witness is simply
+   * absent from the returned memo, so the sequential fold that consumes the memo re-verifies it
+   * and reports the exact same {@code InvalidWitnessesUTXOW} failure, at the same closure index,
+   * as a run without pre-verification. Bootstrap witnesses below the well-formed shape (32-byte
+   * vkey, 64-byte signature) are left for the sequential path, which owns their malformed-shape
+   * errors.
+   *
+   * @param cacheHits incremented once per triple the cache answered (no crypto ran for it)
+   */
+  public static Preverified preverifyCached(TxWitnesses pair, LongAdder cacheHits) {
+    WitnessVerificationCache cache = WitnessVerificationCache.installed();
+    byte[] txId = pair.tx().txId();
+    Set<VerifiedTriple> verified = new HashSet<>();
+    for (WitnessSet.VkeyWitness witness : pair.witnessSet().vkeyWitnesses()) {
+      if (cache.isVerified(witness.vkey(), txId, witness.signature())) {
+        cacheHits.increment();
+        verified.add(new VerifiedTriple(witness.vkey(), txId, witness.signature()));
+      } else if (verifyEd25519(witness.vkey(), txId, witness.signature())) {
+        verified.add(new VerifiedTriple(witness.vkey(), txId, witness.signature()));
+      }
+    }
+    for (WitnessSet.BootstrapWitness witness : pair.witnessSet().bootstrapWitnesses()) {
+      if (!(witness instanceof WitnessSet.BootstrapWitness.Valid valid)
+          || valid.vkey().length != 32
+          || valid.signature().length != 64) {
+        continue; // malformed: the sequential path reports it, exactly as before
+      }
+      if (cache.isVerified(valid.vkey(), txId, valid.signature())) {
+        cacheHits.increment();
+        verified.add(new VerifiedTriple(valid.vkey(), txId, valid.signature()));
+      } else if (verifyEd25519(valid.vkey(), txId, valid.signature())) {
+        verified.add(new VerifiedTriple(valid.vkey(), txId, valid.signature()));
+      }
+    }
+    return new Preverified(verified);
+  }
+
+  /**
+   * Verify every witness of every pair in {@code batch} ahead of the sequential UTxO fold —
+   * either across {@link #VKEY_POOL} ({@code parallel}) or on this thread — and return the memo
+   * the fold consumes via {@link #withPreverified} plus the number of triples the shared cache
+   * answered.
+   *
+   * <p>Witness verification is pure (a signature over the txId, no ledger state), so running it
+   * as one pass ahead of the sequential fold is sound; the fold's own checks (completeness,
+   * inputs-exist, conservation, validity intervals) still run per transaction, in order, so the
+   * first failure reported is exactly the sequential run's. An empty batch returns an empty memo.
+   */
+  public static BatchPreverify preverifyBatch(List<TxWitnesses> batch, boolean parallel) {
+    if (batch.isEmpty()) {
+      return new BatchPreverify(Preverified.empty(), 0, 0);
+    }
+    LongAdder cacheHits = new LongAdder();
+    List<Preverified> memos;
+    if (parallel) {
+      // The terminal op runs on a VKEY_POOL worker, so the stream forks its splits back to that
+      // same pool instead of the common pool (as in #allVkeyWitnessesValid).
+      memos =
+          VKEY_POOL.submit(
+                  () ->
+                      batch.parallelStream()
+                          .map(pair -> preverifyCached(pair, cacheHits))
+                          .toList())
+              .join();
+    } else {
+      List<Preverified> serial = new ArrayList<>(batch.size());
+      for (TxWitnesses pair : batch) {
+        serial.add(preverifyCached(pair, cacheHits));
+      }
+      memos = serial;
+    }
+    return new BatchPreverify(Preverified.union(memos), cacheHits.sum(), batch.size());
   }
 
   /**

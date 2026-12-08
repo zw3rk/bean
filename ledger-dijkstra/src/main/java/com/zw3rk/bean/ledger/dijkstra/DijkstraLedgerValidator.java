@@ -38,6 +38,7 @@ import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.ledger.conway.ValueConservation;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
+import com.zw3rk.bean.ledger.conway.Witnessing;
 import java.lang.foreign.MemorySegment;
 import java.math.BigInteger;
 import java.util.ArrayList;
@@ -939,6 +940,39 @@ public final class DijkstraLedgerValidator {
    * #validate} too (X42). A <em>parent</em>-level certificate or governance action folds in every
    * generation.
    */
+  /**
+   * The per-level witness-check pairs for {@code decoded}, in fold order (sub levels in wire
+   * order, then the parent) — the exact {@code (transaction, witness set)} pairs {@link
+   * #validate(DijkstraTx.DecodedTransaction, long)} verifies vkey witnesses against, built from
+   * the same level projections and the same typed witness sets.
+   *
+   * <p>This is the vote-time parallel pre-verify's input: witness verification is pure (a
+   * signature over the level's own id), so verifying these pairs ahead of the sequential fold —
+   * via {@link Witnessing#preverifyBatch} — and handing the memo to the fold via {@link
+   * Witnessing#withPreverified} skips only redundant Ed25519 crypto. The fold's own checks still
+   * run per transaction, in order, so the first failure reported is exactly the sequential run's.
+   *
+   * <p>A transaction carrying a witness-set novelty the typed decoder defers throws here, exactly
+   * as validation would; a pre-verify caller must treat that as "no pre-verify for this
+   * transaction" and let the sequential fold report it.
+   */
+  public static List<Witnessing.TxWitnesses> vkeyWitnessPairs(
+      DijkstraTx.DecodedTransaction decoded) {
+    List<SubTransaction> subs = decoded.body().subTransactionsDecoded().orElse(List.of());
+    List<TxLevelProjection.TxLevel> levels =
+        conwayLevels(decoded.rawBody(), decoded.body(), subs);
+    List<Witnessing.TxWitnesses> out = new ArrayList<>(levels.size());
+    for (int i = 0; i < subs.size(); i++) {
+      out.add(
+          new Witnessing.TxWitnesses(
+              levels.get(i).tx(), requireTypedSubWitnessSet(subs.get(i))));
+    }
+    out.add(
+        new Witnessing.TxWitnesses(
+            levels.get(levels.size() - 1).tx(), requireTypedWitnessSet(decoded)));
+    return List.copyOf(out);
+  }
+
   public static List<TxLevelProjection.TxLevel> conwayLevels(
       DijkstraTx.DecodedTransaction decoded) {
     return conwayLevels(

@@ -29,6 +29,7 @@ import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.ValidationException;
+import com.zw3rk.bean.ledger.conway.Witnessing;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraLedgerValidator;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraTransaction;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraTx;
@@ -172,6 +173,48 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
    * window.
    */
   private static final long MEMO_RETENTION_SLOTS = 4_320;
+
+  /**
+   * Kill-switch for the witness pre-verify's worker-pool fan-out ({@value}). Default {@code
+   * true}: VKey witnesses are verified in parallel ahead of the sequential UTxO fold. {@code
+   * -Dcardano.bean.leios.validate.parallel=false} falls back to the sequential pre-verify (the
+   * shared witness cache is still consulted, only the worker pool is bypassed).
+   */
+  public static final String PARALLEL_PROPERTY = "cardano.bean.leios.validate.parallel";
+
+  /**
+   * Closure sizes at or above which the witness pre-verify fans out to the worker pool ({@value},
+   * default 16). Below it the pre-verify runs serially on this thread: dispatching a handful of
+   * verifies costs more than the verifies themselves.
+   */
+  public static final String PARALLEL_THRESHOLD_PROPERTY =
+      "cardano.bean.leios.validate.parallelThreshold";
+
+  /** Default for {@link #PARALLEL_THRESHOLD_PROPERTY}: EBs of 16+ txs pre-verify in parallel. */
+  static final int PARALLEL_THRESHOLD_DEFAULT = 16;
+
+  /**
+   * Whether the witness pre-verify may use the worker pool (default true; see {@link
+   * #PARALLEL_PROPERTY}). Read per EB so tests and operators can flip it without a restart.
+   */
+  static boolean parallelEnabled() {
+    String value = System.getProperty(PARALLEL_PROPERTY);
+    return value == null || Boolean.parseBoolean(value);
+  }
+
+  /** The closure size at which the witness pre-verify fans out (see {@link
+   * #PARALLEL_THRESHOLD_PROPERTY}). */
+  static int parallelThreshold() {
+    String value = System.getProperty(PARALLEL_THRESHOLD_PROPERTY);
+    if (value == null) {
+      return PARALLEL_THRESHOLD_DEFAULT;
+    }
+    try {
+      return Math.max(1, Integer.parseInt(value));
+    } catch (NumberFormatException bad) {
+      return PARALLEL_THRESHOLD_DEFAULT;
+    }
+  }
 
   private final Supplier<LedgerHandle> liveBase;
   private final Mode mode;
@@ -414,7 +457,7 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
     }
     EbFoldingBlockSink.Verdict verdict =
         computeVerdict(
-            announceSlot, ebHash, closure, null, true, Math.max(announceSlot, certifySlot));
+            announceSlot, ebHash, closure, null, true, Math.max(announceSlot, certifySlot), null);
     if (verdict.decision() == EbFoldingBlockSink.Verdict.Decision.UNJUDGED_ACCOUNT_STATE_AHEAD) {
       unjudgedMemo.put(key, new UnjudgedMemo(certifySlot, verdict));
       pruneMemo(Math.max(announceSlot, certifySlot));
@@ -660,7 +703,33 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
   public EbFoldingBlockSink.Verdict validateForVote(
       long announceSlot, byte[] ebHash, List<byte[]> closure, LedgerHandle announcerLedger) {
     // NO_CERTIFY_SLOT: the vote path never classifies a verdict as unjudged; it is unchanged.
-    return computeVerdict(announceSlot, ebHash, closure, announcerLedger, false, NO_CERTIFY_SLOT);
+    AtomicLong voteHits = new AtomicLong();
+    try {
+      return computeVerdict(
+          announceSlot, ebHash, closure, announcerLedger, false, NO_CERTIFY_SLOT, voteHits);
+    } finally {
+      voteCacheHits.set(voteCacheHits.get() + voteHits.get());
+    }
+  }
+
+  /**
+   * Witness triples the shared {@link
+   * com.zw3rk.bean.ledger.conway.WitnessVerificationCache} answered (no Ed25519 ran for them)
+   * during the current thread's last {@link #validateForVote}, drained by {@link
+   * #consumeVoteCacheHits}. Thread-local: concurrent votes on different threads each see their
+   * own count.
+   */
+  private final ThreadLocal<Long> voteCacheHits = ThreadLocal.withInitial(() -> 0L);
+
+  /**
+   * The current thread's {@link #validateForVote} witness-cache hits, drained (reset to zero).
+   * The producer reads this right after its vote-time check returns, on the same thread, to log
+   * the vote-path line's {@code cacheHits=}.
+   */
+  public long consumeVoteCacheHits() {
+    long hits = voteCacheHits.get();
+    voteCacheHits.remove();
+    return hits;
   }
 
   /** {@link #computeVerdict}'s "not the fold path": no account-state-ahead classification. */
@@ -683,7 +752,8 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
       List<byte[]> closure,
       LedgerHandle announcerLedger,
       boolean countMonitored,
-      long certifySlot) {
+      long certifySlot,
+      AtomicLong voteHitsOut) {
     // The fold path passes null and reads liveBase, which that caller sampled before the CertRB.
     // A vote passes the announcer snapshot and must not fall through to the tip.
     LedgerHandle base =
@@ -787,17 +857,28 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
     } else {
       applier.beginAccountsPass(closure);
     }
+    // B-EB-PARALLEL: verify every closure witness ahead of the sequential UTxO fold (Ed25519
+    // and hashing are pure and stateless across txs) and hand the memo to the fold, which skips
+    // only the now-redundant crypto. The fold below still runs every state-dependent check per
+    // transaction, in EB order, so the first failure reported is exactly the sequential run's.
+    Witnessing.BatchPreverify preverify = preverifyWitnesses(decodedTxs);
+    if (voteHitsOut != null) {
+      voteHitsOut.set(preverify.cacheHits());
+    }
     try {
-      return foldClosure(
-          applier,
-          base,
-          announceSlot,
-          ebHash,
-          closure,
-          decodedTxs,
-          decodeErrors,
-          accountStateAhead,
-          certifySlot);
+      return Witnessing.withPreverified(
+          preverify.preverified(),
+          () ->
+              foldClosure(
+                  applier,
+                  base,
+                  announceSlot,
+                  ebHash,
+                  closure,
+                  decodedTxs,
+                  decodeErrors,
+                  accountStateAhead,
+                  certifySlot));
     } finally {
       applier.endAccountsPass();
       if (countMonitored) {
@@ -807,6 +888,41 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
             HexFormat.of().formatHex(ebHash), Math.max(announceSlot, certifySlot), applier);
       }
     }
+  }
+
+  /**
+   * Collect every decodable closure entry's per-level witness pairs and verify them ahead of the
+   * sequential fold, consulting the shared witness cache first.
+   *
+   * <p>Entries that failed to decode contribute nothing here — the fold reports them at their own
+   * index, exactly as before. A transaction whose witness set the typed decoder defers likewise
+   * contributes nothing: the fold re-derives it and reports the deferral. Either way the
+   * pre-verify never changes which entry fails or why; it only lets the fold skip Ed25519 work
+   * for triples that already verified.
+   *
+   * <p>Fans out to the worker pool at or above {@link #parallelThreshold()} closure entries
+   * (kill-switch: {@link #PARALLEL_PROPERTY}); below it — or with the switch off — the same
+   * cache-aware verify runs serially on this thread.
+   */
+  private static Witnessing.BatchPreverify preverifyWitnesses(
+      DijkstraTx.DecodedTransaction[] decodedTxs) {
+    List<Witnessing.TxWitnesses> pairs = new ArrayList<>();
+    for (DijkstraTx.DecodedTransaction decoded : decodedTxs) {
+      if (decoded == null) {
+        continue;
+      }
+      try {
+        pairs.addAll(DijkstraLedgerValidator.vkeyWitnessPairs(decoded));
+      } catch (RuntimeException deferred) {
+        // A witness-set novelty (or any decode-shape refusal) the fold reports itself.
+      }
+    }
+    if (pairs.isEmpty()) {
+      return new Witnessing.BatchPreverify(Witnessing.Preverified.empty(), 0, 0);
+    }
+    int closures = decodedTxs.length;
+    boolean parallel = parallelEnabled() && closures >= parallelThreshold();
+    return Witnessing.preverifyBatch(pairs, parallel);
   }
 
   /**
