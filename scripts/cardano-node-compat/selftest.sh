@@ -107,6 +107,40 @@ expect_reject() {
   fi
 }
 
+# staged_config_matches <name> <src-config> <staged-config>: the staged
+# db/bean/config.json sibling carries every non-genesis key unchanged, and
+# every non-empty *GenesisFile pointer rebased to absolute against the source
+# config's dir (relative "../genesis/..." pointers break two directories
+# deeper under db/bean/ — the 2026-12-08 ci-test-30m wedge). Each rebased
+# pointer must name an existing file.
+staged_config_matches() {
+  local name="$1" src="$2" staged="$3"
+  if python3 - "$src" "$staged" >"$T/staged-match.out" 2>&1 <<'EOF'; then
+import json, os, sys
+src, staged = sys.argv[1], sys.argv[2]
+a = json.load(open(src)); b = json.load(open(staged))
+base = os.path.dirname(os.path.abspath(src))
+keys = ("ByronGenesisFile", "ShelleyGenesisFile", "AlonzoGenesisFile",
+        "ConwayGenesisFile", "DijkstraGenesisFile")
+for k in keys:
+    v = a.get(k)
+    want = (os.path.normpath(os.path.join(base, v))
+            if isinstance(v, str) and v and not os.path.isabs(v) else v)
+    if b.get(k) != want:
+        sys.exit("genesis pointer %r: staged %r != rebased %r" % (k, b.get(k), want))
+    if isinstance(want, str) and want and not os.path.isfile(want):
+        sys.exit("genesis pointer %r names unreadable file %r" % (k, want))
+rest_a = {k: v for k, v in a.items() if k not in keys}
+rest_b = {k: v for k, v in b.items() if k not in keys}
+if rest_a != rest_b:
+    sys.exit("non-genesis keys differ")
+EOF
+    ok "$name"
+  else
+    bad "$name" "$(cat "$T/staged-match.out")"
+  fi
+}
+
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
 
@@ -240,11 +274,37 @@ BEAN_COMPAT_DRY_RUN=1 BEAN_COMPAT_RUN_ID=t1b "$WRAP" --config config-wb.json \
   --database-path db --topology topology.json --port 3001 --socket-path node.socket \
   --bulk-credentials-file "$T/bulk.json" 2>"$T/alonzo-err.log" >/dev/null || alonzo_rc=$?
 if (( alonzo_rc == 0 )) && cmp -s "$T/wb/genesis/genesis.alonzo.json" "db/bean/alonzo-genesis.json" \
-  && cmp -s config-wb.json "db/bean/config.json" \
   && ! grep -q "AlonzoGenesisFile is ignored" "$T/alonzo-err.log"; then
   ok "alonzo-staged-when-scheduled (+config.json)"
 else
   bad "alonzo-staged-when-scheduled" "exit=$alonzo_rc stderr was: $(cat "$T/alonzo-err.log")"
+fi
+# The staged config.json sibling rebases relative *GenesisFile pointers to
+# absolute (readable from db/bean/) and keeps every other key unchanged.
+staged_config_matches "alonzo-staged-config-rebased" config-wb.json "db/bean/config.json"
+
+# Regression pin for the 2026-12-08 ci-test-30m wedge: the staged
+# db/bean/config.json must name genesis files the JVM can actually read FROM
+# db/bean/ — relative "../genesis/..." pointers broke two directories deeper
+# (db/bean/../genesis/ does not exist), leaving the node with no network
+# parameters. Every non-empty *GenesisFile pointer in the staged sibling must
+# therefore resolve (against the staged file's own dir, exactly as the JVM
+# reads it) to an existing file.
+if python3 - "$NODE0/db/bean/config.json" 2>"$T/rebased-err.log" <<'EOF'; then
+import json, os, sys
+staged = sys.argv[1]
+cfg = json.load(open(staged))
+base = os.path.dirname(os.path.abspath(staged))
+for k in ("ByronGenesisFile", "ShelleyGenesisFile", "AlonzoGenesisFile",
+          "ConwayGenesisFile", "DijkstraGenesisFile"):
+    v = cfg.get(k)
+    if isinstance(v, str) and v:
+        p = v if os.path.isabs(v) else os.path.normpath(os.path.join(base, v))
+        assert os.path.isfile(p), "%s resolves to missing file %s" % (k, p)
+EOF
+  ok "staged-config-genesis-pointers-readable-from-db-bean"
+else
+  bad "staged-config-genesis-pointers-readable-from-db-bean" "$(cat "$T/rebased-err.log")"
 fi
 
 # 1c. the same AlonzoGenesisFile on an UNSCHEDULED config keeps the prior
@@ -595,12 +655,12 @@ dij_rc="${dij_rc-0}"
 if (( dij_rc == 0 )) && [[ "$dij_out" == *"--leios"* ]] \
   && cmp -s "$T/dij/dijkstra-d48912.json" "$T/dij/db/bean/dijkstra-genesis.json" \
   && cmp -s "$T/dij/genesis/genesis.alonzo.json" "$T/dij/db/bean/alonzo-genesis.json" \
-  && cmp -s "$T/dij/genesis/genesis.conway.json" "$T/dij/db/bean/conway-genesis.json" \
-  && cmp -s "$T/dij/config.json" "$T/dij/db/bean/config.json"; then
+  && cmp -s "$T/dij/genesis/genesis.conway.json" "$T/dij/db/bean/conway-genesis.json"; then
   ok "dijkstra-staged-fixed-name (+ --leios, +alonzo/conway/config)"
 else
   bad "dijkstra-staged-fixed-name (+ --leios)" "exit=$dij_rc out=$dij_out"
 fi
+staged_config_matches "dijkstra-staged-config-rebased" "$T/dij/config.json" "$T/dij/db/bean/config.json"
 expect_reject "dijkstra-dangling-pointer" "DijkstraGenesisFile not found" \
   --config "$T/dij/config-dangling.json" --database-path "$T/dij/db2" --port 3001
 
@@ -1183,13 +1243,13 @@ BEAN_COMPAT_DRY_RUN=1 BEAN_COMPAT_RUN_ID=birth "$WRAP" --config "$T/birth/config
 birth_out="$(cat "$T/birth.out")"
 if (( birth_rc == 0 )) && [[ "$birth_out" == exec*"run-node"* ]] \
   && cmp -s "$T/birth/genesis/genesis.alonzo.json" "$T/birth/db/bean/alonzo-genesis.json" \
-  && cmp -s "$T/birth/config.json" "$T/birth/db/bean/config.json" \
   && grep -q '"birthEra": "Conway"' "$T/birth/db/bean/manifest.json" \
   && grep -q '"genesisProtocolMajor": "8"' "$T/birth/db/bean/manifest.json"; then
   ok "birth-conway-major8-accepted (+alonzo/config staged, manifest birthEra)"
 else
   bad "birth-conway-major8-accepted" "exit=$birth_rc out=$birth_out err=$(cat "$T/birth.err")"
 fi
+staged_config_matches "birth-staged-config-rebased" "$T/birth/config.json" "$T/birth/db/bean/config.json"
 expect_reject "birth-gap-refused (Mary trigger absent)" "born in Allegra" \
   --config "$T/birth/config-gap.json" --database-path "$T/birth/db-gap" --port 3001
 expect_reject "birth-late-refused (Conway trigger at 5)" "born at epoch 0 only" \

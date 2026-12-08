@@ -166,9 +166,9 @@ final class Regression_hdr27_1_max_block_header_size_enforced {
     exact.setMaxBlockHeaderSize(() -> (long) raw.length);
     assertTrue(exact.verify(header(5, 6, new byte[raw.length])), "length == max must pass");
 
-    // CN49 (owner ruling 2026-12-06, aligned with EnvelopeChecks.hs:86): a WIRED source that
-    // answers 0 no longer fails open for PeerHeaderValidator — see cn49_* below. HeaderMonitor
-    // (observe-only) keeps its fail-open reading, asserted further down.
+    // CN49 revised (the 2026-12-08 from-genesis wedge): a WIRED source that answers 0 fails
+    // open for PeerHeaderValidator too — see cn49_* below — matching HeaderMonitor
+    // (observe-only), asserted further down. Only a KNOWN exceeded bound refuses.
 
     PeerHeaderValidator unwired = validator(counters(ISSUER, 5));
     assertTrue(
@@ -190,33 +190,47 @@ final class Regression_hdr27_1_max_block_header_size_enforced {
 
   // ---- CN49: a wired-but-unreadable bound refuses; a fully unwired validator still passes -------
 
-  /** CN49 (-): a wired source answering 0 refuses an oversize AND an ordinary header. */
+  /**
+   * CN49 revised (the 2026-12-08 from-genesis wedge): a wired source answering 0 — or throwing —
+   * means the bound is UNKNOWN, not zero, and fails open (counted, logged once), exactly like an
+   * unwired source and like the HeaderMonitor. Refusing on unknown wedged the header-first
+   * from-genesis follow on every header (a snapshot-less boot whose genesis files are unreadable
+   * leaves the BlockValidator on the shelley scalars, whose maxBlockHeaderSize is 0). A KNOWN
+   * bound the header exceeds still refuses — see minus_oversizeHeaderRefusedWithoutStateMutation.
+   */
   @Test
-  void cn49_wiredSourceAnsweringZeroRefuses() {
+  void cn49_wiredSourceAnsweringZeroFailsOpen() {
     PeerHeaderValidator v = validator(counters(ISSUER, 5));
     v.setMaxBlockHeaderSize(() -> 0L);
-    assertFalse(v.verify(header(5, 6, new byte[200])), "no bound to check against: refused");
+    assertTrue(
+        v.verify(header(5, 6, new byte[200])),
+        "an unknown bound must fail open (the header is admitted, counted below)");
+    assertEquals(1L, v.headerSizeUnknownCount(), "the unknown bound is counted, not silent");
+    // The admission is real: the header folds (its counter is recorded under the header's
+    // issuer identity, which this unit-test constructor carries verbatim).
     assertEquals(
-        Map.of(HexFormat.of().formatHex(Blake2b.hash224(ISSUER)), 5L),
-        v.opcertCountersSnapshot(),
-        "the refusal leaves the opcert baseline alone");
+        6L,
+        v.opcertCountersSnapshot().get(HexFormat.of().formatHex(ISSUER)),
+        "the admitted header advances the issuer's opcert counter");
   }
 
-  /** CN49 (-): a wired source that throws refuses, as does a throwing per-slot schedule. */
+  /** CN49 revised: a wired source that throws fails open, as does a throwing per-slot schedule. */
   @Test
-  void cn49_wiredSourceThatThrowsRefuses() {
+  void cn49_wiredSourceThatThrowsFailsOpen() {
     PeerHeaderValidator flat = validator(counters(ISSUER, 5));
     flat.setMaxBlockHeaderSize(
         () -> {
           throw new IllegalStateException("pparams unreadable");
         });
-    assertFalse(flat.verify(header(5, 6, new byte[10])));
+    assertTrue(flat.verify(header(5, 6, new byte[10])), "a throwing source fails open");
+    assertEquals(1L, flat.headerSizeUnknownCount());
     PeerHeaderValidator perSlot = validator(counters(ISSUER, 5));
     perSlot.setMaxBlockHeaderSizeAt(
         slot -> {
           throw new IllegalStateException("schedule unreadable");
         });
-    assertFalse(perSlot.verify(header(5, 6, new byte[10])));
+    assertTrue(perSlot.verify(header(5, 6, new byte[10])), "a throwing schedule fails open");
+    assertEquals(1L, perSlot.headerSizeUnknownCount());
   }
 
   /** CN49 (+): fully unwired (fixture) validators and readable bounds still admit. */

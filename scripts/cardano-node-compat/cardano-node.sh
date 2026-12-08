@@ -642,7 +642,28 @@ fi
 # pinned by the birth-conway-major10-accepted selftest case. Legacy boots keep
 # prior behaviour.
 if (( FORK_COUNT > 0 )); then
-  cp "$CONFIG" "$DB_DIR/config.json"
+  # The JVM reads this sibling for the Test*HardForkAtEpoch schedule AND the
+  # *GenesisFile pointers (relative to the staged file's own dir). Staging it
+  # verbatim broke every relative pointer ("../genesis/..." resolves two
+  # directories deeper, under db/bean/, where no genesis/ exists) — the
+  # 2026-12-08 ci-test-30m wedge: unreadable genesis files meant no network
+  # parameters, so the header-size bound stayed unknown. Rebase relative
+  # genesis pointers to absolute against the --config file's dir; absolute
+  # pointers, empty/missing keys and every other key pass through unchanged.
+  python3 - "$CONFIG" "$DB_DIR/config.json" <<'EOF'
+import json, os, sys
+src, dst = sys.argv[1], sys.argv[2]
+cfg = json.load(open(src))
+base = os.path.dirname(os.path.abspath(src))
+for k in ("ByronGenesisFile", "ShelleyGenesisFile", "AlonzoGenesisFile",
+          "ConwayGenesisFile", "DijkstraGenesisFile"):
+    v = cfg.get(k)
+    if isinstance(v, str) and v and not os.path.isabs(v):
+        cfg[k] = os.path.normpath(os.path.join(base, v))
+with open(dst, "w") as f:
+    json.dump(cfg, f, indent=2)
+    f.write("\n")
+EOF
 fi
 if [[ -n "${DIJKSTRA_GEN-}" ]]; then
   [[ -f "$DIJKSTRA_GEN" ]] || fail "--config DijkstraGenesisFile not found: $DIJKSTRA_GEN"

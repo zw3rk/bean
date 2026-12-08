@@ -433,12 +433,24 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
   private java.util.function.LongUnaryOperator maxBlockHeaderSizeAt;
 
   /**
-   * HDR27-1: wire the flat max block-header size (the snapshot's served pparams). Once wired, a source that
-   * fails or answers 0 refuses headers (CN49), as the reference does.
+   * HDR27-1: wire the flat max block-header size (the snapshot's served pparams). A wired source
+   * that fails or answers 0 means the bound is UNKNOWN, not zero: the check fails open (counted,
+   * logged once), exactly like an unwired source. A known bound the header exceeds still refuses.
    */
   public void setMaxBlockHeaderSize(java.util.function.LongSupplier source) {
     this.maxBlockHeaderSize = source;
   }
+
+  /** Headers admitted with an unknown header-size bound (never folded unjudged — see verify). */
+  private final java.util.concurrent.atomic.AtomicLong headerSizeUnknownCount =
+      new java.util.concurrent.atomic.AtomicLong();
+
+  /** How many headers were admitted with an unknown header-size bound — the count the test asserts. */
+  long headerSizeUnknownCount() {
+    return headerSizeUnknownCount.get();
+  }
+
+  private boolean loggedHeaderSizeUnknown;
 
   /** Whether K-OBSOLETE and HDR27-1 both have a source (ZD58 wiring check). */
   boolean headerEnvelopeArmed() {
@@ -819,14 +831,29 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     // against the bound in force at its slot. Before the Leios checks and before any state
     // mutation, so an oversize header is refused with nothing to unwind — and never recorded as
     // HEADER_CRYPTO (a bloated envelope is not a crypto failure, and must not de-peer the issuer).
-    // CN49: fully unwired (no source at all: fixtures, a boot with no parameters) means no check;
-    // a WIRED source that answers 0 or throws refuses (the reference reads ccMaxBHSize
-    // unconditionally and never admits a header it cannot size-check).
+    // An UNAVAILABLE bound (a wired source that answers 0 or throws) fails OPEN — counted and
+    // logged once, never recorded as HEADER_CRYPTO (a missing bound is not a crypto failure, and
+    // must not de-peer the issuer). CN49 read the reference's unconditional ccMaxBHSize as
+    // "refuse when unknown", but the reference always HAS ledger state when it validates headers
+    // while bean's header-first from-genesis follow validates headers before any parameters exist
+    // (a snapshot-less boot whose genesis files are unreadable leaves the BlockValidator on the
+    // shelley scalars, whose maxBlockHeaderSize is 0). Refusing on unknown wedged the follow on
+    // EVERY header — CandidateFragment.extend false at the first block, the 2026-12-08
+    // ci-test-30m from-genesis wedge. A KNOWN bound the header exceeds still refuses below.
     long maxBhSize = maxBlockHeaderSizeAt(slot);
     if (maxBhSize == HeaderValidationSources.BOUND_UNAVAILABLE && header.rawHeader() != null) {
-      return false;
-    }
-    if (maxBhSize > 0 && header.rawHeader() != null && header.rawHeader().length > maxBhSize) {
+      headerSizeUnknownCount.incrementAndGet();
+      if (!loggedHeaderSizeUnknown) {
+        loggedHeaderSizeUnknown = true;
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "[multipeer] header at slot %d admitted with an UNKNOWN maxBlockHeaderSize bound"
+                    + " (the wired source cannot answer — no parameters yet, not an oversize"
+                    + " header); failing open, counted thereafter",
+                slot));
+      }
+    } else if (maxBhSize > 0 && header.rawHeader() != null && header.rawHeader().length > maxBhSize) {
       return false;
     }
 
