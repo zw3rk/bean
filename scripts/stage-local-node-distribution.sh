@@ -177,7 +177,7 @@ standalone_java_modules() {
   {
     printf '%s\n' "$STANDALONE_BASELINE_MODULES" | tr ',' '\n'
     printf '%s\n' "$found" | tr ',' '\n'
-  } | sed 's/[[:space:]]//g' | grep -E '^[a-z][a-z0-9._]*$' | LC_ALL=C sort -u | paste -sd, -
+  } | sed 's/[[:space:]]//g' | grep -E '^[a-z][a-z0-9._]*$' | grep -vx 'java.desktop' | LC_ALL=C sort -u | paste -sd, -
 }
 
 [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] \

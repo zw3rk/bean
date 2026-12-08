@@ -281,7 +281,14 @@ def main():
             if NIX in data:
                 report.fail(rel, "contains a /nix/store reference")
             try:
-                if data[:4] == b"\x7fELF":
+                if rel.startswith("runtime/"):
+                    # Bundled jlink Java runtime (upstream Temurin): still checked for /nix/store
+                    # bytes (above) and symlinks, plus nested archives; skip the lib-native/
+                    # RPATH and glibc-base-set rules since JDK internals link $ORIGIN/@rpath and
+                    # sibling libjvm/libjava/libjli libraries by design.
+                    if data[:4] == b"PK\x03\x04":
+                        scan_archive(rel, data, report)
+                elif data[:4] == b"\x7fELF":
                     check_elf(rel, data, report, max_glibc)
                 elif data[:4] in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe") and (
                         data[:4] != b"\xca\xfe\xba\xbe" or struct.unpack_from(">I", data, 4)[0] < 16):
