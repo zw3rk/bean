@@ -17,11 +17,8 @@
 package com.zw3rk.bean.network.protocols.leios.regression;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.MuxChannel;
@@ -61,11 +58,13 @@ import org.junit.jupiter.api.Timeout;
  * waits up to {@code deactivateTimeout} (300 s) for the reply. After the first hot period ended
  * (cleanly: {@code MsgCanceled}, then {@code MsgDone}), the next period's {@code RequestNext} and
  * {@code MsgQuit} got no reply, and the peer dropped the connection 300 s later. A probe on a W49
- * relay showed exactly that. The same hang followed a violation.
+ * relay showed exactly that.
  *
- * <p>The fix restarts both responders per instance, each LeiosNotify instance on a fresh
- * subscription (the previous one closed). Every case runs two hot periods on ONE connection; each
- * is RED before the fix, where the second period's reply never comes.
+ * <p>The fix restarts both responders after each clean end, each LeiosNotify instance on its own
+ * subscription, opened on its first request and closed when it ends. Every case runs two or more
+ * hot periods on ONE connection; each is RED before the fix, where the second period's reply never
+ * comes. The unclean ends and the warm period are covered by {@link
+ * Regression_leios_responders_unclean_end_and_warm_period}.
  */
 final class Regression_leios_responders_restart_per_hot_period {
 
@@ -101,19 +100,14 @@ final class Regression_leios_responders_restart_per_hot_period {
     };
   }
 
-  /** A notification source the test feeds; {@link #DROP} makes {@code next()} report a lag drop. */
+  /** A notification source the test feeds. */
   private static final class ScriptedSource implements DemoLeiosNotifyServer.Source, AutoCloseable {
-    static final Object DROP = new Object();
-    final LinkedBlockingQueue<Object> queue = new LinkedBlockingQueue<>();
+    final LinkedBlockingQueue<DemoLeiosNotify> queue = new LinkedBlockingQueue<>();
     volatile boolean closed;
 
     @Override
     public DemoLeiosNotify next() throws InterruptedException {
-      Object next = queue.take();
-      if (next == DROP) {
-        throw new DemoLeiosNotifyServer.SubscriptionDroppedException();
-      }
-      return (DemoLeiosNotify) next;
+      return queue.take();
     }
 
     @Override
@@ -184,10 +178,6 @@ final class Regression_leios_responders_restart_per_hot_period {
     assertInstanceOf(DemoLeiosNotify.Done.class, receiveNotify(notify));
   }
 
-  private static byte[] malformed() {
-    return new CborWriter().writeArrayHeader(1).writeUInt(7).toByteArray();
-  }
-
   /** The probe's shape, on the real store: two parked periods, each closed by the quit. */
   @Test
   @Timeout(30)
@@ -217,25 +207,25 @@ final class Regression_leios_responders_restart_per_hot_period {
       relay.start();
       try (Socket socket = new Socket()) {
         MuxChannel notify = connect(socket, relay).channel(DemoLeiosNotify.MINI_PROTOCOL_ID);
-        await(() -> store.sources.size() == 1, "period 1 subscribes");
-
-        // Period 1: one notification, then a parked request cancelled by the quit.
+        // Period 1: one notification, then a parked request cancelled by the quit. The
+        // subscription opens on the first request.
         send(notify, new DemoLeiosNotify.RequestNext());
+        await(() -> store.sources.size() == 1, "period 1 subscribes on its first request");
         store.sources.get(0).queue.add(new DemoLeiosNotify.BlockTxsOffer(POINT));
         assertEquals(new DemoLeiosNotify.BlockTxsOffer(POINT), receiveNotify(notify));
         parkedPeriod(notify);
-        await(() -> store.sources.size() == 2, "period 2 subscribes afresh");
-        assertTrue(store.sources.get(0).closed, "period 1's subscription is closed");
+        await(() -> store.sources.get(0).closed, "period 1's subscription is closed");
+        assertEquals(1, store.sources.size(), "no subscription while the peer is warm");
 
-        // Period 2: served from the new subscription only.
+        // Period 2: served from a new subscription only.
         send(notify, new DemoLeiosNotify.RequestNext());
+        await(() -> store.sources.size() == 2, "period 2 subscribes afresh");
         store.sources.get(1).queue.add(new DemoLeiosNotify.BlockOffer(POINT, 99));
         assertEquals(new DemoLeiosNotify.BlockOffer(POINT, 99), receiveNotify(notify));
         send(notify, new DemoLeiosNotify.Quit());
         assertInstanceOf(DemoLeiosNotify.Done.class, receiveNotify(notify));
-        await(() -> store.sources.size() == 3, "period 3 subscribes afresh");
-        assertTrue(store.sources.get(1).closed, "period 2's subscription is closed");
-        assertFalse(store.sources.get(2).closed, "the armed subscription stays open");
+        await(() -> store.sources.get(1).closed, "period 2's subscription is closed");
+        assertEquals(2, store.sources.size(), "no subscription while the peer is warm");
       }
     }
   }
@@ -258,73 +248,5 @@ final class Regression_leios_responders_restart_per_hot_period {
         }
       }
     }
-  }
-
-  /** A violation ends that instance and is recorded, and the next period is still served. */
-  @Test
-  @Timeout(30)
-  void aViolationInPeriodOneDoesNotPreventPeriodTwo() throws Exception {
-    List<ProtocolViolation> recorded = new CopyOnWriteArrayList<>();
-    ScriptedServable store = new ScriptedServable();
-    try (RelayServer relay = LoopbackBind.relay(MAGIC, emptyReader())) {
-      relay.leiosRelay(store, WIRE);
-      relay.violationLog(ProtocolViolationLog.counting(recorded::add));
-      relay.start();
-      try (Socket socket = new Socket()) {
-        Mux mux = connect(socket, relay);
-        MuxChannel notify = mux.channel(DemoLeiosNotify.MINI_PROTOCOL_ID);
-        MuxChannel fetch = mux.channel(DemoLeiosFetch.MINI_PROTOCOL_ID);
-        await(() -> store.sources.size() == 1, "period 1 subscribes");
-
-        notify.send(malformed());
-        fetch.send(malformed());
-        await(() -> recorded.size() == 2, "both violations are recorded: " + recorded);
-        assertTrue(recorded.stream().anyMatch(v -> v.detail().contains("leios-notify")));
-        assertTrue(recorded.stream().anyMatch(v -> v.detail().contains("leios-fetch")));
-
-        await(() -> store.sources.size() == 2, "the next instance subscribes afresh");
-        assertTrue(store.sources.get(0).closed, "the violated instance's subscription is closed");
-        send(notify, new DemoLeiosNotify.RequestNext());
-        store.sources.get(1).queue.add(new DemoLeiosNotify.BlockTxsOffer(POINT));
-        assertEquals(new DemoLeiosNotify.BlockTxsOffer(POINT), receiveNotify(notify));
-        parkedPeriod(notify);
-
-        fetch.send(new DemoLeiosFetch.BlockRequest(POINT).encode(WIRE));
-        assertInstanceOf(DemoLeiosFetch.Block.class, receiveFetch(fetch));
-        assertEquals(2, recorded.size(), "nothing else is recorded: " + recorded);
-      }
-    }
-  }
-
-  /**
-   * The next period's subscription opens when the previous one ends, so a long warm period can see
-   * it dropped for lag before the first request. That drop is renewed (nothing was sent on it yet),
-   * so the period is still served.
-   */
-  @Test
-  @Timeout(30)
-  void aSubscriptionDroppedWhileWarmIsRenewedBeforeTheFirstReply() throws Exception {
-    List<ProtocolViolation> recorded = new CopyOnWriteArrayList<>();
-    ScriptedServable store = new ScriptedServable();
-    try (RelayServer relay = LoopbackBind.relay(MAGIC, emptyReader())) {
-      relay.leiosRelay(store, WIRE);
-      relay.violationLog(ProtocolViolationLog.counting(recorded::add));
-      relay.start();
-      try (Socket socket = new Socket()) {
-        MuxChannel notify = connect(socket, relay).channel(DemoLeiosNotify.MINI_PROTOCOL_ID);
-        parkedPeriod(notify);
-        await(() -> store.sources.size() == 2, "period 2 subscribes");
-        store.sources.get(1).queue.add(ScriptedSource.DROP); // dropped while the peer is warm
-
-        send(notify, new DemoLeiosNotify.RequestNext());
-        await(() -> store.sources.size() == 3, "the dropped subscription is renewed");
-        assertTrue(store.sources.get(1).closed, "the dropped subscription is closed");
-        store.sources.get(2).queue.add(new DemoLeiosNotify.BlockTxsOffer(POINT));
-        assertEquals(new DemoLeiosNotify.BlockTxsOffer(POINT), receiveNotify(notify));
-        send(notify, new DemoLeiosNotify.Quit());
-        assertInstanceOf(DemoLeiosNotify.Done.class, receiveNotify(notify));
-      }
-    }
-    assertEquals(List.of(), recorded, "a lag drop is not a violation");
   }
 }
