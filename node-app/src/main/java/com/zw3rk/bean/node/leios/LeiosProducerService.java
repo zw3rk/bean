@@ -1288,6 +1288,37 @@ public final class LeiosProducerService {
   private final MonitorCheckWorker monitorCheckWorker =
       new MonitorCheckWorker(MonitorCheckWorker.DEFAULT_QUEUE);
 
+  /**
+   * Kill switch for the ENFORCE pre-window closure check ({@link #maybePrecheckClosure}). Default
+   * {@code true}: the same check on the same inputs, run before the vote window opens, so the vote
+   * at window open reads the cached verdict instead of validating on the path. {@code false}
+   * restores the inline check at window time exactly.
+   */
+  public static final String VOTE_CLOSURE_PRECHECK_PROPERTY =
+      "cardano.bean.leios.voteClosurePrecheck";
+
+  /** Read once at construction from {@link #VOTE_CLOSURE_PRECHECK_PROPERTY}. */
+  private final boolean voteClosurePrecheck =
+      Boolean.parseBoolean(System.getProperty(VOTE_CLOSURE_PRECHECK_PROPERTY, "true"));
+
+  /** Pre-window checks that may wait behind the running one; the tip has one context at a time. */
+  private static final int PRECHECK_QUEUE = 8;
+
+  /**
+   * Runs the ENFORCE pre-window closure checks off the vote-pulse thread, at most one per context.
+   * A full queue drops the pre-check; the window then checks inline, as without the pre-check.
+   */
+  private final MonitorCheckWorker precheckWorker =
+      new MonitorCheckWorker(PRECHECK_QUEUE, "leios-vote-closure-precheck");
+
+  /**
+   * How long the vote path waits, at window time, for a pre-window check still in flight. The
+   * remaining part of a running check is never longer than the whole check the inline path would
+   * run instead, and giving up costs a pulse period ({@value #VOTE_PULSE_MILLIS} ms); the bound
+   * only stops a hung checker from holding the pulse. On expiry the vote decides again next tick.
+   */
+  static final long PRECHECK_AWAIT_MILLIS = 1_000;
+
   /** How many vote-time closure checks could not obtain the closure to check at all. */
   private final AtomicLong voteChecksUnavailable = new AtomicLong();
 
@@ -1970,6 +2001,14 @@ public final class LeiosProducerService {
     /** ZD81: a MONITOR check for this context is queued or running on the monitor worker. */
     final java.util.concurrent.atomic.AtomicBoolean monitorCheckQueued =
         new java.util.concurrent.atomic.AtomicBoolean();
+
+    /** An ENFORCE pre-window check was handed to the pre-check worker (at most once). */
+    final java.util.concurrent.atomic.AtomicBoolean precheckSubmitted =
+        new java.util.concurrent.atomic.AtomicBoolean();
+
+    /** Released when the pre-window check finished or was dropped; awaited only if submitted. */
+    final java.util.concurrent.CountDownLatch precheckDone =
+        new java.util.concurrent.CountDownLatch(1);
 
     /**
      * Selected-fork ledger from the first in-window tick while the tip was this announcing RB. The
@@ -4296,6 +4335,7 @@ public final class LeiosProducerService {
                 // further vote is possible, so flush the vote ledger's open windows as SHUTDOWN.
                 voteAccounting.onShutdown();
                 monitorCheckWorker.close(); // ZD81: no further MONITOR checks can matter
+                precheckWorker.close(); // no further vote can read a pre-window verdict
                 LeiosEbAdaptiveTracker adaptiveStop = ebAdaptive;
                 if (adaptiveStop != null) {
                   adaptiveStop.controller().flush(); // the last queued state write reaches disk
@@ -5850,6 +5890,136 @@ public final class LeiosProducerService {
   }
 
   /**
+   * ENFORCE pre-window closure check. Before the vote window opens, once the tip is this announcer
+   * (the caller's tip gate), the closure is held and the exact announcer ledger is captured, queue
+   * {@link #closureCheckOnce} for {@code ctx} on {@link #precheckWorker}, at most once per context.
+   * It is the same check on the same inputs (announce slot, EB hash, held closure bytes, {@code
+   * ctx.voteLedger}); it publishes the verdict in the context's cache, and fires the accounting and
+   * the log there, once. The window path then reads that verdict: INVALID or UNAVAILABLE still
+   * refuse there, a W42 parity change still re-checks there, and CON7-2 still re-judges the window
+   * there. A null {@code voteLedger} is never pre-checked. Off with {@link
+   * #VOTE_CLOSURE_PRECHECK_PROPERTY}{@code =false}.
+   */
+  private void maybePrecheckClosure(RbContext ctx, long now) {
+    if (!voteClosurePrecheck || ctx.precheckSubmitted.get()) {
+      return;
+    }
+    LeiosVoteClosureCheck check = voteClosureCheck;
+    if (check == null || check.mode() != LeiosVoteClosureCheck.Mode.ENFORCE) {
+      return; // MONITOR judges after the vote; nothing to move earlier
+    }
+    if (!beforeVoteWindowOpens(ctx, now)) {
+      return; // past the deadline: no vote can read a verdict
+    }
+    if (!closureHeld(ctx)) {
+      return;
+    }
+    captureAnnouncerLedgerBeforeWindow(ctx, check);
+    if (ctx.voteLedger == null) {
+      return; // never judge against any state but the exact announcer's
+    }
+    if (!ctx.precheckSubmitted.compareAndSet(false, true)) {
+      return;
+    }
+    boolean queued =
+        precheckWorker.submit(
+            () -> {
+              try {
+                closureCheckOnce(ctx, true);
+              } catch (RuntimeException failed) {
+                // closureCheckOnce already turns a checker failure into UNAVAILABLE; this is the
+                // service's own fault. Nothing is cached, so the window checks inline.
+                LOG.log(
+                    System.Logger.Level.WARNING,
+                    "🗳 pre-window closure check failed (the window checks inline): " + failed);
+              } finally {
+                ctx.precheckDone.countDown();
+              }
+            });
+    if (!queued) {
+      ctx.precheckDone.countDown(); // dropped: the window checks inline, nobody waits
+    }
+  }
+
+  /**
+   * The pre-window half of {@link #captureAnnouncerLedger}: the same exact-point source, first
+   * non-null handle wins, but a not-yet-folded state is not counted or timed as an in-window wait
+   * (that accounting, and the sweep's no-announcer-state classification it feeds, stay in-window).
+   */
+  private void captureAnnouncerLedgerBeforeWindow(RbContext ctx, LeiosVoteClosureCheck check) {
+    if (ctx.voteLedger != null) {
+      return;
+    }
+    LedgerHandle captured;
+    try {
+      captured = check.announcerLedgerAt(ctx.announceSlot, ctx.rbHash);
+    } catch (RuntimeException e) {
+      return; // not ready; the in-window capture asks again and counts it
+    }
+    if (captured == null) {
+      return;
+    }
+    synchronized (ctx) {
+      if (ctx.voteLedger == null) {
+        ctx.voteLedger = captured;
+      }
+    }
+  }
+
+  /**
+   * Whether {@code ctx}'s vote window has not opened yet at {@code nowSlot}, judged by the same
+   * clock as {@link #withinVoteWindow}.
+   */
+  boolean beforeVoteWindowOpens(RbContext ctx, long nowSlot) {
+    LeiosVoteTiming timing = voteTimingFor(ctx);
+    java.util.function.LongSupplier wall = voteWallClock;
+    java.util.function.LongUnaryOperator start = slotStartMillis;
+    if (wall != null && start != null) {
+      long onset;
+      try {
+        onset = start.applyAsLong(ctx.announceSlot);
+      } catch (RuntimeException unknown) {
+        onset = 0L;
+      }
+      if (onset > 0) {
+        return !timing.open(onset, wall.getAsLong());
+      }
+    }
+    long slotLength = slotLengthAt(ctx.announceSlot);
+    return !timing.open(0, Math.multiplyExact(nowSlot - ctx.announceSlot, slotLength));
+  }
+
+  /**
+   * At window time, wait (at most {@link #PRECHECK_AWAIT_MILLIS}) for this context's pre-window
+   * check if one was queued and has not finished. Returns at once when none was queued.
+   */
+  private void awaitPrecheck(RbContext ctx) {
+    if (!ctx.precheckSubmitted.get() || ctx.precheckDone.getCount() == 0) {
+      return;
+    }
+    try {
+      ctx.precheckDone.await(PRECHECK_AWAIT_MILLIS, java.util.concurrent.TimeUnit.MILLISECONDS);
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+    }
+  }
+
+  /** Test seam: wait (bounded) until the pre-window checks queued so far have finished. */
+  boolean awaitVoteClosurePrechecks(long timeoutMillis) {
+    try {
+      return precheckWorker.awaitIdle(timeoutMillis);
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      return false;
+    }
+  }
+
+  /** Pre-window closure checks handed to the pre-check worker (accepted, not dropped). */
+  long voteClosurePrechecksSubmitted() {
+    return precheckWorker.submitted();
+  }
+
+  /**
    * Cast this bean's committee votes judged against the producer wall-clock slot {@code now} — the
    * respin rule: only when bean's <b>currently selected tip IS an announcing RB</b>, inside the
    * governed vote window ({@link #withinVoteWindow}: {@code [onset + 3·key40, onset + 3·key40 +
@@ -5878,6 +6048,9 @@ public final class LeiosProducerService {
     // Says once per epoch if the override pins another window than the governed one.
     voteWindowWatch.observe(slotToEpoch.applyAsLong(ctx.announceSlot), governedVoteTiming(ctx));
     if (!withinVoteWindow(ctx, now)) {
+      // Before the window, ENFORCE may already judge the held closure off this thread, so the
+      // vote at window open reads the verdict instead of validating on the path.
+      maybePrecheckClosure(ctx, now);
       return; // before 3·key40, or past the key-41 deadline (TooLate: now > deadline)
     }
     captureAnnouncerLedger(ctx);
@@ -5935,7 +6108,8 @@ public final class LeiosProducerService {
         // it closes first.
         return;
       }
-      LeiosVoteClosureCheck.Outcome outcome = closureCheckOnce(ctx);
+      awaitPrecheck(ctx); // a pre-window check still running: its rest is shorter than a re-run
+      LeiosVoteClosureCheck.Outcome outcome = closureCheckOnce(ctx, false);
       if (outcome == null) {
         return; // another thread's check is in flight — decide again next tick
       }
@@ -6257,7 +6431,7 @@ public final class LeiosProducerService {
         monitorCheckWorker.submit(
             () -> {
               try {
-                LeiosVoteClosureCheck.Outcome checked = closureCheckOnce(ctx);
+                LeiosVoteClosureCheck.Outcome checked = closureCheckOnce(ctx, false);
                 VotePathTimers t = votePathTimers;
                 if (t != null && checked != null && t.pending(ctx.rbHash)) {
                   t.finish(ctx.rbHash, "voted"); // validation ran post-vote: it is now known
@@ -6311,13 +6485,16 @@ public final class LeiosProducerService {
    * (upstream re-applies each cached transaction whose {@code pvMajor} parity differs). A W42
    * parity re-check uses {@code ctx.voteLedger} again, not the tip at the later major.
    *
+   * <p>{@code preWindow} only labels the vote-path timers ({@code validateOnPath=no(pre-window)}):
+   * the inputs, the verdict, the cache, the accounting and the log are the same as at window time.
+   *
    * <p>Returns the outcome; {@code null} means either nothing is wired (the caller should not have
    * called this) or another thread's check is currently in flight — the caller decides again next
    * tick, it never blocks. A missing closure or a checker that throws is {@code UNAVAILABLE} rather
    * than propagating: this runs off threads that must never die, and the checker is not code this
    * class owns.
    */
-  private LeiosVoteClosureCheck.Outcome closureCheckOnce(RbContext ctx) {
+  private LeiosVoteClosureCheck.Outcome closureCheckOnce(RbContext ctx, boolean preWindow) {
     LeiosVoteClosureCheck.Outcome existing = currentPublishedCheck(ctx);
     if (existing != null) {
       return existing; // still current — never re-run, never re-log, never re-fire accounting
@@ -6376,7 +6553,11 @@ public final class LeiosProducerService {
             ctx.rbHash,
             elapsedNanos,
             txSink,
-            check.mode() == LeiosVoteClosureCheck.Mode.ENFORCE,
+            preWindow
+                ? VotePathTimers.ValidatePlacement.PRE_WINDOW
+                : check.mode() == LeiosVoteClosureCheck.Mode.ENFORCE
+                    ? VotePathTimers.ValidatePlacement.ON_PATH
+                    : VotePathTimers.ValidatePlacement.POST_VOTE,
             check.lastCacheHits());
       }
       closureLatency.closureValidated(micros);

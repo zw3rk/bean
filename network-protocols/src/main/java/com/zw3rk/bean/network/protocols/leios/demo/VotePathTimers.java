@@ -46,8 +46,10 @@ import java.util.function.LongSupplier;
  *       the request count, distinct peers and the slowest request. Racing ladder rungs all record,
  *       so {@code reqs} counts losers too;
  *   <li>{@code validate}: the vote-time closure check ({@code ENFORCE}: before the vote, on the
- *       path; {@code MONITOR}: after the window, so {@code validateOnPath=no} and it only explains
- *       what ENFORCE would cost);
+ *       path, {@code validateOnPath=yes}; {@code ENFORCE} with the pre-window check: before the
+ *       window opened, off the path, {@code validateOnPath=no(pre-window)}; {@code MONITOR}: after
+ *       the window, so {@code validateOnPath=no(post-vote monitor)} and it only explains what
+ *       ENFORCE would cost);
  *   <li>{@code readyBeforeWindow}: window open minus closure held; <b>negative = the closure was
  *       held only after the window opened</b>;
  *   <li>{@code sign}: BLS signing of our seats' votes; {@code emit}: vote handed to the relay store
@@ -87,6 +89,27 @@ public final class VotePathTimers {
     return Boolean.getBoolean(PROPERTY);
   }
 
+  /** Where the vote-time closure check ran, relative to the vote window and the vote. */
+  public enum ValidatePlacement {
+    /** ENFORCE, inside the window, before the vote: the check is on the vote path. */
+    ON_PATH("yes"),
+    /** ENFORCE, before the window opened: the vote at window open reads the cached verdict. */
+    PRE_WINDOW("no(pre-window)"),
+    /** MONITOR, after the vote left: it only explains what ENFORCE would cost. */
+    POST_VOTE("no(post-vote monitor)");
+
+    private final String label;
+
+    ValidatePlacement(String label) {
+      this.label = label;
+    }
+
+    /** The {@code validateOnPath=} value this placement renders as. */
+    public String label() {
+      return label;
+    }
+  }
+
   /** One closure sub-request (a {@code MsgLeiosBlockTxsRequest} and its reply). */
   private record Req(String peer, int txs, long bytes, long millis, boolean ok) {}
 
@@ -121,7 +144,7 @@ public final class VotePathTimers {
     // ran for them); -1 = an older caller that did not report one.
     long cacheHits = -1;
     long emitWall; // when the batch was handed over; the end of announce-to-vote
-    boolean validateOnPath;
+    ValidatePlacement validatePlacement = ValidatePlacement.POST_VOTE;
     long signNanos = -1;
     long emitNanos = -1;
     boolean done;
@@ -293,7 +316,8 @@ public final class VotePathTimers {
 
   /** The vote-time closure check ran: {@code nanos} total over {@code sink}'s transactions. */
   public void validated(byte[] rbHash, long nanos, TxSink perTx, boolean onPath) {
-    validated(rbHash, nanos, perTx, onPath, -1);
+    validated(
+        rbHash, nanos, perTx, onPath ? ValidatePlacement.ON_PATH : ValidatePlacement.POST_VOTE, -1);
   }
 
   /**
@@ -301,6 +325,29 @@ public final class VotePathTimers {
    * witness triples the shared verification cache answered, so no Ed25519 ran for them.
    */
   public void validated(byte[] rbHash, long nanos, TxSink perTx, boolean onPath, long cacheHits) {
+    validated(
+        rbHash,
+        nanos,
+        perTx,
+        onPath ? ValidatePlacement.ON_PATH : ValidatePlacement.POST_VOTE,
+        cacheHits);
+  }
+
+  /**
+   * As {@link #validated(byte[], long, TxSink, boolean)}, naming where the check ran. The first
+   * record per RB wins: a later re-check (a W42 parity change) does not overwrite it.
+   */
+  public void validated(byte[] rbHash, long nanos, TxSink perTx, ValidatePlacement placement) {
+    validated(rbHash, nanos, perTx, placement, -1);
+  }
+
+  /**
+   * As {@link #validated(byte[], long, TxSink, ValidatePlacement)}, also recording {@code
+   * cacheHits} — witness triples the shared verification cache answered, so no Ed25519 ran for
+   * them.
+   */
+  public void validated(
+      byte[] rbHash, long nanos, TxSink perTx, ValidatePlacement placement, long cacheHits) {
     synchronized (lock) {
       Vote v = voteFor(rbHash);
       if (v.validated) {
@@ -308,7 +355,7 @@ public final class VotePathTimers {
       }
       v.validated = true;
       v.validateNanos = nanos;
-      v.validateOnPath = onPath;
+      v.validatePlacement = placement;
       v.cacheHits = cacheHits;
       if (perTx != null && perTx.n > 0) {
         long[] t = Arrays.copyOf(perTx.ns, perTx.n);
@@ -513,7 +560,7 @@ public final class VotePathTimers {
       // skip Ed25519; every entry is still decoded from raw bytes and applied in order against
       // the announcer ledger (LeiosEbValidatingGate.validateForVote).
       sb.append(", cacheHits=").append(v.cacheHits < 0 ? 0 : v.cacheHits).append(')');
-      sb.append(" validateOnPath=").append(v.validateOnPath ? "yes" : "no(post-vote monitor)");
+      sb.append(" validateOnPath=").append(v.validatePlacement.label());
     } else {
       sb.append(" validate=n/a (perTx n/a, cacheHits=0)");
     }
@@ -550,7 +597,8 @@ public final class VotePathTimers {
       windowLate++;
       long late = -ready;
       lateMillisSum += late;
-      long onPathValidate = v.validateOnPath && validateMs > 0 ? validateMs : 0;
+      long onPathValidate =
+          v.validatePlacement == ValidatePlacement.ON_PATH && validateMs > 0 ? validateMs : 0;
       lateValidatePathMillisSum += onPathValidate;
       latePathMillisSum += late + onPathValidate + Math.max(0, signMs) + Math.max(0, emitMs);
     }
