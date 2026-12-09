@@ -77,7 +77,7 @@ public final class StakeSnapshots {
 
   /**
    * Restore the four fields wholesale (undo for {@link #rotate}, plan item 4): the snapshots are
-   * immutable records, so this re-points to the pre-rotation triple and epoch.
+   * immutable value objects, so this re-points to the pre-rotation triple and epoch.
    */
   public void restore(StakeSnapshot mark, StakeSnapshot set, StakeSnapshot go, long currentEpoch) {
     this.mark = mark;

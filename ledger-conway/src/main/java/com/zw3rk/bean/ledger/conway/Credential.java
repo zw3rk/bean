@@ -24,14 +24,33 @@ import java.util.HexFormat;
  * A Cardano credential: a 28-byte Blake2b-224 hash that is either a key hash (the hash of an
  * Ed25519 verification key) or a script hash. Used as the payment credential of an address and as
  * the subject of certificates and required signers.
+ *
+ * <p>A final class (not a record) so the {@link #hashCode} is computed once at construction and
+ * cached: on a mainnet snapshot every one of the ~1.5 M credentials is hashed on every map probe
+ * ({@code CredentialLongMap.find}, the delegation lookups of the reward calculation and the
+ * per-output fold's canonicalisation), and recomputing the 28-byte {@link Arrays#hashCode} on each
+ * probe dominated those paths. The cached value is exactly what the record's {@code hashCode}
+ * computed, so the {@code equals}/{@code hashCode} contract is unchanged; the accessors keep the
+ * record's names and shapes ({@link #isScript()}, {@link #hash()}) so call sites are untouched.
+ *
+ * <p>No reflective record use depends on this being a record: the forensics JSON writer's {@code
+ * Record} branch only ever sees the error decoder's own {@code Cred} values, and the test helpers
+ * that branch on {@code isRecord()} fall back to {@code equals}/{@code toString} for anything else.
  */
-public record Credential(boolean isScript, byte[] hash) {
+public final class Credential {
 
-  public Credential {
+  private final boolean isScript;
+  private final byte[] hash;
+  /** {@code 31 * Boolean.hashCode(isScript) + Arrays.hashCode(hash)} — computed once. */
+  private final int hashCode;
+
+  public Credential(boolean isScript, byte[] hash) {
     if (hash.length != 28) {
       throw new IllegalArgumentException("credential hash must be 28 bytes, was " + hash.length);
     }
-    hash = hash.clone();
+    this.isScript = isScript;
+    this.hash = hash.clone();
+    this.hashCode = 31 * Boolean.hashCode(isScript) + Arrays.hashCode(this.hash);
   }
 
   public static Credential keyHash(byte[] hash) {
@@ -42,14 +61,17 @@ public record Credential(boolean isScript, byte[] hash) {
     return new Credential(true, hash);
   }
 
-  @Override
+  public boolean isScript() {
+    return isScript;
+  }
+
   public byte[] hash() {
     return hash.clone();
   }
 
   /**
    * The credential hash <b>without</b> the defensive copy — for read-only encode/compare call sites
-   * that never retain the array. The record stays immutable: treat the result as read-only.
+   * that never retain the array. The credential stays immutable: treat the result as read-only.
    */
   public byte[] hashReadOnly() {
     return hash;
@@ -79,12 +101,20 @@ public record Credential(boolean isScript, byte[] hash) {
 
   @Override
   public boolean equals(Object o) {
-    return o instanceof Credential c && c.isScript == isScript && Arrays.equals(c.hash, hash);
+    if (o == this) {
+      return true;
+    }
+    if (!(o instanceof Credential c)) {
+      return false;
+    }
+    // The cached hashes reject a mismatch without touching the 28-byte arrays; equal hashes still
+    // fall through to the content comparison, so the contract is exactly the record's.
+    return c.isScript == isScript && c.hashCode == hashCode && Arrays.equals(c.hash, hash);
   }
 
   @Override
   public int hashCode() {
-    return 31 * Boolean.hashCode(isScript) + Arrays.hashCode(hash);
+    return hashCode;
   }
 
   @Override

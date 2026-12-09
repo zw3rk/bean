@@ -295,16 +295,17 @@ public final class RewardsCalculator {
     // delegator per loop). Delegation byte arrays are distinct instances per credential (the
     // snapshot clones them), so the cache is keyed by content (a borrowed ByteBuffer view).
     Map<ByteBuffer, String> poolHexes = new HashMap<>(Math.max(16, pools.size() * 2));
-    Map<String, Long> poolStake = HashMap.newHashMap(pools.size());
-    long activeStake = 0;
-    for (Map.Entry<Credential, Long> e : stakeDist.stake().entrySet()) {
-      byte[] pool = stakeDist.delegations().get(e.getKey());
-      if (pool == null) {
-        continue;
-      }
-      poolStake.merge(poolHex(pool, poolHexes, hex), e.getValue(), Long::sum);
-      activeStake += e.getValue();
-    }
+    // Per-pool sums accumulate into plain longs (no per-delegator boxing from Map.merge): the
+    // pools are few, so the boxed map below is built once from the primitive totals. The visit
+    // order and wrapping sums are exactly the entry loop's.
+    Map<String, long[]> poolStakeAcc = HashMap.newHashMap(Math.max(16, pools.size() * 2));
+    long activeStake =
+        stakeDist.forEachDelegatedStake(
+            (cred, pool, coin) ->
+                poolStakeAcc
+                    .computeIfAbsent(poolHex(pool, poolHexes, hex), k -> new long[1])[0] += coin);
+    Map<String, Long> poolStake = HashMap.newHashMap(poolStakeAcc.size());
+    poolStakeAcc.forEach((poolId, total) -> poolStake.put(poolId, total[0]));
 
     Map<Credential, Long> rewards = HashMap.newHashMap(stakeDist.stake().size() + pools.size());
     // Per-pool rewards (pool-id hex → leader + member lovelace credited this epoch): accumulated in
@@ -364,9 +365,10 @@ public final class RewardsCalculator {
         // the
         // ledger and keeps a zero-block epoch from dividing by zero. The same guard strategy is
         // used
-        // consistently across the calculator.
-        Ratio blocksRatio =
-            Ratio.of(blocksByPool.getOrDefault(poolId, 0L), Math.max(1, blocksCount));
+        // consistently across the calculator. Read once per pool: the epoch's block counts are
+        // fixed for this compute.
+        long blocksMade = blocksByPool.getOrDefault(poolId, 0L);
+        Ratio blocksRatio = Ratio.of(blocksMade, Math.max(1, blocksCount));
         // Thread d so the ledger's d ≥ 0.8 ⇒ apparent-performance = 1 cap applies (early-Shelley
         // from-genesis; inert on the d = 0 Praos nets bean runs today). mkApparentPerformance.
         Ratio apparent = Rewards.apparentPerformance(blocksRatio, activeStake, stake, rp.d());
@@ -392,7 +394,7 @@ public final class RewardsCalculator {
         // d = 4/5 such a pool's pot is 0 anyway; at d >= 4/5 the apparent performance above is 1
         // for
         // every pool with stake, and a pot kept here would be paid out to its members (P11).
-        if (blocksByPool.getOrDefault(poolId, 0L) > 0) {
+        if (blocksMade > 0) {
           memberPools.put(
               poolId,
               new MemberPool(
@@ -415,41 +417,41 @@ public final class RewardsCalculator {
 
       // Member rewards: each (non-owner) delegator of a pool that made blocks. One
       // memberPools lookup per delegator carries its owners and member rate (see MemberPool).
-      for (Map.Entry<Credential, Long> e : stakeDist.stake().entrySet()) {
-        Credential cred = e.getKey();
-        byte[] pool = stakeDist.delegations().get(cred);
-        if (pool == null) {
-          continue;
-        }
-        // PERF-BYTES-1: reuse the cached encoding (warmed by the poolStake loop above) instead
-        // of formatting the same pool id twice per delegator.
-        String poolId = poolHex(pool, poolHexes, hex);
-        // Upstream's member pulser looks the pool up among the block-producing pools only
-        // (`poolRI <- VMap.lookup poolId fvPoolRewardInfo`, Shelley/RewardUpdate.hs:265, fed from
-        // blockProducingPoolInfo, LedgerState/PulsingReward.hs:160): no entry, no member reward.
-        MemberPool mp = memberPools.get(poolId);
-        if (mp == null) {
-          continue;
-        }
-        if (!cred.isScript() && mp.owners().contains(cred)) {
-          continue; // owners earn leader rewards instead
-        }
-        long member = Rewards.memberRewardFromRate(mp.memberRate(), e.getValue());
-        if (member > 0) {
-          if (prefilter && !registeredAtPulserStart.contains(cred)) {
-            continue; // T3: no member reward
-          }
-          if (kept != null) {
-            keep(kept, cred, new Kept(false, poolId, hex.parseHex(poolId), member));
-            continue; // T4: paid below if it sorts first among the credential's rewards
-          }
-          rewards.merge(cred, member, Long::sum);
-          poolRewards.merge(poolId, member, Long::sum); // task #76: attribute the member share
-          if (shares != null) {
-            shares.add(new Share(poolId, cred, false, member));
-          }
-        }
-      }
+      // Shares the snapshot's unboxed traversal with the poolStake pass above (same visit order,
+      // no per-credential entry or Long allocation); the pool lookup is unchanged.
+      stakeDist.forEachDelegatedStake(
+          (cred, pool, coin) -> {
+            // PERF-BYTES-1: reuse the cached encoding (warmed by the poolStake loop above) instead
+            // of formatting the same pool id twice per delegator.
+            String poolId = poolHex(pool, poolHexes, hex);
+            // Upstream's member pulser looks the pool up among the block-producing pools only
+            // (`poolRI <- VMap.lookup poolId fvPoolRewardInfo`, Shelley/RewardUpdate.hs:265, fed
+            // from blockProducingPoolInfo, LedgerState/PulsingReward.hs:160): no entry, no member
+            // reward.
+            MemberPool mp = memberPools.get(poolId);
+            if (mp == null) {
+              return;
+            }
+            if (!cred.isScript() && mp.owners().contains(cred)) {
+              return; // owners earn leader rewards instead
+            }
+            long member = Rewards.memberRewardFromRate(mp.memberRate(), coin);
+            if (member <= 0) {
+              return;
+            }
+            if (prefilter && !registeredAtPulserStart.contains(cred)) {
+              return; // T3: no member reward
+            }
+            if (kept != null) {
+              keep(kept, cred, new Kept(false, poolId, hex.parseHex(poolId), member));
+              return; // T4: paid below if it sorts first among the credential's rewards
+            }
+            rewards.merge(cred, member, Long::sum);
+            poolRewards.merge(poolId, member, Long::sum); // task #76: attribute the member share
+            if (shares != null) {
+              shares.add(new Share(poolId, cred, false, member));
+            }
+          });
     } // !blocksByPool.isEmpty(): no block rewards to credit
     if (kept != null) {
       // T4: what filterRewards delivers below Allegra, attributed to the pool it was earned from.
