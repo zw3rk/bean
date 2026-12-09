@@ -1397,6 +1397,43 @@ public final class LeiosProducerService {
     this.voteLeadMillis = clampVoteLeadMillis(leadMillis);
   }
 
+  /**
+   * Cast at once when a closure lands inside its window ({@link #castOnClosureArrival}); {@code
+   * -Dbean.leios.vote.castOnClosure=false} leaves such a closure to the next pulse tick, as before.
+   */
+  static final String CAST_ON_CLOSURE_PROPERTY = "bean.leios.vote.castOnClosure";
+
+  /** Read once at construction from {@value #CAST_ON_CLOSURE_PROPERTY} (default true). */
+  private volatile boolean castOnClosure =
+      Boolean.parseBoolean(System.getProperty(CAST_ON_CLOSURE_PROPERTY, "true"));
+
+  /** How long the closure trigger waits for its parallel signing before signing inline. */
+  static final long CLOSURE_SIGN_WAIT_MILLIS = 100;
+
+  /**
+   * The single platform thread cast-on-closure decisions run on ({@code leios-vote-on-closure}),
+   * started with the vote pulse and stopped with it; {@code null} before (no trigger).
+   */
+  private volatile java.util.concurrent.Executor closureCastExecutor;
+
+  /** Test seam: run cast-on-closure decisions on {@code executor} (production: the pulse's). */
+  void setClosureCastExecutor(java.util.concurrent.Executor executor) {
+    this.closureCastExecutor = executor;
+  }
+
+  /** Casts started by a closure that landed inside its window. */
+  private final AtomicLong closureTriggeredCasts = new AtomicLong();
+
+  /** Arm/disarm cast-on-closure at runtime (tests/ops). */
+  void setCastOnClosure(boolean enabled) {
+    this.castOnClosure = enabled;
+  }
+
+  /** Casts started by a closure arrival (tests/ops). */
+  long closureTriggeredCasts() {
+    return closureTriggeredCasts.get();
+  }
+
   /** Created on first use, so a service that never pre-signs starts no threads. */
   private LeiosVotePresigner presigner;
 
@@ -2182,6 +2219,14 @@ public final class LeiosProducerService {
 
     /** The armed wake has run its decision (or given up); the pulse decides this RB again. */
     volatile boolean wakeDone;
+
+    /** Held by the one cast decision running for this RB ({@code tryVoteRespin}). */
+    final java.util.concurrent.locks.ReentrantLock castDecision =
+        new java.util.concurrent.locks.ReentrantLock();
+
+    /** A closure arrival inside the window already triggered a cast for this RB (at most once). */
+    final java.util.concurrent.atomic.AtomicBoolean closureTriggered =
+        new java.util.concurrent.atomic.AtomicBoolean();
 
     /**
      * The governed vote timing this EB was acquired under ({@link #voteTimingFor}): read from the
@@ -3431,6 +3476,7 @@ public final class LeiosProducerService {
         ebsReceived.incrementAndGet();
       }
       noteClosureAcquired(slot, ebHash); // upstream reads the vote timing at AcquiredEbTxs
+      onClosureVisible(ebHash); // deposited already: a closure inside its window casts now
       next.onEbTxs(slot, ebHash, txs);
     };
   }
@@ -4122,6 +4168,7 @@ public final class LeiosProducerService {
         // visible, so no cast gate can see the closure held without its acquisition timing.
         noteClosureAcquired(slot, ebId);
         ebTxsByHash.put(ebId, captured);
+        onClosureVisible(ebId); // visible now: a closure inside its window casts now
         // #193: persist this EB's tx bodies durably at observe-time, keyed by its announce slot, so
         // a
         // from-genesis restart replays its EB-carried certs (independent of RB-adoption fold
@@ -4441,6 +4488,15 @@ public final class LeiosProducerService {
     if (voteWakeSlot == null) {
       voteWakeSlot = currentSlot; // the window wake casts on the pulse's own slot clock
     }
+    if (closureCastExecutor == null) {
+      closureCastExecutor =
+          java.util.concurrent.Executors.newSingleThreadExecutor(
+              Thread.ofPlatform()
+                  .daemon()
+                  .name("leios-vote-on-closure")
+                  .uncaughtExceptionHandler(NodeFatal.HANDLER)
+                  .factory());
+    }
     Thread.ofVirtual()
         .name("leios-vote-pulse")
         // WS78: node-wide: a pulse's exception is logged and the pulse goes on; an Error halts.
@@ -4518,6 +4574,9 @@ public final class LeiosProducerService {
                 monitorCheckWorker.close(); // ZD81: no further MONITOR checks can matter
                 precheckWorker.close(); // no further vote can read a pre-window verdict
                 closePresigner(); // nor use a pre-signature, nor be woken at a window
+                if (closureCastExecutor instanceof java.util.concurrent.ExecutorService caster) {
+                  caster.shutdownNow(); // nor be cast on a closure's arrival
+                }
                 LeiosEbAdaptiveTracker adaptiveStop = ebAdaptive;
                 if (adaptiveStop != null) {
                   adaptiveStop.controller().flush(); // the last queued state write reaches disk
@@ -6210,15 +6269,22 @@ public final class LeiosProducerService {
    * (counts toward quorum) and diffused over the demo wire.
    */
   private void tryVoteRespin(long now) {
-    tryVoteRespin(now, null);
+    tryVoteRespin(now, null, "pulse");
   }
 
   /**
-   * As {@link #tryVoteRespin(long)}, run by the window wake armed for {@code wokenFor} ({@code
-   * null}: the pulse or the forge tick). While a wake is pending for the tip's context, only that
-   * wake decides it ({@link #wakePending}), so one decision reserves and publishes every seat.
+   * As {@link #tryVoteRespin(long)}, run for {@code wokenFor} by the window wake ({@code trigger}
+   * {@code wake}) or by its closure's arrival ({@code closure}); {@code null} is the pulse or the
+   * forge tick. While a wake is pending for the tip's context, only that wake decides it ({@link
+   * #wakePending}).
+   *
+   * <p>One decision per context at a time ({@code RbContext.castDecision}), so the seats of one
+   * RB are reserved and published by ONE decision, in one batch: a pulse that finds another
+   * decision running skips the tick (that decision casts); the wake and the closure trigger, on
+   * the wake thread holding no other lock, wait their turn and then find whatever is left. The
+   * lock is taken before, and released after, the committee read lock the decision takes.
    */
-  private void tryVoteRespin(long now, RbContext wokenFor) {
+  private void tryVoteRespin(long now, RbContext wokenFor, String trigger) {
     closureGapSuspension(); // an incomplete ledger suspends casting, re-asserted every tick
     if (votingSuspendedReason.get() != null) {
       // BEAN-ADR-20260817-10: the committee in force is knowably stale, so its seat indices are
@@ -6249,6 +6315,23 @@ public final class LeiosProducerService {
     if (ctx != wokenFor && wakePending(ctx)) {
       return; // the wake armed for this RB casts it, whole; this tick would split the seats
     }
+    if (wokenFor == null) {
+      if (!ctx.castDecision.tryLock()) {
+        return; // another decision for this RB is running and casts it; never block the pulse
+      }
+    } else {
+      ctx.castDecision.lock();
+    }
+    // Held through decideCast's drainRemainder too: latency only, the seats are already published.
+    try {
+      decideCast(ctx, now, trigger);
+    } finally {
+      ctx.castDecision.unlock();
+    }
+  }
+
+  /** The in-window half of {@link #tryVoteRespin}, under {@code ctx.castDecision}. */
+  private void decideCast(RbContext ctx, long now, String trigger) {
     // The wake lag: how far past its target this decision starts (the first cast line reports it).
     final long enteredWallMillis = wallNow();
     captureAnnouncerLedger(ctx);
@@ -6443,8 +6526,9 @@ public final class LeiosProducerService {
         reserved.add(outcome.cast());
         String decomposition =
             castDecomposition(ctx.announceSeenMillis, ctx.closureHeldMillis, castMillis);
-        if (votePresign && reserved.size() == 1) { // the first cast line of this decision
-          decomposition += presignTimings(ctx, presigned, enteredWallMillis);
+        if ((votePresign || castOnClosure) && reserved.size() == 1) { // the first cast line
+          decomposition +=
+              presignTimings(ctx, presigned, enteredWallMillis) + " trigger=" + trigger;
         }
         String castLine =
             String.format(
@@ -6612,15 +6696,7 @@ public final class LeiosProducerService {
       return; // proven invalid before the window: no vote will be cast, nothing to sign
     }
     CommitteeState state = committeeState;
-    List<LeiosVotePresigner.Seat> seats = new ArrayList<>(localPoolIds.size());
-    for (byte[] poolId : localPoolIds) {
-      Optional<LocalPool> local = state.localPool(poolId);
-      if (local.isPresent() && state.committee().voterIdOrMinusOne(poolId) >= 0) {
-        seats.add(
-            new LeiosVotePresigner.Seat(
-                java.util.HexFormat.of().formatHex(poolId), local.get().votingSecretKey()));
-      }
-    }
+    List<LeiosVotePresigner.Seat> seats = ownSeats(state);
     if (seats.isEmpty()) {
       return; // no seat: the window path classifies no-local-seat
     }
@@ -6647,6 +6723,121 @@ public final class LeiosProducerService {
       ctx.presigned.set(signing);
     }
     armVoteWake(p, ctx);
+  }
+
+  /** This bean's pools with a seat on {@code state}'s committee, with their voting secrets. */
+  private List<LeiosVotePresigner.Seat> ownSeats(CommitteeState state) {
+    List<LeiosVotePresigner.Seat> seats = new ArrayList<>(localPoolIds.size());
+    for (byte[] poolId : localPoolIds) {
+      Optional<LocalPool> local = state.localPool(poolId);
+      if (local.isPresent() && state.committee().voterIdOrMinusOne(poolId) >= 0) {
+        seats.add(
+            new LeiosVotePresigner.Seat(
+                java.util.HexFormat.of().formatHex(poolId), local.get().votingSecretKey()));
+      }
+    }
+    return seats;
+  }
+
+  /**
+   * An EB's closure has just become visible (deposited in the relay store, or retained by the CIP
+   * sink): hand the cast-on-closure decision ({@link #castOnClosureArrival}) to its own platform
+   * thread ({@link #closureCastExecutor}). The depositing thread only enqueues: a closure-fetch
+   * thread must never wait on a context's decision or on the committee lock. Off with {@value
+   * #CAST_ON_CLOSURE_PROPERTY}{@code =false}, and until the vote pulse runs (it starts the thread
+   * and the slot clock that judges the window).
+   */
+  private void onClosureVisible(byte[] ebHash) {
+    java.util.concurrent.Executor caster = closureCastExecutor;
+    if (!castOnClosure || ebHash == null || voteWakeSlot == null || caster == null) {
+      return;
+    }
+    // Without pre-signing the decision signs inline: no pool, no second BLS pass.
+    LeiosVotePresigner p = votePresign ? presigner() : null;
+    byte[] eb = ebHash.clone();
+    try {
+      caster.execute(() -> castOnClosureArrival(p, eb));
+    } catch (java.util.concurrent.RejectedExecutionException stopped) {
+      // the pulse stopped: no vote follows
+    }
+  }
+
+  /**
+   * Cast at once for a closure that landed inside its RB's cast window (on {@link
+   * #closureCastExecutor}).
+   *
+   * <p>Why: on darwin-2 (0df0f0902, 2026-12-09, 08:00-09:00Z and 09:42-10:42Z) 138/148 and 57/63
+   * first casts were released on the window wake with {@code wake_lag_ms=0}. The rest had their
+   * closure held only at or after the window opened ({@code seen2closure} 2755-3315 ms, {@code
+   * sign_ms=?}): nothing was pre-signed, no wake was armed, and the 250 ms vote pulse cast them
+   * 80-304 ms after the closure landed ({@code wake_lag_ms} 254 … 760, multiples of the pulse).
+   *
+   * <p>Only for the selected tip's context, announcing exactly this EB, inside its cast window,
+   * not yet voted, at most once per context. With pre-signing on ({@code p} non-null) its seats
+   * are signed on the pre-sign pool in parallel (measured 20 seats ~1.6 ms against ~4.5 ms one
+   * after another, 10 cores), otherwise inline by the decision; then the unchanged decision runs,
+   * with every eligibility check and {@code reserveOwnIfFirst} as the double-cast guard.
+   */
+  private void castOnClosureArrival(LeiosVotePresigner p, byte[] ebHash) {
+    try {
+      java.util.function.LongSupplier slotSource = voteWakeSlot;
+      long slot = slotSource == null ? -1L : slotSource.getAsLong();
+      Optional<byte[]> tip = selectedTipHash.get();
+      if (slot < 0 || tip.isEmpty()) {
+        return;
+      }
+      RbContext ctx = byRbHash.get(HashKey.wrap(tip.get()));
+      if (ctx == null
+          || !Arrays.equals(ctx.ebHash, ebHash)
+          || ctx.votedLocally
+          || !castWindowOpen(ctx, slot)
+          || !closureHeld(ctx)
+          || !ctx.closureTriggered.compareAndSet(false, true)) {
+        return; // not this tip's EB, already voted, outside the window, or already triggered
+      }
+      closureTriggeredCasts.incrementAndGet();
+      if (p != null && votePresign && !signNowForCast(p, ctx)) {
+        return; // interrupted (the pulse stopped): flag restored, no vote follows
+      }
+      lastVotePulseSlot.accumulateAndGet(slot, Math::max); // as the wake does (CON7-2 fallback)
+      tryVoteRespin(slot, ctx, "closure");
+    } catch (Throwable t) {
+      if (t instanceof Error fatal) {
+        NodeFatal.HANDLER.uncaughtException(Thread.currentThread(), fatal); // WS78: node-wide
+        return;
+      }
+      LOG.log(System.Logger.Level.WARNING, "🗳 cast on closure failed (the pulse casts): " + t);
+    }
+  }
+
+  /**
+   * Sign {@code ctx}'s own seats on the pre-sign pool and wait (bounded by {@link
+   * #CLOSURE_SIGN_WAIT_MILLIS}) for them, unless signing was already started for it. On a timeout
+   * or a failure the decision signs inline, as without this. Returns {@code false} only when
+   * interrupted while waiting (the interrupt flag is restored).
+   */
+  private boolean signNowForCast(LeiosVotePresigner p, RbContext ctx) {
+    CommitteeState state = committeeState;
+    List<LeiosVotePresigner.Seat> seats = ownSeats(state);
+    if (seats.isEmpty() || !ctx.presignStarted.compareAndSet(false, true)) {
+      return true;
+    }
+    java.util.concurrent.CompletableFuture<LeiosVotePresigner.Signed> signing =
+        p.sign(ctx.rbHash, state.generation(), seats);
+    if (signing == null) {
+      return true;
+    }
+    ctx.presigned.set(signing);
+    try {
+      signing.get(CLOSURE_SIGN_WAIT_MILLIS, java.util.concurrent.TimeUnit.MILLISECONDS);
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      return false;
+    } catch (java.util.concurrent.ExecutionException
+        | java.util.concurrent.TimeoutException notReady) {
+      // takePresigned skips an unfinished or failed signing: the decision signs inline
+    }
+    return true;
   }
 
   /**
@@ -6737,7 +6928,7 @@ public final class LeiosProducerService {
       }
       // The pulse slot the CON7-2 recheck falls back to; monotone, as in onVoteTick.
       lastVotePulseSlot.accumulateAndGet(slot, Math::max);
-      tryVoteRespin(slot, ctx);
+      tryVoteRespin(slot, ctx, "wake");
     } catch (InterruptedException stopping) {
       Thread.currentThread().interrupt(); // the pre-signer closed: no vote follows
     } catch (Throwable t) {
