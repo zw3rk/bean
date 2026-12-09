@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
+import java.lang.foreign.ValueLayout;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
@@ -201,6 +202,37 @@ final class LedgerIndexingProjectionTest {
     assertThrows(
         NullPointerException.class,
         () -> LedgerIndexingProjection.fromComponents(expectedBody, null, true, null));
+  }
+
+  @Test
+  void projectedInlineDatumReadsThroughZeroCopyViewAndRedeemerLengthSkipsCopy() {
+    byte[] body = validBody();
+    byte[] witnesses = richWitnesses();
+    byte[] auxiliary =
+        new CborWriter().writeMapHeader(1).writeUInt(7).writeText("exact").toByteArray();
+    LedgerIndexingProjection.IndexingView view =
+        LedgerIndexingProjection.fromStandalone(standalone(body, witnesses, true, auxiliary));
+
+    LedgerIndexingProjection.InlineDatum inline =
+        (LedgerIndexingProjection.InlineDatum)
+            view.effects().createdOutputs().get(0).output().datum().orElseThrow();
+    assertEquals(INLINE_DATUM.length, inline.cborLength());
+    assertTrue(inline.cborSegment().isReadOnly(), "the shared view must stay read-only");
+    assertArrayEquals(INLINE_DATUM, inline.cborSegment().toArray(ValueLayout.JAVA_BYTE));
+    byte[] direct = new byte[INLINE_DATUM.length];
+    inline.copyCborTo(direct, 0);
+    assertArrayEquals(INLINE_DATUM, direct);
+    // The defensive-copy contract of cbor() is unchanged: mutating a returned copy stays
+    // invisible through every other accessor.
+    byte[] copy = inline.cbor();
+    copy[0] ^= (byte) 0xFF;
+    assertArrayEquals(INLINE_DATUM, inline.cbor());
+    assertArrayEquals(INLINE_DATUM, inline.cborSegment().toArray(ValueLayout.JAVA_BYTE));
+
+    LedgerIndexingProjection.Redeemer spend =
+        view.effects().spends().get(0).redeemer().orElseThrow();
+    assertEquals(SPEND_A.length, spend.cborLength());
+    assertArrayEquals(SPEND_A, spend.cbor());
   }
 
   @Test

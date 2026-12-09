@@ -189,6 +189,18 @@ final class LedgerAccountingGovernanceState {
    */
   private final GovState frozenProposals;
 
+  /**
+   * Whether a construction validates the carried pulser's DRep expiry map. {@link #FULL} rescans
+   * it, for every untrusted entry point. {@link #TRUSTED} skips only that one rescan, for the
+   * per-transaction {@link #apply} path, which carries the identical already-validated {@link
+   * #pulser} reference forward: {@link Pulser} is immutable, so its expiry map is unchanged and
+   * still valid, while every other check runs unchanged and in order.
+   */
+  private enum Trust {
+    FULL,
+    TRUSTED
+  }
+
   private LedgerAccountingGovernanceState(
       GovState govState,
       VoteDelegationState voteDelegation,
@@ -235,6 +247,40 @@ final class LedgerAccountingGovernanceState {
       Map<GovActionId, Long> proposalExpiry,
       GovState frozenProposals,
       Pulser pulser) {
+    this(
+        govState,
+        voteDelegation,
+        relation,
+        snapshotRatify,
+        supplementalAvailable,
+        committeePresent,
+        committeeThreshold,
+        committeeMembers,
+        committeeResignationAnchors,
+        pendingAuthorizations,
+        currentEpoch,
+        proposalExpiry,
+        frozenProposals,
+        pulser,
+        Trust.FULL);
+  }
+
+  private LedgerAccountingGovernanceState(
+      GovState govState,
+      VoteDelegationState voteDelegation,
+      GovRelation relation,
+      SnapshotGovStateLoader.DecodedRatifyState snapshotRatify,
+      boolean supplementalAvailable,
+      boolean committeePresent,
+      Ratio committeeThreshold,
+      Map<Credential, Member> committeeMembers,
+      Map<Credential, byte[]> committeeResignationAnchors,
+      Map<Credential, Optional<Credential>> pendingAuthorizations,
+      long currentEpoch,
+      Map<GovActionId, Long> proposalExpiry,
+      GovState frozenProposals,
+      Pulser pulser,
+      Trust trust) {
     this.govState = Objects.requireNonNull(govState, "govState");
     this.voteDelegation = Objects.requireNonNull(voteDelegation, "voteDelegation");
     this.relation = Objects.requireNonNull(relation, "relation");
@@ -252,7 +298,11 @@ final class LedgerAccountingGovernanceState {
         Objects.requireNonNull(frozenProposals, "frozenProposals")
             .withDRepActivity(DRepActivity.UNTRACKED);
     this.pulser = Objects.requireNonNull(pulser, "pulser");
-    validate();
+    validateHead();
+    if (trust == Trust.FULL) {
+      validateEpochs(this.pulser.drepExpiry(), "pulser DRep expiry");
+    }
+    validateTail();
   }
 
   static LedgerAccountingGovernanceState unavailable(
@@ -755,7 +805,11 @@ final class LedgerAccountingGovernanceState {
         currentEpoch,
         nextProposalExpiry,
         frozenProposals,
-        pulser);
+        // The pulser is carried forward by reference from this already-validated state, so only
+        // its re-scan is skipped; the added members and proposal expiries above are still fully
+        // validated by the trusted construction.
+        pulser,
+        Trust.TRUSTED);
   }
 
   /**
@@ -1702,7 +1756,11 @@ final class LedgerAccountingGovernanceState {
     }
   }
 
-  private void validate() {
+  /**
+   * The head of the construction checks, in the same order: everything up to the pulser DRep
+   * expiry scan.
+   */
+  private void validateHead() {
     if (currentEpoch < -1) {
       throw new IllegalArgumentException("currentEpoch must be -1 or non-negative");
     }
@@ -1712,7 +1770,10 @@ final class LedgerAccountingGovernanceState {
     }
     validateMembers(committeeMembers);
     validateMembers(pulser.committee());
-    validateEpochs(pulser.drepExpiry(), "pulser DRep expiry");
+  }
+
+  /** The tail of the construction checks, in the same order: the proposal expiries and below. */
+  private void validateTail() {
     validateEpochs(proposalExpiry, "proposal expiry");
     if (supplementalAvailable) {
       if (currentEpoch < 0) {

@@ -660,6 +660,78 @@ final class LedgerAccountingGovernanceStateTest {
   }
 
   /**
+   * The per-transaction path carries the already-validated pulser forward without rescanning its
+   * whole DRep expiry map, while the added proposal expiry is still validated and enforced: a
+   * snapshot seeded with a populated pulser expiry map tables a proposal that the boundaries then
+   * expire exactly on schedule.
+   */
+  @Test
+  void applyCarriesPopulatedPulserAndStillEnforcesAddedExpiry() {
+    Map<Credential, Long> pulserExpiries = new LinkedHashMap<>();
+    for (int i = 0; i < 512; i++) {
+      byte[] hash = bytes(28, 0x01);
+      hash[0] = (byte) (i >>> 8);
+      hash[1] = (byte) i;
+      pulserExpiries.put(Credential.keyHash(hash), 20L);
+    }
+    byte[] txId = bytes(32, 0x53);
+    GovActionId id = new GovActionId(txId, 0);
+    LedgerAccountingGovernanceState initial =
+        LedgerAccountingGovernanceState.fromSnapshot(
+            new SnapshotGovState(
+                GovState.EMPTY,
+                Map.of(),
+                Ratio.ZERO,
+                Map.of(),
+                List.of(Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty()),
+                new DRepStakeDistribution(Map.of()),
+                pulserExpiries,
+                Map.of()),
+            VoteDelegationState.EMPTY,
+            Map.of(),
+            TABLED_IN);
+    LedgerAccountingGovernanceState tabled =
+        initial.apply(
+            txId,
+            new Governance.TxGovernance(List.of(proposal(new GovAction.InfoAction(), 3L)), Map.of()),
+            DelegationCerts.TxDelegations.EMPTY,
+            emptyEvents(),
+            TABLED_IN,
+            3L,
+            GOV_ACTION_LIFETIME);
+
+    assertEquals(1, tabled.govState().tabledCount());
+    LedgerAccountingGovernanceState restored =
+        LedgerAccountingGovernanceState.decode(tabled.encode());
+    assertArrayEquals(tabled.encode(), restored.encode());
+
+    Boundary atExpiry = tabled.enact(ledgerAt(EXPIRES_AFTER), protocol(), EXPIRES_AFTER, false);
+    assertTrue(atExpiry.expired().isEmpty());
+    assertTrue(atExpiry.state().govState().proposal(id).isPresent());
+
+    Boundary pastExpiry =
+        atExpiry
+            .state()
+            .enact(
+                ledgerAt(EXPIRES_AFTER + 1),
+                atExpiry.candidateProtocol(),
+                EXPIRES_AFTER + 1,
+                false);
+    assertTrue(pastExpiry.expired().isEmpty(), "not expired one boundary early");
+    assertTrue(
+        pastExpiry.state().govState().proposal(id).isPresent(),
+        "still tabled entering expiresAfter + 1");
+
+    Boundary afterExpiry =
+        pastExpiry
+            .state()
+            .enact(
+                ledgerAt(EXPIRES_AFTER + 2), pastExpiry.candidateProtocol(), EXPIRES_AFTER + 2, false);
+    assertEquals(List.of(id), afterExpiry.expired(), "added expiry is still enforced");
+    assertTrue(afterExpiry.state().govState().proposal(id).isEmpty());
+  }
+
+  /**
    * WS50: {@code enact} used to drop only {@code enactedIds ∪ expiredIds} and return only the
    * enacted deposits, leaving a descendant of an expired parent tabled with its deposit returning
    * late, at its own (later) expiry (cardano-ledger {@code a8202cd7f3}, {@code

@@ -379,7 +379,7 @@ public final class LedgerIndexingProjection {
       List<LedgerStateEventProjection.StakeEvent> stakeEvents) {
     Map<Integer, Redeemer> spendRedeemers = new HashMap<>();
     for (Redeemer redeemer : redeemers) {
-      if (redeemer.purpose() == RedeemerPurpose.SPEND && redeemer.cbor().length > 0) {
+      if (redeemer.purpose() == RedeemerPurpose.SPEND && redeemer.cborLength() > 0) {
         spendRedeemers.put(redeemer.index(), redeemer);
       }
     }
@@ -532,7 +532,10 @@ public final class LedgerIndexingProjection {
     if (datum.hash() != null) {
       return Optional.of(new DatumHash(datum.hash()));
     }
-    return Optional.of(new InlineDatum(Blake2b.hash256(datum.inline()), datum.inline()));
+    // One copy: inline() clones on every call and the InlineDatum constructor takes ownership
+    // with its own copy, so the decoded bytes must be read exactly once here.
+    byte[] inline = datum.inline();
+    return Optional.of(new InlineDatum(Blake2b.hash256(inline), inline));
   }
 
   private static LedgerTransactionProjection.Value projectValue(Transaction.Value value) {
@@ -900,6 +903,36 @@ public final class LedgerIndexingProjection {
     public byte[] cbor() {
       return cbor.clone();
     }
+
+    /**
+     * The exact inline datum CBOR length, without copying.
+     *
+     * <p>Prefer this (or {@link #cborSegment()}) over {@link #cbor()} when only the size is
+     * needed: {@code cbor()} defensively copies on every call.
+     */
+    public int cborLength() {
+      return cbor.length;
+    }
+
+    /**
+     * A zero-copy read-only view of the exact inline datum CBOR.
+     *
+     * <p>Unlike {@link #cbor()}, which defensively copies on every call, this shares the bytes:
+     * downstream indexers should read through it instead of copying per output. The segment is
+     * read-only, so the datum stays immutable.
+     */
+    public MemorySegment cborSegment() {
+      return MemorySegment.ofArray(cbor).asReadOnly();
+    }
+
+    /**
+     * Copies the exact inline datum CBOR into {@code dst} at {@code off}, without the
+     * intermediate copy {@link #cbor()} allocates.
+     */
+    public void copyCborTo(byte[] dst, int off) {
+      Objects.requireNonNull(dst, "dst");
+      System.arraycopy(cbor, 0, dst, off, cbor.length);
+    }
   }
 
   /** A witness datum and its hash over the exact Plutus-data CBOR. */
@@ -999,6 +1032,13 @@ public final class LedgerIndexingProjection {
     @Override
     public byte[] cbor() {
       return cbor.clone();
+    }
+
+    /**
+     * The exact redeemer payload length, without the copy {@link #cbor()} allocates.
+     */
+    public int cborLength() {
+      return cbor.length;
     }
   }
 
