@@ -259,8 +259,17 @@ public final class ImmutableDb implements AutoCloseable {
   private final SettledContentVerifier contentVerifier;
   // Keyed by HashKey (content-addressed over the raw hash bytes) rather than a hex String, so a
   // lookup allocates only a tiny wrapper instead of a 64-char String on every probe (PERF-11).
-  private final ConcurrentHashMap<HashKey, Entry> byHash = new ConcurrentHashMap<>();
-  private final ConcurrentHashMap<Long, Entry> byNumber = new ConcurrentHashMap<>();
+  //
+  // <p>Both maps are sized up front from the open estimate ({@link #estimateOpenEntryCount}): the
+  // store opens single-threaded before publication, so the constructor knows the entry count (exact
+  // from the index sidecar, estimated from segment file sizes otherwise) before the first put. A
+  // default-sized map would rehash ~20 times growing to a mainnet-size index (the 24-minute
+  // openAndScanSegments transfer storm) and pay a redundant probe per entry (see {@link
+  // #loadIndex}). Sized once here, the open performs zero resizes and one probe per entry; steady
+  // appends afterwards recoup the normal amortised growth. Reassignment never happens after
+  // publication — append/prune mutate in place — so lock-free readers are unaffected.
+  private final ConcurrentHashMap<HashKey, Entry> byHash;
+  private final ConcurrentHashMap<Long, Entry> byNumber;
   private final NavigableMap<Integer, Segment> segments = new ConcurrentSkipListMap<>();
   private Segment active; // the tail segment, the only one appended to (guarded by `this`)
   private volatile long blockCount; // explicit: CHM.size() is int-capped but size() advertises long
@@ -341,6 +350,10 @@ public final class ImmutableDb implements AutoCloseable {
       boolean readOnly,
       long maximumBlocks,
       SettledContentVerifier contentVerifier) {
+    // Pre-size before the first put (see field doc): single-threaded here, store unpublished.
+    int openCapacity = initialMapCapacity(estimateOpenEntryCount(dir, readOnly, maximumBlocks));
+    this.byHash = new ConcurrentHashMap<>(openCapacity);
+    this.byNumber = new ConcurrentHashMap<>(openCapacity);
     this.dir = dir;
     this.sealPolicy = sealPolicy;
     this.readOnly = readOnly;
@@ -1191,13 +1204,22 @@ public final class ImmutableDb implements AutoCloseable {
             loc.bodyLen());
     HashKey hashKey = new HashKey(entry.hash());
     if (readOnly) {
-      if (byHash.containsKey(hashKey)) {
+      // Single put per map instead of containsKey-then-put: a duplicate fails the open and the
+      // constructor clears the partial load, so the maps are unobservable afterwards — the extra
+      // probe only doubled per-entry hashing on a 13.5M-entry scan.
+      if (byHash.put(hashKey, entry) != null) {
         throw new IllegalArgumentException(
             "duplicate immutable block hash at block " + entry.blockNo());
       }
-      if (byNumber.containsKey(entry.blockNo())) {
+      if (byNumber.put(entry.blockNo(), entry) != null) {
         throw new IllegalArgumentException("duplicate immutable block number " + entry.blockNo());
       }
+      if (tip == null) {
+        firstNumber = entry.blockNo();
+      }
+      blockCount++;
+      tip = entry;
+      return;
     }
     if (tip == null) {
       firstNumber = entry.blockNo();
@@ -1631,6 +1653,113 @@ public final class ImmutableDb implements AutoCloseable {
   }
 
   /**
+   * The {@code ConcurrentHashMap} initial capacity for an open expecting {@code expectedEntries}
+   * records. {@code ConcurrentHashMap(int)} already budgets for its 0.75 load factor, so the
+   * expected count passes through — only floored (an empty store still opens cheaply) and clamped
+   * to the map's maximum table size. Deterministic pure function, pinned by unit test.
+   */
+  static int initialMapCapacity(long expectedEntries) {
+    if (expectedEntries <= 16) {
+      return 16;
+    }
+    return (int) Math.min(expectedEntries, 1 << 30);
+  }
+
+  /**
+   * Bytes assumed per settled record when no exact count is available. A mainnet record (Byron
+   * header + small body with framing) averages around a kilobyte; underestimating only costs the
+   * last one or two resizes, while overestimating pins an oversized table for the store's
+   * lifetime — so the divisor errs towards a slight underestimate.
+   */
+  private static final long ESTIMATED_BYTES_PER_RECORD = 1024;
+
+  /**
+   * How many index entries the open is about to populate, so the maps can be sized once before the
+   * first put. Prefers the exact count: the index sidecar's per-segment record counts (cheap to
+   * read — header plus a few dozen bytes per segment — and exact for sealed segments even when
+   * the sidecar is otherwise stale; a grown tail only underestimates slightly). Without a readable
+   * sidecar, falls back to total segment bytes divided by {@link #ESTIMATED_BYTES_PER_RECORD}.
+   * Capped at {@code maxBlocks} so a bounded diagnostic open never sizes for the whole chain, and
+   * floored at 16. Best-effort: any I/O or parse failure yields the size-based estimate, then 16 —
+   * the open itself still validates everything authoritatively.
+   */
+  static long estimateOpenEntryCount(Path dir, boolean readOnly, long maxBlocks) {
+    long estimate = readSidecarEntryEstimate(dir, maxBlocks);
+    if (estimate < 0) {
+      estimate = readSegmentBytesEstimate(dir, readOnly);
+    }
+    if (estimate > maxBlocks) {
+      estimate = maxBlocks;
+    }
+    return Math.max(estimate, 16);
+  }
+
+  /**
+   * Sum of the per-segment record counts recorded in the index sidecar, or -1 when the sidecar is
+   * absent or unreadable (the caller falls back to segment file sizes). Never throws: a corrupt
+   * sidecar is the normal signal for a full scan, and the estimate must not fail the open.
+   */
+  private static long readSidecarEntryEstimate(Path dir, long maxBlocks) {
+    Path idx = dir.resolve(INDEX_NAME);
+    try {
+      if (!Files.isRegularFile(idx, LinkOption.NOFOLLOW_LINKS)) {
+        return -1;
+      }
+      try (DataInputStream in =
+          new DataInputStream(
+              new BufferedInputStream(
+                  Files.newInputStream(idx, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)))) {
+        if (in.readInt() != INDEX_MAGIC || in.readInt() != INDEX_VERSION) {
+          return -1;
+        }
+        int segCount = in.readInt();
+        if (segCount < 0 || segCount > maximumSegmentCount(maxBlocks)) {
+          return -1;
+        }
+        long total = 0;
+        for (int i = 0; i < segCount; i++) {
+          in.readInt(); // id
+          in.readLong(); // firstBlock
+          in.readLong(); // lastBlock
+          in.readLong(); // firstSlot
+          in.readLong(); // lastSlot
+          in.readLong(); // byteLen
+          long count = in.readLong();
+          if (count < 0 || total > maxBlocks - count) {
+            return maxBlocks; // huge but bounded: cap, don't fail
+          }
+          total += count;
+        }
+        return total;
+      }
+    } catch (IOException | RuntimeException ignored) {
+      return -1;
+    }
+  }
+
+  /**
+   * Total segment file bytes divided by {@link #ESTIMATED_BYTES_PER_RECORD}, or -1 when the
+   * directory cannot be listed. Never throws, for the same reason as {@link
+   * #readSidecarEntryEstimate}.
+   */
+  private static long readSegmentBytesEstimate(Path dir, boolean readOnly) {
+    try {
+      List<Integer> ids = listSegmentIds(dir, readOnly, Long.MAX_VALUE);
+      long bytes = 0;
+      for (int id : ids) {
+        try {
+          bytes += Files.size(dir.resolve(segName(id)));
+        } catch (IOException | RuntimeException ignored) {
+          // Sized from whatever is readable; the scan validates authoritatively.
+        }
+      }
+      return bytes / ESTIMATED_BYTES_PER_RECORD;
+    } catch (IOException | RuntimeException ignored) {
+      return -1;
+    }
+  }
+
+  /**
    * Load the persisted segment-aware index sidecar, verifying it against the actual segment files
    * (every recorded id present at the recorded length, and no extra segment files). On any mismatch
    * — a crash tail, or a prune/seal since the sidecar was written — discard the partial load and
@@ -1850,12 +1979,13 @@ public final class ImmutableDb implements AutoCloseable {
             .matches(blockNo, slotNo, hash, headerOffset, headerLen, bodyOffset, bodyLen)) {
           throw new IOException("immutable sidecar does not match segment record identity");
         }
+        // Single put per map: the maps were sized for entryCount up front, and any duplicate
+        // fails the open (the catch below clears the partial load), so a prior probe would only
+        // double the per-entry hashing on a 13.5M-entry open.
         HashKey hashKey = new HashKey(hash);
-        if (byHash.containsKey(hashKey) || byNumber.containsKey(blockNo)) {
+        if (byHash.put(hashKey, e) != null || byNumber.put(blockNo, e) != null) {
           throw new IOException("duplicate immutable index entry");
         }
-        byHash.put(hashKey, e);
-        byNumber.put(blockNo, e);
         if (blockNo == tipBlockNo) {
           tipEntry = e;
         }
