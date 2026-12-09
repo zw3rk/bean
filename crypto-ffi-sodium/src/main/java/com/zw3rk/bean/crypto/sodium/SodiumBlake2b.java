@@ -40,13 +40,24 @@ public final class SodiumBlake2b implements Blake2b.Backend {
   //                        const unsigned char *in, unsigned long long inlen,
   //                        const unsigned char *key, size_t keylen);
   //
-  // The critical downcall skips the native-transition overhead (no safepoint poll, no handle-block
-  // setup) on every per-tx hash. Heap segments are never passed here — FFM downcalls reject them
-  // (measured on JDK 21 and 25: "Heap segment not allowed") — so inputs always sit in the native
-  // scratch buffers below (one heap→native copy, no per-call Arena/malloc), and only native
-  // segments reach the handle. Keyless: libsodium treats (NULL, 0) as unkeyed Blake2b, exactly what
-  // Cardano hashes with.
-  private static final MethodHandle GENERICHASH;
+  // Two downcall handles for the one symbol: the critical handle skips the native-transition
+  // overhead (no safepoint poll, no handle-block setup) on every per-tx hash, and is used only
+  // for inputs of at most 64 KiB (see CRITICAL_MAX_INPUT). Above that — large Plutus bytestrings
+  // or mmap segments — the running thread must still reach safepoints while libsodium reads the
+  // input, so the standard handle is used. On JDK 25 the critical handle accepts heap segments,
+  // but inputs never rely on that: small inputs go through the native scratch copy below (one
+  // heap→native copy, no per-call Arena/malloc) and native segments hash in place, so only
+  // native segments reach either handle. Keyless: libsodium treats (NULL, 0) as unkeyed Blake2b,
+  // exactly what Cardano hashes with.
+  private static final MethodHandle GENERICHASH_STANDARD;
+  private static final MethodHandle GENERICHASH_CRITICAL;
+
+  /**
+   * Inputs larger than this use the standard downcall handle: a critical section that long stalls
+   * every GC safepoint for its duration, while the standard transition stays preemptible. 64 KiB
+   * keeps every per-transaction hash (avg ~850 B bodies) on the fast path.
+   */
+  static final long CRITICAL_MAX_INPUT = 65_536;
 
   static {
     Linker linker = Linker.nativeLinker();
@@ -60,15 +71,17 @@ public final class SodiumBlake2b implements Blake2b.Backend {
             .find("crypto_generichash")
             .orElseThrow(
                 () -> new IllegalStateException("libsodium is missing crypto_generichash"));
+    // The standard handle always builds; the critical form is a fast-path bonus.
+    GENERICHASH_STANDARD = linker.downcallHandle(addr, desc);
     MethodHandle critical;
     try {
       critical = linker.downcallHandle(addr, desc, Linker.Option.critical(true));
     } catch (Throwable fallback) {
       // A JVM that cannot build the critical form still hashes correctly through the standard
       // one; the benchmark (SodiumBlake2bBenchmarkTest) decides which form ships.
-      critical = linker.downcallHandle(addr, desc);
+      critical = null;
     }
-    GENERICHASH = critical;
+    GENERICHASH_CRITICAL = critical;
   }
 
   public SodiumBlake2b() {}
@@ -191,11 +204,18 @@ public final class SodiumBlake2b implements Blake2b.Backend {
    * Run {@code crypto_generichash} of {@code in} (exactly {@code inLen} bytes) into {@code out} and
    * return the {@code outLen}-byte digest. Shared by the pooled-scratch (platform-thread),
    * fresh-arena (virtual-thread), and zero-copy native-segment paths so all produce the identical
-   * digest.
+   * digest. Selects the critical handle at or below {@link #CRITICAL_MAX_INPUT} and the standard
+   * handle above it, so large inputs stay preemptible at GC safepoints.
    */
   private static byte[] finish(MemorySegment out, MemorySegment in, long inLen, int outLen)
       throws Throwable {
-    int rc = (int) GENERICHASH.invoke(out, (long) outLen, in, inLen, MemorySegment.NULL, 0L);
+    // Short inputs take the critical handle (no transition overhead); long inputs must stay
+    // preemptible at GC safepoints while libsodium reads them, so they take the standard handle.
+    MethodHandle handle =
+        GENERICHASH_CRITICAL != null && inLen <= CRITICAL_MAX_INPUT
+            ? GENERICHASH_CRITICAL
+            : GENERICHASH_STANDARD;
+    int rc = (int) handle.invoke(out, (long) outLen, in, inLen, MemorySegment.NULL, 0L);
     if (rc != 0) {
       throw new IllegalStateException("crypto_generichash failed: " + rc);
     }

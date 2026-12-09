@@ -77,7 +77,10 @@ final class LedgerAccountingCheckpointCodec {
     CborWriter writer = new CborWriter((int) Math.min(Integer.MAX_VALUE - 8, total + 256));
     writer.writeArrayHeader(WRAPPER_ARITY).writeText(MAGIC).writeUInt(VERSION);
     writer.writeByteStringHeader(total);
-    MessageDigest digest = sha256Digest();
+    // A local digest, not the thread-local: the loop below holds it across section writes, and a
+    // re-entrant sha256 (block fingerprinting on a checkpointed boundary) would reset shared
+    // state mid-hash. One instance per checkpoint costs nothing here.
+    MessageDigest digest = newSha256();
     for (byte[] section : sections) {
       digest.update(section);
       writer.writeEncoded(section);
@@ -164,7 +167,9 @@ final class LedgerAccountingCheckpointCodec {
     for (byte[] section : payloadSections) {
       total = Math.addExact(total, section.length);
     }
-    MessageDigest digest = sha256Digest();
+    // Local, for the same re-entrancy reason as wrapSections: the digest is held across the
+    // whole section loop.
+    MessageDigest digest = newSha256();
     java.nio.file.Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
     try (java.nio.channels.FileChannel channel =
             java.nio.channels.FileChannel.open(
@@ -244,6 +249,15 @@ final class LedgerAccountingCheckpointCodec {
     MessageDigest digest = SHA256.get();
     digest.reset();
     return digest;
+  }
+
+  /** A fresh SHA-256 for callers that hold the digest across a loop (no shared state at all). */
+  private static MessageDigest newSha256() {
+    try {
+      return MessageDigest.getInstance("SHA-256");
+    } catch (NoSuchAlgorithmException impossible) {
+      throw new IllegalStateException("SHA-256 unavailable", impossible);
+    }
   }
 
   /** SHA-256 of a segment of any size, in chunks. */

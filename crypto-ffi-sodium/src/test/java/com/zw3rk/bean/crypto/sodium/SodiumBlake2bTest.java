@@ -133,6 +133,37 @@ final class SodiumBlake2bTest {
   }
 
   @Test
+  void largeInputsMatchBouncyCastleOnTheNonCriticalPath() {
+    // Above CRITICAL_MAX_INPUT (64 KiB) finish() uses the standard downcall handle so the thread
+    // stays preemptible at GC safepoints; the digest must be identical either way. Covers a heap
+    // byte[], a heap range, and a native segment (the mmap-slice shape).
+    Random rnd = new Random(29);
+    int[] bitsSet = {128, 256, 512};
+    int[] lengths = {(int) SodiumBlake2b.CRITICAL_MAX_INPUT, 65_537, 131_072};
+    try (Arena arena = Arena.ofConfined()) {
+      for (int len : lengths) {
+        byte[] data = new byte[len];
+        rnd.nextBytes(data);
+        MemorySegment nativeSeg = arena.allocate(len);
+        MemorySegment.copy(data, 0, nativeSeg, ValueLayout.JAVA_BYTE, 0, len);
+        for (int bits : bitsSet) {
+          byte[] expected = Blake2b.BOUNCY_CASTLE.hash(data, bits);
+          assertArrayEquals(
+              expected, SODIUM.hash(data, bits), "heap, " + bits + "-bit, len=" + len);
+          assertArrayEquals(
+              expected,
+              SODIUM.hash(nativeSeg.asSlice(0, len), bits),
+              "native, " + bits + "-bit, len=" + len);
+          assertArrayEquals(
+              expected,
+              SODIUM.hash(data, 0, len, bits),
+              "range, " + bits + "-bit, len=" + len);
+        }
+      }
+    }
+  }
+
+  @Test
   void concurrentHashingMatchesBouncyCastle() throws Exception {
     Random rnd = new Random(19);
     List<byte[]> inputs = new ArrayList<>();

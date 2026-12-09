@@ -203,16 +203,39 @@ public final class GenesisLedgerFoldMain {
       fold.finish();
       return 0;
     } catch (Fold.Refused refused) {
-      OUT.println("[ledger-fold] REFUSED " + refused.getMessage());
-      refused.getCause().printStackTrace(OUT);
-      fold.finish();
-      return 1;
+      return handleRefused(fold, o, refused);
     } finally {
       w.close();
       if (stream != null) {
         stream.close();
       }
     }
+  }
+
+  /**
+   * Finalize after a refused block: print the refusal and return exit code 1. A refusal after a
+   * failed settled fold leaves the provider halted fail-closed (no per-block undo frame can rewind
+   * the partial fold), so its final checkpoint and diagnostics would throw {@code
+   * IllegalStateException} instead of exiting: skip both, and delete a stale {@code final.ckpt}
+   * so an older checkpoint never looks current.
+   */
+  static int handleRefused(Fold fold, Options o, Fold.Refused refused) throws IOException {
+    OUT.println("[ledger-fold] REFUSED " + refused.getMessage());
+    refused.getCause().printStackTrace(OUT);
+    if (fold.isHalted()) {
+      deleteStaleFinalCheckpoint(o.out);
+      return 1;
+    }
+    fold.finish();
+    return 1;
+  }
+
+  /**
+   * Delete a stale {@code final.ckpt} after a halted refusal, so an older checkpoint never looks
+   * current. Absent file: no-op.
+   */
+  static void deleteStaleFinalCheckpoint(Path out) throws IOException {
+    Files.deleteIfExists(out.resolve("ckpt").resolve("final.ckpt"));
   }
 
   // ---- the fold ------------------------------------------------------------------------------
@@ -336,6 +359,11 @@ public final class GenesisLedgerFoldMain {
         }
       }
       return true;
+    }
+
+    /** Whether the provider halted fail-closed after a failed settled fold. */
+    boolean isHalted() {
+      return provider.isHalted();
     }
 
     void finish() throws IOException {

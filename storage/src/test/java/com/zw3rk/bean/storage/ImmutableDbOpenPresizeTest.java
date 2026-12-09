@@ -100,6 +100,57 @@ final class ImmutableDbOpenPresizeTest {
   }
 
   @Test
+  void fallbackEstimateIsCappedWhileSidecarStaysExact(@TempDir Path dir) throws Exception {
+    // A missing sidecar (crash/OOM/torn sidecar/INDEX_VERSION bump) sizes from segment bytes:
+    // a 3 GiB segment decodes to ~3M records at 1024 bytes/record — without the cap that pins
+    // ~4 GiB across byHash + byNumber and OOMs an -Xmx3g producer at startup. The sparse file
+    // allocates no blocks; only its size is read.
+    Path store = dir.resolve("immutable");
+    java.nio.file.Files.createDirectories(store);
+    Path seg = store.resolve("seg-00000000.dat");
+    // setLength (not FileChannel.truncate, which only shrinks): extends sparsely, so the 3 GiB
+    // file allocates no blocks; only its size is read.
+    try (java.io.RandomAccessFile sparse = new java.io.RandomAccessFile(seg.toFile(), "rw")) {
+      sparse.setLength(3L << 30);
+    }
+    assertEquals(
+        1 << 20,
+        ImmutableDb.estimateOpenEntryCount(store, false, Long.MAX_VALUE),
+        "the non-sidecar fallback must never size past 1M entries");
+    assertEquals(
+        100,
+        ImmutableDb.estimateOpenEntryCount(store, false, 100),
+        "the bounded diagnostic cap still applies below the fallback cap");
+
+    // The exact sidecar count is NOT capped: a forged sidecar claiming 5M records passes through
+    // (bounded only by maxBlocks), so a real large store still opens with zero resizes.
+    try (java.io.DataOutputStream out =
+        new java.io.DataOutputStream(
+            new java.io.BufferedOutputStream(java.nio.file.Files.newOutputStream(seg)))) {
+      out.write(new byte[16]); // keep the segment file present but tiny for the sidecar case
+    }
+    try (java.io.DataOutputStream out =
+        new java.io.DataOutputStream(
+            new java.io.BufferedOutputStream(
+                java.nio.file.Files.newOutputStream(store.resolve("index"))))) {
+      out.writeInt(0x42454932); // INDEX_MAGIC "BEI2"
+      out.writeInt(2); // INDEX_VERSION
+      out.writeInt(1); // one segment
+      out.writeInt(0); // id
+      out.writeLong(0); // firstBlock
+      out.writeLong(4_999_999); // lastBlock
+      out.writeLong(0); // firstSlot
+      out.writeLong(0); // lastSlot
+      out.writeLong(16); // byteLen
+      out.writeLong(5_000_000); // count: past the 1M fallback cap
+    }
+    assertEquals(
+        5_000_000,
+        ImmutableDb.estimateOpenEntryCount(store, false, Long.MAX_VALUE),
+        "the exact sidecar count must pass through uncapped");
+  }
+
+  @Test
   void reopenedStoreIsIdenticalViaSidecarAndScan(@TempDir Path dir) throws Exception {
     Path store = dir.resolve("immutable");
     List<byte[]> hashes = new ArrayList<>(BLOCKS);

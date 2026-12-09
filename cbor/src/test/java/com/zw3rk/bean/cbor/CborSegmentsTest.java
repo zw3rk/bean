@@ -19,6 +19,7 @@ package com.zw3rk.bean.cbor;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
@@ -74,6 +75,18 @@ final class CborSegmentsTest {
     try (Arena arena = Arena.ofConfined()) {
       assertArrayEquals(new byte[0], CborSegments.bytes(arena.allocate(0)));
     }
+  }
+
+  @Test
+  void closedZeroLengthNativeSegmentThrows() {
+    MemorySegment closed;
+    try (Arena arena = Arena.ofConfined()) {
+      closed = arena.allocate(0);
+    }
+    assertThrows(
+        IllegalStateException.class,
+        () -> CborSegments.bytes(closed),
+        "a closed zero-length native segment must not silently decode as empty");
   }
 
   @Test

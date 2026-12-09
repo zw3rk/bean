@@ -1674,19 +1674,32 @@ public final class ImmutableDb implements AutoCloseable {
   private static final long ESTIMATED_BYTES_PER_RECORD = 1024;
 
   /**
+   * Hard cap for the segment-bytes fallback below: 1M entries (~8 MiB per map, 16 MiB total), so a
+   * missing sidecar (crash/OOM/torn sidecar/{@code INDEX_VERSION} bump) can never pin gigabytes on
+   * a mainnet store — where 1024 bytes/record overestimates post-Byron blocks ~10-15x — while
+   * still saving the first 15 resizes. The exact sidecar count is NOT capped here (only by {@code
+   * maxBlocks} and the map's table size): it is bounded by the store itself.
+   */
+  static final long FALLBACK_MAX_ENTRIES = 1 << 20;
+
+  /**
    * How many index entries the open is about to populate, so the maps can be sized once before the
    * first put. Prefers the exact count: the index sidecar's per-segment record counts (cheap to
    * read — header plus a few dozen bytes per segment — and exact for sealed segments even when
    * the sidecar is otherwise stale; a grown tail only underestimates slightly). Without a readable
-   * sidecar, falls back to total segment bytes divided by {@link #ESTIMATED_BYTES_PER_RECORD}.
-   * Capped at {@code maxBlocks} so a bounded diagnostic open never sizes for the whole chain, and
-   * floored at 16. Best-effort: any I/O or parse failure yields the size-based estimate, then 16 —
-   * the open itself still validates everything authoritatively.
+   * sidecar, falls back to total segment bytes divided by {@link #ESTIMATED_BYTES_PER_RECORD},
+   * hard-capped at {@link #FALLBACK_MAX_ENTRIES}. Capped at {@code maxBlocks} so a bounded
+   * diagnostic open never sizes for the whole chain, and floored at 16. Best-effort: any I/O or
+   * parse failure yields the size-based estimate, then 16 — the open itself still validates
+   * everything authoritatively.
    */
   static long estimateOpenEntryCount(Path dir, boolean readOnly, long maxBlocks) {
     long estimate = readSidecarEntryEstimate(dir, maxBlocks);
     if (estimate < 0) {
       estimate = readSegmentBytesEstimate(dir, readOnly);
+      if (estimate > FALLBACK_MAX_ENTRIES) {
+        estimate = FALLBACK_MAX_ENTRIES;
+      }
     }
     if (estimate > maxBlocks) {
       estimate = maxBlocks;

@@ -93,6 +93,7 @@ public final class AssetId {
   public boolean equals(Object o) {
     ValidationCostProbe.count(ValidationCostProbe.Work.ASSET_EQUAL);
     return o instanceof AssetId a
+        && a.hash == hash
         && Arrays.equals(a.policyId, policyId)
         && Arrays.equals(a.assetName, assetName);
   }

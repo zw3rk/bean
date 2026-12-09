@@ -42,10 +42,16 @@ public final class CborSegments {
    * arena) keep the {@code toArray} fallback. Byte-identical either way: the same range, the same
    * fresh array.
    */
+  /** Shared empty result: the zero-length copy below proves the input is live. */
+  private static final byte[] EMPTY = new byte[0];
+
   public static byte[] bytes(MemorySegment segment) {
     long n = segment.byteSize();
     if (n == 0) {
-      return new byte[0];
+      // Still copy zero bytes: a closed native (or wrong-thread confined) zero-length segment
+      // must throw IllegalStateException here, not silently return.
+      MemorySegment.copy(segment, ValueLayout.JAVA_BYTE, 0, EMPTY, 0, 0);
+      return EMPTY;
     }
     if (n <= Integer.MAX_VALUE) {
       Object base = segment.heapBase().orElse(null);

@@ -1393,6 +1393,15 @@ public final class LedgerAccountingProvider {
   }
 
   /**
+   * Whether a failed settled fold halted this provider fail-closed (see {@link #settledFailed}).
+   * The from-genesis fold checks this on a refusal to skip its final checkpoint and diagnostics,
+   * which would otherwise throw instead of exiting 1.
+   */
+  public boolean isHalted() {
+    return settledFailed;
+  }
+
+  /**
    * Fail-closed guard for a provider halted by a failed settled fold (see {@link #settledFailed}):
    * anything that would read or advance the possibly partial in-memory fold refuses instead. Every
    * public reader and writer calls this, except {@link #frontier()}, {@link #currentEpoch()} and
