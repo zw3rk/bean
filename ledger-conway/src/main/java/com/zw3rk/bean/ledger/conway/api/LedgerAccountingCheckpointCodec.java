@@ -52,13 +52,38 @@ final class LedgerAccountingCheckpointCodec {
   static byte[] wrap(byte[] payload) {
     // No defensive copy: writeBytes copies into the writer and sha256 only reads, so the payload
     // is never retained — the clone only added a full pass over the bytes.
-    return new CborWriter((int) Math.min(Integer.MAX_VALUE, (long) payload.length + 128))
-        .writeArrayHeader(WRAPPER_ARITY)
-        .writeText(MAGIC)
-        .writeUInt(VERSION)
-        .writeBytes(payload)
-        .writeBytes(sha256(payload))
-        .toByteArray();
+    return wrapSections(java.util.List.of(payload));
+  }
+
+  /**
+   * As {@link #wrap}, but over pre-split sections: the bytes equal {@code wrap(concat(sections))},
+   * without ever building that concatenation. One pre-sized writer takes the framing plus every
+   * section in a single pass, and the digest folds each section as it is copied in — one copy and
+   * one hash pass total, instead of the concat array plus the writer copy plus a separate hash
+   * pass. {@link #writeTo} already streams this shape to a file; this is its in-memory twin.
+   */
+  static byte[] wrapSections(java.util.List<byte[]> sections) {
+    long total = 0L;
+    for (byte[] section : sections) {
+      total = Math.addExact(total, section.length);
+    }
+    if (total > Integer.MAX_VALUE - 256) {
+      throw new IllegalStateException(
+          "the checkpoint ("
+              + total
+              + " bytes) exceeds a Java array: write it with writeTo(Path)");
+    }
+    // Framing overhead is tens of bytes; the slack keeps a single allocation exact.
+    CborWriter writer = new CborWriter((int) Math.min(Integer.MAX_VALUE - 8, total + 256));
+    writer.writeArrayHeader(WRAPPER_ARITY).writeText(MAGIC).writeUInt(VERSION);
+    writer.writeByteStringHeader(total);
+    MessageDigest digest = sha256Digest();
+    for (byte[] section : sections) {
+      digest.update(section);
+      writer.writeEncoded(section);
+    }
+    writer.writeBytes(digest.digest());
+    return writer.toByteArray();
   }
 
   static Decoded unwrap(byte[] checkpoint) {
@@ -139,12 +164,7 @@ final class LedgerAccountingCheckpointCodec {
     for (byte[] section : payloadSections) {
       total = Math.addExact(total, section.length);
     }
-    MessageDigest digest;
-    try {
-      digest = MessageDigest.getInstance("SHA-256");
-    } catch (NoSuchAlgorithmException impossible) {
-      throw new IllegalStateException("SHA-256 unavailable", impossible);
-    }
+    MessageDigest digest = sha256Digest();
     java.nio.file.Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
     try (java.nio.channels.FileChannel channel =
             java.nio.channels.FileChannel.open(
@@ -203,14 +223,32 @@ final class LedgerAccountingCheckpointCodec {
     return head;
   }
 
+  /**
+   * One SHA-256 per thread, reused across the fold. {@code MessageDigest.getInstance} ran on every
+   * block fingerprint and every checkpoint hash — a provider lookup plus an allocation on the hot
+   * path. The digest is reset before each use ({@code MessageDigest} is not thread-safe, hence
+   * thread-local). Identical bytes out; only the lookup is skipped.
+   */
+  private static final ThreadLocal<MessageDigest> SHA256 =
+      ThreadLocal.withInitial(
+          () -> {
+            try {
+              return MessageDigest.getInstance("SHA-256");
+            } catch (NoSuchAlgorithmException impossible) {
+              throw new IllegalStateException("SHA-256 unavailable", impossible);
+            }
+          });
+
+  /** A reset SHA-256 ready for exactly one hashing. */
+  private static MessageDigest sha256Digest() {
+    MessageDigest digest = SHA256.get();
+    digest.reset();
+    return digest;
+  }
+
   /** SHA-256 of a segment of any size, in chunks. */
   static byte[] sha256(MemorySegment value) {
-    MessageDigest digest;
-    try {
-      digest = MessageDigest.getInstance("SHA-256");
-    } catch (NoSuchAlgorithmException impossible) {
-      throw new IllegalStateException("SHA-256 unavailable", impossible);
-    }
+    MessageDigest digest = sha256Digest();
     long size = value.byteSize();
     long chunk = 1L << 26;
     for (long at = 0; at < size; at += chunk) {
@@ -328,11 +366,7 @@ final class LedgerAccountingCheckpointCodec {
   }
 
   static byte[] sha256(byte[] value) {
-    try {
-      return MessageDigest.getInstance("SHA-256").digest(value);
-    } catch (NoSuchAlgorithmException impossible) {
-      throw new IllegalStateException("SHA-256 unavailable", impossible);
-    }
+    return sha256Digest().digest(value);
   }
 
   private static void requireArray(CborReader reader, long expected, String label) {

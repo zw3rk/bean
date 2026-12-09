@@ -242,11 +242,22 @@ public final class LedgerTransactionProjection {
   }
 
   private static Output projectOutput(Transaction.Output output) {
-    List<Asset> assets =
-        output.value().multiAsset().quantities().entrySet().stream()
-            .map(LedgerTransactionProjection::projectAsset)
-            .sorted(ASSET_ORDER)
-            .toList();
+    var quantities = output.value().multiAsset().quantities();
+    // The common shapes skip the stream and the sort entirely: ada-only outputs carry no assets,
+    // and a single asset is trivially ordered. Only genuinely multi-asset outputs pay the
+    // TimSort + comparator pass — same order as before for every size.
+    List<Asset> assets;
+    if (quantities.isEmpty()) {
+      assets = List.of();
+    } else if (quantities.size() == 1) {
+      assets = List.of(projectAsset(quantities.entrySet().iterator().next()));
+    } else {
+      assets =
+          quantities.entrySet().stream()
+              .map(LedgerTransactionProjection::projectAsset)
+              .sorted(ASSET_ORDER)
+              .toList();
+    }
     return new Output(output.address(), new Value(output.value().coin(), assets));
   }
 
@@ -256,8 +267,15 @@ public final class LedgerTransactionProjection {
 
   private static byte[] standalone(
       byte[] bodyCbor, byte[] witnessSetCbor, boolean phase2Valid, byte[] auxiliaryDataCbor) {
+    // Pre-sized from the parts: one allocation, no regrowth on the per-transaction hot path.
+    // The bytes are identical to the old growing writer — only the buffer starts at full size.
+    long estimate =
+        16L
+            + bodyCbor.length
+            + witnessSetCbor.length
+            + (auxiliaryDataCbor == null ? 1L : (long) auxiliaryDataCbor.length);
     CborWriter writer =
-        new CborWriter()
+        new CborWriter((int) Math.min(Integer.MAX_VALUE - 8, estimate))
             .writeArrayHeader(4)
             .writeEncoded(bodyCbor)
             .writeEncoded(witnessSetCbor)

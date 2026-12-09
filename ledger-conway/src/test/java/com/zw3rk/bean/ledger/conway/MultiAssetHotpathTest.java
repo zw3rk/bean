@@ -161,4 +161,83 @@ final class MultiAssetHotpathTest {
         () -> decoded.quantities().put(new AssetId(P1, new byte[] {0x63}), BigInteger.ONE));
     assertEquals(strict(multiAssetOutOfOrderCbor()), decoded);
   }
+
+  @Test
+  void assetIdHashIsTheCachedFormula() {
+    // The numeric hash is pinned: the class form caches exactly the old record formula, so maps
+    // built before and after agree bit-for-bit.
+    byte[] policy = filled(28, 0x33);
+    byte[] name = new byte[] {0x61, 0x62};
+    AssetId id = new AssetId(policy, name);
+    assertEquals(
+        31 * java.util.Arrays.hashCode(policy) + java.util.Arrays.hashCode(name), id.hashCode());
+  }
+
+  @Test
+  void adoptedIdsMatchClonedOnesAndStayImmutable() {
+    byte[] policy = filled(28, 0x33);
+    byte[] first = new byte[] {0x61};
+    byte[] second = new byte[] {0x62};
+    // One policy's ids share its array (no per-asset clone): still equal, still hashed, still
+    // immutable through the cloning accessors.
+    AssetId adoptedFirst = AssetId.adopt(policy, first);
+    AssetId adoptedSecond = AssetId.adopt(policy, second);
+    assertEquals(new AssetId(policy, first), adoptedFirst);
+    assertEquals(new AssetId(policy, second), adoptedSecond);
+    assertEquals(new AssetId(policy, first).hashCode(), adoptedFirst.hashCode());
+    assertEquals(new AssetId(policy, first).toString(), adoptedFirst.toString());
+
+    adoptedFirst.policyId()[0] ^= 0x01;
+    adoptedFirst.assetName()[0] ^= 0x01;
+    assertEquals(new AssetId(policy, first), adoptedFirst);
+    assertEquals(
+        new AssetId(policy, first),
+        new AssetId(adoptedFirst.policyIdReadOnly(), adoptedFirst.assetNameReadOnly()));
+  }
+
+  @Test
+  void strictDecodeRejectsDuplicatePolicyAndAsset() {
+    String policyHex = HexFormat.of().formatHex(P1);
+    // The same policy twice.
+    assertThrows(
+        RuntimeException.class,
+        () ->
+            strict(
+                "a2 581c " + policyHex + " a1 4161 01 581c " + policyHex + " a1 4161 01"),
+        "a repeated policy id must fail the strict decode");
+    // The same asset twice under one policy.
+    assertThrows(
+        RuntimeException.class,
+        () -> strict("a1 581c " + policyHex + " a2 4161 01 4161 02"),
+        "a repeated asset name must fail the strict decode");
+  }
+
+  @Test
+  void strictDecodeRejectsEmptyInnerAssetMap() {
+    String policyHex = HexFormat.of().formatHex(P1);
+    assertThrows(
+        RuntimeException.class,
+        () -> strict("a1 581c " + policyHex + " a0"),
+        "an empty asset map is malformed in the strict domain");
+  }
+
+  @Test
+  void lenientDecodePrunesZerosAndFoldsRepeatedKeys() {
+    String policyHex = HexFormat.of().formatHex(P1);
+    // Zero amounts prune (pre-Conway decodeWord64-then-prune); the bundle is empty.
+    MultiAsset pruned = lenient("a1 581c " + policyHex + " a1 4161 00");
+    assertEquals(MultiAsset.EMPTY, pruned);
+    // A repeated policy keeps the later inner map (the node's fold, not a rejection); a repeated
+    // asset keeps the later amount.
+    MultiAsset folded =
+        lenient(
+            "a2 581c "
+                + policyHex
+                + " a1 4161 01 581c "
+                + policyHex
+                + " a1 4162 07");
+    assertEquals(
+        Map.of(new AssetId(P1, new byte[] {0x62}), BigInteger.valueOf(7)),
+        folded.quantities());
+  }
 }

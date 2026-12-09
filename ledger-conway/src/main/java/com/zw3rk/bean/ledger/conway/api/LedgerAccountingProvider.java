@@ -20,12 +20,14 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.cbor.TxPartGrammar;
+import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.DelegationCerts;
 import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.GenesisDelegations;
 import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.ledger.conway.IncrementalStake;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
@@ -1833,24 +1835,9 @@ public final class LedgerAccountingProvider {
    * The checksum is not an authenticity boundary.
    */
   public byte[] checkpoint() {
-    List<byte[]> sections = checkpointSections();
-    long total = 0L;
-    for (byte[] section : sections) {
-      total += section.length;
-    }
-    if (total > Integer.MAX_VALUE - 256) {
-      throw new IllegalStateException(
-          "the checkpoint ("
-              + total
-              + " bytes) exceeds a Java array: write it with checkpointTo(Path)");
-    }
-    byte[] payloadBytes = new byte[(int) total];
-    int at = 0;
-    for (byte[] section : sections) {
-      System.arraycopy(section, 0, payloadBytes, at, section.length);
-      at += section.length;
-    }
-    return LedgerAccountingCheckpointCodec.wrap(payloadBytes);
+    // The wrap is over the sections directly: no concatenated payload array, one pre-sized writer
+    // and one hash pass. Bit-for-bit identical to wrapping the concatenation (see wrapSections).
+    return LedgerAccountingCheckpointCodec.wrapSections(checkpointSections());
   }
 
   /**
@@ -1866,11 +1853,73 @@ public final class LedgerAccountingProvider {
     LedgerAccountingCheckpointCodec.writeTo(file, checkpointSections());
   }
 
+  /**
+   * An initial {@link CborWriter} capacity for {@code estimate} payload bytes: the estimate
+   * itself, so a full section lands in one allocation instead of doubling up from the 64-byte
+   * default (hundreds of megabytes of repeated copies on a mainnet checkpoint). Estimates come
+   * from the provider's own in-memory maps — trusted local sizes, never wire-declared counts
+   * (ZD136) — and only size the buffer; the encoded bytes are identical either way.
+   */
+  private static int writerCapacity(long estimate) {
+    return (int) Math.min(Integer.MAX_VALUE - 8, Math.max(16L, estimate));
+  }
+
+  /** Upper bound for one {@code writeStringLongMap} pool map (56-hex pool ids, uint counts). */
+  private static long stringLongMapEstimate(Map<String, Long> values) {
+    return 16L + (long) values.size() * 80L;
+  }
+
+  /** Upper bound for the per-credential stake map (credential tag + 28-byte hash, uint). */
+  private static long credentialLongMapEstimate(Map<Credential, Long> values) {
+    return 16L + (long) values.size() * 56L;
+  }
+
+  /**
+   * Upper bound for the live-stake index section (input key plus stake ref per entry; pointer
+   * stake only when present).
+   */
+  private static long liveIndexEstimate(
+      Map<Transaction.Input, IncrementalStake.StakeRef> values,
+      Map<Addresses.StakePointer, Long> byPointer,
+      Map<Transaction.Input, IncrementalStake.PointerStakeRef> pointerIndex) {
+    return 32L
+        + (long) values.size() * 96L
+        + (long) byPointer.size() * 32L
+        + (long) pointerIndex.size() * 96L;
+  }
+
+  /** Upper bound for the all-output coin index (input key plus coin per entry). */
+  private static long inputLongMapEstimate(Map<Transaction.Input, Long> values) {
+    return 16L + (long) values.size() * 64L;
+  }
+
+  private static long optionalBytesLength(byte[] value) {
+    return value == null ? 0L : (long) value.length;
+  }
+
   /** The checkpoint payload, as the consecutive sections of its CBOR array. */
   private List<byte[]> checkpointSections() {
     ensureUsable();
     List<byte[]> sections = new ArrayList<>();
-    CborWriter payload = new CborWriter();
+    // The sub-encodings are produced before their writer is sized, so each writer starts at (an
+    // upper bound of) its final size. Pure encodings of the same state — no byte changes.
+    byte[] ledgerSnapshot = LedgerStateCheckpointCodec.encode(ledger.snapshot());
+    byte[] governanceBytes = governanceState.encode();
+    byte[] preConwayBytes = preConwayState == null ? null : preConwayState.encode();
+    byte[] pulserBytes = rewardPulser == null ? null : rewardPulser.encode();
+    Map<Credential, Long> credentialStake = ledger.incrementalStakeByCredential();
+    Map<Transaction.Input, IncrementalStake.StakeRef> stakeIndex = ledger.incrementalStakeIndex();
+    Map<Addresses.StakePointer, Long> pointerStake = ledger.incrementalStakeByPointer();
+    Map<Transaction.Input, IncrementalStake.PointerStakeRef> pointerIndex =
+        ledger.incrementalStakePointerIndex();
+    CborWriter payload =
+        new CborWriter(
+            writerCapacity(
+                2048L
+                    + ledgerSnapshot.length
+                    + optionalBytesLength(rawProtocol)
+                    + stringLongMapEstimate(lifetimeBlocks)
+                    + stringLongMapEstimate(lifetimePoolRewards)));
     payload.writeArrayHeader(CHECKPOINT_PAYLOAD_ARITY);
     LedgerAccountingProviderCheckpointCodec.writeIdentity(payload, identity);
     payload.writeText(era);
@@ -1882,26 +1931,31 @@ public final class LedgerAccountingProvider {
     LedgerAccountingProviderCheckpointCodec.writeOptionalBytes(payload, rawProtocol);
     payload.writeBool(protocolComplete);
     LedgerAccountingProviderCheckpointCodec.writeRelation(payload, relation);
-    payload.writeBytes(LedgerStateCheckpointCodec.encode(ledger.snapshot()));
+    payload.writeBytes(ledgerSnapshot);
     sections.add(payload.toByteArray());
-    payload = new CborWriter();
-    LedgerAccountingProviderCheckpointCodec.writeCredentialLongMap(
-        payload, ledger.incrementalStakeByCredential());
+    payload = new CborWriter(writerCapacity(credentialLongMapEstimate(credentialStake)));
+    LedgerAccountingProviderCheckpointCodec.writeCredentialLongMap(payload, credentialStake);
     sections.add(payload.toByteArray());
-    payload = new CborWriter();
+    payload =
+        new CborWriter(writerCapacity(liveIndexEstimate(stakeIndex, pointerStake, pointerIndex)));
     LedgerAccountingProviderCheckpointCodec.writeLiveIndex(
-        payload,
-        ledger.incrementalStakeIndex(),
-        ledger.incrementalStakeByPointer(),
-        ledger.incrementalStakePointerIndex());
+        payload, stakeIndex, pointerStake, pointerIndex);
     sections.add(payload.toByteArray());
-    payload = new CborWriter();
+    payload = new CborWriter(writerCapacity(inputLongMapEstimate(liveOutputCoins)));
     LedgerAccountingProviderCheckpointCodec.writeInputLongMap(payload, liveOutputCoins);
     sections.add(payload.toByteArray());
-    payload = new CborWriter();
+    payload =
+        new CborWriter(
+            writerCapacity(
+                512L
+                    + governanceBytes.length
+                    + optionalBytesLength(preConwayBytes)
+                    + optionalBytesLength(genesisSeedCheckpoint)
+                    + optionalBytesLength(pulserBytes)
+                    + optionalBytesLength(lastBlockFingerprint)));
     payload.writeUInt(pendingTreasuryDonation);
     LedgerAccountingProviderCheckpointCodec.writeOptionalBytes(payload, lastBlockFingerprint);
-    payload.writeBytes(governanceState.encode());
+    payload.writeBytes(governanceBytes);
     // The in-memory rollback journal is intentionally not serialized. A restored provider can
     // therefore roll back no farther than the checkpoint frontier, regardless of the live
     // instance's retained rollback window.
@@ -1910,22 +1964,16 @@ public final class LedgerAccountingProvider {
       throw new IllegalStateException(
           "cannot checkpoint pre-Conway accounting without exact pre-Conway update state");
     }
-    LedgerAccountingProviderCheckpointCodec.writeOptionalBytes(
-        payload, preConwayState == null ? null : preConwayState.encode());
+    LedgerAccountingProviderCheckpointCodec.writeOptionalBytes(payload, preConwayBytes);
     LedgerAccountingProviderCheckpointCodec.writeOptionalBytes(payload, genesisSeedCheckpoint);
-    LedgerAccountingProviderCheckpointCodec.writeOptionalBytes(
-        payload, rewardPulser == null ? null : rewardPulser.encode());
+    LedgerAccountingProviderCheckpointCodec.writeOptionalBytes(payload, pulserBytes);
     sections.add(payload.toByteArray());
     LedgerAccountingCheckpointCodec.validateFrontier(frontier, lastBlockFingerprint);
     if (compareFrontierPosition(rollbackFloor, frontier) > 0) {
       throw new IllegalStateException("provider rollback floor is after its frontier");
     }
     LedgerAccountingCheckpointCodec.validateLiveStake(
-        ledger.incrementalStakeByCredential(),
-        ledger.incrementalStakeIndex(),
-        ledger.incrementalStakeByPointer(),
-        ledger.incrementalStakePointerIndex(),
-        liveOutputCoins);
+        credentialStake, stakeIndex, pointerStake, pointerIndex, liveOutputCoins);
     return sections;
   }
 
@@ -3396,10 +3444,19 @@ public final class LedgerAccountingProvider {
     if (witnessSets.isEmpty() && closure == null) {
       return blockAlone;
     }
+    long witnessBytes = 0L;
+    for (byte[] witnessSet : witnessSets) {
+      witnessBytes += witnessSet.length;
+    }
     // The witness-set form keeps its two-element shape; a stated closure widens it to three, so a
-    // block's fingerprint with and without a closure statement can never collide.
+    // block's fingerprint with and without a closure statement can never collide. Pre-sized from
+    // the parts, like the block form below.
     CborWriter writer =
-        new CborWriter().writeArrayHeader(closure == null ? 2 : 3).writeBytes(blockAlone);
+        new CborWriter(
+                writerCapacity(
+                    64L + blockAlone.length + witnessBytes + transactionBodiesLength(closure)))
+            .writeArrayHeader(closure == null ? 2 : 3)
+            .writeBytes(blockAlone);
     writer.writeArrayHeader(witnessSets.size());
     witnessSets.forEach(writer::writeBytes);
     if (closure != null) {
@@ -3408,8 +3465,32 @@ public final class LedgerAccountingProvider {
     return sha256(writer.toByteArray());
   }
 
+  /**
+   * The sum of the transaction body lengths a fingerprint re-encodes ({@code 0} for a null or
+   * Byron-only closure): the pre-size for the fingerprint writer. Byron transactions contribute
+   * only their small inline form; over-sizing slightly just leaves slack.
+   */
+  private static long transactionBodiesLength(List<BlockTransaction> transactions) {
+    if (transactions == null) {
+      return 0L;
+    }
+    long bodies = 0L;
+    for (BlockTransaction transaction : transactions) {
+      if (transaction instanceof BodyTransaction body) {
+        bodies += body.bodyCbor().length;
+      } else {
+        bodies += 128L;
+      }
+    }
+    return bodies + (long) transactions.size() * 32L;
+  }
+
   private static byte[] blockFingerprint(Block block) {
-    CborWriter writer = new CborWriter().writeArrayHeader(9);
+    // One allocation for the whole re-encoding: the fingerprint runs per live block, and the old
+    // 64-byte writer doubled through every transaction body. Identical bytes, sized upfront.
+    CborWriter writer =
+        new CborWriter(writerCapacity(512L + transactionBodiesLength(block.transactions())))
+            .writeArrayHeader(9);
     LedgerAccountingProviderCheckpointCodec.writeIdentity(writer, block.chain());
     writer.writeUInt(block.blockNo());
     if (block.parent().isPresent()) {

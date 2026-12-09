@@ -113,6 +113,54 @@ final class LedgerTransactionProjectionTest {
   }
 
   @Test
+  void singleAssetOutputProjectsWithoutSorting() {
+    // The dominant multi-asset shape: one policy, one asset. The projection must carry it in wire
+    // order without the sort pass, and the standalone envelope must match the classic encoding.
+    byte[] output =
+        new CborWriter()
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeBytes(ADDRESS_A)
+            .writeUInt(1)
+            .writeArrayHeader(2)
+            .writeUInt(4_000_000)
+            .writeMapHeader(1)
+            .writeBytes(POLICY)
+            .writeMapHeader(1)
+            .writeBytes(ASSET_A)
+            .writeInteger(BigInteger.valueOf(5))
+            .toByteArray();
+    byte[] body =
+        new CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0)
+            .writeTag(258)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(INPUT_A)
+            .writeUInt(7)
+            .writeUInt(1)
+            .writeArrayHeader(1)
+            .writeEncoded(output)
+            .writeUInt(2)
+            .writeUInt(170_000)
+            .toByteArray();
+    byte[] witnesses = new CborWriter().writeMapHeader(0).toByteArray();
+
+    LedgerTransactionProjection.TransactionView projected =
+        LedgerTransactionProjection.fromBody(
+            body, true, LedgerStateEventProjection.BodyFormat.CONWAY);
+
+    assertEquals(1, projected.outputs().size());
+    assertEquals(4_000_000, projected.outputs().get(0).value().lovelace());
+    assertEquals(1, projected.outputs().get(0).value().assets().size());
+    assertArrayEquals(POLICY, projected.outputs().get(0).value().assets().get(0).policyId());
+    assertArrayEquals(ASSET_A, projected.outputs().get(0).value().assets().get(0).assetName());
+    assertEquals(BigInteger.valueOf(5), projected.outputs().get(0).value().assets().get(0).quantity());
+    assertArrayEquals(standalone(body, witnesses, true, null), projected.standaloneCbor());
+  }
+
+  @Test
   void standaloneProjectionAndEveryArrayOrCollectionAreDefensivelyImmutable() {
     byte[] body = body(INPUT_A, 7, ADDRESS_A, 4_000_000, 170_000, true);
     byte[] witnesses = new CborWriter().writeMapHeader(0).toByteArray();

@@ -27,7 +27,7 @@ import com.zw3rk.bean.cbor.TxEnvelope;
 import com.zw3rk.bean.cbor.TxPartGrammar;
 import java.lang.foreign.MemorySegment;
 import java.math.BigInteger;
-import java.nio.ByteBuffer;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -664,6 +664,40 @@ final class ConwayOutputCodec {
   }
 
   /**
+   * A decoded multiasset map key (a policy id or an asset name): the raw bytes with their hash
+   * cached. The decoder used to key these maps with {@code ByteBuffer.wrap(...)} — and {@code
+   * ByteBuffer.hashCode} walks the bytes through per-byte virtual gets, which was the profile's
+   * {@code ByteBuffer.hashCode} slice — while the final {@link AssetId} rehashed the same bytes
+   * again. This key hashes once with {@link Arrays#hashCode} at construction; equality is the same
+   * content equality {@code ByteBuffer} gave.
+   *
+   * <p>The numeric hash differs from {@code ByteBuffer.hashCode} by construction. Nothing relies on
+   * that value: these keys never escape the decode (only their byte arrays move on into the adopted
+   * {@link AssetId}s), so no persisted, hashed or compared form can observe it. The only contract
+   * is the standard {@link Object#hashCode} one — equal keys hash equally — which content equality
+   * plus {@link Arrays#hashCode} gives.
+   */
+  private static final class ByteKey {
+    private final byte[] bytes;
+    private final int hash;
+
+    private ByteKey(byte[] bytes) {
+      this.bytes = bytes;
+      this.hash = Arrays.hashCode(bytes);
+    }
+
+    @Override
+    public boolean equals(Object o) {
+      return o instanceof ByteKey other && Arrays.equals(bytes, other.bytes);
+    }
+
+    @Override
+    public int hashCode() {
+      return hash;
+    }
+  }
+
+  /**
    * Decode a multiasset map {@code { policy_id => { asset_name => amount } }}. {@code mint} selects
    * the value domain (M-6): mint amounts are {@code nonZeroInt64} (signed, non-zero); output
    * amounts are {@code positive_coin} (≥ 1). Amounts are read as {@link BigInteger} because an
@@ -691,8 +725,7 @@ final class ConwayOutputCodec {
       return decodeMultiAssetStrict(r, mint, allowEmptyMultiAssetTop);
     }
     // Pre-sized for the common one-policy output; larger bundles resize as before.
-    Map<ByteBuffer, Map<ByteBuffer, BigInteger>> policyMap = new LinkedHashMap<>(4);
-    Set<ByteBuffer> seenPolicies = new HashSet<>(4);
+    Map<ByteKey, Map<ByteKey, BigInteger>> policyMap = new LinkedHashMap<>(4);
     int[] outerEntries = {0};
     forEachByteKey(
         r,
@@ -707,11 +740,11 @@ final class ConwayOutputCodec {
             throw new TxFieldRefused(
                 "multiasset policy_id must be 28 bytes (hash28), got " + policyId.length);
           }
-          ByteBuffer policyKey = ByteBuffer.wrap(policyId);
-          if (!preConway && !seenPolicies.add(policyKey)) {
-            throw new CborException("duplicate PolicyID in multiasset map");
-          }
-          Map<ByteBuffer, BigInteger> innerMap = new LinkedHashMap<>(4);
+          // A repeated policy overwrites the earlier inner map via the put below, exactly as
+          // before: this path runs only with preConway=true (the strict path rejects duplicates),
+          // so no seen-set is kept.
+          ByteKey policyKey = new ByteKey(policyId);
+          Map<ByteKey, BigInteger> innerMap = new LinkedHashMap<>(4);
           forEachByteKey(
               r,
               DuplicateKeyPolicy.ALLOW,
@@ -724,20 +757,13 @@ final class ConwayOutputCodec {
                 }
                 BigInteger amount = r.readBigInteger();
                 requireAmountDomain(amount, mint, preConway);
-                ByteBuffer assetKey = ByteBuffer.wrap(assetName);
-                BigInteger prev = innerMap.put(assetKey, amount);
-                if (!preConway && prev != null) {
-                  throw new CborException("duplicate AssetName in multiasset map");
-                }
+                // A repeated asset overwrites the earlier amount via the put, exactly as before:
+                // on this path duplicates are the node's fold, not a rejection.
+                innerMap.put(new ByteKey(assetName), amount);
               });
           // A policy whose assets were all pruned to nothing is fine pre-Conway (it pruned to
-          // empty);
-          // Conway's CDDL requires at least one asset per policy, so an empty map is malformed
-          // there.
-          if (!preConway && innerMap.isEmpty()) {
-            throw new IllegalStateException(
-                "native-asset policy with an empty asset map is malformed");
-          }
+          // empty); Conway's CDDL requires at least one asset per policy, so an empty map is
+          // malformed there — enforced on the strict path, which alone runs with preConway=false.
           policyMap.put(policyKey, innerMap);
         });
     // CBOR-35: at decoder version 12+ (Dijkstra, !allowEmptyMultiAssetTop) an output value's
@@ -748,13 +774,15 @@ final class ConwayOutputCodec {
       throw new CborException("Empty Assets are not allowed");
     }
     Map<AssetId, BigInteger> quantities = new HashMap<>(4);
-    Set<ByteBuffer> nonEmptyPolicies = new HashSet<>(4);
+    Set<ByteKey> nonEmptyPolicies = new HashSet<>(4);
     for (var policyEntry : policyMap.entrySet()) {
-      byte[] policyId = policyEntry.getKey().array();
+      byte[] policyId = policyEntry.getKey().bytes;
       for (var assetEntry : policyEntry.getValue().entrySet()) {
         BigInteger amount = assetEntry.getValue();
         if (amount.signum() != 0) {
-          quantities.put(new AssetId(policyId, assetEntry.getKey().array()), amount);
+          // Both arrays are fresh per-callback decoder copies: adopted, not cloned again. One
+          // policy's ids share its policyId array — safe, it is never mutated afterwards.
+          quantities.put(AssetId.adopt(policyId, assetEntry.getKey().bytes), amount);
           nonEmptyPolicies.add(policyEntry.getKey());
         }
       }
@@ -780,7 +808,7 @@ final class ConwayOutputCodec {
       CborReader r, boolean mint, boolean allowEmptyMultiAssetTop) {
     // Pre-sized for the common one-policy/one-asset output; larger bundles resize as before.
     Map<AssetId, BigInteger> quantities = new HashMap<>(4);
-    Set<ByteBuffer> nonEmptyPolicies = new HashSet<>(4);
+    Set<ByteKey> nonEmptyPolicies = new HashSet<>(4);
     forEachByteKey(
         r,
         DuplicateKeyPolicy.ALLOW,
@@ -793,8 +821,7 @@ final class ConwayOutputCodec {
             throw new TxFieldRefused(
                 "multiasset policy_id must be 28 bytes (hash28), got " + policyId.length);
           }
-          ByteBuffer policyKey = ByteBuffer.wrap(policyId);
-          if (!nonEmptyPolicies.add(policyKey)) {
+          if (!nonEmptyPolicies.add(new ByteKey(policyId))) {
             throw new CborException("duplicate PolicyID in multiasset map");
           }
           // An empty asset map adds nothing: compare the flat value's size before and after.
@@ -811,7 +838,8 @@ final class ConwayOutputCodec {
                 }
                 BigInteger amount = r.readBigInteger();
                 requireAmountDomain(amount, mint, false);
-                AssetId id = new AssetId(policyId, assetName);
+                // Both arrays are fresh per-callback decoder copies: adopted, not cloned again.
+                AssetId id = AssetId.adopt(policyId, assetName);
                 if (quantities.put(id, amount) != null) {
                   throw new CborException("duplicate AssetName in multiasset map");
                 }

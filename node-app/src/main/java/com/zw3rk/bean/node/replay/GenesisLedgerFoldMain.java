@@ -156,10 +156,10 @@ public final class GenesisLedgerFoldMain {
     long resumeSlot = -1L;
     if (o.resume != null) {
       provider = LedgerAccountingProvider.restore(identity, o.resume);
-      resumeSlot = provider.state().frontier().point().orElseThrow().slot();
+      resumeSlot = provider.frontier().point().orElseThrow().slot();
       OUT.printf(
           "[ledger-fold] resumed %s at slot %d (epoch %d, era %s)%n",
-          o.resume, resumeSlot, provider.state().currentEpoch(), provider.state().era());
+          o.resume, resumeSlot, provider.currentEpoch(), provider.era());
     } else {
       provider = LedgerAccountingProvider.fromGenesis(identity, configuration, genesis);
       OUT.printf(
@@ -259,7 +259,7 @@ public final class GenesisLedgerFoldMain {
       this.w = w;
       this.accounts = accounts;
       this.resumeSlot = resumeSlot;
-      this.tip = provider.state().frontier().point().orElse(null);
+      this.tip = provider.frontier().point().orElse(null);
       this.lastLifetimePoolRewards = provider.state().lifetimePoolRewards();
     }
 
@@ -279,7 +279,7 @@ public final class GenesisLedgerFoldMain {
         }
         checkLinkage(d);
         long epoch = epochOfSlot(d.point.slot());
-        if (o.toEpoch >= 0 && epoch >= o.toEpoch && provider.state().currentEpoch() >= o.toEpoch) {
+        if (o.toEpoch >= 0 && epoch >= o.toEpoch && provider.currentEpoch() >= o.toEpoch) {
           stop = true;
           return false;
         }
@@ -294,9 +294,13 @@ public final class GenesisLedgerFoldMain {
                 0,
                 d.issuer,
                 d.transactions);
-        LedgerAccountingProvider.ApplyResult result;
+        // Settled backfill: this fold never rolls back (resume is from a checkpoint file), so
+        // it skips the live path's per-block fingerprint, undo frame and StateView snapshot —
+        // the same accepted blocks, boundaries, withdrawals and transaction views, without the
+        // per-block provenance bookkeeping.
+        LedgerAccountingProvider.SettledApplyResult result;
         try {
-          result = provider.apply(block, d.witnessSets);
+          result = provider.applySettled(block, d.witnessSets, null);
         } catch (RuntimeException e) {
           throw new Refused(
               "block "
@@ -324,7 +328,7 @@ public final class GenesisLedgerFoldMain {
         txs += d.transactions.size();
         if (!result.boundaries().isEmpty()) {
           onBoundary(result.boundaries());
-          if (o.toEpoch >= 0 && provider.state().currentEpoch() >= o.toEpoch) {
+          if (o.toEpoch >= 0 && provider.currentEpoch() >= o.toEpoch) {
             // The boundary into --to-epoch is written: stop here (its first block is folded).
             stop = true;
             return false;
@@ -343,8 +347,8 @@ public final class GenesisLedgerFoldMain {
           blocks,
           txs,
           (System.nanoTime() - started) / 6e10,
-          provider.state().currentEpoch(),
-          provider.state().era(),
+          provider.currentEpoch(),
+          provider.era(),
           diag.withdrawalMismatches(),
           diag.withdrawalMismatchDelta(),
           diag.withdrawalOverdrawals(),
@@ -636,7 +640,7 @@ public final class GenesisLedgerFoldMain {
           label,
           Files.size(file),
           (System.nanoTime() - t0) / 1e9,
-          provider.state().frontier().point().map(Point::slot).orElse(-1L));
+          provider.frontier().point().map(Point::slot).orElse(-1L));
       pruneCheckpoints(dir);
     }
 
