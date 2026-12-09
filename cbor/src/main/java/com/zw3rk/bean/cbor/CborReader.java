@@ -119,7 +119,7 @@ public final class CborReader {
     if (len > Integer.MAX_VALUE) {
       throw new CborException("CBOR byte slice of " + len + " bytes exceeds the array limit");
     }
-    return src.asSlice(start, len).toArray(ValueLayout.JAVA_BYTE);
+    return CborSegments.bytes(src.asSlice(start, len));
   }
 
   /** Whether any bytes remain to be read. */

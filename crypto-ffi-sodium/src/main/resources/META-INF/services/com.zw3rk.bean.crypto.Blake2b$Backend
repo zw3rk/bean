@@ -1,0 +1,6 @@
+# ADR-0008: :crypto stays BouncyCastle-only and discovers the native backend via
+# ServiceLoader (never a compile dependency), so every entry point — including ones that never
+# call an installer — hashes with libsodium when it loads, and falls back to BouncyCastle
+# otherwise. Putting this module on the classpath arms com.zw3rk.bean.crypto.Blake2b; an
+# explicit Blake2b.setBackend(...) before first use pre-empts this discovery.
+com.zw3rk.bean.crypto.sodium.SodiumBlake2b

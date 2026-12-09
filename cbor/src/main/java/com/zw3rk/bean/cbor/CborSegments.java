@@ -31,8 +31,33 @@ public final class CborSegments {
 
   private CborSegments() {}
 
-  /** Copies {@code segment} into a new {@code byte[]}. */
+  /**
+   * Copies {@code segment} into a new {@code byte[]}.
+   *
+   * <p>Fast path for the overwhelmingly common heap case (a slice of a decode buffer): {@link
+   * MemorySegment#toArray} walks {@code Class.reflectionData()} on every call (~2.8% of
+   * from-genesis CPU in {@code Class.reflectionData} alone), while a heap segment is just a {@code
+   * byte[]} plus an offset ({@link MemorySegment#heapBase} / {@link MemorySegment#address} are
+   * plain accessors) — so copy it with {@link System#arraycopy}. Native/off-heap segments (mmap,
+   * arena) keep the {@code toArray} fallback. Byte-identical either way: the same range, the same
+   * fresh array.
+   */
   public static byte[] bytes(MemorySegment segment) {
+    long n = segment.byteSize();
+    if (n == 0) {
+      return new byte[0];
+    }
+    if (n <= Integer.MAX_VALUE) {
+      Object base = segment.heapBase().orElse(null);
+      if (base instanceof byte[] arr) {
+        // A heap segment's address is its offset into the heap base array: exact for whole
+        // arrays (0) and asSlice views alike. Both fit an int: offset + length <= arr.length.
+        long offset = segment.address();
+        byte[] out = new byte[(int) n];
+        System.arraycopy(arr, (int) offset, out, 0, (int) n);
+        return out;
+      }
+    }
     return segment.toArray(ValueLayout.JAVA_BYTE);
   }
 }

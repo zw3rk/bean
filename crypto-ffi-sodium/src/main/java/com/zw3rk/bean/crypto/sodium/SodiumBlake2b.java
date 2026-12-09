@@ -24,6 +24,7 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SymbolLookup;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
+import java.util.Objects;
 
 /**
  * The libsodium-backed {@link Blake2b.Backend} — keyless Blake2b via {@code crypto_generichash}. It
@@ -38,6 +39,13 @@ public final class SodiumBlake2b implements Blake2b.Backend {
   // int crypto_generichash(unsigned char *out, size_t outlen,
   //                        const unsigned char *in, unsigned long long inlen,
   //                        const unsigned char *key, size_t keylen);
+  //
+  // The critical downcall skips the native-transition overhead (no safepoint poll, no handle-block
+  // setup) on every per-tx hash. Heap segments are never passed here — FFM downcalls reject them
+  // (measured on JDK 21 and 25: "Heap segment not allowed") — so inputs always sit in the native
+  // scratch buffers below (one heap→native copy, no per-call Arena/malloc), and only native
+  // segments reach the handle. Keyless: libsodium treats (NULL, 0) as unkeyed Blake2b, exactly what
+  // Cardano hashes with.
   private static final MethodHandle GENERICHASH;
 
   static {
@@ -46,13 +54,21 @@ public final class SodiumBlake2b implements Blake2b.Backend {
     var ptr = ValueLayout.ADDRESS;
     var i32 = ValueLayout.JAVA_INT;
     var i64 = ValueLayout.JAVA_LONG;
-    GENERICHASH =
-        linker.downcallHandle(
-            sodium
-                .find("crypto_generichash")
-                .orElseThrow(
-                    () -> new IllegalStateException("libsodium is missing crypto_generichash")),
-            FunctionDescriptor.of(i32, ptr, i64, ptr, i64, ptr, i64));
+    FunctionDescriptor desc = FunctionDescriptor.of(i32, ptr, i64, ptr, i64, ptr, i64);
+    var addr =
+        sodium
+            .find("crypto_generichash")
+            .orElseThrow(
+                () -> new IllegalStateException("libsodium is missing crypto_generichash"));
+    MethodHandle critical;
+    try {
+      critical = linker.downcallHandle(addr, desc, Linker.Option.critical(true));
+    } catch (Throwable fallback) {
+      // A JVM that cannot build the critical form still hashes correctly through the standard
+      // one; the benchmark (SodiumBlake2bBenchmarkTest) decides which form ships.
+      critical = linker.downcallHandle(addr, desc);
+    }
+    GENERICHASH = critical;
   }
 
   public SodiumBlake2b() {}
@@ -91,42 +107,95 @@ public final class SodiumBlake2b implements Blake2b.Backend {
 
   private static final ThreadLocal<Scratch> SCRATCH = ThreadLocal.withInitial(Scratch::new);
 
-  /**
-   * Platform threads (the bounded fork/join replay pool) reuse the per-thread {@link Scratch}
-   * buffers; per-connection <em>virtual</em> threads allocate a fresh confined arena for the call
-   * and free it on return via try-with-resources, so churning connections cannot leak native
-   * scratch (LOWLVL-2). Both paths run the identical copy + downcall (see {@link #computeHash}), so
-   * the digest is byte-identical.
-   */
   @Override
   public byte[] hash(byte[] data, int bits) {
+    Objects.requireNonNull(data, "data must not be null");
+    return hash(data, 0, data.length, bits);
+  }
+
+  /**
+   * Hash {@code data[offset, offset + length)} — the from-genesis txid shape (one verbatim item
+   * inside a block buffer). Only the range is copied into native scratch, never the whole array.
+   */
+  @Override
+  public byte[] hash(byte[] data, int offset, int length, int bits) {
+    Objects.requireNonNull(data, "data must not be null");
+    if (offset < 0 || length < 0 || offset > data.length - length) {
+      throw new IndexOutOfBoundsException(
+          "Blake2b range [" + offset + ", " + (offset + length) + ") over " + data.length
+              + " bytes");
+    }
     int outLen = bits / 8;
     try {
       if (Thread.currentThread().isVirtual()) {
+        // Per-connection virtual threads allocate a fresh confined arena for the call and free it
+        // on return, so churning connections cannot leak native scratch (LOWLVL-2).
         try (Arena arena = Arena.ofConfined()) {
           MemorySegment out = arena.allocate(64);
-          MemorySegment in = arena.allocate(Math.max(1, data.length)); // valid ptr for empty input
-          return computeHash(out, in, data, outLen);
+          MemorySegment in = arena.allocate(Math.max(1, length)); // valid ptr for empty input
+          MemorySegment.copy(data, offset, in, ValueLayout.JAVA_BYTE, 0, length);
+          return finish(out, in.asSlice(0, length), length, outLen);
         }
       }
+      // Platform threads (the bounded fork/join replay pool) reuse the per-thread Scratch
+      // buffers: zero per-call Arena/malloc overhead, just the one heap→native copy.
       Scratch s = SCRATCH.get();
-      return computeHash(s.out, s.input(Math.max(1, data.length)), data, outLen);
+      MemorySegment in = s.input(Math.max(1, length));
+      MemorySegment.copy(data, offset, in, ValueLayout.JAVA_BYTE, 0, length);
+      return finish(s.out, in.asSlice(0, length), length, outLen);
     } catch (Throwable t) {
       throw new IllegalStateException("libsodium Blake2b failed", t);
     }
   }
 
   /**
-   * Copy {@code data} into {@code in}, run {@code crypto_generichash} into {@code out}, and return
-   * the {@code outLen}-byte digest. Shared by the pooled-scratch (platform-thread) and fresh-arena
-   * (virtual-thread) paths so both produce the identical digest.
+   * Hash a memory segment (e.g. a zero-copy CBOR slice). A <em>native</em> segment is hashed in
+   * place — no copy at all; a heap segment takes the one heap→native scratch copy (never {@code
+   * toArray}, which pays the reflection overhead {@code CborSegments} documents).
    */
-  private static byte[] computeHash(MemorySegment out, MemorySegment in, byte[] data, int outLen)
+  @Override
+  public byte[] hash(MemorySegment data, int bits) {
+    Objects.requireNonNull(data, "data must not be null");
+    int outLen = bits / 8;
+    long len = data.byteSize();
+    try {
+      if (data.isNative()) {
+        if (Thread.currentThread().isVirtual()) {
+          try (Arena arena = Arena.ofConfined()) {
+            return finish(arena.allocate(64), data, len, outLen);
+          }
+        }
+        return finish(SCRATCH.get().out, data, len, outLen);
+      }
+      if (len > Integer.MAX_VALUE) {
+        throw new IllegalArgumentException("heap Blake2b input of " + len + " bytes is too large");
+      }
+      if (Thread.currentThread().isVirtual()) {
+        try (Arena arena = Arena.ofConfined()) {
+          MemorySegment out = arena.allocate(64);
+          MemorySegment in = arena.allocate(Math.max(1, (int) len)); // valid ptr for empty input
+          MemorySegment.copy(data, ValueLayout.JAVA_BYTE, 0, in, ValueLayout.JAVA_BYTE, 0, len);
+          return finish(out, in.asSlice(0, len), len, outLen);
+        }
+      }
+      Scratch s = SCRATCH.get();
+      MemorySegment in = s.input(Math.max(1, (int) len));
+      MemorySegment.copy(data, ValueLayout.JAVA_BYTE, 0, in, ValueLayout.JAVA_BYTE, 0, len);
+      return finish(s.out, in.asSlice(0, len), len, outLen);
+    } catch (Throwable t) {
+      throw new IllegalStateException("libsodium Blake2b failed", t);
+    }
+  }
+
+  /**
+   * Run {@code crypto_generichash} of {@code in} (exactly {@code inLen} bytes) into {@code out} and
+   * return the {@code outLen}-byte digest. Shared by the pooled-scratch (platform-thread),
+   * fresh-arena (virtual-thread), and zero-copy native-segment paths so all produce the identical
+   * digest.
+   */
+  private static byte[] finish(MemorySegment out, MemorySegment in, long inLen, int outLen)
       throws Throwable {
-    MemorySegment.copy(data, 0, in, ValueLayout.JAVA_BYTE, 0, data.length);
-    int rc =
-        (int)
-            GENERICHASH.invoke(out, (long) outLen, in, (long) data.length, MemorySegment.NULL, 0L);
+    int rc = (int) GENERICHASH.invoke(out, (long) outLen, in, inLen, MemorySegment.NULL, 0L);
     if (rc != 0) {
       throw new IllegalStateException("crypto_generichash failed: " + rc);
     }
