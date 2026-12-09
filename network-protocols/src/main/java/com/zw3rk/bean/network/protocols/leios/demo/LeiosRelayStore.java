@@ -1027,6 +1027,9 @@ public final class LeiosRelayStore implements LeiosServable {
    */
   private volatile LeiosVoteRelayFilter voteRelay;
 
+  /** W49 receive-window counts of relayed peer votes (count only; see the class). */
+  private final LeiosVoteRelayTiming relayTiming = new LeiosVoteRelayTiming();
+
   /**
    * Relay a PEER's vote downstream only while {@code votable} calls its point votable, and only
    * once while it is (rc-2026w47, ouroboros-consensus #2534). {@code null} restores pass-through.
@@ -1186,6 +1189,9 @@ public final class LeiosRelayStore implements LeiosServable {
     Runnable notifyObserver = () -> voteObserver.accept(taken);
     Runnable delivery = own == null ? notifyObserver : () -> own.deliver(notifyObserver);
     List<DemoLeiosNotify.Vote> relayed = decision.relay();
+    if (own == null && !relayed.isEmpty()) {
+      relayTiming.count(relayed, clock.getAsLong()); // count only: no vote is held back
+    }
     if (relayed == votes || !relayed.isEmpty()) {
       publishVotes(new DemoLeiosNotify.Votes(relayed), delivery, false);
     } else if (!taken.isEmpty() || malformedAt == LeiosVoteRelayFilter.NONE) {
@@ -1230,8 +1236,51 @@ public final class LeiosRelayStore implements LeiosServable {
   public void voteProvenValid(DemoLeiosNotify.Vote vote) {
     LeiosVoteRelayFilter f = voteRelay;
     if (f != null && f.provenValid(vote)) {
+      relayTiming.count(List.of(vote), clock.getAsLong());
       publishVotes(new DemoLeiosNotify.Votes(List.of(vote)), null, false);
     }
+  }
+
+  /**
+   * The rc-2026w49 receive window of votes naming announcing RB {@code rbHash} ({@code voteFrom =
+   * onset + 3·L_hdr}, {@code voteUntil = voteFrom + L_vote + L_diff}, wall-clock epoch ms), so a
+   * relayed peer vote outside it is counted ({@link #votesRelayTooEarly}, {@link
+   * #votesRelayTooLate}). Count only: no vote is dropped, delayed or reordered. Called from the
+   * announcement intake, never from the forward path; takes only a leaf lock of its own.
+   */
+  public void noteVoteReceiveWindow(byte[] rbHash, long voteFromMillis, long voteUntilMillis) {
+    relayTiming.note(rbHash, voteFromMillis, voteUntilMillis);
+  }
+
+  /**
+   * Peer votes relayed more than upstream's 2 s clock skew before their RB's {@code voteFrom}: an
+   * rc-2026w49 receiver disconnects on each ({@code ExnLeiosVoteTooEarly}) (tests/ops).
+   */
+  public long votesRelayTooEarly() {
+    return relayTiming.tooEarly();
+  }
+
+  /**
+   * Peer votes relayed more than 60 s after their RB's {@code voteUntil}: an rc-2026w49 receiver
+   * disconnects on each ({@code ExnLeiosVoteTooLate}) (tests/ops).
+   */
+  public long votesRelayTooLate() {
+    return relayTiming.tooLate();
+  }
+
+  /** Peer votes relayed while their RB had no noted receive window, timing unjudged (ops). */
+  public long votesRelayTimingUnknown() {
+    return relayTiming.unknown();
+  }
+
+  /**
+   * Relayed peer votes the tally later proved invalid (see {@link
+   * LeiosVoteRelayFilter#relayedThenDisproven}); an rc-2026w49 receiver disconnects on each
+   * ({@code ExnLeiosInvalidVote}) (tests/ops).
+   */
+  public long votesRelayDisproven() {
+    LeiosVoteRelayFilter f = voteRelay;
+    return f == null ? 0L : f.relayedThenDisproven();
   }
 
   /** Tally-accepted votes relayed for a seat a forgery had taken (tests/ops). */

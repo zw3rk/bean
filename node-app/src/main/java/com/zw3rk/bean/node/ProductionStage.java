@@ -411,6 +411,8 @@ final class ProductionStage {
     }
     if (demoLeiosStore != null) {
       relayVotesInWindow(demoLeiosStore, chainDb);
+      // Count first: the relayed votes an rc-2026w49 receiver would disconnect on, on /metrics.
+      com.zw3rk.bean.node.leios.LeiosVoteRelayMetrics.register(demoLeiosStore);
       // LF4 (rc-2026w41): an rc-2026w41 subscriber is offered an EB only while its slot is at least
       // --leios-min-offer-lead above our immutable tip. The durable immutable tip is a cheap
       // lock-free read and never ahead of the live one, so it errs towards offering. A w36

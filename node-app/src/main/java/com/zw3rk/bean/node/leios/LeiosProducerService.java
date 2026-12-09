@@ -3338,6 +3338,36 @@ public final class LeiosProducerService {
     this.slotStartMillis = slotStart;
   }
 
+  /**
+   * Hand the demo store the window in which an rc-2026w49 receiver takes votes for the RB {@code
+   * rbHash} announced at {@code rbSlot}, so it can count the peer votes it relays outside it (count
+   * first: {@link LeiosRelayStore#noteVoteReceiveWindow}). The receiver judges by the governed
+   * parameters, never bean's vote-window override: {@code voteFrom = onset + 3·key40} and {@code
+   * voteUntil = voteFrom + key41 + L_diff}. A no-op without the demo wire or the slot clock; a
+   * failure only leaves the window unknown, never fails the adoption path.
+   */
+  private void noteRelayReceiveWindow(byte[] rbHash, long rbSlot) {
+    LeiosRelayStore ds = demoStore;
+    java.util.function.LongUnaryOperator start = slotStartMillis;
+    if (ds == null || start == null) {
+      return;
+    }
+    try {
+      long onset = start.applyAsLong(rbSlot);
+      if (onset <= 0L) {
+        return; // unknown onset (see setSlotStartMillis)
+      }
+      LeiosParams p = paramsAt(rbSlot);
+      LeiosVoteTiming governed = p.voteTiming();
+      long diffusionMs = Math.multiplyExact(p.lDiff(), p.slotLengthMs());
+      long from = governed.opensAtMillis(onset);
+      long until = Math.addExact(governed.deadlineMillis(onset), diffusionMs);
+      ds.noteVoteReceiveWindow(rbHash, from, until);
+    } catch (RuntimeException unknown) {
+      // counting only: the relayed votes for this RB are then counted as of unknown timing
+    }
+  }
+
   /** The wall-clock instant {@code ctx}'s vote window opens; 0 = unknown. */
   private long windowOpenWall(RbContext ctx) {
     long announceSlot = ctx.announceSlot;
@@ -4055,6 +4085,7 @@ public final class LeiosProducerService {
    */
   public void onRbAnnouncement(byte[] rbHash, long rbSlot, byte[] announcedEbHash) {
     announceSlotByEbHash.put(announcedEbHash, rbSlot);
+    noteRelayReceiveWindow(rbHash, rbSlot);
     LeiosEbAdaptiveTracker adaptive = ebAdaptive;
     if (adaptive != null) {
       adaptive.noteAnnounced(rbHash, rbSlot, announcedEbHash);
