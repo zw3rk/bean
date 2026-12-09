@@ -1442,6 +1442,7 @@ public final class ProducerService {
    * <p>With {@code spin}: sleep to {@code spinPreBoundaryMillis} before the boundary, then
    * busy-spin the remainder for a precise wakeup, removing the Thread.sleep overshoot from {@code
    * wake} (#71; the window must exceed the sleep jitter, ~12 ms under macOS). Without: one sleep.
+   * The wait itself is {@link BoundaryWait}, shared with the Leios vote wake.
    */
   static void waitForBoundary(boolean spin, long spinPreBoundaryMillis, Instant nextBoundary)
       throws InterruptedException {
@@ -1452,23 +1453,7 @@ public final class ProducerService {
   static void waitForBoundary(
       boolean spin, long spinPreBoundaryMillis, Instant nextBoundary, LoopClock clock)
       throws InterruptedException {
-    if (spin) {
-      long sleepMs =
-          sleepBeforeSpinMillis(
-              clock.now().toEpochMilli(), nextBoundary.toEpochMilli(), spinPreBoundaryMillis);
-      if (sleepMs > 0) {
-        clock.sleepMillis(sleepMs);
-      }
-      long remainingNanos = Duration.between(clock.now(), nextBoundary).toNanos();
-      if (remainingNanos > 0) {
-        long deadline = clock.nanoTime() + remainingNanos;
-        while (clock.nanoTime() < deadline) {
-          clock.onSpinWait();
-        }
-      }
-    } else {
-      clock.sleepMillis(Math.max(1, Duration.between(clock.now(), nextBoundary).toMillis()));
-    }
+    BoundaryWait.await(spin, spinPreBoundaryMillis, nextBoundary, clock);
   }
 
   /**
@@ -2002,10 +1987,10 @@ public final class ProducerService {
    * {@code preBoundaryMillis} before it, clamped to {@code >= 0} (a slot we are already inside the
    * spin window of, or late for, sleeps 0 and spins/forges at once). Pure (no clock) so the policy
    * is unit-testable; the busy-spin itself is wall-clock and shows up in {@code forge-metrics}
-   * {@code wake_ms}.
+   * {@code wake_ms}. The policy lives in {@link BoundaryWait}.
    */
   static long sleepBeforeSpinMillis(long nowMillis, long boundaryMillis, long preBoundaryMillis) {
-    return Math.max(0, boundaryMillis - preBoundaryMillis - nowMillis);
+    return BoundaryWait.sleepBeforeSpinMillis(nowMillis, boundaryMillis, preBoundaryMillis);
   }
 
   // --- bean.forge.* JFR emission (live-perf D9; free when no recording is active) ---

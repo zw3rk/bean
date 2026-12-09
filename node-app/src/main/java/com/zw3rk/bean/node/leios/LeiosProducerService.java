@@ -43,6 +43,7 @@ import com.zw3rk.bean.network.protocols.leios.demo.DemoPoint;
 import com.zw3rk.bean.network.protocols.leios.demo.EbPhaseTimers;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import com.zw3rk.bean.network.protocols.leios.demo.VotePathTimers;
+import com.zw3rk.bean.node.forge.BoundaryWait;
 import com.zw3rk.bean.node.forge.ForgeBodyPrebuild;
 import com.zw3rk.bean.node.forge.ForgePhaseTimers;
 import com.zw3rk.bean.storage.LedgerHandle;
@@ -1351,6 +1352,115 @@ public final class LeiosProducerService {
    */
   private static final long CONTEXT_RETENTION_SLOTS = 600;
 
+  /**
+   * Sign own votes ahead of the window and wake at its first instant ({@value
+   * LeiosVotePresigner#PROPERTY}, default on; see {@link LeiosVotePresigner} for the measurement).
+   * Off restores sign-at-the-window on the pulse exactly.
+   */
+  private volatile boolean votePresign = LeiosVotePresigner.enabledByProperty();
+
+  /** The vote wake's spin window before its target, in ms (as the forge's, #71). */
+  static final String VOTE_SPIN_PRE_PROPERTY = "bean.leios.vote.spinPreBoundaryMs";
+
+  /** How far before voteFrom the wake releases own votes, in ms (default 0: never before). */
+  static final String VOTE_LEAD_PROPERTY = "bean.leios.vote.leadMs";
+
+  /** The largest accepted {@value #VOTE_LEAD_PROPERTY}. */
+  static final long MAX_VOTE_LEAD_MILLIS = 50;
+
+  /** How long past its target an armed wake keeps the pulse off its RB (then the pulse casts). */
+  static final long WAKE_GRACE_MILLIS = 250;
+
+  /**
+   * {@value #VOTE_SPIN_PRE_PROPERTY}, default the forge's 15 ms (clears macOS's ~12 ms), clamped
+   * to [0, 50] ms: it is a busy-spin of one core per RB, so a typo must not cost a second of CPU.
+   */
+  private volatile long voteSpinPreMillis =
+      Math.max(
+          0L,
+          Math.min(
+              50L,
+              Long.getLong(
+                  VOTE_SPIN_PRE_PROPERTY, BoundaryWait.DEFAULT_SPIN_PRE_BOUNDARY_MILLIS)));
+
+  /** {@value #VOTE_LEAD_PROPERTY}, clamped to [0, {@value #MAX_VOTE_LEAD_MILLIS}]. */
+  private volatile long voteLeadMillis = clampVoteLeadMillis(Long.getLong(VOTE_LEAD_PROPERTY, 0L));
+
+  /** Clamp a configured lead to [0, {@value #MAX_VOTE_LEAD_MILLIS}] ms. */
+  static long clampVoteLeadMillis(long millis) {
+    return Math.max(0L, Math.min(MAX_VOTE_LEAD_MILLIS, millis));
+  }
+
+  /** Set the wake's spin window and lead at runtime (tests/ops); the lead is clamped. */
+  void setVoteWakeTiming(long spinPreMillis, long leadMillis) {
+    this.voteSpinPreMillis = Math.max(0L, spinPreMillis);
+    this.voteLeadMillis = clampVoteLeadMillis(leadMillis);
+  }
+
+  /** Created on first use, so a service that never pre-signs starts no threads. */
+  private LeiosVotePresigner presigner;
+
+  /** The pulse's wall-clock slot source, for the window wake; {@code null} until the pulse runs. */
+  private volatile java.util.function.LongSupplier voteWakeSlot;
+
+  /** Casts that published pre-signed votes. */
+  private final AtomicLong presignCasts = new AtomicLong();
+
+  /** Pre-signatures discarded at the window (committee generation or message changed). */
+  private final AtomicLong presignDiscarded = new AtomicLong();
+
+  /**
+   * EB hash → the wall-clock millis its closure was first deposited ({@link #noteClosureAcquired}),
+   * so {@code seen2closure} reports the arrival, not the later moment a vote gate looked.
+   */
+  private final BoundedEbMap<Long> closureAcquiredMillis = new BoundedEbMap<>();
+
+  /** Arm/disarm pre-signing at runtime (tests/ops). */
+  void setVotePresign(boolean enabled) {
+    this.votePresign = enabled;
+  }
+
+  /** Test seam: the pre-signer (signing executor, wake scheduler) instead of the default one. */
+  synchronized void setVotePresigner(LeiosVotePresigner p) {
+    this.presigner = java.util.Objects.requireNonNull(p, "presigner");
+  }
+
+  /** Test seam: the slot the window wake casts at (production: the vote pulse's slot clock). */
+  void setVoteWakeSlot(java.util.function.LongSupplier slot) {
+    this.voteWakeSlot = slot;
+  }
+
+  /** Casts that published pre-signed votes (tests/ops). */
+  long presignCasts() {
+    return presignCasts.get();
+  }
+
+  /** Pre-signatures discarded at the window (tests/ops). */
+  long presignDiscarded() {
+    return presignDiscarded.get();
+  }
+
+  /** Set when the pulse stops: no vote follows, so nothing is pre-signed or woken again. */
+  private boolean presignerClosed;
+
+  /** The pre-signer, created on first use; {@code null} once the vote pulse has stopped. */
+  private synchronized LeiosVotePresigner presigner() {
+    if (presignerClosed) {
+      return null;
+    }
+    if (presigner == null) {
+      presigner = new LeiosVotePresigner();
+    }
+    return presigner;
+  }
+
+  private synchronized void closePresigner() {
+    presignerClosed = true;
+    if (presigner != null) {
+      presigner.close();
+    }
+  }
+
   /** Vote-pulse poll period — well under the 1-second live slot length. */
   static final long VOTE_PULSE_MILLIS = 250;
 
@@ -2053,6 +2163,25 @@ public final class LeiosProducerService {
     // first-writer-wins; 0 means "not yet".
     volatile long announceSeenMillis;
     volatile long closureHeldMillis;
+
+    /**
+     * This RB's own votes signed ahead of the window ({@link LeiosVotePresigner}), or {@code null}.
+     * Taken at most once, by the cast that has passed every check; not generation-scoped, because
+     * the cast itself compares the generation the signatures were made under.
+     */
+    final java.util.concurrent.atomic.AtomicReference<
+            java.util.concurrent.CompletableFuture<LeiosVotePresigner.Signed>>
+        presigned = new java.util.concurrent.atomic.AtomicReference<>();
+
+    /** Pre-signing (and the window wake) was started for this RB; at most once. */
+    final java.util.concurrent.atomic.AtomicBoolean presignStarted =
+        new java.util.concurrent.atomic.AtomicBoolean();
+
+    /** The wall instant the armed window wake targets; 0 = no wake armed. */
+    volatile long wakeTargetMillis;
+
+    /** The armed wake has run its decision (or given up); the pulse decides this RB again. */
+    volatile boolean wakeDone;
 
     /**
      * The governed vote timing this EB was acquired under ({@link #voteTimingFor}): read from the
@@ -3499,7 +3628,25 @@ public final class LeiosProducerService {
     if (ebHash == null) {
       return;
     }
+    closureAcquiredMillis.putIfAbsent(ebHash, System::currentTimeMillis);
     acquiredVoteTiming.putIfAbsent(ebHash, () -> governedTimingAtTip(announceSlot));
+  }
+
+  /**
+   * When {@code ctx}'s closure became held: its first deposit ({@link #closureAcquiredMillis}), no
+   * earlier than the RB was seen (a closure that was here first is held for this RB from the moment
+   * the RB is known), and {@code now} when no arrival path recorded it.
+   *
+   * <p>Before this, the stamp was the moment the vote pulse first LOOKED at a held closure, which
+   * is the window open: on 2026-12-09 a closure verified +476 ms into the slot logged {@code
+   * waitMs=2977}, so {@code seen2closure} blamed the fetch for what was the wait for the window.
+   */
+  private long closureHeldSince(RbContext ctx, long now) {
+    Long acquired = closureAcquiredMillis.get(ctx.ebHash);
+    if (acquired == null) {
+      return now;
+    }
+    return Math.min(now, Math.max(acquired, ctx.announceSeenMillis));
   }
 
   /**
@@ -4291,6 +4438,9 @@ public final class LeiosProducerService {
     if (!votePulseStarted.compareAndSet(false, true)) {
       return; // already pulsing
     }
+    if (voteWakeSlot == null) {
+      voteWakeSlot = currentSlot; // the window wake casts on the pulse's own slot clock
+    }
     Thread.ofVirtual()
         .name("leios-vote-pulse")
         // WS78: node-wide: a pulse's exception is logged and the pulse goes on; an Error halts.
@@ -4367,6 +4517,7 @@ public final class LeiosProducerService {
                 voteAccounting.onShutdown();
                 monitorCheckWorker.close(); // ZD81: no further MONITOR checks can matter
                 precheckWorker.close(); // no further vote can read a pre-window verdict
+                closePresigner(); // nor use a pre-signature, nor be woken at a window
                 LeiosEbAdaptiveTracker adaptiveStop = ebAdaptive;
                 if (adaptiveStop != null) {
                   adaptiveStop.controller().flush(); // the last queued state write reaches disk
@@ -6059,6 +6210,15 @@ public final class LeiosProducerService {
    * (counts toward quorum) and diffused over the demo wire.
    */
   private void tryVoteRespin(long now) {
+    tryVoteRespin(now, null);
+  }
+
+  /**
+   * As {@link #tryVoteRespin(long)}, run by the window wake armed for {@code wokenFor} ({@code
+   * null}: the pulse or the forge tick). While a wake is pending for the tip's context, only that
+   * wake decides it ({@link #wakePending}), so one decision reserves and publishes every seat.
+   */
+  private void tryVoteRespin(long now, RbContext wokenFor) {
     closureGapSuspension(); // an incomplete ledger suspends casting, re-asserted every tick
     if (votingSuspendedReason.get() != null) {
       // BEAN-ADR-20260817-10: the committee in force is knowably stale, so its seat indices are
@@ -6078,55 +6238,26 @@ public final class LeiosProducerService {
     LeiosIngestProbe.tipMatched(ctx.rbHash); // the tip gate passed — before the window is judged
     // Says once per epoch if the override pins another window than the governed one.
     voteWindowWatch.observe(slotToEpoch.applyAsLong(ctx.announceSlot), governedVoteTiming(ctx));
-    if (!withinVoteWindow(ctx, now)) {
+    if (!castWindowOpen(ctx, now)) {
       // Before the window, ENFORCE may already judge the held closure off this thread, so the
       // vote at window open reads the verdict instead of validating on the path.
       maybePrecheckClosure(ctx, now);
+      // And sign our votes now, so the window open only checks and publishes.
+      maybePresign(ctx, now);
       return; // before 3·key40, or past the key-41 deadline (TooLate: now > deadline)
     }
+    if (ctx != wokenFor && wakePending(ctx)) {
+      return; // the wake armed for this RB casts it, whole; this tick would split the seats
+    }
+    // The wake lag: how far past its target this decision starts (the first cast line reports it).
+    final long enteredWallMillis = wallNow();
     captureAnnouncerLedger(ctx);
     ctx.sawTipMatchInWindow = true; // WP5: the tip gate passed at least once in-window
     if (!closureHeld(ctx)) {
       return; // the announced EB's txs are not all here yet (AcquiredEbTxs pending)
     }
     ctx.sawClosureInWindow = true; // WP5: the closure gate passed in-window too
-    if (ctx.closureHeldMillis == 0) {
-      ctx.closureHeldMillis = System.currentTimeMillis(); // P1: first moment the closure was held
-      // Backstop for a closure that arrived by a path no hook saw: it is acquired by now.
-      noteClosureAcquired(ctx.announceSlot, ctx.ebHash);
-      List<byte[]> closure = heldClosureBytes(ctx);
-      int txs = closure == null ? 0 : closure.size();
-      long bytes = 0;
-      if (closure != null) {
-        for (byte[] tx : closure) {
-          bytes += tx.length;
-        }
-      }
-      closureLatency.closureComplete(
-          ctx.announceSeenMillis == 0 ? -1 : ctx.closureHeldMillis - ctx.announceSeenMillis,
-          txs,
-          bytes);
-      VotePathTimers seenTimers = votePathTimers;
-      if (seenTimers != null) {
-        seenTimers.closureSeen(
-            ctx.rbHash,
-            ctx.ebHash,
-            closure == null ? VotePathTimers.UNKNOWN_SIZE : txs, // evicted since the gate: unknown
-            closure == null ? VotePathTimers.UNKNOWN_SIZE : bytes,
-            ctx.announceSeenMillis,
-            windowOpenWall(ctx),
-            ctx.closureHeldMillis);
-      }
-      LOG.log(
-          System.Logger.Level.INFO,
-          closureHeldRecord(
-              ctx.rbHash,
-              ctx.ebHash,
-              ctx.announceSlot,
-              txs,
-              bytes,
-              ctx.closureHeldMillis - ctx.announceSeenMillis));
-    }
+    noteClosureHeld(ctx);
     // Owner-gated ENFORCE: the closure is in hand (we just confirmed it above), so this is the
     // earliest point the check CAN run, and it must run before the seat gate below — a window
     // this refuses must never be mislabelled no-local-seat by the sweep.
@@ -6139,7 +6270,10 @@ public final class LeiosProducerService {
         // it closes first.
         return;
       }
-      awaitPrecheck(ctx); // a pre-window check still running: its rest is shorter than a re-run
+      // A pre-window check still running: its rest is shorter than a re-run. On the wake thread
+      // this blocks that thread (up to the precheck bound) and, past WAKE_GRACE_MILLIS, lets the
+      // pulse race it; reserveOwnIfFirst keeps that safe, the seats may then split in two batches.
+      awaitPrecheck(ctx);
       LeiosVoteClosureCheck.Outcome outcome = closureCheckOnce(ctx, false);
       if (outcome == null) {
         return; // another thread's check is in flight — decide again next tick
@@ -6158,7 +6292,7 @@ public final class LeiosProducerService {
       // clock now and re-judge the window before reserving. A vote reserved on the stale timestamp
       // could land past the deadline; the window is rechecked, the vote is not cast.
       long postCheckNow = voteClock != null ? voteClock.getAsLong() : lastVotePulseSlot.get();
-      if (postCheckNow >= 0 && !withinVoteWindow(ctx, postCheckNow)) {
+      if (postCheckNow >= 0 && !castWindowOpen(ctx, postCheckNow)) {
         LOG.log(
             System.Logger.Level.INFO,
             String.format(
@@ -6216,6 +6350,12 @@ public final class LeiosProducerService {
     final long[] signNanos = pathTimers == null ? null : new long[1]; // timers on only
     long reservedGeneration = -1L;
     LeiosRelayStore drainOwed = null;
+    // Pre-signed votes (LeiosVotePresigner) are taken only here, after every check above passed at
+    // the window; a check that failed returned without consuming them. Taken at most once: a cast
+    // racing this one (the pulse right behind the wake) signs inline what this one did not reserve.
+    final LeiosVotePresigner.Signed presignTaken = votePresign ? takePresigned(ctx) : null;
+    // With pre-signatures the cast lines are logged after publication, not between the seats.
+    List<String> deferredCastLines = null;
     committeeLifecycle.readLock().lock();
     try {
       // THE INVARIANT, on the CASTING side (see CommitteeState). A vote names its seat by INDEX,
@@ -6231,6 +6371,25 @@ public final class LeiosProducerService {
       // seat is resolved.
       if (committeeState.sourceEpoch() != slotToEpoch.applyAsLong(now)) {
         return;
+      }
+      // Pre-signatures stand in for inline signing only under the committee generation they were
+      // made for and over the message the inline path signs now; otherwise they are discarded and
+      // every seat is signed below exactly as without pre-signing.
+      final LeiosVotePresigner.Signed presigned =
+          presignTaken != null
+                  && presignTaken.usableFor(
+                      committeeState.generation(), LeiosVoteTally.signableMessage(ctx.rbHash))
+              ? presignTaken
+              : null;
+      if (presignTaken != null && presigned == null) {
+        presignDiscarded.incrementAndGet();
+        LOG.log(
+            System.Logger.Level.INFO,
+            "🗳 pre-signed votes discarded (committee or message changed): rb="
+                + shortHex(ctx.rbHash));
+      }
+      if (presigned != null) {
+        deferredCastLines = new ArrayList<>(localPoolIds.size());
       }
       // Iterate this bean's CONFIGURED pools, and resolve each against the committee in force
       // inside the lock: an outer snapshot of localPools() would be exactly the stale capture the
@@ -6253,6 +6412,10 @@ public final class LeiosProducerService {
                 current,
                 poolHex,
                 () -> {
+                  byte[] ahead = presigned == null ? null : presigned.signatureFor(poolHex, secret);
+                  if (ahead != null) {
+                    return new DemoLeiosNotify.Vote(ctx.rbHash, voterId, ahead);
+                  }
                   long signStart = signNanos == null ? 0L : System.nanoTime();
                   DemoLeiosNotify.Vote signed =
                       new DemoLeiosNotify.Vote(
@@ -6278,8 +6441,12 @@ public final class LeiosProducerService {
         voteAccounting.onVoteCast(ctx.rbHash, outcome.cast().voterId());
         LeiosIngestProbe.voted(ctx.rbHash, now); // the ingest probe's terminal stage
         reserved.add(outcome.cast());
-        LOG.log(
-            System.Logger.Level.INFO,
+        String decomposition =
+            castDecomposition(ctx.announceSeenMillis, ctx.closureHeldMillis, castMillis);
+        if (votePresign && reserved.size() == 1) { // the first cast line of this decision
+          decomposition += presignTimings(ctx, presigned, enteredWallMillis);
+        }
+        String castLine =
             String.format(
                 "🗳 vote cast pool=%s seat=%d rb=%s pos=%d/%d t=%d%s (announce slot %d, now %d)",
                 shortHex(poolId),
@@ -6290,9 +6457,14 @@ public final class LeiosProducerService {
                 reserved.size(),
                 localPoolIds.size(),
                 castMillis,
-                castDecomposition(ctx.announceSeenMillis, ctx.closureHeldMillis, castMillis),
+                decomposition,
                 ctx.announceSlot,
-                now));
+                now);
+        if (deferredCastLines != null) {
+          deferredCastLines.add(castLine);
+        } else {
+          LOG.log(System.Logger.Level.INFO, castLine);
+        }
       }
       if (reserved.isEmpty()) {
         return;
@@ -6312,11 +6484,30 @@ public final class LeiosProducerService {
       // Diffuse over the demo wire (one MsgLeiosVotes batch) and apply the batch to our own tally
       // AT ITS PUBLISHED POSITION — see applyOwnVotes.
       long generation = reservedGeneration;
-      // W49: one vote per message, as upstream sends them (leiosNotifyServer, "One vote per
-      // message", ouroboros-consensus a65b396b NodeToNode/LeiosNotify.hs:217-219). The frozen
-      // wire caps a batch at 16 (msgLeiosVotes = [7, [1*16 vote]]), so a multi-pool producer's
-      // single batch could not even be encoded for a W49 peer.
-      if ((splitVoteBatches || demoWire.atLeast(WireGeneration.W49)) && reserved.size() > 1) {
+      // Inline path, W49: one vote per append, as upstream sends them (leiosNotifyServer, "One
+      // vote per message", ouroboros-consensus a65b396b NodeToNode/LeiosNotify.hs:217-219). The
+      // frozen wire caps a batch at 16 (msgLeiosVotes = [7, [1*16 vote]]), so a multi-pool
+      // producer's single batch could not even be encoded for a W49 peer. The pre-signed path
+      // below appends batches of up to 16 instead; receivers take 1..16 per message and the W49
+      // discipline still checks every vote.
+      if (presigned != null && !splitVoteBatches) {
+        // Pre-signed: every own vote of this decision in as few appends as the wire allows — one
+        // batch, or on W49 batches of at most the frozen 16 (a batch is never split when served:
+        // LeiosRelayStore's W49 merge packs whole batches, own first, up to that cap). Each batch
+        // is its own ordered delivery, as in the one-per-vote branch below.
+        int cap =
+            demoWire.atLeast(WireGeneration.W49) ? DemoLeiosNotify.MAX_VOTES_W49 : reserved.size();
+        for (int from = 0; from < reserved.size(); from += cap) {
+          List<DemoLeiosNotify.Vote> batch =
+              List.copyOf(reserved.subList(from, Math.min(reserved.size(), from + cap)));
+          if (ds.publishOwnVotes(
+              batch, notifyObserver -> applyOwnVotes(ctx, batch, generation, notifyObserver))) {
+            drainOwed = ds;
+          }
+        }
+        presignCasts.incrementAndGet();
+      } else if ((splitVoteBatches || demoWire.atLeast(WireGeneration.W49))
+          && reserved.size() > 1) {
         // The batch-position experiment: one published batch per vote. Each append is still an
         // ordered node in the same log and each carries its own ordered delivery, so the tally
         // still sees them at their published positions — the ordering contract applyOwnVotes
@@ -6341,9 +6532,270 @@ public final class LeiosProducerService {
         // and never finishes is a permanently stalled Leios notification log, so the release and
         // the hand-back are written as one act rather than two statements a later edit can
         // separate.
-        drainOwed.drainRemainder();
+        try {
+          drainOwed.drainRemainder();
+        } finally {
+          logCastLines(deferredCastLines);
+        }
+      } else {
+        logCastLines(deferredCastLines);
       }
     }
+  }
+
+  private static void logCastLines(List<String> lines) {
+    if (lines != null) {
+      for (String line : lines) {
+        LOG.log(System.Logger.Level.INFO, line);
+      }
+    }
+  }
+
+  /** The wall clock the vote window is judged by, or the system clock when none is wired. */
+  private long wallNow() {
+    java.util.function.LongSupplier wall = voteWallClock;
+    return wall != null ? wall.getAsLong() : System.currentTimeMillis();
+  }
+
+  /**
+   * The pre-sign keys of a decision's first cast line: {@code sign_ms} is how long pre-signing
+   * every seat took ({@code ?} when this decision signed inline); {@code wake_lag_ms} how far past
+   * its target ({@code voteFrom − lead_ms}) the decision started, measured after the wake's spin
+   * ({@code ?} without a slot clock); {@code lead_ms} the configured lead.
+   */
+  private String presignTimings(
+      RbContext ctx, LeiosVotePresigner.Signed presigned, long enteredWallMillis) {
+    long open = windowOpenWall(ctx);
+    long lead = voteLeadMillis;
+    return " sign_ms="
+        + (presigned == null ? "?" : Long.toString(presigned.signMillis()))
+        + " wake_lag_ms="
+        + (open <= 0 ? "?" : Long.toString(enteredWallMillis - (open - lead)))
+        + " lead_ms="
+        + lead;
+  }
+
+  /**
+   * Take {@code ctx}'s pre-signed votes, once: {@code null} when none were made, when they are not
+   * finished yet (this cast signs inline; the late result is dropped with the reference), or when
+   * signing failed.
+   */
+  private static LeiosVotePresigner.Signed takePresigned(RbContext ctx) {
+    java.util.concurrent.CompletableFuture<LeiosVotePresigner.Signed> f =
+        ctx.presigned.getAndSet(null);
+    if (f == null || !f.isDone() || f.isCompletedExceptionally()) {
+      return null;
+    }
+    return f.getNow(null);
+  }
+
+  /**
+   * Before the window opens, once {@code ctx}'s closure is held and this bean holds seats on the
+   * committee in force: sign every own seat's vote now ({@link LeiosVotePresigner}) and arm a wake
+   * at the window's first instant. At most once per RB; off with {@link #votePresign} false.
+   *
+   * <p>Nothing here decides a vote. A closure the ENFORCE pre-check already proved invalid is not
+   * signed for, and every other check — tip still the announcer, window, closure verdict, committee
+   * epoch and generation, at-most-once per seat — runs again at the window exactly as without
+   * pre-signing. A closure that arrives after the window opened never gets here: that vote is
+   * signed inline, at once, as before.
+   */
+  private void maybePresign(RbContext ctx, long now) {
+    if (!votePresign || ctx.presignStarted.get()) {
+      return;
+    }
+    if (!beforeVoteWindowOpens(ctx, now) || !closureHeld(ctx)) {
+      return;
+    }
+    LeiosVoteClosureCheck.Outcome known = ctx.closureCheckOutcome;
+    if (known != null && known.status() != LeiosVoteClosureCheck.Status.VALID) {
+      return; // proven invalid before the window: no vote will be cast, nothing to sign
+    }
+    CommitteeState state = committeeState;
+    List<LeiosVotePresigner.Seat> seats = new ArrayList<>(localPoolIds.size());
+    for (byte[] poolId : localPoolIds) {
+      Optional<LocalPool> local = state.localPool(poolId);
+      if (local.isPresent() && state.committee().voterIdOrMinusOne(poolId) >= 0) {
+        seats.add(
+            new LeiosVotePresigner.Seat(
+                java.util.HexFormat.of().formatHex(poolId), local.get().votingSecretKey()));
+      }
+    }
+    if (seats.isEmpty()) {
+      return; // no seat: the window path classifies no-local-seat
+    }
+    LeiosVotePresigner p = presigner();
+    if (p == null || !ctx.presignStarted.compareAndSet(false, true)) {
+      return;
+    }
+    // The closure is held now, ahead of the window: stamp and report it here, so the window open
+    // does not spend its first milliseconds on the record.
+    noteClosureHeld(ctx);
+    java.util.concurrent.CompletableFuture<LeiosVotePresigner.Signed> signing;
+    try {
+      signing = p.sign(ctx.rbHash, state.generation(), seats);
+    } catch (RuntimeException failed) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "🗳 pre-signing failed (the window signs inline): rb="
+              + shortHex(ctx.rbHash)
+              + " "
+              + failed);
+      return;
+    }
+    if (signing != null) {
+      ctx.presigned.set(signing);
+    }
+    armVoteWake(p, ctx);
+  }
+
+  /**
+   * Whether a decision at {@code nowSlot} may cast: {@link #withinVoteWindow}, opened {@link
+   * #voteLeadMillis} early when pre-signing with a wall clock (the deadline is not moved). With the
+   * default lead of 0 this is exactly {@link #withinVoteWindow}: nothing leaves before voteFrom.
+   */
+  private boolean castWindowOpen(RbContext ctx, long nowSlot) {
+    long lead = votePresign ? voteLeadMillis : 0L;
+    java.util.function.LongSupplier wall = voteWallClock;
+    java.util.function.LongUnaryOperator start = slotStartMillis;
+    if (lead == 0L || wall == null || start == null) {
+      return withinVoteWindow(ctx, nowSlot);
+    }
+    long onset;
+    try {
+      onset = start.applyAsLong(ctx.announceSlot);
+    } catch (RuntimeException unknown) {
+      onset = 0L;
+    }
+    if (onset <= 0) {
+      return withinVoteWindow(ctx, nowSlot);
+    }
+    LeiosVoteTiming timing = voteTimingFor(ctx);
+    long now = wall.getAsLong();
+    return timing.open(onset, now + lead) && !timing.tooLate(onset, now);
+  }
+
+  /**
+   * Whether the wake armed for {@code ctx} still owns its cast: armed, not yet run to its end, and
+   * its target not passed by more than {@link #WAKE_GRACE_MILLIS}. The pulse lands 5 ms past the
+   * boundary, right behind a wake still reserving, and two decisions racing over the seats publish
+   * them in two batches; past the grace the wake is presumed lost and the pulse casts as before.
+   */
+  private boolean wakePending(RbContext ctx) {
+    long target = ctx.wakeTargetMillis;
+    return target != 0L && !ctx.wakeDone && wallNow() <= target + WAKE_GRACE_MILLIS;
+  }
+
+  /**
+   * Schedule {@link #onVoteWake} {@link #voteSpinPreMillis} before the target {@code voteFrom −
+   * voteLeadMillis}, so it can spin the rest ({@link BoundaryWait}, as the forge loop does) and
+   * start the cast on the target instead of on the next pulse tick ({@link #pulseSleepMillis} lands
+   * {@value #PULSE_BOUNDARY_EPSILON_MILLIS} ms past the boundary, plus the sleep overshoot). Needs
+   * the wall clock, the slot clock and the pulse's slot source; without them the pulse casts.
+   */
+  private void armVoteWake(LeiosVotePresigner p, RbContext ctx) {
+    if (voteWakeSlot == null || voteWallClock == null) {
+      return;
+    }
+    long open = windowOpenWall(ctx);
+    if (open <= 0) {
+      return;
+    }
+    long target = open - voteLeadMillis;
+    long ahead = target - wallNow();
+    if (ahead <= 0) {
+      return; // the target is here: the pulse decides now
+    }
+    ctx.wakeTargetMillis = target; // before scheduling: from here the pulse defers to the wake
+    if (!p.wakeIn(Math.max(0L, ahead - voteSpinPreMillis), () -> onVoteWake(p, ctx, target))) {
+      ctx.wakeTargetMillis = 0L;
+    }
+  }
+
+  /**
+   * The window wake, on the pre-signer's platform thread: spin to {@code target}, never decide
+   * before it (a wake early by the clock the window is judged on waits the rest), then run the
+   * same decision the pulse runs. The decision re-checks everything; if the tip no longer
+   * announces {@code ctx}'s EB it casts nothing and the pre-signatures stay unused, as they would
+   * on any refused check. Once it has run, the pulse decides {@code ctx} again.
+   */
+  private void onVoteWake(LeiosVotePresigner p, RbContext ctx, long target) {
+    boolean rescheduled = false;
+    try {
+      BoundaryWait.spinUntil(java.time.Instant.ofEpochMilli(target), voteSpinPreMillis);
+      long early = target - wallNow();
+      if (early > 0
+          && p.wakeIn(
+              Math.max(0L, early - voteSpinPreMillis), () -> onVoteWake(p, ctx, target))) {
+        rescheduled = true;
+        return;
+      }
+      java.util.function.LongSupplier slotSource = voteWakeSlot;
+      long slot = slotSource == null ? -1L : slotSource.getAsLong();
+      if (slot < 0 || early > 0) {
+        return; // no slot clock, or early with no wake left: the pulse casts
+      }
+      // The pulse slot the CON7-2 recheck falls back to; monotone, as in onVoteTick.
+      lastVotePulseSlot.accumulateAndGet(slot, Math::max);
+      tryVoteRespin(slot, ctx);
+    } catch (InterruptedException stopping) {
+      Thread.currentThread().interrupt(); // the pre-signer closed: no vote follows
+    } catch (Throwable t) {
+      if (t instanceof Error fatal) {
+        NodeFatal.HANDLER.uncaughtException(Thread.currentThread(), fatal); // WS78: node-wide
+        return;
+      }
+      LOG.log(System.Logger.Level.WARNING, "🗳 vote wake failed (the pulse casts): " + t);
+    } finally {
+      if (!rescheduled) {
+        ctx.wakeDone = true;
+      }
+    }
+  }
+
+  /**
+   * P1: stamp the moment {@code ctx}'s closure became held ({@link #closureHeldSince}) and report
+   * it once: the closure-latency sample, the vote-path timers and the {@code 🧩 closure held} line.
+   */
+  private void noteClosureHeld(RbContext ctx) {
+    if (ctx.closureHeldMillis != 0) {
+      return;
+    }
+    // Backstop for a closure that arrived by a path no hook saw: it is acquired by now.
+    noteClosureAcquired(ctx.announceSlot, ctx.ebHash);
+    ctx.closureHeldMillis = closureHeldSince(ctx, System.currentTimeMillis());
+    List<byte[]> closure = heldClosureBytes(ctx);
+    int txs = closure == null ? 0 : closure.size();
+    long bytes = 0;
+    if (closure != null) {
+      for (byte[] tx : closure) {
+        bytes += tx.length;
+      }
+    }
+    closureLatency.closureComplete(
+        ctx.announceSeenMillis == 0 ? -1 : ctx.closureHeldMillis - ctx.announceSeenMillis,
+        txs,
+        bytes);
+    VotePathTimers seenTimers = votePathTimers;
+    if (seenTimers != null) {
+      seenTimers.closureSeen(
+          ctx.rbHash,
+          ctx.ebHash,
+          closure == null ? VotePathTimers.UNKNOWN_SIZE : txs, // evicted since the gate: unknown
+          closure == null ? VotePathTimers.UNKNOWN_SIZE : bytes,
+          ctx.announceSeenMillis,
+          windowOpenWall(ctx),
+          ctx.closureHeldMillis);
+    }
+    LOG.log(
+        System.Logger.Level.INFO,
+        closureHeldRecord(
+            ctx.rbHash,
+            ctx.ebHash,
+            ctx.announceSlot,
+            txs,
+            bytes,
+            ctx.closureHeldMillis - ctx.announceSeenMillis));
   }
 
   /**
