@@ -71,6 +71,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
+import java.util.TreeMap;
 
 /**
  * zw3rk-owned accounting, epoch-boundary, rollback, and checkpoint provider for owner-external
@@ -2117,7 +2118,11 @@ public final class LedgerAccountingProvider {
             optimalPoolCount()));
   }
 
-  /** Current live and set-snapshot accounting for one registered pool. */
+  /**
+   * Current live and set-snapshot accounting for one registered pool. Reads the live {@link
+   * LedgerState} in place — the params lookup, the delegation scan and the set-snapshot row are
+   * all O(1) or single-pass over live maps, never a {@link LedgerState#snapshot()} bulk copy.
+   */
   public Optional<CurrentPoolView> currentPool(byte[] poolId) {
     ensureUsable();
     Objects.requireNonNull(poolId, "poolId");
@@ -2125,40 +2130,109 @@ public final class LedgerAccountingProvider {
       throw new IllegalArgumentException("poolId must be 28 bytes");
     }
     String poolHex = HEX.formatHex(poolId);
-    com.zw3rk.bean.ledger.conway.PoolParameters params = ledger.currentPoolParams().get(poolHex);
-    if (params == null) {
-      params = ledger.snapshot().poolParams().get(poolHex);
-    }
-    if (params == null) {
+    // O(1) live lookup with the same current-then-frozen fallback the snapshot copy served.
+    Optional<com.zw3rk.bean.ledger.conway.PoolParameters> paramsOpt =
+        ledger.currentPoolParametersOf(poolHex);
+    if (paramsOpt.isEmpty()) {
       return Optional.empty();
     }
+    com.zw3rk.bean.ledger.conway.PoolParameters params = paramsOpt.orElseThrow();
     long delegated = 0L;
     long ownerDelegated = 0L;
     Set<Credential> owners = Set.copyOf(params.owners());
-    for (Map.Entry<Credential, byte[]> entry : ledger.snapshot().delegations().entrySet()) {
-      if (!poolHex.equals(HEX.formatHex(entry.getValue()))) {
+    // The live delegation map is scanned in place: no LedgerState.snapshot() copy. Byte-wise
+    // comparison answers exactly the hex comparison it replaces (both sides are fixed 28-byte
+    // hashes), without allocating a hex string per delegator.
+    for (Map.Entry<Credential, byte[]> entry : ledger.delegationsView().entrySet()) {
+      byte[] delegatedPool = entry.getValue();
+      Credential credential = entry.getKey();
+      if (delegatedPool == null || credential == null) {
+        // No live writer stores a null pool or credential (the map is a ConcurrentHashMap once
+        // the fold starts); skipped the way the snapshot's copies could never match either.
         continue;
       }
-      long stake =
-          Math.addExact(ledger.utxoStakeOf(entry.getKey()), ledger.rewardBalanceOf(entry.getKey()));
+      if (!Arrays.equals(poolId, delegatedPool)) {
+        continue;
+      }
+      long stake = Math.addExact(ledger.utxoStakeOf(credential), ledger.rewardBalanceOf(credential));
       delegated = Math.addExact(delegated, stake);
-      if (owners.contains(entry.getKey())) {
+      if (owners.contains(credential)) {
         ownerDelegated = Math.addExact(ownerDelegated, stake);
       }
     }
-    OptionalLong setStake =
-        ledger.snapshot().snapshots().isEmpty()
-            ? OptionalLong.empty()
-            : OptionalLong.of(
-                ledger
-                    .snapshot()
-                    .snapshots()
-                    .orElseThrow()
-                    .set()
-                    .stakeByPool()
-                    .getOrDefault(poolHex, 0L));
+    OptionalLong setStake = ledger.setSnapshotStakeByPoolOf(poolHex);
     return Optional.of(
         new CurrentPoolView(poolId, delegated, ownerDelegated, setStake, optimalPoolCount()));
+  }
+
+  /**
+   * Current live and set-snapshot accounting for every registered pool, in a single O(P + D)
+   * pass over the live {@link LedgerState} (P pools, D delegations) — the batch twin of {@link
+   * #currentPool}. Keys are lowercase pool-id hex; each value equals the corresponding {@code
+   * currentPool} view. The returned map is immutable.
+   *
+   * <p>Callers that list all pools (Cardanoscan {@code /api/v1/pool/list}) must use this: one
+   * pass serves every pool, where per-pool {@code currentPool} calls rescan the delegation map
+   * once per pool.
+   */
+  public Map<String, CurrentPoolView> currentPools() {
+    ensureUsable();
+    Map<String, com.zw3rk.bean.ledger.conway.PoolParameters> current =
+        ledger.currentPoolParamsView();
+    Map<String, com.zw3rk.bean.ledger.conway.PoolParameters> frozen = ledger.poolParamsView();
+    if (current.isEmpty() && frozen.isEmpty()) {
+      return Map.of();
+    }
+    // The registered set is the union of the current and frozen params (the same fallback
+    // currentPool answers per pool), in sorted-hex order for a deterministic listing.
+    Map<String, com.zw3rk.bean.ledger.conway.PoolParameters> paramsByPool = new TreeMap<>();
+    paramsByPool.putAll(frozen);
+    paramsByPool.putAll(current);
+    // Owner sets up front (small per-pool data): the single delegation pass tests membership
+    // without materializing per-pool member lists.
+    Map<String, Set<Credential>> ownersByPool = new HashMap<>();
+    for (Map.Entry<String, com.zw3rk.bean.ledger.conway.PoolParameters> e : paramsByPool.entrySet()) {
+      if (!e.getValue().owners().isEmpty()) {
+        ownersByPool.put(e.getKey(), Set.copyOf(e.getValue().owners()));
+      }
+    }
+    // One pass over the live delegation map: per-pool [delegated, ownerDelegated] sums.
+    Map<String, long[]> sums = new HashMap<>();
+    for (Map.Entry<Credential, byte[]> entry : ledger.delegationsView().entrySet()) {
+      byte[] delegatedPool = entry.getValue();
+      Credential credential = entry.getKey();
+      if (delegatedPool == null || credential == null) {
+        continue;
+      }
+      long stake = Math.addExact(ledger.utxoStakeOf(credential), ledger.rewardBalanceOf(credential));
+      String hex = HEX.formatHex(delegatedPool);
+      if (!paramsByPool.containsKey(hex)) {
+        continue;
+      }
+      long[] total = sums.computeIfAbsent(hex, k -> new long[2]);
+      total[0] = Math.addExact(total[0], stake);
+      Set<Credential> owners = ownersByPool.get(hex);
+      if (owners != null && owners.contains(credential)) {
+        total[1] = Math.addExact(total[1], stake);
+      }
+    }
+    OptionalLong optimal = optimalPoolCount();
+    Map<String, CurrentPoolView> out = new TreeMap<>();
+    for (Map.Entry<String, com.zw3rk.bean.ledger.conway.PoolParameters> e : paramsByPool.entrySet()) {
+      String poolHex = e.getKey();
+      long[] total = sums.get(poolHex);
+      long delegated = total == null ? 0L : total[0];
+      long ownerDelegated = total == null ? 0L : total[1];
+      out.put(
+          poolHex,
+          new CurrentPoolView(
+              HEX.parseHex(poolHex),
+              delegated,
+              ownerDelegated,
+              ledger.setSnapshotStakeByPoolOf(poolHex),
+              optimal));
+    }
+    return Map.copyOf(out);
   }
 
   /** Committee state is absent when the source checkpoint did not contain that facet. */
@@ -2260,7 +2334,9 @@ public final class LedgerAccountingProvider {
     if (governanceState.supplementalAvailable()) {
       return governanceState.drepVotingPower(credential, ledger);
     }
-    if (ledger.snapshot().snapshots().isEmpty()) {
+    // O(1) live check: a LedgerState.snapshot() bulk copy just to test this boolean repeats the
+    // 1.3M-credential copy currentPool used to pay per call.
+    if (ledger.stakeSnapshots().isEmpty()) {
       return OptionalLong.empty();
     }
     Credential internal = internalCredential(credential);

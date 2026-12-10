@@ -2924,6 +2924,18 @@ public final class LedgerState implements RewardAccountView {
     return snapshots == null ? 0L : snapshots.set().stake().getOrDefault(stakeCredential, 0L);
   }
 
+  /**
+   * A pool's frozen active stake from the {@code set} snapshot — the per-pool row of the same
+   * snapshot {@link #setSnapshotStakeOf} reads per credential. Empty before the snapshots are
+   * seeded; a seeded snapshot with no row for the pool answers {@code 0} (present zero, exactly
+   * as the per-credential read answers {@code 0} for an absent credential).
+   */
+  public OptionalLong setSnapshotStakeByPoolOf(String poolIdHex) {
+    return snapshots == null
+        ? OptionalLong.empty()
+        : OptionalLong.of(snapshots.set().stakeByPool().getOrDefault(poolIdHex, 0L));
+  }
+
   /** The number of distinct staking credentials currently controlling UTxO stake. */
   public int stakeCredentialCount() {
     return stake.credentialCount();
@@ -3748,6 +3760,26 @@ public final class LedgerState implements RewardAccountView {
   public Optional<PoolParameters> currentPoolParametersOf(String poolIdHex) {
     PoolParameters cur = currentPoolParams.get(poolIdHex);
     return cur != null ? Optional.of(cur) : Optional.ofNullable(poolParams.get(poolIdHex));
+  }
+
+  /**
+   * A live read-only view of the <b>current</b> pool parameters ({@code psStakePools}), keyed by
+   * lowercase pool-id hex. Unmodifiable and allocation-free: the per-pool query path reads one
+   * entry through {@link #currentPoolParametersOf} and the batch path iterates this view, so
+   * neither copies the map. Valid only while the caller holds the ledger's exclusive access.
+   */
+  public Map<String, PoolParameters> currentPoolParamsView() {
+    return java.util.Collections.unmodifiableMap(currentPoolParams);
+  }
+
+  /**
+   * A live read-only view of the <b>frozen</b> go-snapshot pool parameters, keyed by lowercase
+   * pool-id hex. Unmodifiable and allocation-free; the batch path iterates it together with
+   * {@link #currentPoolParamsView} so an older state without a {@code psStakePools} seed still
+   * answers. Same confinement contract as {@link #currentPoolParamsView}.
+   */
+  public Map<String, PoolParameters> poolParamsView() {
+    return java.util.Collections.unmodifiableMap(poolParams);
   }
 
   /**
