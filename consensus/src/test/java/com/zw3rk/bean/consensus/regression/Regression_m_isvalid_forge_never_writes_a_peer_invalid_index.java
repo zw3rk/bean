@@ -46,10 +46,11 @@ import org.junit.jupiter.api.Test;
  * cardano.bean.script-plan.enforce} gate. A peer therefore chose which index bean wrote into
  * {@code invalid_transactions}, and every stock node rejected the resulting block.
  *
- * <p>This pins the boundary invariant the encoder relies on: <b>nothing the mempool hands the forge
- * may carry {@code valid=false}</b>, because bean's forge has no local phase-2 verdict seam that
- * could produce one. The only local verdict is the mempool's, and a transaction that fails it is
- * refused, not packed.
+ * <p>This pins the boundary invariant the encoder relies on: <b>the mempool hands the forge a
+ * {@code valid=false} input only for a locally judged script failure</b> (B1 — admission confirms
+ * the submitted {@code is_valid=false} flag against the phase-2 verdict, and a mismatch is
+ * refused, never packed). A decoded-but-never-admitted false claim still round-trips the peer
+ * byte — decoding is a lens, not a verdict.
  *
  * <p>RED before the fix: {@link #aWireFalseSubmissionNeverReachesTheForge} sees the hostile
  * transaction admitted and {@code BlockForge.body} writes {@code invalid_transactions = [0]}.
@@ -123,19 +124,30 @@ final class Regression_m_isvalid_forge_never_writes_a_peer_invalid_index {
     assertArrayEquals(
         new CborWriter().writeArrayHeader(1).writeUInt(0).toByteArray(),
         body.invalidTransactions(),
-        "the encoder writes index 0 into invalid_transactions — which is exactly why no such RawTx"
-            + " may ever come out of the mempool");
+        "the encoder writes index 0 into invalid_transactions — which is exactly why only a"
+            + " locally judged script failure (B1) may ever come out of the mempool carrying it");
   }
 
   @Test
-  void aNotLocallyValidTransactionIsNotAForgeInputAtAll() {
-    // The fail-closed backstop at the single boundary every production forge path crosses. Even if
-    // a transaction carrying valid=false somehow reached the held set, it is not packable: bean's
-    // forge has no local phase-2 verdict seam that could justify marking an index invalid.
-    Mempool.Tx notLocallyValid = Mempool.Tx.decode(signedTransfer(false).standalone());
-    assertTrue(
-        notLocallyValid.toRawTx().isEmpty(),
-        "a transaction that is not locally established valid is not a forge input");
+  void aDecodedButNeverAdmittedFalseClaimIsJudgedAtTheMempoolBoundary() {
+    // B1: decoding is a lens, not a verdict — it preserves the peer's is_valid=false claim
+    // verbatim, and toRawTx carries it (the encoder half above proves the flag round-trips into
+    // invalid_transactions=[0] when it is set). The judgement lives at the mempool boundary: a
+    // witness-only mempool cannot build a ScriptContext, so it refuses the unjudged claim and
+    // nothing reaches the forge.
+    Mempool.Tx decoded = Mempool.Tx.decode(signedTransfer(false).standalone());
+    assertTrue(!decoded.valid(), "the wire flag decodes verbatim — by design, the decoder is a lens");
+    RawTx unjudged = decoded.toRawTx().orElseThrow();
+    assertTrue(!unjudged.valid(), "the unjudged peer claim is carried, not laundered to valid");
+
+    Mempool mempool = Mempool.witnessesValid(MAX_BYTES);
+    Mempool.Rejected rejected =
+        assertInstanceOf(
+            Mempool.Rejected.class,
+            mempool.admit(signedTransfer(false).standalone()),
+            "an unjudged is_valid=false claim is refused at the boundary");
+    assertTrue(rejected.reason().contains("is_valid=false"), rejected.reason());
+    assertEquals(0, mempool.bodyTxs().size(), "the refused claim is not a forge input");
     assertTrue(
         Mempool.Tx.decode(signedTransfer(true).standalone()).toRawTx().isPresent(),
         "the honest transaction still packs");

@@ -4791,7 +4791,12 @@ public final class LedgerValidator implements AdmissionRules {
    * the expected network — cardano-ledger's {@code validateWrongNetworkInTxBody}, distinct from the
    * per-output address-network check above. Skipped when no network is configured.
    */
-  private void requireBodyNetworkId(Transaction tx) {
+  /**
+   * B1: package-visible so the mempool's invalid arm ({@link Mempool}) judges the same body
+   * network rule as the valid arm's {@code applyTransaction} without duplicating it. No behaviour
+   * change: same package, same callers.
+   */
+  void requireBodyNetworkId(Transaction tx) {
     if (networkId < 0 || tx.networkId() < 0) {
       return;
     }
@@ -4938,7 +4943,12 @@ public final class LedgerValidator implements AdmissionRules {
    * well, so it is judged from here ({@link #requireBootstrapAttributeSizes}), on either path and
    * with or without an expected network.
    */
-  private void requireOutputAddresses(Transaction tx, boolean blockPath) {
+  /**
+   * B1: package-visible so the mempool's invalid arm ({@link Mempool}) judges the same output
+   * address rules as the valid arm's {@code applyTransaction} without duplicating them. No
+   * behaviour change: same package, same callers.
+   */
+  void requireOutputAddresses(Transaction tx, boolean blockPath) {
     requireBootstrapAttributeSizes(tx);
     if (networkId < 0) {
       return;

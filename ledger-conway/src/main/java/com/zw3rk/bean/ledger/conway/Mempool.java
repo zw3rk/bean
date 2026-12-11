@@ -423,23 +423,21 @@ public final class Mempool {
 
     /**
      * This tx as a forge input, or empty when it is not forgeable — it carries no raw bytes
-     * (validation-only), or it is not locally established as phase-2 valid.
+     * (validation-only).
      *
-     * <p>M-ISVALID: this is the single choke point through which every production forge path turns
-     * a held transaction into a {@link RawTx} ({@code Mempool.bodyTxs}, {@code
+     * <p>B1: this is the single choke point through which every production forge path turns a held
+     * transaction into a {@link RawTx} ({@code Mempool.bodyTxs}, {@code
      * ProducerWiring.packForForge}, {@code ForgeServeMain}), and {@code RawTx.valid} is the SOLE
      * source of the {@code invalid_transactions} index {@code BlockForge.body} / {@code ForgeLoop}
-     * write. bean's forge has no local phase-2 verdict seam that can produce an invalid one: the
-     * only local verdict is the mempool's, and a transaction that fails it is refused rather than
-     * packed. So a transaction that is not locally valid is simply not a forge input — never an
-     * entry in {@code invalid_transactions}. Admission already refuses every such submission
-     * unconditionally; this is the fail-closed backstop at the boundary, and every caller already
-     * treats an empty result as "not packable".
+     * write. The mempool is the local phase-2 verdict seam: admission judges the submitted {@code
+     * is_valid} flag against the scripts and stores a declared false only when they genuinely
+     * fail, so a held {@code valid=false} transaction forges exactly the collateral-case entry
+     * every stock node recomputes — while a mismatch never reaches the held set at all.
      */
     public Optional<RawTx> toRawTx() {
       // Pass the private fields directly: RawTx's compact constructor performs the single
       // defensive copy (the accessors would clone first, doubling the copy).
-      return rawBody == null || !valid
+      return rawBody == null
           ? Optional.empty()
           : Optional.of(new RawTx(rawBody, rawWitnessSet, rawAuxiliaryData, valid));
     }
@@ -524,9 +522,9 @@ public final class Mempool {
      * pool-registration txs unforged; presenting the native Dijkstra shape, tagged with the
      * Dijkstra era arm, is what lets a cert tx land (issue #120). A 4-element array is rejected
      * outright by bean's own {@code DijkstraTx.decodeTransaction} (it requires exactly 3 elements).
-     * (Re-wrapping is sound for a diffused standalone tx because a tx submitted for diffusion is
-     * always {@code is_valid = true}: phase-2 invalidity is a block-forge outcome, never carried by
-     * a standalone wire tx.)
+     * (Re-wrapping drops the flag, so a Dijkstra tip refuses a submission that declares {@code
+     * is_valid = false} at admission — there is no faithful held representation for it. Only a
+     * locally judged {@code is_valid = true} transaction is ever re-wrapped.)
      */
     public Optional<byte[]> standaloneCborDijkstra() {
       if (rawBody == null) {
@@ -607,8 +605,9 @@ public final class Mempool {
     }
 
     /**
-     * Store the validity derived by admission rather than trusting the submitted Conway flag. The
-     * script-purpose gate admits only a locally phase-2-valid standalone transaction.
+     * Store the validity admission derived rather than the submitted Conway flag: admission judges
+     * the submitted flag against the local phase-2 verdict (a mismatch is refused), so by the time
+     * a transaction is stored the two agree. An identity when they already do (the common case).
      */
     public Tx withDerivedValidity(boolean derived) {
       if (this.valid == derived) {
@@ -4209,23 +4208,24 @@ public final class Mempool {
           StrictWireValidation.enforceStandalone(
               standaloneTxCbor, sampledStrictWire && !sampledDijkstra);
           Tx decoded = Tx.decode(standaloneTxCbor, sampledMajor, sampledSeam);
-          if (decoded.valid()) {
-            decoded = decoded.withDerivedValidity(true);
-            decoded = sampledDijkstra ? decoded.asDijkstraShape() : decoded.asConwayShape();
-            byte[] txId = decoded.transaction().txId();
-            ProtocolParams sampledPParams = pparams;
-            long maxPreverifyBytes =
-                sampledPParams != null && sampledPParams.maxTxSize() > 0
-                    ? Math.min(maxBytes, Math.min(MAX_TX_BYTES, sampledPParams.maxTxSize()))
-                    : Math.min(maxBytes, MAX_TX_BYTES);
-            if (standaloneTxCbor.length <= maxPreverifyBytes
-                && decoded.size() <= maxPreverifyBytes
-                && !hasTxLockFree(txId)
-                && decoded.witnessSet().vkeyWitnesses().size() <= MAX_WITNESSES) {
-              preverified =
-                  Witnessing.preverify(
-                      txId, decoded.witnessSet(), MAX_WITNESSES, bootstrapWitnessEnforce);
-            }
+          // B1: the submitted is_valid flag is preserved, never normalised here. Admission
+          // judges it against the local phase-2 verdict (ValidationTagMismatch on a mismatch),
+          // so by the time a transaction is stored the flag is confirmed, not trusted. The
+          // vkey pre-verification below is flag-independent (every witness signs the body).
+          decoded = sampledDijkstra ? decoded.asDijkstraShape() : decoded.asConwayShape();
+          byte[] txId = decoded.transaction().txId();
+          ProtocolParams sampledPParams = pparams;
+          long maxPreverifyBytes =
+              sampledPParams != null && sampledPParams.maxTxSize() > 0
+                  ? Math.min(maxBytes, Math.min(MAX_TX_BYTES, sampledPParams.maxTxSize()))
+                  : Math.min(maxBytes, MAX_TX_BYTES);
+          if (standaloneTxCbor.length <= maxPreverifyBytes
+              && decoded.size() <= maxPreverifyBytes
+              && !hasTxLockFree(txId)
+              && decoded.witnessSet().vkeyWitnesses().size() <= MAX_WITNESSES) {
+            preverified =
+                Witnessing.preverify(
+                    txId, decoded.witnessSet(), MAX_WITNESSES, bootstrapWitnessEnforce);
           }
           preDecoded = decoded;
         } catch (RuntimeException e) {
@@ -4394,35 +4394,34 @@ public final class Mempool {
             TxObserver.Verdict.MALFORMED);
       }
     }
-    // M-ISVALID: the Conway envelope's third element is a peer-supplied bool, and it is the SOLE
-    // source of the block-level `invalid_transactions` entry the forge writes (BlockForge.body,
-    // ForgeLoop's non-segregated body). Both halves below are therefore UNCONDITIONAL — they used
-    // to sit inside `if (scriptPlanEnforce)`, a default-off owner gate, so in the shipped posture
-    // any peer chose which index bean marked phase-2 invalid. The byte is outside the transaction
-    // body, so it changes neither the txid nor the advertised size: bean admitted an ordinary
-    // funded transaction, packed it, and at its leader slot published a block every stock node
-    // rejects (it recomputes the tag and finds the transaction valid). bean self-orphaned; the
-    // attacker paid nothing, because a rejected block charges no fee. This runs BEFORE the #120
-    // Dijkstra reshape below, which would otherwise drop the flag from the stored bytes while
-    // Tx.valid still reached the forge — so the magic-164 producer is covered by the same refusal.
+    // B1: the submitted is_valid flag is kept as decoded and judged by validate() against the
+    // local phase-2 verdict — upstream's mempool runs UTXOS with the submitted IsValid and answers
+    // a mismatch with ValidationTagMismatch at admission (FailedUnexpectedly when the scripts fail
+    // under is_valid=true, PassedUnexpectedly when they pass under is_valid=false). A declared
+    // false whose scripts genuinely fail is the collateral case: it is admitted and held with
+    // valid=false, diffused with the flag intact, and forged with its index in
+    // invalid_transactions (BlockForge.body / ForgeLoop already write that index from
+    // RawTx.valid). The M-ISVALID threat — a peer marking a VALID transaction invalid so the forge
+    // self-orphans — stays closed because a mismatch is refused, never stored.
     //
-    // Upstream has no such exposure: its mempool runs UTXOS with the submitted IsValid and answers
-    // a mismatch with ValidationTagMismatch at admission. is_valid=false is a block-forge OUTCOME,
-    // never a claim a standalone wire transaction may make about itself.
-    if (!tx.valid()) {
+    // A Dijkstra tip still refuses is_valid=false outright: the Dijkstra mempool envelope has no
+    // top-level flag (the #120 reshape would drop it from the stored bytes), so there is no
+    // faithful representation to hold, diffuse or forge. validate() enforces the same refusal, so
+    // this is only the early, pre-capacity form of it.
+    if (!tx.valid() && dijkstra) {
       return observed(
           standaloneTxCbor,
           tx.transaction().txId(),
-          new Rejected("standalone transaction declares is_valid=false"),
+          new Rejected(
+              "standalone transaction declares is_valid=false, which a Dijkstra tip cannot hold"),
           TxObserver.Verdict.INVALID);
     }
     if (!preDecodeMatches) {
-      // Phase-2 admission below must agree before this value reaches the held set. Store only the
-      // local verdict used by forge construction, never the peer-controlled top-level flag.
-      tx = tx.withDerivedValidity(true);
       // WS71 C3 (reports/ENV-SECURITY.md): store the canonical envelope of the tip's era, rebuilt
       // from the verbatim parts — Conway [body, wits, is_valid, aux] (Alonzo/Tx.hs:496-513),
-      // Dijkstra [body, wits, aux] (Dijkstra/Tx.hs:391-398, the flag OmitC).
+      // Dijkstra [body, wits, aux] (Dijkstra/Tx.hs:391-398, the flag OmitC). The flag value is the
+      // submitted one; validate() below confirms it matches the local phase-2 verdict before
+      // anything is stored, so a mismatch never reaches the held set.
       if (dijkstra) {
         tx = tx.asDijkstraShape();
       } else {
@@ -5859,9 +5858,6 @@ public final class Mempool {
    * validation.
    */
   public boolean add(Tx tx) {
-    if (!tx.valid()) {
-      return false;
-    }
     byte[] txId = tx.transaction().txId();
     ProtocolParams sampledPParams = pparams;
     long maxPreverifyBytes =
@@ -5888,19 +5884,18 @@ public final class Mempool {
         || !fitsExtraDimensions(tx)) { // CN19: exUnits / reference-script budgets
       return false;
     }
-    // M-ISVALID: the second funnel into the held set owes the same invariant as admitInternal —
-    // nothing the forge can turn into an `invalid_transactions` index may enter the mempool. The
-    // held validity is always a LOCAL verdict; phase-2 invalidity is a block-forge outcome.
-    if (!tx.valid()) {
-      return false;
-    }
+    // B1: the second funnel into the held set owes the same invariant as admitInternal —
+    // validate() judges the submitted is_valid flag against the local phase-2 verdict, so a
+    // declared false is stored only when the scripts genuinely fail (the collateral case), and a
+    // mismatch is refused here exactly as on the submission path.
     if (validate(tx).isPresent()) {
       return false;
     }
     tx = tx.withWithdrawalRule(withdrawalRuleFor(tx)); // finding 2 — see admitInternal
     // AD86: store the canonical envelope of the tip's era, as admitInternal does, so a direct add()
-    // never holds or serves a shape the tip era's decoder rejects.
-    tx = tx.withDerivedValidity(true).asCanonicalShape(dijkstraTip.getAsBoolean());
+    // never holds or serves a shape the tip era's decoder rejects. The flag value is the judged
+    // one — validate() above confirmed it matches the local phase-2 verdict.
+    tx = tx.asCanonicalShape(dijkstraTip.getAsBoolean());
     store(tx, txId);
     refreshForgeSnapshot(); // T22: publish the grown held set to the lock-free forge reader
     return true;
@@ -7001,6 +6996,29 @@ public final class Mempool {
     if (isStale(tx, admittedAtSlot, now)) {
       return "stale (age > " + maxAgeSlots + " slots)";
     }
+    if (!tx.valid()) {
+      // B1: a held invalid transaction executes nothing — no withdrawals, certificates, deposits,
+      // treasury reads or governance — so none of the account/cert/gov re-checks below can drop
+      // it. Only the UTxO/TTL predicates bind: every adopted input (spend ∪ reference ∪
+      // collateral) must still resolve, and the validity interval must still contain the slot.
+      // Phase-2 is not re-run on the incremental path (the same staleness contract as a held
+      // valid tx); the full rebuild re-judges the flag match.
+      for (Transaction.Input input : adoptionInputs(tx)) {
+        if (!working.containsKey(input)) {
+          return "input not in UTxO: " + input;
+        }
+      }
+      if (validator != null) {
+        for (TxLevelProjection.TxLevel level : tx.levels()) {
+          try {
+            validator.requireValidityInterval(level.conway(), now);
+          } catch (ValidationException expired) {
+            return expired.getMessage();
+          }
+        }
+      }
+      return null;
+    }
     List<TxLevelProjection.TxLevel> levels = tx.levels();
     RewardAccountView.Overlay txAccounts =
         accountsForPass == null ? null : new RewardAccountView.Overlay(accountsForPass);
@@ -7354,6 +7372,15 @@ public final class Mempool {
   }
 
   private void applyDelta(Tx tx) {
+    if (!tx.valid()) {
+      // B1: an admitted invalid transaction executes nothing — replay only its collateral delta,
+      // never its spends, drains or registrations, or the overlay would diverge from the chain
+      // (which consumes only the collateral) and the forge would pack an invalid block.
+      for (TxLevelProjection.TxLevel level : tx.levels()) {
+        applyInvalidDeltaTo(working, level.conway());
+      }
+      return;
+    }
     for (TxLevelProjection.TxLevel level : tx.levels()) {
       applyDelta(level.conway());
     }
@@ -7394,6 +7421,14 @@ public final class Mempool {
   }
 
   static void applyDeltaTo(Map<Transaction.Input, UtxoEntry> overlay, Tx tx) {
+    if (!tx.valid()) {
+      // B1: every overlay replay (POOL-01 scratch/rebuild, phase-2 capture views, forge-subset
+      // recheck) folds a held invalid transaction as collateral-only, like the chain does.
+      for (TxLevelProjection.TxLevel level : tx.levels()) {
+        applyInvalidDeltaTo(overlay, level.conway());
+      }
+      return;
+    }
     for (TxLevelProjection.TxLevel level : tx.levels()) {
       applyDeltaTo(overlay, level.conway());
     }
@@ -8686,8 +8721,15 @@ public final class Mempool {
         for (TxLevelProjection.TxLevel level : tx.levels()) {
           refScriptBytes += measureValidator.referenceScriptsSize(level.conway());
         }
+        // B1: the measuring replay folds what the chain folds — an invalid transaction consumes
+        // only its collateral — so a later transaction's reference/size measurement resolves
+        // against the same view the working overlay carries.
         for (TxLevelProjection.TxLevel level : tx.levels()) {
-          applyDeltaTo(measureUtxo, level.conway());
+          if (tx.valid()) {
+            applyDeltaTo(measureUtxo, level.conway());
+          } else {
+            applyInvalidDeltaTo(measureUtxo, level.conway());
+          }
         }
       }
     }
@@ -9666,6 +9708,36 @@ public final class Mempool {
     }
     TxAdmissionSeam seam = activeTxAdmissionSeam();
     boolean seamClaimed = effectiveProtocolMajor() >= DIJKSTRA_PROTOCOL_MAJOR && seam.claims(tx);
+    // B1: the submitted is_valid flag against the local phase-2 verdict. Upstream's mempool runs
+    // UTXOS with the submitted IsValid and answers a mismatch with ValidationTagMismatch: a
+    // declared false whose scripts genuinely fail is the collateral case (admitted, held invalid),
+    // while a declared false whose scripts pass — or that runs no scripts at all — is
+    // PassedUnexpectedly and refused. The Dijkstra tip has no mempool-invalid representation (the
+    // envelope carries no flag), so it refuses a declared false outright.
+    boolean declaredInvalid = !tx.valid();
+    if (declaredInvalid) {
+      if (dijkstraTip.getAsBoolean()) {
+        return Optional.of(
+            Reject.text(
+                "standalone transaction declares is_valid=false, which a Dijkstra tip cannot"
+                    + " hold"));
+      }
+      if (seamClaimed) {
+        return Optional.of(
+            Reject.text(
+                "standalone transaction declares is_valid=false, which the Dijkstra seam cannot"
+                    + " judge"));
+      }
+      if (!fullValidation) {
+        // Without a resolved UTxO no ScriptContext can be built, so a declared false can never
+        // be confirmed — it stays unsupported (refused), exactly like every other Plutus tx in
+        // witness-only mode. Judged first, before any UTxO-touching rule.
+        return Optional.of(
+            Reject.text(
+                "standalone transaction declares is_valid=false, whose phase-2 outcome cannot be"
+                    + " determined without full validation"));
+      }
+    }
     // PLT-2: cheap phase-1 checks BEFORE any CEK evaluation. A submission with an expired
     // validity interval, an underpaying fee, inputs absent from the UTxO, or no usable
     // witnesses is rejected here, before its scripts can consume up to maxTxExUnits of CEK
@@ -9684,10 +9756,19 @@ public final class Mempool {
         // they stay in the cheap pre-CEK group.
         refScriptsBytes = validator.referenceScriptsSize(tx.transaction());
         shadowRefScriptsBytes = refScriptsBytes; // B4: observed, not used
-        validator.requireRefScriptSizeCap(tx.transaction(), refScriptsBytes);
+        if (!declaredInvalid) {
+          // LEDGER-level rules upstream runs only on the Phase2Valid arm (RUL-03-ISVALID): the
+          // reference-script cap (Conway/Rules/Ledger.hs:377-381), the pool-retirement epoch and
+          // the BLS proof of possession (CERTS/POOL rules). An invalid transaction executes no
+          // certificates, so none of them bind it — checking them would refuse a block entry
+          // every stock node accepts.
+          validator.requireRefScriptSizeCap(tx.transaction(), refScriptsBytes);
+        }
         validator.requireValidityInterval(tx.transaction(), effectiveSlot());
-        validator.requirePoolRetirementEpoch(tx.transaction(), effectiveSlot());
-        validator.requirePoolBlsKeyPossession(tx.transaction(), tx.rawBody);
+        if (!declaredInvalid) {
+          validator.requirePoolRetirementEpoch(tx.transaction(), effectiveSlot());
+          validator.requirePoolBlsKeyPossession(tx.transaction(), tx.rawBody);
+        }
         if (tx.rawBody != null) {
           long minFeeSize = blockTransactionSize(tx.rawBody, tx.rawWitnessSet, tx.rawAuxiliaryData);
           validator.requireFeeAndSize(
@@ -9733,6 +9814,10 @@ public final class Mempool {
     // txs
     // remain unsupported (refused) as before. This is the mempool half of the M5 flip; the
     // block-follow path stays monitor-only until the zero-divergence soak (BlockValidator).
+    // B1: under is_valid=false the verdict is inverted — the scripts must FAIL (the collateral
+    // case); a declared false that passes, or that runs no scripts at all, is PassedUnexpectedly.
+    // A redeemer-less declared false can never fail phase-2 (upstream's scrutinee is Passes on an
+    // empty redeemer set), so it is refused before any CEK run, with no UTxO mutation.
     // NDC-5 O1 (00071), corrected by NDC-12 (00285): for a Plutus tx the UTXO phase-1 rules —
     // validity interval, pool-retirement epoch, BLS proof of possession, reference-script cap,
     // fee — run BEFORE phase 2, as in cardano-ledger (Babbage Utxo.hs: inInterval :374 and
@@ -9743,6 +9828,9 @@ public final class Mempool {
     // reads run, the same rules reject, only the first reported failure of a tx with several
     // defects moves. A tx without Plutus keeps its place for the block, after the
     // script-integrity, auxiliary-data and metadata checks (so its reports do not move at all).
+    if (declaredInvalid && tx.witnessSet().redeemers().isEmpty()) {
+      return Optional.of(passedUnexpectedly());
+    }
     final boolean plutus = hasPlutus(tx, working);
     if (plutus) {
       AdmissionCostProbe.enter(AdmissionCostProbe.Phase.PHASE2); // WS74-B: default-off probe
@@ -9750,7 +9838,7 @@ public final class Mempool {
         seam = activeTxAdmissionSeam();
         seamClaimed = effectiveProtocolMajor() >= DIJKSTRA_PROTOCOL_MAJOR && seam.claims(tx);
       }
-      Optional<Reject> phase1 = requireUtxoPhase1(tx, seamClaimed, refScriptsBytes);
+      Optional<Reject> phase1 = requireUtxoPhase1(tx, seamClaimed, refScriptsBytes, declaredInvalid);
       if (phase1.isPresent()) {
         return phase1;
       }
@@ -9784,23 +9872,31 @@ public final class Mempool {
         // mutation inside validate); the proposal check is a pure transaction read. A pure
         // reorder: verdicts do not move, only the first reported failure of a transaction
         // with several defects. Withdrawals first, then proposals: applyTransaction's order.
-        try {
-          validator.requireWithdrawals(
-              tx.transaction(), validator.withdrawalRuleFor(tx.transaction(), tx.witnessSet()));
-        } catch (ValidationException withdrawals) {
-          return Optional.of(Reject.of(withdrawals));
-        }
-        try {
-          // RV3: checkBootstrapProposal is processProposal's first test (Gov.hs:483-484).
-          validator.requireBootstrapProposals(tx.transaction());
-          validator.requireWellFormedProposals(tx.transaction());
-        } catch (ValidationException malformed) {
-          return Optional.of(Reject.of(malformed));
+        // B1: an is_valid=false transaction executes nothing on chain (LEDGER skips CERTS, GOV
+        // and withdrawals on the invalid arm), so none of these bind it — they are skipped, and
+        // its phase-2 runs once, inverted, in validateInvalidRemainder below (UTXO order:
+        // cheap rules, then conservation and collateral, then the scripts).
+        if (!declaredInvalid) {
+          try {
+            validator.requireWithdrawals(
+                tx.transaction(), validator.withdrawalRuleFor(tx.transaction(), tx.witnessSet()));
+          } catch (ValidationException withdrawals) {
+            return Optional.of(Reject.of(withdrawals));
+          }
+          try {
+            // RV3: checkBootstrapProposal is processProposal's first test (Gov.hs:483-484).
+            validator.requireBootstrapProposals(tx.transaction());
+            validator.requireWellFormedProposals(tx.transaction());
+          } catch (ValidationException malformed) {
+            return Optional.of(Reject.of(malformed));
+          }
         }
       }
-      Optional<Reject> phase2 = validatePhase2(tx);
-      if (phase2.isPresent()) {
-        return phase2;
+      if (!declaredInvalid) {
+        Optional<Reject> phase2 = validatePhase2(tx);
+        if (phase2.isPresent()) {
+          return phase2;
+        }
       }
     }
     // L-SDH: the declared script_data_hash must equal the one computed from the witness set's
@@ -9838,7 +9934,14 @@ public final class Mempool {
     // the plutus fast path above no longer skips this second pass.
     seam = activeTxAdmissionSeam();
     seamClaimed = effectiveProtocolMajor() >= DIJKSTRA_PROTOCOL_MAJOR && seam.claims(tx);
-    Optional<Reject> phase1 = requireUtxoPhase1(tx, seamClaimed, refScriptsBytes);
+    if (declaredInvalid) {
+      // B1: the invalid arm — UTXO-level phase-1, the inverted phase-2 verdict, and the
+      // collateral-only state transition. CERTS/GOV/withdrawals never bind it (LEDGER runs them
+      // only on the Phase2Valid arm), and conservation is judged read-only, as on the block
+      // path's invalid branch.
+      return validateInvalidRemainder(tx);
+    }
+    Optional<Reject> phase1 = requireUtxoPhase1(tx, seamClaimed, refScriptsBytes, false);
     if (phase1.isPresent()) {
       return phase1;
     }
@@ -9883,7 +9986,8 @@ public final class Mempool {
    * Applies only under full validation, with a validator and no Dijkstra seam claim (the seam runs
    * its own per-level phase 1); otherwise empty.
    */
-  private Optional<Reject> requireUtxoPhase1(Tx tx, boolean seamClaimed, long refScriptsBytes) {
+  private Optional<Reject> requireUtxoPhase1(
+      Tx tx, boolean seamClaimed, long refScriptsBytes, boolean declaredInvalid) {
     if (!fullValidation || seamClaimed || validator == null) {
       return Optional.empty();
     }
@@ -9895,10 +9999,15 @@ public final class Mempool {
       // fee grows with the size). applyTransaction repeats it: one walk over the reference inputs.
       // R5-S1-005: reuse the candidate's measured total; measure it here on paths that skipped
       // the cheap pre-CEK group above.
+      // B1: LEDGER runs the cap only on the Phase2Valid arm (RUL-03-ISVALID), so the invalid arm
+      // skips it — like the pool-retirement epoch and the BLS possession below, which are
+      // CERTS/POOL rules an invalid transaction never executes.
       long measured =
           refScriptsBytes < 0 ? validator.referenceScriptsSize(tx.transaction()) : refScriptsBytes;
       shadowRefScriptsBytes = measured; // B4: observed, not used
-      validator.requireRefScriptSizeCap(tx.transaction(), measured);
+      if (!declaredInvalid) {
+        validator.requireRefScriptSizeCap(tx.transaction(), measured);
+      }
       // TX-4: the tx's validity interval must contain the current slot (the network's mempool
       // checks this against the wall-clock slot; otherwise we admit and diffuse
       // expired/not-yet-valid
@@ -9909,10 +10018,12 @@ public final class Mempool {
       // network refuses — and reaps the pool locally at the next boundary, taking every
       // delegation
       // to it out of bean's own σ denominator. Side-effect-free, so it runs beside TX-4.
-      validator.requirePoolRetirementEpoch(tx.transaction(), effectiveSlot());
-      // LF4: rc-2026w41's POOL proof-of-possession rule reads the key from the certificate bytes,
-      // which only this path holds. Inert before W41; stateless, so admission is the only check.
-      validator.requirePoolBlsKeyPossession(tx.transaction(), tx.rawBody);
+      if (!declaredInvalid) {
+        validator.requirePoolRetirementEpoch(tx.transaction(), effectiveSlot());
+        // LF4: rc-2026w41's POOL proof-of-possession rule reads the key from the certificate bytes,
+        // which only this path holds. Inert before W41; stateless, so admission is the only check.
+        validator.requirePoolBlsKeyPossession(tx.transaction(), tx.rawBody);
+      }
       // The min-fee and max-size rules bind in the mempool too — otherwise we admit a transaction
       // the network will reject (and then never prune). applyTransaction omits them; enforce them
       // here, sized over the block-transaction (3-element min-fee) form, BEFORE applyTransaction
@@ -9934,7 +10045,149 @@ public final class Mempool {
   }
 
   /**
+   * The {@code PassedUnexpectedly} refusal for a transaction that declares {@code is_valid=false}
+   * while its scripts pass (or run no scripts at all): upstream's {@code ValidationTagMismatch}
+   * with an empty {@code TagMismatchDescription} (cardano-ledger {@code a8202cd7f3} {@code
+   * Alonzo/Rules/Utxos.hs:259-301}), which {@link HardForkApplyTxErrCodec} encodes as {@code
+   * [0, false, [0]]} so the N2C client decodes a real {@code HardForkApplyTxErr} instead of a text
+   * string (#42(B)). Carries {@code declaredValid=false}, the tag the submitter made.
+   */
+  private static Reject passedUnexpectedly() {
+    return new Reject(
+        "phase-2 scripts passed but the transaction declares is_valid=false"
+            + " (ValidationTagMismatch PassedUnexpectedly)",
+        Optional.of(new ConwayApplyTxErr.ValidationTagMismatch(false, List.of())));
+  }
+
+  /**
+   * The inverted phase-2 verdict for a transaction that declares {@code is_valid=false}: empty
+   * means the scripts failed as declared (the collateral case — admission proceeds), present means
+   * the submission is refused. A {@code ValidationTagMismatch}-structured failure is the expected
+   * script failure; anything else — a collection failure ({@code CollectErrors}, including {@code
+   * BadTranslation}), an evaluation error, the relaxed-mode "unsupported", or the M-GOD2 deferred
+   * marker — propagates unchanged, so only a proven script failure admits. In particular a script
+   * failure is never mistaken for an evaluator fault in the other direction: internal errors
+   * reject, they never admit.
+   */
+  private Optional<Reject> interpretInvalidPhase2(Tx tx, Optional<Reject> phase2) {
+    if (phase2.isPresent()) {
+      Reject reject = phase2.get();
+      if (reject == PHASE2_DEFERRED) {
+        return phase2; // M-GOD2: the second section re-judges with the off-monitor verdict
+      }
+      if (reject.structured().orElse(null) instanceof ConwayApplyTxErr.ValidationTagMismatch) {
+        return Optional.empty(); // the scripts failed as declared — proceed to the invalid delta
+      }
+      return phase2;
+    }
+    return Optional.of(passedUnexpectedly());
+  }
+
+  /**
+   * {@link #validate}'s invalid arm for a transaction that declares {@code is_valid=false} on a
+   * Conway tip: the UTXO-level phase-1 every Plutus transaction owes (witnesses, inputs, sizes,
+   * conservation and — the economic heart of the invalid case — the collateral rules), then the
+   * inverted phase-2 verdict, then the collateral-only state transition. Empty = admissible (held
+   * with {@code valid=false}); present = the reject reason.
+   *
+   * <p>Mirrors {@code LedgerValidator#applyBlockTransaction}'s chain-invalid branch and the
+   * applyInvalid transition it ends in: CERTS, GOV, withdrawals, deposits, the treasury recheck,
+   * the reference-script cap and value production never bind an invalid transaction (LEDGER runs
+   * them only on the Phase2Valid arm), so none run here. Conservation and every UTXOW/UTXO rule
+   * above the is_valid split do bind, in upstream order (witnesses, then sizes, then collateral
+   * and conservation, then the scripts — the CEK stays behind every cheap rule, PLT-2).
+   *
+   * <p>On success only the collateral moves — the collateral inputs are consumed and the
+   * collateral_return output (if any) is produced at {@code (txId, outputs.size())} — exactly as
+   * {@code applyInvalid} folds it on the block path. No account, certificate, DRep or governance
+   * effects are recorded: an invalid transaction executes nothing. Pure reads until the final
+   * delta, so a rejection leaves the working overlay untouched (POOL-01).
+   */
+  private Optional<Reject> validateInvalidRemainder(Tx tx) {
+    if (validator == null) {
+      return Optional.of(
+          Reject.text(
+              "standalone transaction declares is_valid=false, whose phase-2 outcome cannot be"
+                  + " determined without full validation"));
+    }
+    if (dijkstraTip.getAsBoolean()) {
+      return Optional.of(
+          Reject.text(
+              "standalone transaction declares is_valid=false, which a Dijkstra tip cannot hold"));
+    }
+    try {
+      // UTXOW, upstream order (requirePrePhase2Checks): inputs resolve, the network binds, then
+      // failing native scripts, TX-10 (missing/extraneous), the script-purpose plan, then the
+      // signatures — the same first failure applyTransaction would report.
+      validator.requirePrePhase2Checks(tx.transaction(), tx.witnessSet());
+      validator.requireOutputAddresses(tx.transaction(), false);
+      validator.requireBodyNetworkId(tx.transaction());
+      validator.requireMinUtxo(tx.transaction());
+      validator.requireValueSize(tx.transaction());
+      validator.requireCollateralInputs(tx.transaction()); // TooManyCollateralInputs
+      // BEAN-AR2-02 / feesOK Part 2: binds for every redeemers-bearing tx, is_valid irrelevant.
+      // The redeemer-less hole is closed by requireCollateralInputsResolve instead (L-COLW); a
+      // redeemer-less declared false never reaches here (PassedUnexpectedly above).
+      if (!tx.witnessSet().redeemers().isEmpty()) {
+        validator.requireCollateralRules(tx.transaction());
+      } else {
+        validator.requireCollateralInputsResolve(tx.transaction());
+      }
+      // UTXO conservation binds on both arms (it sits above the UTXOS split); the LEDGER-level
+      // value rules (deposits, withdrawals, treasury) do not, and are skipped.
+      validator.requireValueConservation(tx.transaction());
+    } catch (ValidationException refused) {
+      registrationRefusals.note(refused);
+      return Optional.of(Reject.of(refused));
+    }
+    Optional<Reject> mismatch = interpretInvalidPhase2(tx, validatePhase2(tx));
+    if (mismatch.isPresent()) {
+      return mismatch;
+    }
+    applyInvalidDelta(tx);
+    return Optional.empty();
+  }
+
+  /**
+   * The invalid-arm state transition onto the working overlay: consume the collateral inputs and
+   * produce the collateral_return output (if any) at {@code (txId, outputs.size())} — the mempool
+   * form of {@code LedgerValidator#applyInvalid}'s UTxO fold. No account, certificate, DRep or
+   * governance effects: an invalid transaction executes nothing, so later transactions in the
+   * pass see exactly this delta and nothing more.
+   */
+  private void applyInvalidDelta(Tx tx) {
+    applyInvalidDeltaTo(working, tx.transaction());
+  }
+
+  /**
+   * Replay an invalid transaction's UTxO state transition onto {@code overlay} — consume its
+   * collateral, produce its collateral_return — without re-running validation (it already
+   * passed). The counterpart of {@link #applyDeltaTo(Map, Transaction)} for the invalid arm;
+   * every held-set replay (the live working overlay, POOL-01 scratch/rebuild overlays, the
+   * phase-2 capture views, the forge-subset recheck) branches here on {@code !tx.valid()} so a
+   * held invalid transaction never spends its regular inputs in the overlay while the chain
+   * consumes only its collateral — a divergence that would forge an invalid block.
+   */
+  static void applyInvalidDeltaTo(Map<Transaction.Input, UtxoEntry> overlay, Transaction tx) {
+    Transaction.Collateral collateral = tx.collateral();
+    if (collateral == null) {
+      return;
+    }
+    for (Transaction.Input input : collateral.inputs()) {
+      overlay.remove(input);
+    }
+    if (collateral.returnOutput() != null) {
+      overlay.put(
+          new Transaction.Input(tx.txId(), tx.outputs().size()),
+          LedgerValidator.entryOf(collateral.returnOutput()));
+    }
+  }
+
+  /**
    * {@link #validate}'s phase-1 body, run with the pass overlay (if any) already open and pinned.
+   *
+   * <p>Valid arm only: {@link #validate} routes a transaction that declares {@code is_valid=false}
+   * to {@link #validateInvalidRemainder} instead, which never calls this method.
    */
   private Optional<Reject> validateInAccountsPass(
       Tx tx, TxAdmissionSeam seam, boolean seamClaimed, long refScriptsBytes) {

@@ -61,12 +61,15 @@ import org.junit.jupiter.api.Test;
  *
  * <p>Upstream never has this exposure: the node's mempool runs UTXOS with the submitted {@code
  * IsValid} and answers a mismatch with {@code ValidationTagMismatch} at admission. {@code
- * is_valid=false} is a <em>block-forge outcome</em>, never something a standalone wire transaction
- * may assert about itself.
+ * is_valid=false} is therefore admit-table only when the local phase-2 verdict agrees the scripts
+ * fail (the collateral case, B1) — never on a peer's bare claim about a passing (or scriptless)
+ * transaction.
  *
- * <p>The fix moves both halves out of the owner gate: admission refuses a standalone submission
- * declaring {@code is_valid=false} <b>unconditionally</b>, and the validity that reaches the held
- * set — and therefore the forge — is always the locally derived verdict, never the peer's byte.
+ * <p>The fix moves both halves out of the owner gate: admission judges a standalone submission
+ * declaring {@code is_valid=false} against the local phase-2 verdict — a genuine script failure
+ * is admitted and held invalid, while a mismatch (passing or scriptless) is refused with {@code
+ * ValidationTagMismatch} — and the validity that reaches the held set is therefore always the
+ * locally confirmed verdict, never an unjudged peer byte.
  *
  * <p>RED before the fix: {@link #scriptFreeWireFalseIsRefusedInTheDefaultPosture}, {@link
  * #aDijkstraTipDoesNotLaunderTheWireFalseFlag} and {@link

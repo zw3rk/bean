@@ -564,30 +564,41 @@ public final class ForgeRetention {
           parentStateValidator.setGovState(currentGovState);
         }
       }
+      // B1: an invalid transaction executes nothing on chain, so none of its account,
+      // certificate or governance effects may reach the views the later packed transactions are
+      // judged against — replaying them would admit a descendant the stock nodes refuse (a fork),
+      // or drop one they accept. Only the collateral delta folds.
+      boolean invalidTx = !tx.valid();
       for (TxLevelProjection.TxLevel level : levels) {
         Transaction levelTx = level.conway();
-        if (overlay != null) {
-          overlay.applyValidated(levelTx);
-        }
-        if (dreps != null) {
-          dreps.applyValidated(levelTx);
+        if (!invalidTx) {
+          if (overlay != null) {
+            overlay.applyValidated(levelTx);
+          }
+          if (dreps != null) {
+            dreps.applyValidated(levelTx);
+          }
         }
         if (parentStateValidator != null) {
-          Mempool.applyDeltaTo(forgeUtxo, levelTx);
-          parentStateValidator.replayCertificateEffects(levelTx);
-          parentStateValidator.replayGovernanceEffects(levelTx);
-          if (currentCertState != null
-              && parentState.pparams() != null
-              && !levelTx.certificates().isEmpty()) {
-            currentCertState =
-                currentCertState.applyCertificates(
-                    levelTx.certificates(),
-                    parentState.pparams().keyDeposit(),
-                    parentState.pparams().poolDeposit(),
-                    0L);
-          }
-          if (currentGovState != null && !levelTx.governance().isEmpty()) {
-            currentGovState = currentGovState.applyTx(levelTx.txId(), levelTx.governance());
+          if (invalidTx) {
+            Mempool.applyInvalidDeltaTo(forgeUtxo, levelTx);
+          } else {
+            Mempool.applyDeltaTo(forgeUtxo, levelTx);
+            parentStateValidator.replayCertificateEffects(levelTx);
+            parentStateValidator.replayGovernanceEffects(levelTx);
+            if (currentCertState != null
+                && parentState.pparams() != null
+                && !levelTx.certificates().isEmpty()) {
+              currentCertState =
+                  currentCertState.applyCertificates(
+                      levelTx.certificates(),
+                      parentState.pparams().keyDeposit(),
+                      parentState.pparams().poolDeposit(),
+                      0L);
+            }
+            if (currentGovState != null && !levelTx.governance().isEmpty()) {
+              currentGovState = currentGovState.applyTx(levelTx.txId(), levelTx.governance());
+            }
           }
         }
         keptIds.add(HEX.formatHex(level.txId()));
