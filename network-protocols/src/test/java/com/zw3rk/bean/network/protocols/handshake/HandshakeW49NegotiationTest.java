@@ -40,10 +40,11 @@ import org.junit.jupiter.api.Timeout;
 /**
  * The rc-2026w49 generation negotiates {@code NodeToNodeV_17} and moves the {@code perasSupport}
  * version-data field from v16 to v17 (ouroboros-network {@code 7732e7ec} {@code Version.hs:161,
- * 198-200}): v16 is four fields, v17 five. A W49 boot raises both {@link
- * HandshakeClient#maxNegotiableVersion()} and {@link Handshake#perasSupportFromVersion()} to 17;
- * every other generation stays on 16 with the field at v16. Decode accepts four or five fields at
- * v16 in every generation (accept what either upstream pin accepts); v17 still requires five.
+ * 198-200}): v16 is four fields, v17 five. That is now the default ({@link
+ * Handshake#perasSupportFromVersion()} defaults to 17); a W49 boot raises {@link
+ * HandshakeClient#maxNegotiableVersion()} to 17, while a W42 {@code --leios} boot sets the field
+ * back to v16. Decode accepts four or five fields at v16 in every generation (accept what either
+ * upstream pin accepts); v17 still requires five.
  */
 final class HandshakeW49NegotiationTest {
 
@@ -54,7 +55,7 @@ final class HandshakeW49NegotiationTest {
 
   @AfterEach
   void tearDown() {
-    useW49(false);
+    useDefaults();
     if (clientMux != null) {
       clientMux.close();
     }
@@ -63,10 +64,22 @@ final class HandshakeW49NegotiationTest {
     }
   }
 
-  /** Raise (or restore) the W49 handshake settings. */
-  private static void useW49(boolean w49) {
-    HandshakeClient.useMaxNegotiableVersion(w49 ? 17 : 16);
-    Handshake.usePerasSupportFromVersion(w49 ? 17 : 16);
+  /** Raise the W49 handshake settings (a W49 boot: ceiling and peras field both at 17). */
+  private static void useW49() {
+    HandshakeClient.useMaxNegotiableVersion(17);
+    Handshake.usePerasSupportFromVersion(17);
+  }
+
+  /** Emulate a W42 {@code --leios} boot: ceiling stays 16 with the peras field at v16. */
+  private static void useW42() {
+    HandshakeClient.useMaxNegotiableVersion(16);
+    Handshake.usePerasSupportFromVersion(16);
+  }
+
+  /** Restore the process defaults: ceiling 16, peras field at 17. */
+  private static void useDefaults() {
+    HandshakeClient.useMaxNegotiableVersion(HandshakeClient.MAX_VERSION);
+    Handshake.usePerasSupportFromVersion(17);
   }
 
   private void connect() throws IOException {
@@ -103,7 +116,7 @@ final class HandshakeW49NegotiationTest {
   @Test
   @Timeout(15)
   void serverAcceptsV17FromARc2026w49Peer() throws IOException, InterruptedException {
-    useW49(true);
+    useW49();
     connect();
     AtomicReference<HandshakeResult> serverResult = new AtomicReference<>();
     Thread server =
@@ -129,7 +142,7 @@ final class HandshakeW49NegotiationTest {
 
   @Test
   void proposeOffersThroughV17UnderW49() {
-    useW49(true);
+    useW49();
     byte[] propose =
         Handshake.proposeVersions(
             MAGIC, Handshake.MIN_VERSION, HandshakeClient.maxNegotiableVersion());
@@ -142,7 +155,7 @@ final class HandshakeW49NegotiationTest {
   @Test
   @Timeout(15)
   void convenienceNegotiateOffersThroughV17UnderW49() throws IOException, InterruptedException {
-    useW49(true);
+    useW49();
     connect();
     AtomicReference<HandshakeResult> clientResult = new AtomicReference<>();
     Thread client =
@@ -167,7 +180,7 @@ final class HandshakeW49NegotiationTest {
 
   @Test
   void v16AcceptDataIsArity4AndV17Arity5UnderW49() {
-    useW49(true);
+    useW49();
     byte[] accept16 = Handshake.acceptVersion(16, VersionData.server(MAGIC));
     CborReader r16 = new CborReader(MemorySegment.ofArray(accept16));
     r16.readArrayHeader();
@@ -191,7 +204,7 @@ final class HandshakeW49NegotiationTest {
 
   @Test
   void decodeAcceptsBothV16AritiesButRequiresFiveAtV17() {
-    useW49(true);
+    useW49();
     // v16 with four fields (the respin pin) decodes.
     NavigableMap<Integer, VersionData> four = Handshake.decodeOffers(readerOf(w49Propose(MAGIC)));
     assertFalse(four.get(16).malformed());
@@ -220,7 +233,40 @@ final class HandshakeW49NegotiationTest {
   }
 
   @Test
-  void defaultsStayOnV16WithTheFieldAtV16() {
+  void decodeAcceptsBothV16AritiesUnderW42() {
+    useW42(); // explicit W42 --leios boot: the field sits at v16, v16 still takes both arities
+    // v16 with five fields (the prototype line) decodes.
+    CborWriter five = new CborWriter();
+    five.writeArrayHeader(2).writeUInt(0);
+    five.writeMapHeader(1);
+    five.writeUInt(16);
+    five.writeArrayHeader(5)
+        .writeUInt(MAGIC)
+        .writeBool(false)
+        .writeUInt(0)
+        .writeBool(false)
+        .writeBool(false);
+    assertFalse(Handshake.decodeOffers(readerOf(five.toByteArray())).get(16).malformed());
+
+    // v16 with four fields (the respin pin) decodes too.
+    CborWriter four = new CborWriter();
+    four.writeArrayHeader(2).writeUInt(0);
+    four.writeMapHeader(1);
+    four.writeUInt(16);
+    four.writeArrayHeader(4).writeUInt(MAGIC).writeBool(false).writeUInt(0).writeBool(false);
+    assertFalse(Handshake.decodeOffers(readerOf(four.toByteArray())).get(16).malformed());
+
+    // ... and the encoder sends five at v16 under W42.
+    byte[] accept16 = Handshake.acceptVersion(16, VersionData.server(MAGIC));
+    CborReader r16 = new CborReader(MemorySegment.ofArray(accept16));
+    r16.readArrayHeader();
+    r16.readUInt();
+    r16.readUInt();
+    assertEquals(5, r16.readArrayHeader(), "v16 versionData carries perasSupport under W42");
+  }
+
+  @Test
+  void defaultsStayOnV16WithTheFieldAtV17() {
     byte[] propose =
         Handshake.proposeVersions(
             MAGIC, Handshake.MIN_VERSION, HandshakeClient.maxNegotiableVersion());
@@ -229,7 +275,22 @@ final class HandshakeW49NegotiationTest {
     r.readUInt();
     assertEquals(
         16 - Handshake.MIN_VERSION + 1, r.readMapHeader(), "default ceiling stays v16");
-    assertEquals(16, Handshake.perasSupportFromVersion());
+    assertEquals(17, Handshake.perasSupportFromVersion());
+    // No entry carries perasSupport: v11..v16 are all four fields, so live W49 relays accept v16.
+    for (int v = Handshake.MIN_VERSION; v <= 16; v++) {
+      assertEquals(v, r.readUInt());
+      if (v < 11) {
+        assertEquals(2, r.readArrayHeader());
+        r.readUInt();
+        r.readBool();
+      } else {
+        assertEquals(4, r.readArrayHeader(), "default v" + v + " carries no perasSupport");
+        r.readUInt();
+        r.readBool();
+        r.readUInt();
+        r.readBool();
+      }
+    }
   }
 
   private static CborReader readerOf(byte[] bytes) {

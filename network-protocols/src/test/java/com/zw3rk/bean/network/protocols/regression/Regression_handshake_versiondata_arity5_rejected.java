@@ -72,7 +72,9 @@ final class Regression_handshake_versiondata_arity5_rejected {
 
   /**
    * HC83: arity is keyed on the version. A v14 offer with five fields, or with the pre-v11 two,
-   * is malformed for that version (and only that version); a v16 offer with four is malformed.
+   * is malformed for that version (and only that version). A v16 offer with four fields is NOT
+   * malformed: upstream ouroboros-network {@code 7732e7ec} sends four at v16, so v16 accepts both
+   * four and five in every generation.
    */
   @Test
   void anArityThatDoesNotMatchItsVersionIsMalformed() {
@@ -91,10 +93,35 @@ final class Regression_handshake_versiondata_arity5_rejected {
     w.writeUInt(16);
     w.writeArrayHeader(4).writeUInt(164).writeBool(false).writeUInt(0).writeBool(false);
     var versions = Handshake.decodeOffers(new CborReader(MemorySegment.ofArray(w.toByteArray())));
-    for (int v : new int[] {14, 15, 16}) {
+    for (int v : new int[] {14, 15}) {
       assertTrue(versions.get(v).malformed(), "v" + v + " with the wrong arity is malformed");
       assertTrue(versions.get(v).decodeError().contains("arity"), versions.get(v).decodeError());
     }
+    assertFalse(versions.get(16).malformed(), "v16 accepts four fields in every generation");
+    assertEquals(164, versions.get(16).networkMagic());
+  }
+
+  /**
+   * v16 accepts five fields in every generation too — including under the default ({@code
+   * perasSupportFromVersion() == 17}), where the encoder never sends the fifth field itself.
+   */
+  @Test
+  void v16Arity5DecodesUnderTheDefaultPerasThreshold() {
+    assertEquals(17, Handshake.perasSupportFromVersion());
+    CborWriter w = new CborWriter();
+    w.writeArrayHeader(2).writeUInt(0);
+    w.writeMapHeader(1);
+    w.writeUInt(16);
+    w.writeArrayHeader(5)
+        .writeUInt(164)
+        .writeBool(false)
+        .writeUInt(1)
+        .writeBool(false)
+        .writeBool(true);
+    var versions = Handshake.decodeOffers(new CborReader(MemorySegment.ofArray(w.toByteArray())));
+    assertFalse(versions.get(16).malformed());
+    assertEquals(164, versions.get(16).networkMagic());
+    assertEquals(1, versions.get(16).peerSharing());
   }
 
   /** The client path hits the same decoder: an accept reply with v16's arity-5 data must parse. */

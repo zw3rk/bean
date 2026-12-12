@@ -30,10 +30,12 @@ public final class HandshakeClient {
    * NodeToNodeV_14 / V_15 / V_16}. All three map to the same {@code CardanoNodeToNodeVersion2}
    * (identical block/era codec), so this only changes which version is <em>named</em> at handshake,
    * never the block wire — but it stops a v16 peer negotiating <em>down</em> to v14. V_15 adds SRV
-   * support; V_16 adds an (experimental) {@code perasSupport} versionData field that bean encodes
-   * {@code false} (no Peras), so no Peras mini-protocol is ever negotiated on. Both the initiator
-   * ({@link #negotiate}) and responder ({@link HandshakeServer#respond}) default to {@link
-   * #maxNegotiableVersion()}, which a W49 boot raises to 17 for {@code NodeToNodeV_17}.
+   * support; V_16 carried an (experimental) {@code perasSupport} versionData field on the W42
+   * prototype line, which upstream ouroboros-network {@code 7732e7ec} moved to V_17+ — so bean
+   * encodes v16 as four fields by default ({@code false} perasSupport only at v17+, where it is
+   * sent; no Peras mini-protocol is ever negotiated on). Both the initiator ({@link #negotiate})
+   * and responder ({@link HandshakeServer#respond}) default to {@link #maxNegotiableVersion()},
+   * which a W49 boot raises to 17 for {@code NodeToNodeV_17}.
    */
   public static final int MAX_VERSION = 16;
 

@@ -33,7 +33,7 @@ import java.util.TreeMap;
  *   versionData (v≤10)    = [networkMagic, initiatorOnly]
  *   versionData (v11..15) = [networkMagic, initiatorOnly, peerSharing, query]
  *   versionData (v16)     = [networkMagic, initiatorOnly, peerSharing, query] (+ perasSupport
- *                           on the prototype line, which sends five fields at v16)
+ *                           on the W42 prototype line only, which sends five fields at v16)
  *   versionData (v≥17)    = [networkMagic, initiatorOnly, peerSharing, query, perasSupport]
  * </pre>
  *
@@ -41,8 +41,9 @@ import java.util.TreeMap;
  * arities track IntersectMBO/ouroboros-network {@code Cardano/Network/NodeToNode/Version.hs} (pin
  * {@code 4b3ab7664}) + the {@code node-to-node-version-data-v14/v16.cddl} specs; the rc-2026w49
  * pin moves the {@code perasSupport} field from v16 to v17 ({@code Version.hs:161,198-200} at
- * ouroboros-network {@code 7732e7ec}), which {@link #perasSupportFromVersion()} follows once a
- * W49 boot raises it. Decode accepts four or five fields at v16 in every generation.
+ * ouroboros-network {@code 7732e7ec}), which {@link #perasSupportFromVersion()} follows by
+ * defaulting to 17 — only a W42 {@code --leios} boot lowers it back to 16. Decode accepts four
+ * or five fields at v16 in every generation.
  */
 public final class Handshake {
 
@@ -54,19 +55,22 @@ public final class Handshake {
 
   /**
    * The version at and above which version data gains a trailing {@code perasSupport} bool.
-   * Defaults to 16 (NodeToNodeV_16, "experimental" Peras); a {@code --leios} boot for the
-   * rc-2026w49 generation raises it to 17 ({@link #usePerasSupportFromVersion}), matching the
-   * respin pin (cardano-diffusion {@code Version.hs:161,198-200}: the field is sent and required
-   * exactly at {@code >= minPerasVersion = V17}). bean does not implement Peras, so it always
-   * encodes {@code false}; the negotiated support is {@code min(false, peer)} = unsupported, so
-   * no Peras mini-protocol ever runs against bean. Volatile: the boot writes it once before any
-   * handshake runs; tests set and reset it around the W49 cases.
+   * Defaults to 17 (NodeToNodeV_17), matching upstream ouroboros-network {@code 7732e7ec}
+   * (cardano-diffusion {@code Version.hs:161,198-200}: the field is sent and required exactly
+   * at {@code >= minPerasVersion = V17}), so a default boot encodes v16 as four fields and
+   * live W49 relays accept it; a W42 {@code --leios} boot lowers it back to 16 ({@link
+   * #usePerasSupportFromVersion}) to keep the prototype line's five-field v16. bean does not
+   * implement Peras, so it always encodes {@code false}; the negotiated support is {@code
+   * min(false, peer)} = unsupported, so no Peras mini-protocol ever runs against bean. Volatile:
+   * the boot writes it once before any handshake runs; tests set and reset it around the W42
+   * cases.
    */
-  private static volatile int perasSupportFrom = 16;
+  private static volatile int perasSupportFrom = 17;
 
   /**
    * The version at and above which version data carries the trailing {@code perasSupport} bool:
-   * 17 once a W49 boot raised it, else 16 (the prototype line).
+   * 17 by default (upstream {@code 7732e7ec}); 16 only after a W42 {@code --leios} boot set it
+   * (the prototype line).
    */
   public static int perasSupportFromVersion() {
     return perasSupportFrom;
@@ -74,7 +78,7 @@ public final class Handshake {
 
   /**
    * Composition-root setter for {@link #perasSupportFromVersion()}: a {@code --leios} boot calls
-   * it once with 17 for the W49 generation and 16 otherwise. Tests only: reset to 16 afterwards.
+   * it once with 17 for the W49 generation and 16 for W42. Tests only: reset to 17 afterwards.
    */
   public static void usePerasSupportFromVersion(int version) {
     if (version < PEER_SHARING_FROM) {
@@ -154,7 +158,8 @@ public final class Handshake {
   public static void writeVersionData(CborWriter w, int version, VersionData data) {
     if (version >= perasSupportFromVersion()) {
       // perasSupportFrom+: append the trailing perasSupport bool. bean never supports Peras ⇒
-      // always false. Under W49 that is v17+ (v16 stays 4 fields, as the respin pin sends it).
+      // always false. By default (and under W49) that is v17+ (v16 stays 4 fields, as the
+      // respin pin sends it); under a W42 --leios boot it is v16+ (the prototype line).
       w.writeArrayHeader(5)
           .writeUInt(data.networkMagic())
           .writeBool(data.initiatorOnly())
@@ -356,9 +361,9 @@ public final class Handshake {
    * <ul>
    *   <li>below v11: {@code [magic, initiatorOnly]};
    *   <li>v11..v15: {@code [magic, initiatorOnly, peerSharing, query]};
-   *   <li>v16+: the same plus a trailing {@code perasSupport} bool — exactly five fields — on the
-   *       prototype line; the rc-2026w49 pin sends that fifth field only at v17+ ({@code
-   *       Version.hs:198-200}), so v16 is four fields there.
+   *   <li>v17+: the same plus a trailing {@code perasSupport} bool — exactly five fields;
+   *   <li>v16: the W42 prototype line sends the five-field shape; the rc-2026w49 pin sends four
+   *       ({@code Version.hs:198-200} at ouroboros-network {@code 7732e7ec}).
    * </ul>
    *
    * <p>v16 accepts four OR five fields in every generation (accept what either upstream pin
@@ -374,10 +379,11 @@ public final class Handshake {
   private static VersionData decodeVersionData(CborReader r, int version) {
     long arity = r.readArrayHeader();
     int perasFrom = perasSupportFromVersion();
+    boolean v16Four = version == 16 && arity == 4;
     boolean v16Five = version == 16 && arity == 5;
     int expected =
         version >= perasFrom ? 5 : version >= PEER_SHARING_FROM ? 4 : 2;
-    if (arity != expected && !v16Five) {
+    if (arity != expected && !v16Four && !v16Five) {
       throw new HandshakeException(
           "versionData for v" + version + ": expected arity " + expected + ", got " + arity);
     }
@@ -390,7 +396,7 @@ public final class Handshake {
     boolean initiatorOnly = r.readBool();
     int peerSharing = 0;
     boolean query = false;
-    if (expected >= 4 || v16Five) {
+    if (expected >= 4 || v16Four || v16Five) {
       // NET4-1: peerSharing is a 0/1 flag; a wider uint narrowing onto 0/1 is malformed.
       long peerSharingWire = r.readUInt();
       if (peerSharingWire < 0 || peerSharingWire > 1) {
@@ -399,7 +405,7 @@ public final class Handshake {
       peerSharing = (int) peerSharingWire;
       query = r.readBool();
     }
-    if (expected == 5 || v16Five) {
+    if ((expected == 5 || v16Five) && arity == 5) {
       r.readBool(); // perasSupport: must be a bool; bean never negotiates Peras on
     }
     return new VersionData(magic, initiatorOnly, peerSharing, query);

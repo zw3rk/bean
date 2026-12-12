@@ -44,10 +44,13 @@ import org.junit.jupiter.api.Timeout;
  * previously capped its max at {@code 14} ({@code HandshakeClient.MAX_VERSION}), so a v16 peer
  * negotiated <em>down</em> to v14; this asserts bean now accepts v16.
  *
- * <p>V_16 also grows the versionData by one trailing field, {@code perasSupport} (bool): {@code
- * [networkMagic, initiatorOnlyDiffusionMode, peerSharing, query, perasSupport]}. bean does not run
- * Peras, so it always encodes {@code perasSupport = false}; the negotiated support is {@code
- * min(false, peer)} = unsupported, so no Peras mini-protocol ever runs against bean.
+ * <p>V_16 carried one trailing versionData field, {@code perasSupport} (bool), on the W42
+ * prototype line: {@code [networkMagic, initiatorOnlyDiffusionMode, peerSharing, query,
+ * perasSupport]}. Upstream ouroboros-network {@code 7732e7ec} moved that field to V_17+, so bean
+ * encodes v16 as four fields by default (matching what live W49 relays accept) and only sends
+ * five at v16 after an explicit W42 {@code --leios} boot. bean does not run Peras, so it always
+ * encodes {@code perasSupport = false}; the negotiated support is {@code min(false, peer)} =
+ * unsupported, so no Peras mini-protocol ever runs against bean.
  */
 final class HandshakeV16NegotiationTest {
 
@@ -58,6 +61,7 @@ final class HandshakeV16NegotiationTest {
 
   @AfterEach
   void tearDown() {
+    Handshake.usePerasSupportFromVersion(17);
     if (clientMux != null) {
       clientMux.close();
     }
@@ -127,18 +131,37 @@ final class HandshakeV16NegotiationTest {
   }
 
   @Test
-  void v16AcceptVersionDataIsArity5WithPerasSupportFalse() {
+  void v16AcceptVersionDataIsArity4ByDefault() {
     byte[] accept = Handshake.acceptVersion(16, VersionData.server(MAGIC));
     CborReader r = new CborReader(MemorySegment.ofArray(accept));
     assertEquals(3, r.readArrayHeader()); // [1, version, data]
     assertEquals(1, r.readUInt());
     assertEquals(16, r.readUInt());
-    assertEquals(5, r.readArrayHeader()); // arity-5 versionData at v16 (perasSupport appended)
+    assertEquals(4, r.readArrayHeader()); // four fields at v16: no perasSupport by default
     assertEquals(MAGIC, r.readUInt()); // networkMagic
     assertFalse(r.readBool()); // initiatorOnlyDiffusionMode = false (a serving relay)
     assertEquals(0, r.readUInt()); // peerSharing
     assertFalse(r.readBool()); // query
-    assertFalse(r.readBool()); // perasSupport = false — bean does not run Peras
+  }
+
+  @Test
+  void v16AcceptVersionDataIsArity5WithPerasSupportFalseUnderW42() {
+    Handshake.usePerasSupportFromVersion(16); // an explicit W42 --leios boot keeps 5-field v16
+    try {
+      byte[] accept = Handshake.acceptVersion(16, VersionData.server(MAGIC));
+      CborReader r = new CborReader(MemorySegment.ofArray(accept));
+      assertEquals(3, r.readArrayHeader()); // [1, version, data]
+      assertEquals(1, r.readUInt());
+      assertEquals(16, r.readUInt());
+      assertEquals(5, r.readArrayHeader()); // arity-5 versionData at v16 (perasSupport appended)
+      assertEquals(MAGIC, r.readUInt()); // networkMagic
+      assertFalse(r.readBool()); // initiatorOnlyDiffusionMode = false (a serving relay)
+      assertEquals(0, r.readUInt()); // peerSharing
+      assertFalse(r.readBool()); // query
+      assertFalse(r.readBool()); // perasSupport = false — bean does not run Peras
+    } finally {
+      Handshake.usePerasSupportFromVersion(17);
+    }
   }
 
   @Test
