@@ -1864,8 +1864,8 @@ public final class LedgerAccountingProvider {
    * Write the checkpoint of {@link #checkpoint()} to {@code file}, byte for byte the same, in O(1)
    * Java heap (see {@link #checkpointTo(java.io.OutputStream)}): the payload streams straight into
    * a sibling temporary file, which is forced to disk and moved into place atomically, so a
-   * checkpoint past the size of a Java array can be written. {@link #restoreFrom(Path)} (and
-   * {@link #restore(ChainIdentity, Path)}) read it back.
+   * checkpoint past the size of a Java array can be written. {@link #restoreFrom(ChainIdentity,
+   * Path)} (and {@link #restore(ChainIdentity, Path)}) read it back.
    */
   public void checkpointTo(Path file) throws IOException {
     Objects.requireNonNull(file, "file");
