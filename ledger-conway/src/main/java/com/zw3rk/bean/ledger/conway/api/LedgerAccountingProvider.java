@@ -564,13 +564,9 @@ public final class LedgerAccountingProvider {
   public static LedgerAccountingProvider restore(ChainIdentity expectedIdentity, Path checkpoint)
       throws IOException {
     Objects.requireNonNull(checkpoint, "checkpoint");
-    try (java.nio.channels.FileChannel channel =
-            java.nio.channels.FileChannel.open(checkpoint, java.nio.file.StandardOpenOption.READ);
-        java.lang.foreign.Arena arena = java.lang.foreign.Arena.ofConfined()) {
-      MemorySegment mapped =
-          channel.map(java.nio.channels.FileChannel.MapMode.READ_ONLY, 0, channel.size(), arena);
+    try (java.lang.foreign.Arena arena = java.lang.foreign.Arena.ofConfined()) {
       LedgerAccountingCheckpointCodec.SegmentDecoded decoded =
-          LedgerAccountingCheckpointCodec.unwrap(mapped);
+          LedgerAccountingCheckpointCodec.readFrom(checkpoint, arena);
       return restoreCheckpoint(expectedIdentity, decoded.version(), decoded.payload(), false);
     }
   }
@@ -1851,16 +1847,180 @@ public final class LedgerAccountingProvider {
   }
 
   /**
-   * Write the checkpoint of {@link #checkpoint()} to {@code file}, byte for byte the same, without
-   * building it as one array: its payload is written section by section (the ledger state, the
-   * per-credential stake, the per-output stake index, the live output coins, each well under 2
-   * GiB), so a checkpoint past the size of a Java array can be written. {@link #restore(
-   * ChainIdentity, Path)} reads it back.
+   * Write the checkpoint of {@link #checkpoint()} to {@code out}, byte for byte the same, in O(1)
+   * Java heap: every section — the ledger state with its mark/set/go stake snapshots, rewards and
+   * delegations, the per-credential stake, the per-output stake index, the live output coins —
+   * streams through a 64 KiB buffer instead of materializing a contiguous multi-hundred-megabyte
+   * {@code byte[]}. A first pass over a discarding stream measures the payload and hashes it; the
+   * second streams the bytes. The caller's stream is flushed, never closed. The provider must be
+   * quiescent across the call, as for {@link #checkpoint()}.
+   */
+  public void checkpointTo(java.io.OutputStream out) throws IOException {
+    Objects.requireNonNull(out, "out");
+    LedgerAccountingCheckpointCodec.writeTo(out, streamingPayload());
+  }
+
+  /**
+   * Write the checkpoint of {@link #checkpoint()} to {@code file}, byte for byte the same, in O(1)
+   * Java heap (see {@link #checkpointTo(java.io.OutputStream)}): the payload streams straight into
+   * a sibling temporary file, which is forced to disk and moved into place atomically, so a
+   * checkpoint past the size of a Java array can be written. {@link #restoreFrom(Path)} (and
+   * {@link #restore(ChainIdentity, Path)}) read it back.
    */
   public void checkpointTo(Path file) throws IOException {
-    ensureUsable();
     Objects.requireNonNull(file, "file");
-    LedgerAccountingCheckpointCodec.writeTo(file, checkpointSections());
+    LedgerAccountingCheckpointCodec.writeTo(file, streamingPayload());
+  }
+
+  /**
+   * As {@link #restore(ChainIdentity, Path)}: restore a provider checkpoint from {@code file}
+   * without ever holding it whole — the file is mapped read-only and the SHA-256 is verified in
+   * chunks, so restoring a multi-hundred-megabyte mainnet checkpoint never allocates a giant
+   * {@code byte[]} via {@code Files.readAllBytes()}. The same identity, version, ordering and
+   * hash checks apply.
+   */
+  public static LedgerAccountingProvider restoreFrom(ChainIdentity expectedIdentity, Path checkpoint)
+      throws IOException {
+    return restore(expectedIdentity, checkpoint);
+  }
+
+  /**
+   * The checkpoint payload's inputs, captured once so the measure and write passes of {@link
+   * #checkpointTo} encode identical bytes. Maps are the live views (never copied whole); the
+   * second pass re-hashes and fails closed if the provider was mutated mid-write.
+   */
+  private record CheckpointData(
+      LedgerState.Snapshot snapshot,
+      Map<Credential, Long> credentialStake,
+      Map<Transaction.Input, IncrementalStake.StakeRef> stakeIndex,
+      Map<Addresses.StakePointer, Long> pointerStake,
+      Map<Transaction.Input, IncrementalStake.PointerStakeRef> pointerIndex,
+      byte[] governanceBytes,
+      byte[] preConwayBytes,
+      byte[] pulserBytes,
+      byte[] rawProtocol,
+      byte[] lastBlockFingerprint,
+      byte[] genesisSeedCheckpoint,
+      String era,
+      long txThisEpoch,
+      Map<String, Long> lifetimeBlocks,
+      Map<String, Long> lifetimePoolRewards,
+      Map<Transaction.Input, Long> liveOutputCoins,
+      long pendingTreasuryDonation,
+      boolean protocolComplete,
+      Frontier frontier,
+      Frontier rollbackFloor) {}
+
+  /** Capture, encode the small sub-states of, and validate this provider's checkpoint payload. */
+  private CheckpointData captureCheckpointData() {
+    ensureUsable();
+    byte[] governanceBytes = governanceState.encode();
+    byte[] preConwayBytes = preConwayState == null ? null : preConwayState.encode();
+    byte[] pulserBytes = rewardPulser == null ? null : rewardPulser.encode();
+    CheckpointData data =
+        new CheckpointData(
+            ledger.snapshot(),
+            ledger.incrementalStakeByCredential(),
+            ledger.incrementalStakeIndex(),
+            ledger.incrementalStakeByPointer(),
+            ledger.incrementalStakePointerIndex(),
+            governanceBytes,
+            preConwayBytes,
+            pulserBytes,
+            rawProtocol,
+            lastBlockFingerprint,
+            genesisSeedCheckpoint,
+            era,
+            txThisEpoch,
+            lifetimeBlocks,
+            lifetimePoolRewards,
+            liveOutputCoins,
+            pendingTreasuryDonation,
+            protocolComplete,
+            frontier,
+            rollbackFloor);
+    if (eraOrder(data.era()) < eraOrder("CONWAY") && preConwayState == null) {
+      throw new IllegalStateException(
+          "cannot checkpoint pre-Conway accounting without exact pre-Conway update state");
+    }
+    LedgerAccountingCheckpointCodec.validateFrontier(data.frontier(), data.lastBlockFingerprint());
+    if (compareFrontierPosition(data.rollbackFloor(), data.frontier()) > 0) {
+      throw new IllegalStateException("provider rollback floor is after its frontier");
+    }
+    LedgerAccountingCheckpointCodec.validateLiveStake(
+        data.credentialStake(),
+        data.stakeIndex(),
+        data.pointerStake(),
+        data.pointerIndex(),
+        data.liveOutputCoins());
+    return data;
+  }
+
+  /**
+   * The {@link #checkpoint()} payload as a re-runnable streaming encoder: the captured data plus
+   * the ledger snapshot's measured length, so both passes agree on every byte-string head.
+   */
+  private LedgerAccountingCheckpointCodec.PayloadEncoder streamingPayload() {
+    CheckpointData data = captureCheckpointData();
+    long snapshotLength =
+        LedgerStateCheckpointCodec.encodeTo(
+            data.snapshot(),
+            java.io.OutputStream.nullOutputStream(),
+            LedgerAccountingCheckpointCodec.STREAM_BUFFER_BYTES);
+    return payloadBytes -> writeCheckpointPayload(payloadBytes, data, snapshotLength);
+  }
+
+  /**
+   * Encode the checkpoint payload — the exact field sequence of {@link #checkpointSections}, hence
+   * bit-for-bit the same bytes — to {@code payloadBytes} through a 64 KiB streaming writer. Large
+   * embedded byte strings (the ledger snapshot above all) cross as head-then-chunks, never as one
+   * array held by the writer.
+   */
+  private void writeCheckpointPayload(
+      java.io.OutputStream payloadBytes, CheckpointData data, long snapshotLength)
+      throws IOException {
+    CborWriter writer =
+        CborWriter.streaming(payloadBytes, LedgerAccountingCheckpointCodec.STREAM_BUFFER_BYTES);
+    writer.writeArrayHeader(CHECKPOINT_PAYLOAD_ARITY);
+    LedgerAccountingProviderCheckpointCodec.writeIdentity(writer, identity);
+    writer.writeText(data.era());
+    LedgerAccountingProviderCheckpointCodec.writeConfiguration(writer, configuration);
+    LedgerAccountingProviderCheckpointCodec.writeFrontier(writer, data.frontier());
+    writer.writeUInt(data.txThisEpoch());
+    LedgerAccountingProviderCheckpointCodec.writeStringLongMap(writer, data.lifetimeBlocks());
+    LedgerAccountingProviderCheckpointCodec.writeStringLongMap(writer, data.lifetimePoolRewards());
+    LedgerAccountingProviderCheckpointCodec.writeOptionalBytes(writer, data.rawProtocol());
+    writer.writeBool(data.protocolComplete());
+    LedgerAccountingProviderCheckpointCodec.writeRelation(writer, relation);
+    writer.writeByteStringHeader(snapshotLength);
+    writer.flush();
+    LedgerStateCheckpointCodec.encodeTo(
+        data.snapshot(), payloadBytes, LedgerAccountingCheckpointCodec.STREAM_BUFFER_BYTES);
+    LedgerAccountingProviderCheckpointCodec.writeCredentialLongMap(writer, data.credentialStake());
+    LedgerAccountingProviderCheckpointCodec.writeLiveIndex(
+        writer, data.stakeIndex(), data.pointerStake(), data.pointerIndex());
+    LedgerAccountingProviderCheckpointCodec.writeInputLongMap(writer, data.liveOutputCoins());
+    writer.writeUInt(data.pendingTreasuryDonation());
+    LedgerAccountingProviderCheckpointCodec.writeOptionalBytes(
+        writer, data.lastBlockFingerprint());
+    writeEmbeddedBytes(writer, payloadBytes, data.governanceBytes());
+    // The in-memory rollback journal is intentionally not serialized. A restored provider can
+    // therefore roll back no farther than the checkpoint frontier, regardless of the live
+    // instance's retained rollback window.
+    LedgerAccountingProviderCheckpointCodec.writeFrontier(writer, data.frontier());
+    LedgerAccountingProviderCheckpointCodec.writeOptionalBytes(writer, data.preConwayBytes());
+    LedgerAccountingProviderCheckpointCodec.writeOptionalBytes(
+        writer, data.genesisSeedCheckpoint());
+    LedgerAccountingProviderCheckpointCodec.writeOptionalBytes(writer, data.pulserBytes());
+    writer.flush();
+  }
+
+  /** Append {@code bytes} (non-null) as one byte string, in chunks, never held whole. */
+  private static void writeEmbeddedBytes(
+      CborWriter writer, java.io.OutputStream raw, byte[] bytes) throws IOException {
+    writer.writeByteStringHeader(bytes.length);
+    writer.flush();
+    LedgerAccountingCheckpointCodec.writeChunked(raw, bytes);
   }
 
   /**

@@ -157,6 +157,84 @@ final class LedgerAccountingCheckpointCodec {
   }
 
   /**
+   * A checkpoint payload that encodes itself to a byte stream without ever holding its bytes whole.
+   * The encoding must be deterministic: it runs twice per {@link #writeTo} (once to measure and
+   * hash, once to emit), and the two runs must produce identical bytes.
+   */
+  interface PayloadEncoder {
+    void encodeTo(java.io.OutputStream payloadBytes) throws java.io.IOException;
+  }
+
+  /** The streaming buffer size: large section bytes cross in chunks of at most this. */
+  static final int STREAM_BUFFER_BYTES = 64 * 1024;
+
+  /**
+   * Write {@link #wrap}'s framing of the concatenated {@code payloadSections} to {@code out},
+   * section by section: the bytes equal {@code wrap(concat(payloadSections))}, without that array
+   * and without holding the whole document. The caller's stream is flushed, never closed.
+   */
+  static void writeTo(java.io.OutputStream out, java.util.List<byte[]> payloadSections)
+      throws java.io.IOException {
+    long total = 0L;
+    for (byte[] section : payloadSections) {
+      total = Math.addExact(total, section.length);
+    }
+    MessageDigest digest = newSha256();
+    out.write(
+        new CborWriter(64)
+            .writeArrayHeader(WRAPPER_ARITY)
+            .writeText(MAGIC)
+            .writeUInt(VERSION)
+            .toByteArray());
+    out.write(byteStringHeader(total));
+    for (byte[] section : payloadSections) {
+      digest.update(section);
+      writeChunked(out, section);
+    }
+    out.write(new CborWriter(40).writeBytes(digest.digest()).toByteArray());
+    out.flush();
+  }
+
+  /**
+   * Write a {@link PayloadEncoder}'s payload under {@link #wrap}'s framing to {@code out}, in O(1)
+   * Java heap: a first pass over a discarding stream measures the payload and hashes it, then the
+   * wrapper header, the re-encoded payload, and the hash stream out in {@link #STREAM_BUFFER_BYTES}
+   * chunks. No multi-hundred-megabyte {@code byte[]} is ever allocated. The second pass is hashed
+   * too and must equal the first; a payload that changed between the passes fails closed instead
+   * of writing a corrupt checkpoint. The caller's stream is flushed, never closed.
+   */
+  static void writeTo(java.io.OutputStream out, PayloadEncoder payload) throws java.io.IOException {
+    java.io.OutputStream nullOut = java.io.OutputStream.nullOutputStream();
+    CountingOutputStream counted = new CountingOutputStream(nullOut);
+    MessageDigest first = newSha256();
+    payload.encodeTo(new java.security.DigestOutputStream(counted, first));
+    long total = counted.written;
+    byte[] hash = first.digest();
+    out.write(
+        new CborWriter(64)
+            .writeArrayHeader(WRAPPER_ARITY)
+            .writeText(MAGIC)
+            .writeUInt(VERSION)
+            .toByteArray());
+    out.write(byteStringHeader(total));
+    MessageDigest second = newSha256();
+    payload.encodeTo(new java.security.DigestOutputStream(out, second));
+    if (!MessageDigest.isEqual(hash, second.digest())) {
+      throw new IllegalStateException(
+          "checkpoint payload changed between its measure and write passes");
+    }
+    out.write(new CborWriter(40).writeBytes(hash).toByteArray());
+    out.flush();
+  }
+
+  /** Copy {@code bytes} to {@code out} in {@link #STREAM_BUFFER_BYTES} chunks, never whole. */
+  static void writeChunked(java.io.OutputStream out, byte[] bytes) throws java.io.IOException {
+    for (int at = 0; at < bytes.length; at += STREAM_BUFFER_BYTES) {
+      out.write(bytes, at, Math.min(STREAM_BUFFER_BYTES, bytes.length - at));
+    }
+  }
+
+  /**
    * Write {@link #wrap}'s framing of the concatenated {@code payloadSections} to {@code file},
    * section by section: the bytes equal {@code wrap(concat(payloadSections))}, without that array.
    * Written to a sibling temporary file and moved into place.
@@ -202,6 +280,77 @@ final class LedgerAccountingCheckpointCodec {
         file,
         java.nio.file.StandardCopyOption.REPLACE_EXISTING,
         java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+  }
+
+  /**
+   * Write a {@link PayloadEncoder}'s payload under {@link #wrap}'s framing to {@code file}, in O(1)
+   * Java heap: the payload is measured, hashed and streamed straight into a sibling temporary file
+   * (buffered {@link #STREAM_BUFFER_BYTES} at a time), which is then moved into place atomically.
+   * The bytes equal {@code wrap} of the same payload. A payload past the size of a Java array can
+   * be written.
+   */
+  static void writeTo(java.nio.file.Path file, PayloadEncoder payload) throws java.io.IOException {
+    java.nio.file.Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
+    try (java.nio.channels.FileChannel channel =
+            java.nio.channels.FileChannel.open(
+                tmp,
+                java.nio.file.StandardOpenOption.CREATE,
+                java.nio.file.StandardOpenOption.TRUNCATE_EXISTING,
+                java.nio.file.StandardOpenOption.WRITE);
+        java.io.OutputStream out =
+            new java.io.BufferedOutputStream(
+                java.nio.channels.Channels.newOutputStream(channel), STREAM_BUFFER_BYTES)) {
+      writeTo(out, payload);
+      out.flush();
+      channel.force(true); // on disk before the move makes it the checkpoint
+    } catch (java.io.IOException | RuntimeException failure) {
+      java.nio.file.Files.deleteIfExists(tmp);
+      throw failure;
+    }
+    java.nio.file.Files.move(
+        tmp,
+        file,
+        java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+        java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+  }
+
+  /**
+   * Map {@code file} read-only into {@code arena} and unwrap it without ever copying it whole: the
+   * same framing, versions and hash check as {@link #unwrap(MemorySegment)}, with the payload a
+   * zero-copy slice of the mapping. The returned slice (like the mapping) is only valid while the
+   * caller's {@code arena} is alive. SHA-256 is verified in chunks, never over one array.
+   */
+  static SegmentDecoded readFrom(java.nio.file.Path file, java.lang.foreign.Arena arena)
+      throws java.io.IOException {
+    try (java.nio.channels.FileChannel channel =
+        java.nio.channels.FileChannel.open(file, java.nio.file.StandardOpenOption.READ)) {
+      MemorySegment mapped =
+          channel.map(
+              java.nio.channels.FileChannel.MapMode.READ_ONLY, 0, channel.size(), arena);
+      return unwrap(mapped);
+    }
+  }
+
+  /** Counts bytes crossing to a sink that is otherwise discarded (the measure pass). */
+  private static final class CountingOutputStream extends java.io.OutputStream {
+    private final java.io.OutputStream out;
+    private long written;
+
+    private CountingOutputStream(java.io.OutputStream out) {
+      this.out = out;
+    }
+
+    @Override
+    public void write(int b) throws java.io.IOException {
+      out.write(b);
+      written++;
+    }
+
+    @Override
+    public void write(byte[] b, int off, int len) throws java.io.IOException {
+      out.write(b, off, len);
+      written += len;
+    }
   }
 
   /** The canonical (shortest) CBOR head of a byte string of {@code length} bytes. */
