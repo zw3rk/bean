@@ -197,6 +197,15 @@ public final class EbFoldingBlockSink implements BlockSink {
   public interface ClosurePrefetcher {
     void schedule(long announceSlot, byte[] ebHash);
 
+    /**
+     * As {@link #schedule}, for an EB a chain block already certifies (the forward judge's CN55
+     * hold). A prefetcher whose dial waits for an offer must not wait here: an EB announced while
+     * the node was down is never offered to it again. Defaults to {@link #schedule}.
+     */
+    default void scheduleCertified(long announceSlot, byte[] ebHash) {
+      schedule(announceSlot, ebHash);
+    }
+
     /** Off by default — the pre-WS85 behaviour, where nothing fetches ahead of need. */
     ClosurePrefetcher NONE = (announceSlot, ebHash) -> {};
   }

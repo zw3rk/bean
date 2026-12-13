@@ -100,6 +100,8 @@ public final class LeiosClosurePrefetchPool
   }
 
   private final Dial dial;
+  // The dial for an EB a chain block certifies (scheduleCertified). Defaults to `dial`.
+  private final Dial certifiedDial;
   private final EbFoldingBlockSink.ClosureResolver held;
   private final Semaphore globalSlots;
   private final Semaphore peerSlots; // null ⇒ no primary-peer key configured, no peer bound
@@ -117,7 +119,19 @@ public final class LeiosClosurePrefetchPool
 
   public LeiosClosurePrefetchPool(
       Dial dial, EbFoldingBlockSink.ClosureResolver held, String primaryPeerKey) {
-    this(dial, held, primaryPeerKey, resolveParallelism(), resolvePerPeer());
+    this(dial, dial, held, primaryPeerKey, resolveParallelism(), resolvePerPeer());
+  }
+
+  /**
+   * As above, with a separate {@code certifiedDial} for {@link #scheduleCertified}: the dial for
+   * an EB a chain block certifies, which must not wait for an offer that will never come.
+   */
+  public LeiosClosurePrefetchPool(
+      Dial dial,
+      Dial certifiedDial,
+      EbFoldingBlockSink.ClosureResolver held,
+      String primaryPeerKey) {
+    this(dial, certifiedDial, held, primaryPeerKey, resolveParallelism(), resolvePerPeer());
   }
 
   LeiosClosurePrefetchPool(
@@ -126,7 +140,18 @@ public final class LeiosClosurePrefetchPool
       String primaryPeerKey,
       int parallelism,
       int perPeer) {
+    this(dial, dial, held, primaryPeerKey, parallelism, perPeer);
+  }
+
+  LeiosClosurePrefetchPool(
+      Dial dial,
+      Dial certifiedDial,
+      EbFoldingBlockSink.ClosureResolver held,
+      String primaryPeerKey,
+      int parallelism,
+      int perPeer) {
     this.dial = dial == null ? (announceSlot, ebHash) -> false : dial;
+    this.certifiedDial = certifiedDial == null ? this.dial : certifiedDial;
     this.held = held == null ? EbFoldingBlockSink.ClosureResolver.NONE : held;
     this.globalSlots = new Semaphore(Math.max(0, parallelism));
     this.peerSlots =
@@ -159,6 +184,20 @@ public final class LeiosClosurePrefetchPool
    */
   @Override
   public void schedule(long announceSlot, byte[] ebHash) {
+    schedule(announceSlot, ebHash, dial);
+  }
+
+  /**
+   * As {@link #schedule}, through the certified dial: a chain block certifies this EB (the forward
+   * judge's CN55 hold), so the dial asks the configured ring even when nobody offered it. Same
+   * idempotence, bounds and logging.
+   */
+  @Override
+  public void scheduleCertified(long announceSlot, byte[] ebHash) {
+    schedule(announceSlot, ebHash, certifiedDial);
+  }
+
+  private void schedule(long announceSlot, byte[] ebHash, Dial via) {
     if (closed || ebHash == null) {
       return;
     }
@@ -187,10 +226,10 @@ public final class LeiosClosurePrefetchPool
         .name("leios-closure-prefetch")
         // WS78: node-wide. runPrefetch never lets an exception escape; this is a backstop only.
         .uncaughtExceptionHandler(NodeFatal.HANDLER)
-        .start(() -> runPrefetch(announceSlot, ebHash, key));
+        .start(() -> runPrefetch(announceSlot, ebHash, key, via));
   }
 
-  private void runPrefetch(long announceSlot, byte[] ebHash, BytesKey key) {
+  private void runPrefetch(long announceSlot, byte[] ebHash, BytesKey key, Dial via) {
     long startNanos = System.nanoTime();
     boolean peerAcquired = tryAcquirePeerSlot();
     boolean ok;
@@ -200,7 +239,7 @@ public final class LeiosClosurePrefetchPool
         return; // finally releases the global permit and makes this EB retryable
       }
       started.incrementAndGet();
-      ok = dial.fetch(announceSlot, ebHash);
+      ok = via.fetch(announceSlot, ebHash);
     } catch (RuntimeException dialBug) {
       LOG.log(
           System.Logger.Level.WARNING,

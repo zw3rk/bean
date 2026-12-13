@@ -133,6 +133,64 @@ final class FoldSinkStage {
   }
 
   /**
+   * The closure pool with a separate dial for certified EBs: {@code dial} serves the
+   * announce-time {@code schedule}, {@code certifiedDial} the forward judge's {@code
+   * scheduleCertified}.
+   */
+  static com.zw3rk.bean.node.leios.LeiosClosurePrefetchPool closurePrefetchPool(
+      com.zw3rk.bean.node.leios.LeiosClosurePrefetchPool.Dial dial,
+      com.zw3rk.bean.node.leios.LeiosClosurePrefetchPool.Dial certifiedDial,
+      EbFoldingBlockSink.ClosureResolver inMemory,
+      com.zw3rk.bean.storage.EbTxStore sidecar,
+      String primaryPeerKey) {
+    return new com.zw3rk.bean.node.leios.LeiosClosurePrefetchPool(
+        dial, certifiedDial, LeiosSidecarClosures.peek(inMemory, sidecar), primaryPeerKey);
+  }
+
+  /**
+   * One closure dial over the configured sources. {@code certified} picks {@link
+   * com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSources#sweepCertified} (an EB a
+   * chain block certifies: offerers first, then the ring) over the offer-only gated {@code sweep}
+   * (an announce-time guess). A miss with no store yet: the demo wire has not started. Never
+   * throws (ClosureFetcher contract).
+   */
+  static EbFoldingBlockSink.ClosureFetcher closureDial(
+      com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSources closureSources,
+      java.util.concurrent.atomic.AtomicReference<
+              com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore>
+          storeRef,
+      java.util.function.Function<
+              com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore,
+              com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSources.OutcomeSourceFetcher>
+          fetchAt,
+      com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSources.AttemptObserver observer,
+      com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferBook offerBook,
+      boolean certified) {
+    return (announceSlot, ebHash) -> {
+      var store = storeRef.get();
+      if (store == null) {
+        return false;
+      }
+      try {
+        var point =
+            new com.zw3rk.bean.network.protocols.leios.demo.DemoPoint(announceSlot, ebHash);
+        long timeout =
+            com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower
+                .TARGETED_REPLY_TIMEOUT_NANOS;
+        return certified
+            ? closureSources.sweepCertified(
+                point, timeout, fetchAt.apply(store), observer, offerBook)
+            : closureSources.sweep(point, timeout, fetchAt.apply(store), observer, offerBook);
+      } catch (RuntimeException never) {
+        // ClosureFetcher contract: NEVER throws. fetchClosure already swallows connection and
+        // protocol failures (returns false); this backstop keeps a future regression from
+        // escaping into the fold sink and wedging the follow. (DEF-5: KEEP.)
+        return false;
+      }
+    };
+  }
+
+  /**
    * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order, the
    * threads they start and the lines they log are unchanged.
    */
@@ -283,38 +341,27 @@ final class FoldSinkStage {
     // nothing on an un-offered EB instead of blind-dialling the configured ring.
     final com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferBook offerBook =
         com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferBook.armedOrNull();
-    EbFoldingBlockSink.ClosureFetcher targetDial =
-        (announceSlot, ebHash) -> {
-          var store = demoLeiosStoreRef.get();
-          if (store == null) {
-            return false;
-          }
-          try {
-            return closureSources.sweep(
-                new com.zw3rk.bean.network.protocols.leios.demo.DemoPoint(
-                    announceSlot, ebHash),
-                com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower
-                    .TARGETED_REPLY_TIMEOUT_NANOS,
+    // The store-bound per-source fetch both dials below share: a direct LeiosFetch by point.
+    final java.util.function.Function<
+            com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore,
+            com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSources.OutcomeSourceFetcher>
+        fetchAt =
+            store ->
                 (source, point, replyTimeoutNanos) ->
                     LeiosBootWiring.fetchClosureAt(
-                        source,
-                        point,
-                        store,
-                        replyTimeoutNanos,
-                        leiosParamsForEpoch,
-                        closureEpochs),
-                closureFetchJournal,
-                offerBook);
-          } catch (RuntimeException never) {
-            // ClosureFetcher contract: NEVER throws. fetchClosure already swallows
-            // connection/protocol
-            // failures internally (returns false); this backstop keeps any future fetchClosure
-            // regression from escaping into the fold sink and wedging the follow — a miss is
-            // handled
-            // loudly by the body-only continue + the shared per-EB closure budget. (DEF-5: KEEP.)
-            return false;
-          }
-        };
+                        source, point, store, replyTimeoutNanos, leiosParamsForEpoch, closureEpochs);
+    // targetDial: the ANTICIPATORY dial (announce-time prefetch). Offer-only gated: with nobody
+    // offering it spends nothing and waits for the offer.
+    EbFoldingBlockSink.ClosureFetcher targetDial =
+        closureDial(
+            closureSources, demoLeiosStoreRef, fetchAt, closureFetchJournal, offerBook, false);
+    // certifiedDial: the dial for an EB a chain block certifies (the certifying fetch, the repair,
+    // the forward judge's CN55 hold). Offerers first, then the ring: a certified EB announced
+    // while this node was down will never be offered to it, and gating it on the book wedged
+    // darwin-2 at the first such block after an outage (2026-12-12).
+    EbFoldingBlockSink.ClosureFetcher certifiedDial =
+        closureDial(
+            closureSources, demoLeiosStoreRef, fetchAt, closureFetchJournal, offerBook, true);
     // WS85: bounded parallel closure prefetch — spend the announce→certify gap on a background,
     // bounded-concurrency fetch instead of leaving every closure's full dial time serialized onto
     // the certifying RB (WS72 measured 2.5-13 s per closure, serially, on a from-genesis follow).
@@ -328,7 +375,12 @@ final class FoldSinkStage {
             ? null
             : closureSources.all().get(0).host() + ":" + closureSources.all().get(0).port();
     final com.zw3rk.bean.node.leios.LeiosClosurePrefetchPool closurePrefetchPool =
-        closurePrefetchPool(targetDial::fetch, ebTxsInMemory, ebTxStore, prefetchPrimaryPeerKey);
+        closurePrefetchPool(
+            targetDial::fetch,
+            certifiedDial::fetch,
+            ebTxsInMemory,
+            ebTxStore,
+            prefetchPrimaryPeerKey);
     // WS97 — the certifying fetch JOINS an in-flight prefetch for the same EB instead of dialling a
     // second connection for it (WS93 measured both the prefetch's own dial AND the certifying
     // fetch's redundant re-dial being SERVED for the same EB). A round that finds a live prefetch
@@ -336,11 +388,11 @@ final class FoldSinkStage {
     // (awaitClosure) already runs after every fetch round regardless of its result, and picks up
     // the deposit once the prefetch lands — exactly as it already does after any other missed
     // round, so no new waiting is introduced here. Only the certifying path (via the shared budget
-    // below) joins; the repair sweep keeps dialling targetDial directly — by the time repair runs
+    // below) joins; the repair sweep keeps dialling certifiedDial directly — by the time repair runs
     // (long after the certifying application is over) any prefetch for this EB is long since done.
     EbFoldingBlockSink.ClosureFetcher targetDialJoiningPrefetch =
         (announceSlot, ebHash) ->
-            !closurePrefetchPool.joinInFlight(ebHash) && targetDial.fetch(announceSlot, ebHash);
+            !closurePrefetchPool.joinInFlight(ebHash) && certifiedDial.fetch(announceSlot, ebHash);
     // ONE budget per certified EB, spent across BOTH fold sinks. The UTxO and σ folds are
     // separate
     // EbFoldingBlockSink instances that each ran their own 3-round obtain loop, so a certified EB
@@ -352,13 +404,13 @@ final class FoldSinkStage {
     // suppressed, and the first sink keeps all of its own retries.
     EbFoldingBlockSink.ClosureFetcher closureFetcher =
         new LeiosSharedClosureBudget(targetDialJoiningPrefetch);
-    // REPAIR (2026-08-26): a conceded closure is no longer terminal. targetDial (NOT the shared
+    // REPAIR (2026-08-26): a conceded closure is no longer terminal. certifiedDial (NOT the shared
     // budget, and NOT the join-aware wrapper above) is used here on purpose — the budget exists to
     // stop the two fold sinks dialing twice for ONE application, and the repair loop runs long
     // after that application is over, when nothing is in flight to join.
     final com.zw3rk.bean.node.leios.LeiosClosureRepair closureRepair =
         new com.zw3rk.bean.node.leios.LeiosClosureRepair(
-            targetDial,
+            certifiedDial,
             (announceSlot, ebHash, certifyingPoint) ->
                 com.zw3rk.bean.node.leios.LeiosRefoldMarker.request(
                     dbDir,

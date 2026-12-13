@@ -276,6 +276,40 @@ public final class LeiosClosureSources {
   }
 
   /**
+   * The sweep for an EB a <b>chain block certifies</b>: the certifying-fetch budget, the closure
+   * repair, the forward judge's held block (CN55) and the boot replay. Under {@link
+   * #OFFER_ONLY_PROPERTY} the offering peers are dialled first, as in {@link #sweep(DemoPoint,
+   * long, OutcomeSourceFetcher, AttemptObserver, LeiosOfferBook)}, and then the rest of the ring
+   * in ring order. With offer-only off this is exactly that sweep.
+   *
+   * <p><b>Why a certified point is not gated.</b> Offer-only waits for a signal, the offer, that
+   * says a peer holds the EB. That wait is right at announce time, when the offer is still on its
+   * way. A certificate is a stronger form of the same signal: a voting quorum held the closure. It
+   * is also the only signal left for an EB announced while this node was down or not following,
+   * whose offers went to a connection that did not exist and will never be sent again. Gating
+   * that point on the book dialled nothing, forever: on 2026-12-12 the darwin-2 Leios producer
+   * came back from a 15-minute outage and stayed HELD (CN55) at the block certifying EB
+   * 5c7b133246fc. Every prefetch was a {@code MISS elapsedMs=0}, and the chain never advanced.
+   * Upstream serves {@code MsgLeiosBlockRequest} by point for every EB it holds, so the ring is
+   * the right place to ask. Fail-closed is unchanged: a miss here still holds the certifying
+   * block; nothing is adopted without its closure.
+   */
+  public boolean sweepCertified(
+      DemoPoint point,
+      long replyTimeoutNanos,
+      OutcomeSourceFetcher fetcher,
+      AttemptObserver observer,
+      LeiosOfferBook offerBook) {
+    if (!Boolean.getBoolean(OFFER_ONLY_PROPERTY)) {
+      return sweepOver(sources, point, replyTimeoutNanos, fetcher, observer);
+    }
+    LinkedHashSet<LeiosClosureSource> order =
+        new LinkedHashSet<>(offerOnlySources(point, offerBook));
+    order.addAll(sources);
+    return sweepOver(new ArrayList<>(order), point, replyTimeoutNanos, fetcher, observer);
+  }
+
+  /**
    * The peers this EB may be asked of under {@link #OFFER_ONLY_PROPERTY}: closure-offerers first
    * (announced completeness), then body-offerers, each in offer order — the same ranking {@link
    * #claimWave} leads its wave with. Restricted to ring members, so a stale book entry can never
