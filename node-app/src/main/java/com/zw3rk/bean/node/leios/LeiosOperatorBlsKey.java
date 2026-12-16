@@ -250,7 +250,7 @@ public record LeiosOperatorBlsKey(BigInteger secretKey) {
    */
   public static byte[] verifiedRegistrationSlot(byte[] leiosPubKey, byte[] leiosPossessionProof) {
     if (com.zw3rk.bean.ledger.conway.LeiosPrototype.active()
-        == com.zw3rk.bean.ledger.conway.LeiosPrototype.W49) {
+        .atLeast(com.zw3rk.bean.ledger.conway.LeiosPrototype.W49)) {
       // Structural gate first, so a wrong-sized half reports its size, not a failed proof.
       if (leiosPubKey == null
           || leiosPubKey.length != BlsVote.PUBLIC_KEY_SIZE

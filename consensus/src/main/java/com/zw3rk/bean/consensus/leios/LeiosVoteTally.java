@@ -258,7 +258,7 @@ public final class LeiosVoteTally {
           "announcing_rb_hash must be 32 bytes, got " + rbHash.length);
     }
     if (com.zw3rk.bean.ledger.conway.LeiosPrototype.active()
-        == com.zw3rk.bean.ledger.conway.LeiosPrototype.W49) {
+        .atLeast(com.zw3rk.bean.ledger.conway.LeiosPrototype.W49)) {
       return rbHash.clone();
     }
     return preimage(rbHash);

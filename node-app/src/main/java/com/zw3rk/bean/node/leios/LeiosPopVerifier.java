@@ -47,7 +47,7 @@ public final class LeiosPopVerifier {
    * -Dcardano.bean.leios.pop.dst=pop} is set, so on the W36 chain every valid proof failed.
    */
   public static boolean verifies(byte[] blsPubKey, byte[] blsPop) {
-    if (LeiosPrototype.active() == LeiosPrototype.W49) {
+    if (LeiosPrototype.active().atLeast(LeiosPrototype.W49)) {
       // The W49 wire form is the 192-byte key with the 96-byte uncompressed proof (dijkstra.cddl
       // bls_key, cardano-ledger #6290); the proof still signs the compressed key
       // (verKeyToCompressedByteString). Anything else is malformed, never valid — and false,

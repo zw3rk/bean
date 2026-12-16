@@ -1628,7 +1628,7 @@ public final class DijkstraLedgerValidator {
     if (phase2Valid) {
       if (parent.prototype().atLeast(LeiosPrototype.W42)) {
         requireHierarchyWithdrawals(
-            parentConway, parentWits, subLevels, parentResolved, subProvided);
+            parentConway, parentWits, subLevels, parentResolved, subProvided, parent.prototype());
       } else {
         // The pre-W42 withdrawal rule short-circuits to EXACT_DRAIN before consulting the
         // provided set, so the shared list reads the same verdict the per-branch projection
@@ -2000,7 +2000,8 @@ public final class DijkstraLedgerValidator {
       WitnessSet parentWits,
       List<Transaction> subLevels,
       Map<Transaction.Input, UtxoEntry> parentResolved,
-      List<LedgerValidator.ProvidedScripts> subProvided) {
+      List<LedgerValidator.ProvidedScripts> subProvided,
+      LeiosPrototype prototype) {
     boolean anyWithdrawal = !parentConway.withdrawalEntries().isEmpty();
     for (Transaction subConway : subLevels) {
       anyWithdrawal |= !subConway.withdrawalEntries().isEmpty();
@@ -2010,7 +2011,7 @@ public final class DijkstraLedgerValidator {
     }
     RewardAccountView.AccountFacts original = originalAccounts(parentConway, subLevels);
     RewardAccountView.Overlay current = new RewardAccountView.Overlay(original);
-    current.setWithdrawalPrototype(LeiosPrototype.W42);
+    current.setWithdrawalPrototype(prototype);
     for (Transaction sub : subLevels) {
       requireSubLevelWithdrawalAccounts(sub, original, current, parentConway);
       // Withdrawals, then the level's certificates (SUBCERTS, T15), then its deposits: the
@@ -2025,7 +2026,9 @@ public final class DijkstraLedgerValidator {
         parentConway,
         current,
         legacy
-            ? LedgerValidator.WithdrawalRule.EXACT_DRAIN
+            ? (prototype.atLeast(LeiosPrototype.W51)
+                ? LedgerValidator.WithdrawalRule.ZERO_OR_EXACT_DRAIN
+                : LedgerValidator.WithdrawalRule.EXACT_DRAIN)
             : LedgerValidator.WithdrawalRule.UP_TO_BALANCE);
     List<Transaction> batch = new ArrayList<>(subLevels);
     if (!legacy) {

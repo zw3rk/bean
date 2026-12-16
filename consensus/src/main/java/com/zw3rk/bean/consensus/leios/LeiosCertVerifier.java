@@ -162,7 +162,7 @@ public final class LeiosCertVerifier {
         // leios_certificate is the 2-element form only). Under W49 it is refused outright; the
         // pre-freeze wire keeps decoding it.
         if (com.zw3rk.bean.ledger.conway.LeiosPrototype.active()
-            == com.zw3rk.bean.ledger.conway.LeiosPrototype.W49) {
+            .atLeast(com.zw3rk.bean.ledger.conway.LeiosPrototype.W49)) {
           return false;
         }
         LeiosCertificate cert = LeiosCertificate.decode(certBytes);

@@ -308,7 +308,7 @@ final class BootConfigStage {
       // The N2N handshake ceiling follows the generation: W49 offers and accepts
       // NodeToNodeV_17 with the peras version-data field at V17 (the rc-2026w49 pin's
       // minPerasVersion); every other generation stays on 16 with the field at V16.
-      boolean w49 = leiosPrototype == LeiosPrototype.W49;
+      boolean w49 = leiosPrototype.atLeast(LeiosPrototype.W49);
       com.zw3rk.bean.network.protocols.handshake.HandshakeClient.useMaxNegotiableVersion(
           w49 ? 17 : 16);
       com.zw3rk.bean.network.protocols.handshake.Handshake.usePerasSupportFromVersion(

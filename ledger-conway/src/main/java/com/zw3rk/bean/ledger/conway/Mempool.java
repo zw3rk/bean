@@ -7258,7 +7258,10 @@ public final class Mempool {
       RewardAccountView.AccountFacts original,
       LedgerValidator.WithdrawalRule topRule) {
     int limit =
-        topRule == LedgerValidator.WithdrawalRule.EXACT_DRAIN ? levels.size() - 1 : levels.size();
+        topRule == LedgerValidator.WithdrawalRule.EXACT_DRAIN
+                || topRule == LedgerValidator.WithdrawalRule.ZERO_OR_EXACT_DRAIN
+            ? levels.size() - 1
+            : levels.size();
     Map<Credential, java.math.BigInteger> sums = new LinkedHashMap<>();
     for (int i = 0; i < limit; i++) {
       for (Transaction.Withdrawal w : levels.get(i).conway().withdrawalEntries()) {

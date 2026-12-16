@@ -60,10 +60,28 @@ final class W50W51ReadinessTest {
 
   @Test
   void everyCurrentGenerationAcceptsIndefiniteByteStrings() {
-    // The W51 flip is this one method (see LeiosPrototype): true today, !atLeast(W51) then.
+    // Musashi through W49 is unchanged: chunked strings still decode.
     assertTrue(LeiosPrototype.NONE.acceptsIndefiniteByteStrings());
     assertTrue(LeiosPrototype.W42.acceptsIndefiniteByteStrings());
     assertTrue(LeiosPrototype.W49.acceptsIndefiniteByteStrings());
+  }
+
+  @Test
+  void w51RefusesIndefiniteByteStrings() {
+    // The #6326 flip: !atLeast(W51). W49 stays true (asserted above); W51 is false.
+    assertFalse(LeiosPrototype.W51.acceptsIndefiniteByteStrings());
+    byte[] wire = indefinite(filled(10, 0xAA), filled(18, 0xBB));
+    assertThrows(
+        CborException.class,
+        () ->
+            DijkstraWitnessSet.byteStringSize(
+                new CborReader(MemorySegment.ofArray(wire)), LeiosPrototype.W51),
+        "0x5f under W51 refuses (#6326)");
+    assertEquals(
+        28L,
+        DijkstraWitnessSet.byteStringSize(
+            new CborReader(MemorySegment.ofArray(wire)), LeiosPrototype.W49),
+        "the same bytes still decode under W49");
   }
 
   @Test
@@ -108,6 +126,10 @@ final class W50W51ReadinessTest {
     byte[] witnessSet = w.toByteArray();
     assertEquals(1, DijkstraWitnessSet.plutusV4Scripts(witnessSet, LeiosPrototype.W42).size());
     assertEquals(1, DijkstraWitnessSet.plutusV4Scripts(witnessSet, LeiosPrototype.W49).size());
+    assertThrows(
+        CborException.class,
+        () -> DijkstraWitnessSet.plutusV4Scripts(witnessSet, LeiosPrototype.W51),
+        "a chunked V4 script is refused under W51 definite-only decoding (#6326)");
   }
 
   /** #6350: at the horizon is already outside; no redeemers / no end / no horizon never is. */

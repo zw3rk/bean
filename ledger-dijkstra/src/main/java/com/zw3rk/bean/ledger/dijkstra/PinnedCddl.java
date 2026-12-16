@@ -170,7 +170,7 @@ public final class PinnedCddl {
       case NONE -> COMMIT;
       // W42's base is the rc-2026w41 pin.
       case W42 -> W41_COMMIT;
-      case W49 -> W49_COMMIT;
+      case W49, W51 -> W49_COMMIT;
     };
   }
 
@@ -182,7 +182,7 @@ public final class PinnedCddl {
     return switch (prototype) {
       case NONE -> CDDL_SHA256;
       case W42 -> W41_CDDL_SHA256;
-      case W49 -> W49_CDDL_SHA256;
+      case W49, W51 -> W49_CDDL_SHA256;
     };
   }
 
@@ -191,7 +191,7 @@ public final class PinnedCddl {
     return switch (prototype) {
       case NONE -> GOLDEN_TX_SHA256;
       case W42 -> W41_GOLDEN_TX_SHA256;
-      case W49 -> W49_GOLDEN_TX_SHA256;
+      case W49, W51 -> W49_GOLDEN_TX_SHA256;
     };
   }
 

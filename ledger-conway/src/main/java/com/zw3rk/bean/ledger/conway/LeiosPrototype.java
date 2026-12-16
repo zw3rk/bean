@@ -41,17 +41,15 @@ import java.util.concurrent.atomic.AtomicReference;
  *
  * <p><b>rc-2026w50 / W51 readiness (cardano-ledger #6326 audit).</b> W50 syncs the current Musashi
  * chain without a respin by reverting #6326, and W51 (with cardano-node 11.3) is expected to need
- * one, at which point bytestring decoders accept definite-length encodings only. No {@code W50}
- * or {@code W51} enum constant exists yet — deliberately: exhaustive switches over this enum live
- * outside ledger-conway/ledger-dijkstra (consensus committee selection), and adding constants
- * here would break those builds before the respin pins anything. The readiness switch is instead
- * {@link #acceptsIndefiniteByteStrings()}: the day the respin lands, adding {@code W51} and
- * flipping that one method to {@code !atLeast(W51)} is the whole ledger change, because every
- * Dijkstra site that accepts a {@code 0x5f} string already consults it (exact sites: {@code
- * DijkstraWitnessSet} in ledger-dijkstra).
+ * one, at which point bytestring decoders accept definite-length encodings only. {@link #W51}
+ * exists for that generation and {@link #acceptsIndefiniteByteStrings()} is the switch: {@code W42}
+ * and {@code W49} keep accepting indefinite byte strings for the current Musashi chain, {@code W51}
+ * refuses them. No genesis or {@link #PROPERTY} assertion declares {@code W51} yet, and arming
+ * stays exactly as it was — the default active prototype is unchanged.
  *
- * <p>The constants are declared {@code NONE}, then {@code W42}, then {@code W49}. A rule a
- * generation introduced and its successors kept is tested with {@link #atLeast(LeiosPrototype)}.
+ * <p>The constants are declared {@code NONE}, then {@code W42}, then {@code W49}, then {@code W51}.
+ * A rule a generation introduced and its successors kept is tested with {@link
+ * #atLeast(LeiosPrototype)}.
  */
 public enum LeiosPrototype {
 
@@ -78,7 +76,18 @@ public enum LeiosPrototype {
    * 32-byte vote/cert messages); a W49 node cannot talk to prototype nodes and bean arms exactly
    * one generation per process. The boot banner names it {@code rc-2026w49}.
    */
-  W49;
+  W49,
+
+  /**
+   * {@code rc-2026w51}, the generation after the Musashi respin. It shares the {@link #W49} wire
+   * and every W49 rule except the two this constant exists for: bytestring decoders refuse
+   * indefinite-length encodings (cardano-ledger #6326, see {@link
+   * #acceptsIndefiniteByteStrings()}), and a Plutus-legacy top-level transaction may declare a
+   * zero withdrawal without draining its reward account (CIP-0159, cardano-ledger #6329). No
+   * dijkstra-genesis declares it yet and {@link #arm(LeiosPrototype)} is not fed it at boot, so the
+   * default active prototype stays {@link #W49}-era Musashi behaviour.
+   */
+  W51;
 
   /** Top-level keys in a W42 or W49 dijkstra-genesis (the 24-key document). */
   public static final int W42_GENESIS_KEYS = 24;
@@ -106,15 +115,14 @@ public enum LeiosPrototype {
 
   /**
    * Whether a bytestring decoder of this generation accepts the indefinite-length encoding ({@code
-   * 0x5f} … break). {@code true} for every generation that exists today (Musashi reads chunked
-   * strings; rc-2026w50 reverts #6326 to keep it so). This is the one-line W51 readiness switch:
-   * when the respin adds a {@code W51} constant (see the class doc for why it must not land
-   * early), flipping this body to {@code !atLeast(W51)} makes every Dijkstra decoder that consults
-   * it — the exact {@code 0x5f} sites are listed in {@code DijkstraWitnessSet} (ledger-dijkstra) —
-   * refuse chunked strings, with no other ledger change.
+   * 0x5f} … break). {@code true} below {@link #W51} (Musashi reads chunked strings; rc-2026w50
+   * reverts #6326 to keep it so) and {@code false} from {@code W51} on, where cardano-ledger #6326
+   * makes bytestring decoders definite-length only. Every Dijkstra decoder that consults this —
+   * the exact {@code 0x5f} sites are listed in {@code DijkstraWitnessSet} (ledger-dijkstra) —
+   * refuses chunked strings under {@code W51} and is unchanged below it.
    */
   public boolean acceptsIndefiniteByteStrings() {
-    return true;
+    return !atLeast(W51);
   }
 
   /**

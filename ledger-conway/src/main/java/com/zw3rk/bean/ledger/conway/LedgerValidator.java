@@ -892,7 +892,14 @@ public final class LedgerValidator implements AdmissionRules {
      * {@code declared <= balance} — {@code withdrawalsThatExceedAccountBalance}, the Dijkstra
      * {@code prototype-2026w36} rule for a NON-legacy transaction.
      */
-    UP_TO_BALANCE
+    UP_TO_BALANCE,
+    /**
+     * {@code declared == 0 || declared == balance} — CIP-0159 (cardano-ledger #6329), the Dijkstra
+     * {@code W51} rule for a Plutus-legacy transaction: a zero withdrawal is a no-op that leaves
+     * any balance (e.g. a direct deposit) intact, a full withdrawal still drains exactly, and any
+     * other non-zero amount fails as {@link #EXACT_DRAIN} does ({@code IncompleteWithdrawals}).
+     */
+    ZERO_OR_EXACT_DRAIN
   }
 
   /**
@@ -992,9 +999,10 @@ public final class LedgerValidator implements AdmissionRules {
    * {@link #withdrawalRuleFor} against an explicit generation and resolved-input view.
    *
    * <pre>
-   *   mode(tx) = EXACT_DRAIN    when pre-W42
-   *            = EXACT_DRAIN    when atLeast(w42) and plutusLegacyMode(tx)
-   *            = UP_TO_BALANCE  when atLeast(w42) and not plutusLegacyMode(tx)
+   *   mode(tx) = EXACT_DRAIN          when pre-W42
+   *            = ZERO_OR_EXACT_DRAIN  when atLeast(w51) and plutusLegacyMode(tx)   (CIP-0159)
+   *            = EXACT_DRAIN          when atLeast(w42) and plutusLegacyMode(tx)
+   *            = UP_TO_BALANCE        when atLeast(w42) and not plutusLegacyMode(tx)
    * </pre>
    *
    * The comparison is {@code atLeast(W42)}: the up-to-balance rule arrived in w36 and W42 keeps it
@@ -1024,7 +1032,9 @@ public final class LedgerValidator implements AdmissionRules {
       return WithdrawalRule.EXACT_DRAIN;
     }
     return WitnessValidator.plutusLegacyMode(tx, witnessSet, utxo, subLevels)
-        ? WithdrawalRule.EXACT_DRAIN
+        ? (prototype.atLeast(LeiosPrototype.W51)
+            ? WithdrawalRule.ZERO_OR_EXACT_DRAIN
+            : WithdrawalRule.EXACT_DRAIN)
         : WithdrawalRule.UP_TO_BALANCE;
   }
 
@@ -6462,6 +6472,9 @@ public final class LedgerValidator implements AdmissionRules {
    *       well-formed reward account) → {@code WithdrawalsMissingAccounts};
    *   <li>{@link WithdrawalRule#EXACT_DRAIN}: the declared coin differs from the account's live
    *       balance → {@code IncompleteWithdrawals} carrying {@code Mismatch(supplied, expected)};
+   *   <li>{@link WithdrawalRule#ZERO_OR_EXACT_DRAIN} (CIP-0159, W51 legacy mode): a zero coin
+   *       passes against any balance, any other coin must equal the balance or it is the same
+   *       {@code IncompleteWithdrawals};
    *   <li>{@link WithdrawalRule#UP_TO_BALANCE}: the declared coin EXCEEDS the live balance → {@code
    *       ExceededBalancesInWithdrawals}, same {@code Mismatch} order;
    *   <li>otherwise the withdrawal is accepted — including a 0-lovelace withdrawal from a
@@ -6606,6 +6619,15 @@ public final class LedgerValidator implements AdmissionRules {
       switch (rule) {
         case EXACT_DRAIN -> {
           if (w.coin() != balance) {
+            incomplete.add(
+                new ConwayApplyTxErr.IncompleteWithdrawals.Mismatch(account, w.coin(), balance));
+          }
+        }
+        case ZERO_OR_EXACT_DRAIN -> {
+          // CIP-0159 (#6329): a zero withdrawal from a registered account is a no-op and passes
+          // whatever the balance; any other amount must still drain exactly, with the same
+          // IncompleteWithdrawals verdict EXACT_DRAIN gives (including declared > balance).
+          if (w.coin() != 0L && w.coin() != balance) {
             incomplete.add(
                 new ConwayApplyTxErr.IncompleteWithdrawals.Mismatch(account, w.coin(), balance));
           }

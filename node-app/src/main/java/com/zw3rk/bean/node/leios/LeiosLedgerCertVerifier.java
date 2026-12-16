@@ -257,7 +257,7 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
     // (the sink conflates a genesis parent with a not-yet-observed one; both refuse by default),
     // and a -1 certifying slot (the shadow paths) skips the timing judgement.
     if (com.zw3rk.bean.ledger.conway.LeiosPrototype.active()
-            == com.zw3rk.bean.ledger.conway.LeiosPrototype.W49
+            .atLeast(com.zw3rk.bean.ledger.conway.LeiosPrototype.W49)
         && certBytes != null
         && certifyingSlot >= 0) {
       EbFoldingBlockSink.CertVerdict timing = checkW49Timing(parentSlot, certifyingSlot);
