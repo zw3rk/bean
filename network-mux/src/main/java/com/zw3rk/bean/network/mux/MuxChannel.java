@@ -103,7 +103,7 @@ public final class MuxChannel {
       case 8 -> 1_408; // KeepAlive cookie
       case 10 -> 5_760; // PeerSharing request (4 * 1440)
       case 18 -> 65_536; // DemoLeiosNotify: only MsgRequestNext / MsgDone arrive here
-      case 19 -> 524_288; // DemoLeiosFetch: ~150 × 3 KiB bitmap requests
+      case 19 -> 1_048_576; // DemoLeiosFetch responder (upstream #2593: 1 MiB; initiator stays 66 MB)
       default -> MAX_MESSAGE_BYTES; // N2C / unknown
     };
   }

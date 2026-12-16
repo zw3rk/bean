@@ -83,7 +83,7 @@ final class MuxIngressCapTest {
     assertEquals(1_408, MuxChannel.ingressCapFor(8, true), "KeepAlive responder");
     assertEquals(5_760, MuxChannel.ingressCapFor(10, true), "PeerSharing responder");
     assertEquals(65_536, MuxChannel.ingressCapFor(18, true), "DemoLeiosNotify responder");
-    assertEquals(524_288, MuxChannel.ingressCapFor(19, true), "DemoLeiosFetch responder");
+    assertEquals(1_048_576, MuxChannel.ingressCapFor(19, true), "DemoLeiosFetch responder (1 MiB, #2593)");
     assertEquals(MuxChannel.MAX_MESSAGE_BYTES, MuxChannel.ingressCapFor(7, true), "N2C responder");
     assertEquals(MuxChannel.MAX_MESSAGE_BYTES, MuxChannel.ingressCapFor(99, true), "unknown");
     // Initiator direction keeps the reply-sized caps, and the 1-arg form delegates to it.

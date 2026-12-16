@@ -22,6 +22,7 @@ import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration
 import com.zw3rk.bean.network.protocols.leios.PhaseMarks;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -1914,9 +1915,14 @@ public final class LeiosRelayStore implements LeiosServable {
   /**
    * W49: one connection's record of what its LeiosNotify receiver has seen from us — the announcing
    * RBs (hash to slot, upstream {@code lnpsAnnouncedRbHashes}) and the (slot, seat) of every vote
-   * ({@code lnpsVotes}). Pruned to the immutable tip, as upstream prunes its peer state ({@code
-   * pruneLeiosNotifyToImmTip}, {@code Network/NodeToNode/LeiosNotify.hs:242-255}), and bounded.
-   * Not thread-safe: the serving thread owns it.
+   * ({@code lnpsVotes}). Pruned at {@code max(immutableTipSlot, maxSlot - MAX_VOTE_RETENTION_SLOTS)}
+   * and bounded. Upstream prunes to the immutable tip ({@code pruneLeiosNotifyToImmTip}, {@code
+   * Network/NodeToNode/LeiosNotify.hs:242-255}), but on Mainnet the immutable tip lags by {@code
+   * k=2160} slots (~12h), so tip-only pruning retained votes for half a day (ouroboros-consensus
+   * #2590/#2589 heap-bomb). A vote is only useful while its EB can still be certified — well inside
+   * {@code maxAnnouncementAgeRecv} (600s) — so retention is keyed to the newest slot seen instead.
+   * Seats are a {@link BitSet} per slot rather than a boxed-integer set per slot per peer. Not
+   * thread-safe: the serving thread owns it.
    */
   static final class W49VoteDiscipline {
     /** What to do with one vote on this connection. */
@@ -1929,9 +1935,25 @@ public final class LeiosRelayStore implements LeiosServable {
     /** Most announcing slots tracked; far above what one immutable-tip window holds. */
     static final int MAX_SLOTS = LeiosOfferDiscipline.MAX_TRACKED_POINTS;
 
+    /**
+     * Slots of history kept behind the highest announced slot: {@code maxAnnouncementAgeRecv}
+     * (600s at 1s/slot), well above any legitimate vote deadline plus skew, and 70x tighter than
+     * Mainnet's 12h immutable-tip lag.
+     */
+    static final long MAX_VOTE_RETENTION_SLOTS = 600L;
+
+    /**
+     * Largest voter id admitted to a slot's {@link BitSet}. Seats are Word16 on the wire, so this
+     * is generous headroom; anything beyond (or negative) is refused without allocating.
+     */
+    static final int MAX_VOTER_ID = 1_000_000;
+
     private final java.util.HashMap<java.nio.ByteBuffer, Long> slotOfRb = new java.util.HashMap<>();
     private final TreeMap<Long, java.util.Set<java.nio.ByteBuffer>> rbsBySlot = new TreeMap<>();
-    private final TreeMap<Long, java.util.Set<Integer>> seatsBySlot = new TreeMap<>();
+    private final TreeMap<Long, BitSet> seatsBySlot = new TreeMap<>();
+
+    /** The highest announced slot seen on this connection ({@code Long.MIN_VALUE} until one is). */
+    private long maxSlot = Long.MIN_VALUE;
 
     /** Record an announcement that goes out; one that names no parsable RB header is ignored. */
     void announced(DemoLeiosNotify.BlockAnnouncement announcement, long immutableTipSlot) {
@@ -1953,13 +1975,21 @@ public final class LeiosRelayStore implements LeiosServable {
       } catch (RuntimeException malformed) {
         return;
       }
-      prune(immutableTipSlot);
+      announcedRb(rb, slot, immutableTipSlot);
+    }
+
+    /** Record one announced RB hash at its slot; the shared core of {@link #announced}. */
+    void announcedRb(java.nio.ByteBuffer rb, long slot, long immutableTipSlot) {
+      if (slot > maxSlot) {
+        maxSlot = slot;
+      }
       if (slotOfRb.putIfAbsent(rb, slot) == null) {
         rbsBySlot.computeIfAbsent(slot, k -> new java.util.HashSet<>()).add(rb);
         while (rbsBySlot.size() > MAX_SLOTS) {
           forget(rbsBySlot.firstKey());
         }
       }
+      prune(immutableTipSlot);
     }
 
     /** Whether {@code vote} may go out now, recording it when it may. */
@@ -1969,18 +1999,49 @@ public final class LeiosRelayStore implements LeiosServable {
       if (slot == null) {
         return Verdict.UNANNOUNCED;
       }
-      if (!seatsBySlot.computeIfAbsent(slot, k -> new java.util.HashSet<>()).add(vote.voterId())) {
+      int voterId = vote.voterId();
+      if (voterId < 0 || voterId > MAX_VOTER_ID) {
+        // Fail closed without touching a BitSet: setting a huge bit would allocate a giant array
+        // (the heap-bomb shape), and a negative/huge seat is never a legitimate Word16 voter.
         return Verdict.REPEATED;
       }
+      BitSet seats = seatsBySlot.computeIfAbsent(slot, k -> new BitSet());
+      if (seats.get(voterId)) {
+        return Verdict.REPEATED;
+      }
+      seats.set(voterId);
       return Verdict.SEND;
     }
 
-    /** Forget what lies below the immutable tip: upstream judges a vote there too late anyway. */
+    /**
+     * Forget what lies below {@code max(immutableTipSlot, maxSlot - MAX_VOTE_RETENTION_SLOTS)}:
+     * upstream judges a vote there too late anyway, and on Mainnet the immutable tip alone would
+     * retain nearly half a day of votes.
+     */
     private void prune(long immutableTipSlot) {
-      while (!rbsBySlot.isEmpty() && rbsBySlot.firstKey() < immutableTipSlot) {
+      long effectiveFloor = immutableTipSlot;
+      if (maxSlot != Long.MIN_VALUE) {
+        effectiveFloor = Math.max(effectiveFloor, maxSlot - MAX_VOTE_RETENTION_SLOTS);
+      }
+      while (!rbsBySlot.isEmpty() && rbsBySlot.firstKey() < effectiveFloor) {
         forget(rbsBySlot.firstKey());
       }
-      seatsBySlot.headMap(immutableTipSlot).clear();
+      seatsBySlot.headMap(effectiveFloor).clear();
+    }
+
+    /** Test seam: the highest announced slot seen so far. */
+    long maxSlotForTest() {
+      return maxSlot;
+    }
+
+    /** Test seam: how many announcing slots are currently retained. */
+    int trackedSlotCountForTest() {
+      return rbsBySlot.size();
+    }
+
+    /** Test seam: how many slots currently have a recorded seat set. */
+    int trackedSeatSlotCountForTest() {
+      return seatsBySlot.size();
     }
 
     private void forget(long slot) {
