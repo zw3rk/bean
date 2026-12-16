@@ -192,7 +192,9 @@ final class Regression_n_sink_bearer_ingress_aggregate {
   @Timeout(120)
   @DisplayName("N-SINK: a flood spread across channels is stopped by the per-bearer aggregate")
   void aFloodSpreadAcrossChannelsIsStoppedByTheAggregate() throws Exception {
-    FloodBearer bearer = new FloodBearer(false, null);
+    // W50: M=1 below — the peer RESPONDS on 3/18/19 onto our initiator channels (large reply
+    // caps). As M=0 requests the responder caps (80 KiB / 64 KiB / 512 KiB) would fire first.
+    FloodBearer bearer = new FloodBearer(true, null);
     Mux mux = new Mux(bearer, 0, Mux.N2N_PROTOCOLS);
     mux.start();
 
@@ -208,10 +210,15 @@ final class Regression_n_sink_bearer_ingress_aggregate {
             + " fired");
     long delivered = bearer.deliveredBytes;
     long budget = Mux.DEFAULT_MAX_INGRESS_BUFFERED_BYTES;
+    // W50: the aggregate sums backing-aware reported bytes (a >1 MiB array charges its full
+    // length), so the trip lands at fewer DELIVERED bytes than the budget — the reported total
+    // is what passed the budget, and is what must be shown past it.
     assertTrue(
-        delivered > budget,
-        "the flood must actually have PASSED the budget before being cut — otherwise the bound is"
-            + " not what stopped it (delivered "
+        mux.bufferedIngressBytes() > budget,
+        "the reported backlog must actually have PASSED the budget before being cut — otherwise"
+            + " the bound is not what stopped it (reported "
+            + mux.bufferedIngressBytes()
+            + ", delivered "
             + delivered
             + ", budget "
             + budget
@@ -250,10 +257,10 @@ final class Regression_n_sink_bearer_ingress_aggregate {
     // reader, exactly as a real peer bounded by its own protocol windows is. The point is that
     // draining keeps the BACKLOG near zero however much flows through.
     java.util.concurrent.Semaphore credits = new java.util.concurrent.Semaphore(4);
-    FloodBearer bearer = new FloodBearer(false, credits);
+    FloodBearer bearer = new FloodBearer(true, credits);
     Mux mux = new Mux(bearer, 0, Mux.N2N_PROTOCOLS).maxIngressBufferedBytes(256 * 1024);
     for (int id : SPREAD_IDS) {
-      MuxChannel channel = mux.responderChannel(id);
+      MuxChannel channel = mux.channel(id); // W50: M=1 peer responses land here (see flood test)
       Thread.ofVirtual()
           .start(
               () -> {

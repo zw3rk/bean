@@ -71,12 +71,42 @@ final class MuxIngressCapTest {
   }
 
   @Test
+  void responderCapsAreDirectionalAndTighterForRequests() {
+    // W50: responder=true receives the peer's initiator REQUESTS — small by protocol.
+    assertEquals(5_760, MuxChannel.ingressCapFor(0, true), "Handshake responder");
+    assertEquals(73_728, MuxChannel.ingressCapFor(2, true), "ChainSync responder (~72 KiB)");
+    assertEquals(81_920, MuxChannel.ingressCapFor(3, true), "BlockFetch responder (~80 KiB)");
+    assertEquals(
+        MuxChannel.TX_SUBMISSION2_MAX_MESSAGE_BYTES,
+        MuxChannel.ingressCapFor(4, true),
+        "TxSubmission2 responder still receives tx bodies");
+    assertEquals(1_408, MuxChannel.ingressCapFor(8, true), "KeepAlive responder");
+    assertEquals(5_760, MuxChannel.ingressCapFor(10, true), "PeerSharing responder");
+    assertEquals(65_536, MuxChannel.ingressCapFor(18, true), "DemoLeiosNotify responder");
+    assertEquals(524_288, MuxChannel.ingressCapFor(19, true), "DemoLeiosFetch responder");
+    assertEquals(MuxChannel.MAX_MESSAGE_BYTES, MuxChannel.ingressCapFor(7, true), "N2C responder");
+    assertEquals(MuxChannel.MAX_MESSAGE_BYTES, MuxChannel.ingressCapFor(99, true), "unknown");
+    // Initiator direction keeps the reply-sized caps, and the 1-arg form delegates to it.
+    assertEquals(462_000, MuxChannel.ingressCapFor(2, false), "ChainSync initiator");
+    assertEquals(23_068_694, MuxChannel.ingressCapFor(3, false), "BlockFetch initiator");
+    assertEquals(721_424, MuxChannel.ingressCapFor(4, false), "TxSubmission2 initiator");
+    assertEquals(
+        MuxChannel.MAX_MESSAGE_BYTES, MuxChannel.ingressCapFor(18, false), "LeiosNotify initiator");
+    assertEquals(
+        MuxChannel.MAX_MESSAGE_BYTES, MuxChannel.ingressCapFor(19, false), "LeiosFetch initiator");
+    assertEquals(
+        MuxChannel.ingressCapFor(2, false), MuxChannel.ingressCapFor(2), "1-arg delegates");
+    assertEquals(
+        MuxChannel.ingressCapFor(3, false), MuxChannel.ingressCapFor(3), "1-arg delegates");
+  }
+
+  @Test
   void chainSyncChannelTearsDownAboveItsCapButToleratesLegitTraffic() {
-    int cap = MuxChannel.ingressCapFor(2); // 462_000
-    MuxChannel ok = new MuxChannel(null, 2, true, cap);
+    int cap = MuxChannel.ingressCapFor(2); // 462_000 — the initiator (reply) direction
+    MuxChannel ok = new MuxChannel(null, 2, false, cap);
     assertDoesNotThrow(() -> ok.deliver(new byte[400_000], 0, 400_000), "under the ChainSync cap");
 
-    MuxChannel over = new MuxChannel(null, 2, true, cap);
+    MuxChannel over = new MuxChannel(null, 2, false, cap);
     assertThrows(
         MuxException.class,
         () -> over.deliver(new byte[cap + 1], 0, cap + 1),

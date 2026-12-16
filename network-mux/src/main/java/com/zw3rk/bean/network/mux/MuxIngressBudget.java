@@ -48,10 +48,32 @@ public final class MuxIngressBudget {
    */
   static final long BUDGET_PER_CONNECTION_BYTES = 2L << 20;
 
+  /**
+   * W50 floor for the heap clamp: below a 16 MiB heap quarter the clamp never goes lower than
+   * this, so a tiny/test JVM still gets a usable (if small) budget instead of a degenerate one.
+   */
+  static final long HEAP_CLAMP_FLOOR_BYTES = 16L << 20;
+
   /** The node-wide default for a listener admitting {@code maxConnections} inbound bearers. */
   public static long defaultForConnections(int maxConnections) {
-    return Math.max(
-        MIN_BUDGET_BYTES, (long) Math.max(1, maxConnections) * BUDGET_PER_CONNECTION_BYTES);
+    return defaultForConnections(maxConnections, Runtime.getRuntime().maxMemory());
+  }
+
+  /**
+   * As above against an explicit heap size (the seam that lets tests pin the clamp without
+   * resizing the JVM). The connection-scaled budget is clamped to at most a quarter of the heap:
+   * 256 connections at 2 MiB each is 512 MiB of parked backlog that must not be promised on a 1
+   * GiB heap. The clamp floors at {@link #HEAP_CLAMP_FLOOR_BYTES}; when a quarter of the heap is
+   * at least {@link #MIN_BUDGET_BYTES} the 64 MiB floor is unaffected, because the desired budget
+   * already carries it and the clamp is above it.
+   */
+  static long defaultForConnections(int maxConnections, long maxHeapBytes) {
+    long desired =
+        Math.max(
+            MIN_BUDGET_BYTES, (long) Math.max(1, maxConnections) * BUDGET_PER_CONNECTION_BYTES);
+    long heapQuarter = maxHeapBytes > 0 ? maxHeapBytes / 4 : 0;
+    long clamp = Math.max(HEAP_CLAMP_FLOOR_BYTES, heapQuarter);
+    return Math.min(desired, clamp);
   }
 
   private final long capBytes;

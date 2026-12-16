@@ -795,7 +795,7 @@ public final class LeiosRelayStore implements LeiosServable {
       // The charge above may have pushed THIS point (the oldest in retention order) out. Offering
       // it would announce bytes no longer held: the downstream BlockRequest would find no body and
       // wait out its reply deadline.
-      if (retentionOrder.contains(point)) {
+      if (retentionOrder.contains(point) && holdsFullClosure(point)) {
         append(new DemoLeiosNotify.BlockTxsOffer(point), null);
       }
       marks.mark("demoTxsInsert");
@@ -1446,6 +1446,34 @@ public final class LeiosRelayStore implements LeiosServable {
   }
 
   /**
+   * W50 (consensus#2513): whether the held closure may be OFFERED as {@code BlockTxsOffer} —
+   * i.e. whether this store holds the EB's FULL closure, not a partial deposit. Every production
+   * caller deposits only hash-verified complete closures ({@code LeiosEbFollower.pullClosure}
+   * deposits solely at {@code missing == 0}; the producer mirrors its own forged EB), but {@link
+   * #putTxs} itself did not check, so a partial or short deposit was offered downstream exactly
+   * like a complete one. When the EB body is held the count is verifiable without hashing — the
+   * held list must be non-empty and exactly the reference count (an empty-reference EB is never
+   * offered; cf. ZD48) — and a mismatch suppresses the offer at every emission point. When no
+   * body is held the count cannot be judged here and the depositing caller's completeness
+   * contract stands, as before. Hash verification remains the depositor's duty on the way in
+   * and {@link #txsFor}'s at the fold boundary.
+   */
+  private boolean holdsFullClosure(DemoPoint point) {
+    if (!haveTxs.contains(point)) {
+      return false;
+    }
+    List<byte[]> txs = ebTxs.get(point);
+    if (txs == null || txs.isEmpty()) {
+      return false;
+    }
+    DemoLeiosFetch.Block eb = ebs.get(point);
+    if (eb == null) {
+      return true;
+    }
+    return !eb.references().isEmpty() && txs.size() == eb.references().size();
+  }
+
+  /**
    * B3.4b (lode/plan/leios-block-adoption-milestone.md): the stored transaction bodies of the EB
    * <b>{@code ebHash} announced at {@code slot}</b>, if held — the source an {@code
    * EbFoldingBlockSink} uses to fold a certified EB's spends into the UTxO at RB adoption. Returns
@@ -1690,7 +1718,7 @@ public final class LeiosRelayStore implements LeiosServable {
           seed.add(
               new DemoLeiosNotify.BlockOffer(
                   p, sizes == null ? eb.totalTxBytes() : sizes.totalTxBytes()));
-          if (haveTxs.contains(p)) {
+          if (holdsFullClosure(p)) {
             seed.add(new DemoLeiosNotify.BlockTxsOffer(p));
           }
         }
@@ -2369,7 +2397,16 @@ public final class LeiosRelayStore implements LeiosServable {
         return null; // a delivery-only node: the local observer's, nothing to serve
       }
       if (wire == WireGeneration.W36) {
-        return notification instanceof DemoLeiosNotify.BlockAnnouncement ? null : notification;
+        if (notification instanceof DemoLeiosNotify.BlockAnnouncement) {
+          return null;
+        }
+        // W50: a closure offer logged before its EB body arrived (or since found short against
+        // it) is suppressed at delivery time, not only at deposit — consensus#2513.
+        if (notification instanceof DemoLeiosNotify.BlockTxsOffer t
+            && !holdsFullClosure(t.point())) {
+          return null;
+        }
+        return notification;
       }
       return switch (notification) {
         case DemoLeiosNotify.BlockAnnouncement announcement ->
@@ -2403,7 +2440,7 @@ public final class LeiosRelayStore implements LeiosServable {
       if (ebs.containsKey(point)) {
         heldOffers.add(new HeldPart(point, OFFERED_BODY, appendedNanos));
       }
-      if (haveTxs.contains(point)) {
+      if (holdsFullClosure(point)) {
         heldOffers.add(new HeldPart(point, OFFERED_CLOSURE, appendedNanos));
       }
       traceEbLag("announcement", point, appendedNanos);
@@ -2438,8 +2475,8 @@ public final class LeiosRelayStore implements LeiosServable {
         long offered = sizes == null ? LeiosOfferDiscipline.offeredSize(eb) : sizes.offeredSize();
         message = new DemoLeiosNotify.BlockOffer(point, offered);
       } else {
-        if (!haveTxs.contains(point)) {
-          return null;
+        if (!holdsFullClosure(point)) {
+          return null; // W50: never offer a partial closure (consensus#2513)
         }
         message = new DemoLeiosNotify.BlockTxsOffer(point);
       }

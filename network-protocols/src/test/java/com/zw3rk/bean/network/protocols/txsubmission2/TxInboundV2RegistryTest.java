@@ -296,6 +296,26 @@ final class TxInboundV2RegistryTest {
   }
 
   @Test
+  void anOmittedTxCanBeReannouncedAndRefetchedByTheSamePeer() {
+    // W50 (network#5490): an omission (the tx left the peer's mempool between announce and
+    // request) must not become a permanent suppression — when the peer re-announces the txid,
+    // the same peer can claim it again.
+    TxInboundV2Registry r = registry();
+    TxInboundV2Registry.Peer a = r.join("a");
+    var x = id(1);
+    assertEquals(List.of(x), r.advertise(a, List.of(x), t -> false));
+    assertEquals(List.of(x), r.claim(a, List.of(x), List.of()));
+    r.omit(a, key(x)); // body omitted: lease released, attempt dropped
+    advance(250 * MS);
+    assertEquals(
+        List.of(x),
+        r.advertise(a, List.of(x), t -> false),
+        "a re-announcement after omission is active again, not suppressed");
+    assertEquals(
+        List.of(x), r.claim(a, List.of(x), List.of()), "and claimable by the same peer again");
+  }
+
+  @Test
   void anAcceptedTxIsRetainedSoLaterAdvertisersNeitherFetchNorWait() {
     TxInboundV2Registry r = registry();
     TxInboundV2Registry.Peer a = r.join("a");

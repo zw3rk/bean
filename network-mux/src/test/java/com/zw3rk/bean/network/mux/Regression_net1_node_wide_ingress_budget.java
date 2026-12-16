@@ -61,7 +61,10 @@ final class Regression_net1_node_wide_ingress_budget {
 
     ParkingBearer() {
       byte[] payload = cborFillerItem();
-      byte[] header = new SduHeader(0, 3, false, payload.length).encode();
+      // W50: M=1 — the peer's BlockFetch RESPONDER sends bodies to our initiator channel (23 MiB
+      // cap). The responder direction (M=0 requests, 80 KiB cap) could not park this burst; the
+      // parked-reply shape is the legitimate large-backlog case the shared budget exists for.
+      byte[] header = new SduHeader(0, 3, true, payload.length).encode();
       data = new byte[(header.length + payload.length) * SDUS_PER_BEARER];
       for (int i = 0; i < SDUS_PER_BEARER; i++) {
         int off = i * (header.length + payload.length);
@@ -99,9 +102,20 @@ final class Regression_net1_node_wide_ingress_budget {
 
   @Test
   void budgetScalesWithTheConnectionCap() {
-    assertEquals(512L << 20, MuxIngressBudget.defaultForConnections(256));
-    assertEquals(64L << 20, MuxIngressBudget.defaultForConnections(1));
-    assertEquals(64L << 20, MuxIngressBudget.defaultForConnections(0));
+    // W50: through the heap seam, so the values do not depend on the test JVM's -Xmx. A 3 GiB
+    // heap's quarter (768 MiB) does not bind the 256-connection desire (512 MiB); a 1 GiB heap's
+    // quarter (256 MiB) clamps it.
+    assertEquals(512L << 20, MuxIngressBudget.defaultForConnections(256, 3L << 30));
+    assertEquals(256L << 20, MuxIngressBudget.defaultForConnections(256, 1L << 30));
+    assertEquals(64L << 20, MuxIngressBudget.defaultForConnections(1, 1L << 30));
+    assertEquals(64L << 20, MuxIngressBudget.defaultForConnections(0, 1L << 30));
+    // The public default is the same computation against the live heap: never above its quarter
+    // (unless the 16 MiB floor binds on a tiny heap), never below the floor.
+    long live = MuxIngressBudget.defaultForConnections(256);
+    long quarter = Math.max(16L << 20, Runtime.getRuntime().maxMemory() / 4);
+    assertTrue(
+        live <= quarter && live >= (16L << 20),
+        "live default must respect the heap clamp (live=" + live + ", quarter=" + quarter + ")");
   }
 
   @Test

@@ -69,14 +69,42 @@ public final class MuxChannel {
    * are legitimately large — as do unknown ids.
    */
   static int ingressCapFor(int protocolId) {
+    return ingressCapFor(protocolId, false);
+  }
+
+  /**
+   * Directional cap (W50): what we receive on a channel depends on our role. As <b>initiator</b> we
+   * receive the peer's responder replies — a BlockFetch batch or a ChainSync catch-up can
+   * legitimately be megabytes, so the upstream {@code maximumIngressQueue} values apply. As
+   * <b>responder</b> we receive the peer's initiator <em>requests</em>, which are small: a
+   * BlockFetch range point, a ChainSync tip/intersect, a keep-alive cookie. A symmetric cap lets
+   * an inbound peer park the initiator-sized allowance (23 MB on BlockFetch) on a channel whose
+   * legitimate inbound ceiling is ~80 KiB — the responder-direction values below are upstream's
+   * request-side bounds. TxSubmission2 is the exception: both directions carry transaction
+   * bodies, so its cap does not narrow.
+   */
+  static int ingressCapFor(int protocolId, boolean responder) {
+    if (!responder) {
+      return switch (protocolId) {
+        case 0 -> 5_760; // Handshake (N2N + N2C): 4 * 1440
+        case 2 -> 462_000; // ChainSync replies (300*1400*1.1)
+        case 3 -> 23_068_694; // BlockFetch bodies (max(10*2097154,…)*1.1)
+        case 4 -> TX_SUBMISSION2_MAX_MESSAGE_BYTES;
+        case 8 -> 1_408; // KeepAlive
+        case 10 -> 5_760; // PeerSharing: 4 * 1440 (≤255 addrs * 16B, one TCP initial window)
+        default -> MAX_MESSAGE_BYTES; // N2C (5/6/7/9), Leios initiator replies, unknown
+      };
+    }
     return switch (protocolId) {
-      case 0 -> 5_760; // Handshake (N2N + N2C): 4 * 1440
-      case 2 -> 462_000; // ChainSync
-      case 3 -> 23_068_694; // BlockFetch
-      case 4 -> TX_SUBMISSION2_MAX_MESSAGE_BYTES;
-      case 8 -> 1_408; // KeepAlive
-      case 10 -> 5_760; // PeerSharing: 4 * 1440 (≤255 addrs * 16B, one TCP initial window)
-      default -> MAX_MESSAGE_BYTES; // N2C (5/6/7/9) + unknown
+      case 0 -> 5_760; // Handshake request (4 * 1440)
+      case 2 -> 73_728; // ChainSync requests (~72 KiB)
+      case 3 -> 81_920; // BlockFetch range requests (~80 KiB)
+      case 4 -> TX_SUBMISSION2_MAX_MESSAGE_BYTES; // responder receives tx bodies — unchanged
+      case 8 -> 1_408; // KeepAlive cookie
+      case 10 -> 5_760; // PeerSharing request (4 * 1440)
+      case 18 -> 65_536; // DemoLeiosNotify: only MsgRequestNext / MsgDone arrive here
+      case 19 -> 524_288; // DemoLeiosFetch: ~150 × 3 KiB bitmap requests
+      default -> MAX_MESSAGE_BYTES; // N2C / unknown
     };
   }
 
@@ -140,16 +168,38 @@ public final class MuxChannel {
   private long droppedAfterClose;
 
   /**
-   * N-SINK: the un-decoded bytes this channel currently holds, published for the bearer's AGGREGATE
-   * budget ({@code Mux.ingressLoop}). Written only under {@link #lock}, in step with {@link
-   * #readPos}/{@link #writePos}; volatile so the single ingress thread can total the bearer's
-   * channels without taking every channel's lock on every SDU.
+   * N-SINK: the ingress bytes this channel currently <em>reports</em>, published for the bearer's
+   * AGGREGATE budget ({@code Mux.ingressLoop}). Written only under {@link #lock}, in step with
+   * {@link #readPos}/{@link #writePos}; volatile so the single ingress thread can total the
+   * bearer's channels without taking every channel's lock on every SDU.
    *
    * <p>Why an aggregate is needed at all: {@link #maxMessageBytes} bounds ONE channel, and a peer
    * simply uses many. Ten admitted ids in two directions came to ~119 MiB per inbound connection,
    * parked one byte below each per-channel cap and held open with a KeepAlive.
+   *
+   * <p>W50: the reported value is {@link #reportedBufferedBytes()} — the logical un-decoded bytes,
+   * but never less than the pinned backing array once {@link #buf} has grown past {@link
+   * #SHRINK_THRESHOLD}. Doubling growth pins a 16 MiB array for 8 MiB + 1 B of parked bytes; charging
+   * only the logical bytes let exactly that 2× pass under both the per-bearer aggregate and the
+   * node-wide budget. Every writer of this field (append, compact, discard) derives it from the
+   * same helper, and every retraction subtracts the field's previous value, so drain/close always
+   * retracts precisely what was reported — never a leak, never a negative.
    */
   private volatile int bufferedBytes;
+
+  /**
+   * The ingress bytes to report for the current buffer state. Caller holds {@link #lock}. An empty
+   * buffer reports 0 even though the baseline array is pinned (it is released/reused, not peer-
+   * driven heap); a non-empty buffer grown past the shrink threshold reports the whole array,
+   * because the whole array is heap the peer is pinning.
+   */
+  private int reportedBufferedBytes() {
+    int logical = writePos - readPos;
+    if (logical <= 0) {
+      return 0;
+    }
+    return buf.length > SHRINK_THRESHOLD ? Math.max(logical, buf.length) : logical;
+  }
 
   // Diagnostic activity counters (for the mux drop log): how much this channel sent/received and
   // how
@@ -908,7 +958,7 @@ public final class MuxChannel {
     System.arraycopy(data, off, buf, writePos, len);
     writePos += len;
     int before = bufferedBytes;
-    bufferedBytes = writePos - readPos; // N-SINK: publish for the bearer's aggregate budget
+    bufferedBytes = reportedBufferedBytes(); // N-SINK/W50: publish backing-aware, see field doc
     if (mux != null) {
       mux.addBufferedIngressBytes((long) bufferedBytes - before);
     }
@@ -964,7 +1014,7 @@ public final class MuxChannel {
       readPos = 0;
     }
     int before = bufferedBytes;
-    bufferedBytes = writePos - readPos; // N-SINK: publish for the bearer's aggregate budget
+    bufferedBytes = reportedBufferedBytes(); // N-SINK/W50: publish backing-aware, see field doc
     resetFrame(); // the framed item is gone; frame the next message from the new readPos
     // NET3-1: the drain above lowered this bearer's backlog without a new inbound SDU, so the
     // ingress loop will not report it — release the drained bytes from the node-wide budget now.

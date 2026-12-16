@@ -1004,7 +1004,10 @@ public final class Mux implements AutoCloseable {
               k,
               kk ->
                   new MuxChannel(
-                      this, protocolId, responder, MuxChannel.ingressCapFor(protocolId)));
+                      this,
+                      protocolId,
+                      responder,
+                      MuxChannel.ingressCapFor(protocolId, responder)));
     }
     // If the mux has already torn down, a freshly-created channel must reflect
     // that so a subsequent receive() fails fast instead of blocking forever.
@@ -1276,7 +1279,10 @@ public final class Mux implements AutoCloseable {
       // MUX-A1: a single SDU cannot legitimately exceed the protocol's reassembly cap (the node's
       // per-protocol ingress queue bounds it the same way), so reject an over-cap SDU before
       // allocating its payload — a conformant SDU is at most the egress SDU size, under the cap.
-      int sduCap = MuxChannel.ingressCapFor(protocolId);
+      // W50: the cap follows the direction we RECEIVE this SDU on — our responder channel when
+      // the peer sent it as initiator (M=0), our initiator channel when it sent as responder
+      // (M=1) — exactly the channel channelFor(protocolId, !fromResponder) routes it to.
+      int sduCap = MuxChannel.ingressCapFor(protocolId, !fromResponder);
       if (length > sduCap) {
         throw new MuxException(
             "SDU length " + length + " for mini-protocol " + protocolId + " exceeds cap " + sduCap);
