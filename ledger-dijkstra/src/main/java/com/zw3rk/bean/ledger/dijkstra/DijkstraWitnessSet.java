@@ -63,6 +63,27 @@ import java.util.Set;
  * So the reused Conway witness decode (keys 0-7) is byte-correct for the w35 and w36 witness set,
  * and no V4 witness-set arm needs handling for them.
  *
+ * <p><b>Indefinite-length byte strings ({@code 0x5f}) — the #6326 sites.</b> Cardano-ledger
+ * #6326 makes bytestring decoders accept definite-length encodings only; rc-2026w50 reverts it for
+ * Musashi and rc-2026w51 / node 11.3 is expected to re-land it. Every site in this file that today
+ * accepts a chunked string is therefore gated on {@link
+ * LeiosPrototype#acceptsIndefiniteByteStrings()} <em>where the generation is at hand</em> — flipping
+ * W51 is the one-line switch in {@code LeiosPrototype} plus arming the generation:
+ *
+ * <ul>
+ *   <li>{@link #byteStringSize(CborReader, LeiosPrototype)} — its explicit {@code 0x5f} branch (the
+ *       checked native-script key-hash and guard-credential sizes, via {@code requireSize} /
+ *       {@code readCredential});
+ *   <li>{@code requirePlutusV4Scripts} — each key-8 item read through {@code readByteString};
+ *   <li>the scan path ({@code recognise} → {@code scanOneNativeScript}) threading its {@code
+ *       prototype} into the two sites above.
+ * </ul>
+ *
+ * <p>Outside this file, chunked strings are also accepted by the shared {@code
+ * CborReader.readByteString} underneath the Conway-typed witness/native-script decoders
+ * ledger-conway runs at decoder version 12; refusing {@code 0x5f} there is the W51 decoder-version
+ * work, not this file's, and is deliberately not duplicated here.
+ *
  * <p><b>Plutus V4 — witness-set key 8 from rc-2026w41.</b> The rc-2026w41 CDDL ({@link
  * PinnedCddl#W41_COMMIT}, {@code dijkstra.cddl:871}) adds {@code ? 8 :
  * nonempty_set<plutus_v4_script>}, and that ledger makes PlutusV4 the era's highest language
@@ -137,7 +158,7 @@ public final class DijkstraWitnessSet {
         i++;
         long key = r.readUInt();
         if (key == KEY_NATIVE_SCRIPTS) {
-          requireGuard |= scanNativeScripts(r, false);
+          requireGuard |= scanNativeScripts(r, false, prototype);
         } else if (key == KEY_REDEEMERS) {
           if (scanRedeemers(r)) {
             return Novelty.GUARDING_REDEEMER; // Plutus guard — the stronger (phase-2) deferral
@@ -164,7 +185,8 @@ public final class DijkstraWitnessSet {
    * ({@code 1}/{@code 2}) and {@code script_n_of_k} ({@code 3}) with an explicit work-stack
    * (CBOR-DEPTH: no recursion), skips leaf payloads, and reports tag 6.
    */
-  private static boolean scanNativeScripts(CborReader r, boolean checkSizes) {
+  private static boolean scanNativeScripts(
+      CborReader r, boolean checkSizes, LeiosPrototype prototype) {
     if (r.peekMajorType() == 6) {
       r.readTag(); // optional 258 set tag
     }
@@ -176,7 +198,7 @@ public final class DijkstraWitnessSet {
     // set's remaining keys (e.g. a following redeemers key 5). We only OR the per-script result.
     while (indef ? !r.tryReadBreak() : i < count) {
       i++;
-      found |= scanOneNativeScript(r, checkSizes);
+      found |= scanOneNativeScript(r, checkSizes, prototype);
     }
     return found;
   }
@@ -192,7 +214,8 @@ public final class DijkstraWitnessSet {
    * work stack is one open container: {@code {sub-scripts still to read (-1: indefinite), head
    * indefinite}}.
    */
-  private static boolean scanOneNativeScript(CborReader r, boolean checkSizes) {
+  private static boolean scanOneNativeScript(
+      CborReader r, boolean checkSizes, LeiosPrototype prototype) {
     boolean found = false;
     Deque<long[]> open = new ArrayDeque<>();
     boolean readHead = true;
@@ -205,14 +228,14 @@ public final class DijkstraWitnessSet {
       boolean container = false;
       if (tag == NATIVE_SCRIPT_REQUIRE_GUARD_TAG) {
         if (checkSizes) {
-          readCredential(r);
+          readCredential(r, prototype);
         } else {
           r.skipValue(); // script_require_guard = [6, credential] — consume the credential
         }
         found = true;
       } else if (tag == 0) {
         if (checkSizes) {
-          requireSize(r, 28, "native script key hash");
+          requireSize(r, 28, "native script key hash", prototype);
         } else {
           r.skipValue(); // script_pubkey = [0, addr_keyhash]
         }
@@ -282,7 +305,8 @@ public final class DijkstraWitnessSet {
    * equal); and not empty ({@code "Empty list of scripts is not allowed"}, {@code TxWits.hs:767}).
    * The Dijkstra era makes a V4 script of any bytes ({@code Dijkstra/Scripts.hs:487-492}).
    */
-  private static List<WitnessSet.PlutusScript> requirePlutusV4Scripts(CborReader r) {
+  private static List<WitnessSet.PlutusScript> requirePlutusV4Scripts(
+      CborReader r, LeiosPrototype prototype) {
     if (r.peekMajorType() == 6) {
       long tag = r.readTag();
       if (tag != 258) {
@@ -294,6 +318,7 @@ public final class DijkstraWitnessSet {
     Set<ByteBuffer> seen = new HashSet<>();
     List<WitnessSet.PlutusScript> scripts = new ArrayList<>();
     for (long i = 0; count < 0 ? !r.tryReadBreak() : i < count; i++) {
+      requireDefiniteByteString(r, prototype); // #6326: definite-only from W51
       byte[] script = CborSegments.bytes(r.readByteString());
       if (!seen.add(ByteBuffer.wrap(script))) {
         throw new IllegalStateException(
@@ -333,7 +358,7 @@ public final class DijkstraWitnessSet {
     long n = r.readMapHeader();
     for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
       if (r.readUInt() == KEY_PLUTUS_V4_SCRIPTS) {
-        return requirePlutusV4Scripts(r);
+        return requirePlutusV4Scripts(r, prototype);
       }
       r.skipValue();
     }
@@ -356,23 +381,23 @@ public final class DijkstraWitnessSet {
     if (key8Value == null) {
       return List.of();
     }
-    return requirePlutusV4Scripts(new CborReader(key8Value));
+    return requirePlutusV4Scripts(new CborReader(key8Value), prototype);
   }
 
   /** {@code credential = [0 / 1, hash28]}, either spelling. */
-  private static void readCredential(CborReader r) {
+  private static void readCredential(CborReader r, LeiosPrototype prototype) {
     StrictCborReader sr = new StrictCborReader(r);
     boolean indef = sr.readRecordHeader(2);
     long kind = r.readUInt();
     if (kind != 0 && kind != 1) {
       throw new TxFieldRefused("guard credential type must be 0 or 1 (got " + kind + ")");
     }
-    requireSize(r, 28, "guard credential hash");
+    requireSize(r, 28, "guard credential hash", prototype);
     sr.readRecordEnd(indef);
   }
 
-  private static void requireSize(CborReader r, int size, String what) {
-    long got = byteStringSize(r);
+  private static void requireSize(CborReader r, int size, String what, LeiosPrototype prototype) {
+    long got = byteStringSize(r, prototype);
     if (got != size) {
       throw new TxFieldRefused(what + " must be " + size + " bytes (got " + got + ")");
     }
@@ -388,12 +413,53 @@ public final class DijkstraWitnessSet {
    * refuses it.
    */
   static long byteStringSize(CborReader r) {
+    return byteStringSize(r, LeiosPrototype.active());
+  }
+
+  /**
+   * {@link #byteStringSize(CborReader)} at {@code prototype}: under a generation whose {@link
+   * LeiosPrototype#acceptsIndefiniteByteStrings()} is false (W51, #6326) a {@code 0x5f} head is
+   * refused before any chunk is read; every current generation accepts it exactly as before.
+   */
+  static long byteStringSize(CborReader r, LeiosPrototype prototype) {
+    return byteStringSize(r, prototype.acceptsIndefiniteByteStrings());
+  }
+
+  /**
+   * {@link #byteStringSize(CborReader)} under an explicit definite-only switch: {@code false}
+   * refuses a {@code 0x5f} head before any chunk is read (the #6326 behavior, exercised directly
+   * by tests until a W51 generation exists to carry it through {@link LeiosPrototype}).
+   */
+  static long byteStringSize(CborReader r, boolean acceptsIndefiniteByteStrings) {
     if (r.hasRemaining()
         && r.peekMajorType() == 2
         && r.copyBytes(r.position(), r.position() + 1)[0] == (byte) 0x5F) {
+      requireDefiniteByteString(r, acceptsIndefiniteByteStrings, true);
       return indefiniteByteStringSize(r.readRawItem());
     }
     return r.readByteString().byteSize();
+  }
+
+  /** Refuse a {@code 0x5f} head at the cursor when {@code prototype} is definite-only (#6326). */
+  private static void requireDefiniteByteString(CborReader r, LeiosPrototype prototype) {
+    requireDefiniteByteString(r, prototype.acceptsIndefiniteByteStrings(), false);
+  }
+
+  private static void requireDefiniteByteString(
+      CborReader r, boolean acceptsIndefiniteByteStrings, boolean headIsIndefiniteByteString) {
+    if (acceptsIndefiniteByteStrings) {
+      return;
+    }
+    boolean indefinite =
+        headIsIndefiniteByteString
+            || (r.hasRemaining()
+                && r.peekMajorType() == 2
+                && r.copyBytes(r.position(), r.position() + 1)[0] == (byte) 0x5F);
+    if (indefinite) {
+      throw new CborException(
+          "indefinite-length byte string (0x5f) refused: definite-length only"
+              + " (cardano-ledger #6326)");
+    }
   }
 
   /**

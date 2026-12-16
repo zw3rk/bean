@@ -34,6 +34,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.Set;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -329,6 +330,49 @@ final class ScriptPurposePlanTest {
             ValidationException.class,
             () -> ScriptPurposePlan.enforce(nativeTx, new WitnessSet(List.of()), nativeUtxo, true));
     assertTrue(falseNative.getMessage().contains("native script not satisfied"));
+  }
+
+  /**
+   * The per-level half of the Dijkstra amplification fix: one native script needed by 320 spending
+   * inputs of a single level is evaluated once by a build (deduplicated by script hash), and once
+   * by a hierarchy memo shared across builds. The script is the vacuous {@code All([])}; the
+   * assertion is on the memo's evaluation count, not the verdict.
+   */
+  @Test
+  void sharedNativeScriptNeeded320TimesIsEvaluatedOncePerBuild() {
+    byte[] nativeRaw =
+        new CborWriter().writeArrayHeader(2).writeUInt(1).writeArrayHeader(0).toByteArray();
+    WitnessSet.NativeScriptWitness nativeWitness =
+        new WitnessSet.NativeScriptWitness(
+            NativeScript.hashOf(nativeRaw), NativeScript.decode(nativeRaw), nativeRaw);
+    List<Transaction.Input> inputs = new ArrayList<>();
+    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    for (int i = 0; i < 320; i++) {
+      Transaction.Input spent = new Transaction.Input(filled(32, 7), i);
+      inputs.add(spent);
+      utxo.put(
+          spent,
+          new UtxoEntry(10, Credential.scriptHash(nativeWitness.scriptHash()), MultiAsset.EMPTY));
+    }
+    Transaction tx =
+        transaction(
+            inputs,
+            List.of(),
+            Transaction.Collateral.NONE,
+            MultiAsset.EMPTY,
+            Certificates.NONE,
+            List.of(),
+            Governance.TxGovernance.EMPTY,
+            List.of());
+    WitnessSet witnesses = new WitnessSet(List.of(), List.of(nativeWitness));
+    NativeScriptMemo memo = new NativeScriptMemo();
+    ScriptPurposePlan.Plan plan =
+        ScriptPurposePlan.build(
+            tx, witnesses, utxo, 12, Set.of(), Set.of(), null, List.of(), null, 12, memo);
+    assertEquals(320, plan.purposes().size(), "one purpose per spending input");
+    assertEquals(1, memo.evaluations(), "320 needs of one script, one evaluation");
+    // A second build through the no-memo overload still judges every need (and succeeds).
+    assertDoesNotThrow(() -> ScriptPurposePlan.build(tx, witnesses, utxo, 12));
   }
 
   @Test

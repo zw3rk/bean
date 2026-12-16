@@ -271,7 +271,8 @@ public final class LedgerValidator implements AdmissionRules {
           orderedGuards,
           plutusV4WitnessScripts,
           null,
-          effectiveMajor());
+          effectiveMajor(),
+          nativeScriptMemo);
     }
     if (!ScriptPurposePlan.countConfigured()) {
       return null;
@@ -288,7 +289,8 @@ public final class LedgerValidator implements AdmissionRules {
           orderedGuards,
           plutusV4WitnessScripts,
           null,
-          effectiveMajor());
+          effectiveMajor(),
+          nativeScriptMemo);
     } catch (ValidationException violation) {
       scriptPlanDivergences++;
       scriptPlanDetails.add(violation.getMessage());
@@ -1072,6 +1074,28 @@ public final class LedgerValidator implements AdmissionRules {
    * that level, against its own signers and validity interval, from the scripts any level provides
    * ({@code Utxow.hs:260}, {@code Rules/SubUtxow.hs:246}).
    */
+  /**
+   * The per-hierarchy native-script memo this validator judges through ({@code null} = no
+   * cross-level cache, every level's own deduplication still applies). One instance is shared by
+   * the parent and every sub-transaction of a Dijkstra hierarchy ({@code
+   * DijkstraLedgerValidator} creates and wires it), so a native script evaluated on one level is
+   * not re-evaluated on the next unless an input the script actually reads changed — see {@link
+   * NativeScriptMemo} for the projection and why a hit is the uncached verdict. Both native
+   * evaluators read it: the witness rule ({@link WitnessValidator}) and the script-purpose plan
+   * ({@link ScriptPurposePlan}).
+   */
+  private NativeScriptMemo nativeScriptMemo;
+
+  public void setNativeScriptMemo(NativeScriptMemo memo) {
+    this.nativeScriptMemo = memo;
+    witnesses.setNativeScriptMemo(memo);
+  }
+
+  /** The hierarchy memo wired by {@link #setNativeScriptMemo}, or {@code null} outside one. */
+  public NativeScriptMemo nativeScriptMemo() {
+    return nativeScriptMemo;
+  }
+
   public void setHierarchyScripts(Map<String, NativeScript> scripts) {
     witnesses.setHierarchyNativeScripts(scripts);
     // DJK23-1: retain the hierarchy-wide map for the script-purpose plan as well, so
@@ -6168,7 +6192,8 @@ public final class LedgerValidator implements AdmissionRules {
         orderedGuards,
         plutusV4WitnessScripts,
         null,
-        effectiveMajor());
+        effectiveMajor(),
+        nativeScriptMemo);
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.WITNESSES);
     witnesses.requireVkeyWitnesses(tx, witnessSet);
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.PHASE1_RULES);
@@ -6276,7 +6301,8 @@ public final class LedgerValidator implements AdmissionRules {
         orderedGuards,
         plutusV4WitnessScripts,
         hierarchyScripts,
-        effectiveMajor());
+        effectiveMajor(),
+        nativeScriptMemo);
     witnesses.requireVkeyWitnesses(tx, witnessSet);
     // NDC-2: SubUtxow runs validateScriptsWellFormedTxOuts at every level (Dijkstra
     // Rules/SubUtxow.hs:262-263), the top level the Babbage test (Utxow.hs:301, pin d93c6546).
@@ -6321,7 +6347,8 @@ public final class LedgerValidator implements AdmissionRules {
         orderedGuards,
         plutusV4WitnessScripts,
         null,
-        effectiveMajor());
+        effectiveMajor(),
+        nativeScriptMemo);
     witnesses.requireVkeyWitnesses(tx, witnessSet);
   }
 

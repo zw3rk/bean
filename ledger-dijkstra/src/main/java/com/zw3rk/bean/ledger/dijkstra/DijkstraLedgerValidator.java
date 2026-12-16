@@ -29,7 +29,9 @@ import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.LeiosKeyRegistrationRule;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.MonitoredRule;
+import com.zw3rk.bean.ledger.conway.ForecastHorizon;
 import com.zw3rk.bean.ledger.conway.NativeScript;
+import com.zw3rk.bean.ledger.conway.NativeScriptMemo;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -247,6 +249,60 @@ public final class DijkstraLedgerValidator {
   private final List<LedgerValidator> monitoredDelegates = new ArrayList<>();
 
   private boolean scriptIntegrityEnforce;
+
+  /**
+   * The forecast horizon the {@code OutsideForecast} rule (cardano-ledger #6350) judges a level's
+   * validity end against; {@code null} (the default, every caller that does not wire one) leaves
+   * the rule unjudged, exactly as a Conway delegate with no horizon leaves its validity-interval
+   * translation unjudged. Forwarded to every per-level Conway delegate ({@link
+   * #conwayValidator}) so phase-2 context building reads the same horizon.
+   */
+  private ForecastHorizon forecastHorizon;
+
+  /** Wire the forecast horizon for {@link #requireOutsideForecast} and the Conway delegates. */
+  public void setForecastHorizon(ForecastHorizon horizon) {
+    this.forecastHorizon = horizon;
+  }
+
+  /** The wired forecast horizon, or {@code null} when the OutsideForecast rule is unjudged. */
+  public ForecastHorizon forecastHorizon() {
+    return forecastHorizon;
+  }
+
+  /**
+   * #6350: whether {@code tx}'s validity end is outside the forecast — upstream {@code
+   * validateOutsideForecast} ({@code Dijkstra/Rules/Utxo.hs}, {@code Rules/SubUtxo.hs} for a sub
+   * level): a level with redeemers (non-native scripts) whose {@code invalid_hereafter} is present
+   * but cannot be translated to a wall-clock time because it lies at or past the forecast horizon
+   * end. The horizon end itself is outside (the last translatable slot is {@code endSlot - 1});
+   * no horizon, no redeemers, or no validity end is never outside.
+   */
+  static boolean outsideForecast(
+      java.util.OptionalLong validityEnd, boolean hasRedeemers, ForecastHorizon horizon) {
+    return horizon != null
+        && hasRedeemers
+        && validityEnd.isPresent()
+        && !horizon.isWithinHorizon(validityEnd.getAsLong());
+  }
+
+  /**
+   * #6350 at one level: refuse with {@link ConwayApplyTxErr.OutsideForecast} when {@link
+   * #outsideForecast} holds for {@code tx} judged against {@code witnesses}' redeemers. Runs
+   * beside {@code requireValidityInterval} at every level (top and sub), ahead of the fee rule,
+   * as {@code dijkstraUtxoTransition}/{@code dijkstraSubUtxoTransition} order it. Phase 2
+   * separately refuses the same shape as {@code CollectErrors [BadTranslation
+   * (TimeTranslationPastHorizon …)]} when it builds the script context; upstream emits both
+   * predicate failures for one transaction, bean throws the first.
+   */
+  void requireOutsideForecast(Transaction tx, WitnessSet witnesses) {
+    if (outsideForecast(
+        tx.validityInterval().end(), !witnesses.redeemers().isEmpty(), forecastHorizon)) {
+      long end = tx.validityInterval().end().getAsLong();
+      throw new ValidationException(
+          "tx validity end outside forecast (slot " + end + ") in tx " + HEX.formatHex(tx.txId()),
+          new ConwayApplyTxErr.OutsideForecast(end));
+    }
+  }
 
   /**
    * W42-6, owner decision D2. Admission and Gate B leave this false, so the invalid-arm checks
@@ -735,6 +791,7 @@ public final class DijkstraLedgerValidator {
     }
     validator.setWithdrawalPrototype(prototype);
     validator.setWellFormedGeneration(prototype); // NDC-A12: DijkstraPhase2 evaluates with it
+    validator.setForecastHorizon(forecastHorizon); // #6350: one horizon for every level
     // NDC-2: count-first on a followed block
     validator.setScriptWellFormedMonitored(wellFormedCountOnly);
     if (wellFormedAlwaysCounted) {
@@ -1186,6 +1243,7 @@ public final class DijkstraLedgerValidator {
         // runs unconditionally. Under W42, validateAllRefScriptSize and the treasury check also
         // run on this arm (W42-6, Ledger.hs:315-330 at :397); below W42 they stay gated.
         LedgerValidator conwayValidator = conwayValidator(resolved, body.prototype());
+        conwayValidator.setNativeScriptMemo(new NativeScriptMemo());
         conwayValidator.setPhase2Valid(false); // owners of a pool need not sign (Utxow.hs:527)
         List<com.zw3rk.bean.ledger.conway.Credential> orderedGuards =
             fields.guarded().orderedGuards();
@@ -1194,6 +1252,7 @@ public final class DijkstraLedgerValidator {
         // PLT-3: the plan stays enforced on guarded levels; it now covers GUARD needs.
         conwayValidator.setOrderedGuards(orderedGuards);
         conwayValidator.requireValidityInterval(conway, slot);
+        requireOutsideForecast(conway, witnessSet); // #6350
         // One reference-script walk for this arm, reused by the fee rule and the cap judgment.
         long refScriptsBytes = conwayValidator.referenceScriptsSize(conway);
         conwayValidator.requireFeeAndSize(
@@ -1233,6 +1292,7 @@ public final class DijkstraLedgerValidator {
       requireLeiosKeyRegistrations(conway);
       requirePoolBlsKeyPossession(body.prototype(), conway, decoded.rawBody()); // LF4: POOL tag 7
       LedgerValidator conwayValidator = conwayValidator(resolved, body.prototype());
+      conwayValidator.setNativeScriptMemo(new NativeScriptMemo());
       List<com.zw3rk.bean.ledger.conway.Credential> orderedGuards =
           fields.guarded().orderedGuards();
       conwayValidator.setGuards(fields.guarded().guardSet()); // T14
@@ -1254,6 +1314,7 @@ public final class DijkstraLedgerValidator {
       // applyTransaction below never runs it: its only caller with a slot is the BLOCK path
       // (applyBlockTransaction), which Dijkstra does not use.
       conwayValidator.requireValidityInterval(conway, slot);
+      requireOutsideForecast(conway, witnessSet); // #6350
       // L-FEE-DJ: the three-argument form, so declared execution units are priced (txscriptfee).
       // Upstream prices totExUnits of this transaction's own redeemers (getConwayMinFeeTx).
       conwayValidator.requireFeeAndSize(
@@ -1543,6 +1604,11 @@ public final class DijkstraLedgerValidator {
     Map<String, NativeScript> hierarchyScripts =
         new HashMap<>(
             LedgerValidator.providedNativeScripts(parentConway, parentWits, parentResolved));
+    // One native-script memo for the whole hierarchy: a script shared by the parent and its
+    // sub-transactions (320 sub-txs locking on one large script, say) is evaluated once per
+    // projected context across every level, in both the witness rule and the script-purpose
+    // plan, instead of once per level per need. See NativeScriptMemo (ledger-conway).
+    NativeScriptMemo hierarchyNativeScriptMemo = new NativeScriptMemo();
     for (int i = 0; i < subs.size(); i++) {
       SubTransaction sub = subs.get(i);
       WitnessSet subWits = requireTypedSubWitnessSet(sub);
@@ -1614,6 +1680,7 @@ public final class DijkstraLedgerValidator {
     List<com.zw3rk.bean.ledger.conway.Credential> orderedGuards =
         parentFields.guarded().orderedGuards();
     parentValidator.setGuards(parentFields.guarded().guardSet()); // T14
+    parentValidator.setNativeScriptMemo(hierarchyNativeScriptMemo);
     parentValidator.setHierarchyScripts(hierarchyScripts);
     // PLT-3: the plan stays enforced on guarded levels; it now covers GUARD needs.
     parentValidator.setOrderedGuards(orderedGuards);
@@ -1627,6 +1694,7 @@ public final class DijkstraLedgerValidator {
     // UTXO Sum 2 at the top level, ahead of the fee rule exactly as dijkstraUtxoTransition orders
     // them (Utxo.hs:374 then :396). Each sub level gets its own, below.
     parentValidator.requireValidityInterval(parentConway, slot);
+    requireOutsideForecast(parentConway, parentWits); // #6350
     // L-FEE-DJ: below W42 totExUnits is the parent's own redeemers (getConwayMinFeeTx, Tx.hs:217).
     // At W42 it is the top plus every sub-transaction (9df9f98c getTotalExUnits,
     // Dijkstra/Tx.hs:417-422). The fee runs before ExUnitsTooBigUTxO. A sub level carries no fee
@@ -1733,6 +1801,7 @@ public final class DijkstraLedgerValidator {
       subValidator.setGuards(subFields.get(i).guarded().guardSet()); // T14: the level's own guards
       // J4/PLT6-1: the sub level's own key-8 PlutusV4 witness scripts, like the top level's.
       subValidator.setPlutusV4WitnessScripts(subV4.get(i));
+      subValidator.setNativeScriptMemo(hierarchyNativeScriptMemo);
       subValidator.setHierarchyScripts(hierarchyScripts);
       // PLT-3: the plan stays enforced on guarded levels; it now covers GUARD needs.
       subValidator.setOrderedGuards(subOrderedGuards);
@@ -1745,6 +1814,7 @@ public final class DijkstraLedgerValidator {
       // A sub_transaction_body may carry keys 3 and 8 — only 2/13/16/17/23 are refused by presence
       // — so this is a reachable rule, not a vacuous one.
       subValidator.requireValidityInterval(subConway, slot);
+      requireOutsideForecast(subConway, subWits); // #6350, SubUtxo level
       subValidator.requireInputsAndWitnesses(
           phase2Valid ? subConway : withoutCertificateDepositChecks(subConway), subWits);
       // P16: SUBUTXOW also binds a sub-transaction's auxiliary data to the auxiliary_data_hash of

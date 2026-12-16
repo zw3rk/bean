@@ -48,6 +48,9 @@ import java.util.Set;
  */
 public sealed interface NativeScript {
 
+  /** Reused hex formatter for the {@link #satisfied} leaf test (one per call was pure waste). */
+  HexFormat HEX = HexFormat.of();
+
   record Signature(byte[] keyHash) implements NativeScript {}
 
   record All(List<NativeScript> scripts) implements NativeScript {
@@ -188,7 +191,7 @@ public sealed interface NativeScript {
       NativeScript n = postOrder.pop();
       boolean ok =
           switch (n) {
-            case Signature s -> signerKeyHashHex.contains(HexFormat.of().formatHex(s.keyHash()));
+            case Signature s -> signerKeyHashHex.contains(NativeScript.HEX.formatHex(s.keyHash()));
             case All a -> allSatisfied(a.scripts(), sat);
             case Any a -> anySatisfied(a.scripts(), sat);
             // cardano-ledger evalTimelock: `m <= satisfiedCount`. count() is a small long and
@@ -249,7 +252,7 @@ public sealed interface NativeScript {
       NativeScript n = postOrder.pop();
       boolean ok =
           switch (n) {
-            case Signature s -> signerKeyHashes.contains(BytesKey.of(s.keyHash()));
+            case Signature s -> signerPresent(signerKeyHashes, s.keyHash());
             case All a -> allSatisfied(a.scripts(), sat);
             case Any a -> anySatisfied(a.scripts(), sat);
             // cardano-ledger evalTimelock: `m <= satisfiedCount` — longs, as above.
@@ -268,6 +271,37 @@ public sealed interface NativeScript {
       sat.put(n, ok);
     }
     return sat.get(this);
+  }
+
+  /**
+   * Whether {@code keyHash} is among {@code signers}, without allocating a {@link BytesKey} (which
+   * defensively clones its 28 bytes and recomputes their hash) per signature leaf per evaluation —
+   * the allocation the Dijkstra per-sub-transaction amplification repeated at every level. A
+   * level's presented signers are few (its vkey witnesses), so below a small bound a linear scan
+   * comparing content in place ({@link BytesKey#length()}/{@link BytesKey#byteAt}) is cheaper than
+   * the allocation; above it the set lookup wins and the allocation is made once per leaf as
+   * before. Either path answers exactly the {@code contains} question.
+   */
+  private static boolean signerPresent(Set<BytesKey> signers, byte[] keyHash) {
+    if (signers.size() > 16) {
+      return signers.contains(BytesKey.of(keyHash));
+    }
+    for (BytesKey signer : signers) {
+      if (signer.length() != keyHash.length) {
+        continue;
+      }
+      boolean equal = true;
+      for (int i = 0; i < keyHash.length; i++) {
+        if (signer.byteAt(i) != keyHash[i]) {
+          equal = false;
+          break;
+        }
+      }
+      if (equal) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /** Direct loop for {@code All}: every child satisfied (vacuously true when empty). */

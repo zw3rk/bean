@@ -372,6 +372,40 @@ public final class ScriptPurposePlan {
       Collection<WitnessSet.PlutusScript> plutusV4WitnessScripts,
       Map<String, NativeScript> hierarchyNativeScripts,
       int eraMajor) {
+    return enforce(
+        tx,
+        witnesses,
+        utxo,
+        enforce,
+        protocolMajor,
+        extraSupplementalDatumHashes,
+        guards,
+        orderedGuards,
+        plutusV4WitnessScripts,
+        hierarchyNativeScripts,
+        eraMajor,
+        null);
+  }
+
+  /**
+   * The terminal {@code enforce} with an optional per-hierarchy {@link NativeScriptMemo} ({@code
+   * null} outside a hierarchy, or from every caller that predates it): the level's native scripts
+   * are then judged through the memo, so a script shared by the parent and its sub-transactions is
+   * evaluated once per projected context, not once per level (see {@link NativeScriptMemo}).
+   */
+  public static Plan enforce(
+      Transaction tx,
+      WitnessSet witnesses,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      boolean enforce,
+      int protocolMajor,
+      Set<String> extraSupplementalDatumHashes,
+      Set<Credential> guards,
+      List<Credential> orderedGuards,
+      Collection<WitnessSet.PlutusScript> plutusV4WitnessScripts,
+      Map<String, NativeScript> hierarchyNativeScripts,
+      int eraMajor,
+      NativeScriptMemo nativeScriptMemo) {
     if (!enforce) {
       // CN11: the un-raised path builds no plan, but the disjointness disagreement is still counted.
       countDisjointDisagreement(tx, protocolMajor);
@@ -387,7 +421,8 @@ public final class ScriptPurposePlan {
             orderedGuards,
             plutusV4WitnessScripts,
             hierarchyNativeScripts,
-            eraMajor)
+            eraMajor,
+            nativeScriptMemo)
         : null;
   }
 
@@ -547,6 +582,41 @@ public final class ScriptPurposePlan {
       Collection<WitnessSet.PlutusScript> plutusV4WitnessScripts,
       Map<String, NativeScript> hierarchyNativeScripts,
       int eraMajor) {
+    return build(
+        tx,
+        witnesses,
+        utxo,
+        protocolMajor,
+        extraSupplementalDatumHashes,
+        guards,
+        orderedGuards,
+        plutusV4WitnessScripts,
+        hierarchyNativeScripts,
+        eraMajor,
+        null);
+  }
+
+  /**
+   * The terminal {@code build} with an optional per-hierarchy {@link NativeScriptMemo} ({@code
+   * null} = no cross-level cache): native verdicts are then memoized across the levels that share
+   * the memo, projected onto the inputs each script actually reads (see {@link NativeScriptMemo}).
+   * With no memo, this build still evaluates each needed native script at most once per level:
+   * the verdicts below are deduplicated by script hash within the build, whose signers and
+   * validity interval are fixed — a script needed by many purposes of one level (320 spending
+   * inputs locked by one shared script, say) was previously evaluated once per need.
+   */
+  public static Plan build(
+      Transaction tx,
+      WitnessSet witnesses,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      int protocolMajor,
+      Set<String> extraSupplementalDatumHashes,
+      Set<Credential> guards,
+      List<Credential> orderedGuards,
+      Collection<WitnessSet.PlutusScript> plutusV4WitnessScripts,
+      Map<String, NativeScript> hierarchyNativeScripts,
+      int eraMajor,
+      NativeScriptMemo nativeScriptMemo) {
     requireDisjointInputs(tx, protocolMajor);
 
     // WS74-B: every pass below reads only the read set, so resolve it once (see readSet) instead
@@ -569,17 +639,43 @@ public final class ScriptPurposePlan {
     // :215-219), then missingRequiredDatums and hasExactSetOfRedeemers (:372-376).
     Set<String> failingNative = new TreeSet<>();
     Set<String> missingScripts = new TreeSet<>();
+    // Dedup by script hash within this build (its signers/interval/guards are fixed): a script
+    // needed N times at this level is evaluated once here, and — through the memo when one is
+    // wired — once per projected context across the whole hierarchy. providerFor is deterministic
+    // per hash within a build, so the deduplicated verdict is the per-need verdict.
+    Map<String, Boolean> nativeVerdicts = nativeScriptMemo == null ? new HashMap<>() : null;
     for (Need need : needs) {
       String hash = HEX.formatHex(need.hash());
       Provider provider = providerFor(hash, need, supplied, hierarchyNativeScripts);
       if (provider == null) {
         missingScripts.add(hash);
-      } else if (!provider.isPlutus()
-          && !provider
-              .nativeScript()
-              .satisfiedBytes(
-                  signers, tx.validityInterval().start(), tx.validityInterval().end(), guards)) {
-        failingNative.add(hash);
+      } else if (!provider.isPlutus()) {
+        boolean satisfied;
+        if (nativeScriptMemo != null) {
+          satisfied =
+              nativeScriptMemo.satisfied(
+                  hash,
+                  provider.nativeScript(),
+                  signers,
+                  tx.validityInterval().start(),
+                  tx.validityInterval().end(),
+                  guards);
+        } else {
+          satisfied =
+              nativeVerdicts.computeIfAbsent(
+                  hash,
+                  h ->
+                      provider
+                          .nativeScript()
+                          .satisfiedBytes(
+                              signers,
+                              tx.validityInterval().start(),
+                              tx.validityInterval().end(),
+                              guards));
+        }
+        if (!satisfied) {
+          failingNative.add(hash);
+        }
       }
     }
     if (!failingNative.isEmpty()) {

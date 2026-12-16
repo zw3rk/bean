@@ -39,6 +39,17 @@ import java.util.concurrent.atomic.AtomicReference;
  * <p>{@link #W42} and {@link #W49} are supported. {@link #arm(LeiosPrototype)} accepts either. The
  * boot banner names {@code rc-2026w42} and {@code rc-2026w49} respectively.
  *
+ * <p><b>rc-2026w50 / W51 readiness (cardano-ledger #6326 audit).</b> W50 syncs the current Musashi
+ * chain without a respin by reverting #6326, and W51 (with cardano-node 11.3) is expected to need
+ * one, at which point bytestring decoders accept definite-length encodings only. No {@code W50}
+ * or {@code W51} enum constant exists yet — deliberately: exhaustive switches over this enum live
+ * outside ledger-conway/ledger-dijkstra (consensus committee selection), and adding constants
+ * here would break those builds before the respin pins anything. The readiness switch is instead
+ * {@link #acceptsIndefiniteByteStrings()}: the day the respin lands, adding {@code W51} and
+ * flipping that one method to {@code !atLeast(W51)} is the whole ledger change, because every
+ * Dijkstra site that accepts a {@code 0x5f} string already consults it (exact sites: {@code
+ * DijkstraWitnessSet} in ledger-dijkstra).
+ *
  * <p>The constants are declared {@code NONE}, then {@code W42}, then {@code W49}. A rule a
  * generation introduced and its successors kept is tested with {@link #atLeast(LeiosPrototype)}.
  */
@@ -91,6 +102,19 @@ public enum LeiosPrototype {
    */
   public boolean atLeast(LeiosPrototype other) {
     return compareTo(java.util.Objects.requireNonNull(other, "other")) >= 0;
+  }
+
+  /**
+   * Whether a bytestring decoder of this generation accepts the indefinite-length encoding ({@code
+   * 0x5f} … break). {@code true} for every generation that exists today (Musashi reads chunked
+   * strings; rc-2026w50 reverts #6326 to keep it so). This is the one-line W51 readiness switch:
+   * when the respin adds a {@code W51} constant (see the class doc for why it must not land
+   * early), flipping this body to {@code !atLeast(W51)} makes every Dijkstra decoder that consults
+   * it — the exact {@code 0x5f} sites are listed in {@code DijkstraWitnessSet} (ledger-dijkstra) —
+   * refuse chunked strings, with no other ledger change.
+   */
+  public boolean acceptsIndefiniteByteStrings() {
+    return true;
   }
 
   /**

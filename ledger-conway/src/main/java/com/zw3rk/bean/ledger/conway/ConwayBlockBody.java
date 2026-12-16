@@ -613,6 +613,17 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
    * Haskell decoder decodes them: a malformed certificate refuses the body ({@link
    * DijkstraCertificateSlots}). Their content is bound by the header's {@code block_body_hash} and
    * is read by certificate observers from the raw body, not kept here.
+   *
+   * <p><b>#6336 audit (rc-2026w50): the Leios-cert header-flag check is NOT here.</b> Upstream's
+   * fixed BBODY run requires the block header's {@code blockBodyContainsLeiosCert} flag to equal
+   * "the body carries a Leios certificate" ({@code LeiosCertBlockHeaderFlagMismatch}, both
+   * directions), and skips the LEDGERS transition when an earlier BBODY check has already failed
+   * ({@code whenFailureFreeDefault}). This decoder sees only the body's cert slot — the flag lives
+   * in the block header, which ledger-conway never holds beside the body, and this record drops
+   * cert presence by design (above) — so neither half can be judged at this site. The check
+   * belongs where header and body meet (the block validator in consensus/node-app), comparing the
+   * header flag against this body's Leios-cert slot presence; until it lands there, a header/body
+   * flag mismatch in either direction is accepted by bean where the network rejects the block.
    */
   public static ConwayBlockBody decodeNonSegregated(byte[] blockBody) {
     // Preserves this overload's historical behaviour byte-for-byte for every existing caller and

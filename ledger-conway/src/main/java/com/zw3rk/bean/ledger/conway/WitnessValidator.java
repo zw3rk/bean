@@ -116,6 +116,48 @@ final class WitnessValidator {
   }
 
   /**
+   * The per-hierarchy native-script memo ({@code null} outside a Dijkstra hierarchy). See {@link
+   * LedgerValidator#setNativeScriptMemo}, which owns the public contract.
+   */
+  private NativeScriptMemo nativeScriptMemo;
+
+  void setNativeScriptMemo(NativeScriptMemo memo) {
+    this.nativeScriptMemo = memo;
+  }
+
+  /**
+   * The verdict of one native script under this level's fixed context, deduplicated by {@code hash}
+   * within the {@code requireNativeScripts} call that owns {@code verdicts} (a script needed by
+   * many inputs/policies of one level is evaluated once), and through the hierarchy memo when one
+   * is wired (once per projected context across every level). Identical to {@code
+   * script.satisfiedBytes(...)} in both paths; see {@link NativeScriptMemo}.
+   */
+  private boolean nativeSatisfied(
+      String hash,
+      NativeScript script,
+      PresentKeyHashes signers,
+      Transaction tx,
+      Map<String, Boolean> verdicts) {
+    if (nativeScriptMemo != null) {
+      return nativeScriptMemo.satisfied(
+          hash,
+          script,
+          signers.get(),
+          tx.validityInterval().start(),
+          tx.validityInterval().end(),
+          guards);
+    }
+    return verdicts.computeIfAbsent(
+        hash,
+        h ->
+            script.satisfiedBytes(
+                signers.get(),
+                tx.validityInterval().start(),
+                tx.validityInterval().end(),
+                guards));
+  }
+
+  /**
    * Dijkstra's {@code poolOwnersWitnessRequired}: whether the owners of a pool-registration
    * certificate must sign. {@code null}, the default, is every era before Dijkstra: they always
    * must. See {@link LedgerValidator#poolOwnersWitnessRequired}, which owns the contract.
@@ -208,6 +250,7 @@ final class WitnessValidator {
     // So every needed native script is judged before any signature, and the failures accumulate.
     Set<String> failingNative = new java.util.TreeSet<>();
     String firstFailing = null;
+    Map<String, Boolean> nativeVerdicts = new HashMap<>();
     for (Transaction.Input input : spentInputs) {
       UtxoEntry entry = utxo.get(input);
       if (entry == null) {
@@ -215,14 +258,10 @@ final class WitnessValidator {
       }
       Credential cred = entry.paymentCredential();
       if (cred != null && cred.isScript()) {
-        NativeScript script = nativeByHash.get(hex.formatHex(cred.hash()));
-        if (script != null
-            && !script.satisfiedBytes(
-                signers.get(),
-                tx.validityInterval().start(),
-                tx.validityInterval().end(),
-                guards)) {
-          failingNative.add(hex.formatHex(cred.hash()));
+        String hash = hex.formatHex(cred.hash());
+        NativeScript script = nativeByHash.get(hash);
+        if (script != null && !nativeSatisfied(hash, script, signers, tx, nativeVerdicts)) {
+          failingNative.add(hash);
           if (firstFailing == null) {
             firstFailing = "input " + input;
           }
@@ -243,7 +282,8 @@ final class WitnessValidator {
             signers,
             "minting policy",
             failingNative,
-            firstFailing);
+            firstFailing,
+            nativeVerdicts);
     // TX-9: a script-credential reward account's native script must likewise be satisfied
     // (cardano-ledger getRewardingScriptsNeeded). Key-credential reward accounts are handled via
     // requiredKeyWitnesses below. Plutus reward scripts defer.
@@ -255,7 +295,8 @@ final class WitnessValidator {
             signers,
             "reward account",
             failingNative,
-            firstFailing);
+            firstFailing,
+            nativeVerdicts);
     // TX-9: a script-credential certificate / governance voter / proposal-guardrail native script
     // must likewise be satisfied (cardano-ledger certifying/voting/proposing scripts needed).
     firstFailing =
@@ -266,7 +307,8 @@ final class WitnessValidator {
             signers,
             "script credential",
             failingNative,
-            firstFailing);
+            firstFailing,
+            nativeVerdicts);
     if (!failingNative.isEmpty()) {
       // ScriptWitnessNotValidatingUTXOW (UTXOW Sum 4): every failing native script by its 28-byte
       // script hash (#102), in the Set's order.
@@ -658,13 +700,12 @@ final class WitnessValidator {
       PresentKeyHashes signers,
       String what,
       Set<String> failing,
-      String firstFailing) {
+      String firstFailing,
+      Map<String, Boolean> nativeVerdicts) {
     String first = firstFailing;
     for (String hash : neededHashes) {
       NativeScript script = nativeByHash.get(hash);
-      if (script != null
-          && !script.satisfiedBytes(
-              signers.get(), tx.validityInterval().start(), tx.validityInterval().end(), guards)) {
+      if (script != null && !nativeSatisfied(hash, script, signers, tx, nativeVerdicts)) {
         // ScriptWitnessNotValidatingUTXOW (UTXOW Sum 4): collected; requireWitnesses reports the
         // whole failing set (HC41).
         failing.add(hash);
