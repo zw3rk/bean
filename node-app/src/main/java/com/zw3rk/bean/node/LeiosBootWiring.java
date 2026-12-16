@@ -264,6 +264,27 @@ final class LeiosBootWiring {
    * {@code BlockRequest} table after W42 is armed. W36 (and an unarmed node) still stores the body
    * with no bound, which is the fetch those callers made before.
    */
+  /**
+   * consensus#2513 (rc-2026w50): an offer book presenting every ring source as a closure
+   * offerer of {@code point}, for use with the book-aware sweep on CERTIFIED fetches (the
+   * CertRB backstop, the repair sweep, the boot replay). A certificate already in the chain
+   * proves the EB exists, so asking the ring for it is never the blind dial offer-only exists to
+   * suppress — yet the live book has no entry when the announcement predates this session or
+   * arrived only over chain-sync, and the sweep would dial nothing. {@code LeiosClosureSources}
+   * has no certified exemption yet (that fix belongs to network-protocols); until it grows one,
+   * the certified dials synthesize this book. Bounded to the one point.
+   */
+  static com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferBook certifiedOfferBook(
+      com.zw3rk.bean.network.protocols.leios.demo.DemoPoint point,
+      com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSources sources) {
+    com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferBook book =
+        new com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferBook(1);
+    for (com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSource source : sources.all()) {
+      book.recordClosure(point, source);
+    }
+    return book;
+  }
+
   static com.zw3rk.bean.network.protocols.leios.demo.ClosureFetchOutcome fetchClosureAt(
       com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSource source,
       com.zw3rk.bean.network.protocols.leios.demo.DemoPoint point,

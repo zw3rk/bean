@@ -1549,10 +1549,40 @@ public final class ProducerWiring {
       Mempool.Tx tx,
       Map<LedgerValidator.BlockRefScriptTally.TxIdKey, Long> parentOnlyMemo,
       RefScriptFacts facts) {
+    // consensus#2580 (rc-2026w50): a Dijkstra batch's reference-script cost is its
+    // batchNonDistinctRefScriptsSize — the top level plus every sub-transaction level — not the
+    // top level alone. The memoised/facts paths measure only the top transaction (their caches
+    // are keyed to it), so a multi-level batch is measured fresh, level by level, against the
+    // same tally state. sizeOf does not mutate the tally, so the levels sum against one state.
+    if (tx.levels() != null && tx.levels().size() > 1) {
+      long total = 0;
+      for (TxLevelProjection.TxLevel level : tx.levels()) {
+        total += tally.sizeOf(level.conway());
+      }
+      return total;
+    }
     return facts == null
         ? tally.sizeOf(tx.transaction(), parentOnlyMemo)
         : tally.sizeOf(
             tx.transaction(), parentOnlyMemo, tx.forgeFacts(), facts.base(), facts.generation());
+  }
+
+  /**
+   * Append {@code tx} to {@code tally} at its measured {@code size}, registering every level's
+   * outputs for later transactions (#2580: a later tx may reference a sub-transaction's output).
+   * Sub levels contribute no further size here — {@link #measureRefScripts} already charged the
+   * whole batch — so they are added with size 0 purely for their outputs.
+   */
+  private static void addToTally(
+      LedgerValidator.BlockRefScriptTally tally, Mempool.Tx tx, long size) {
+    tally.add(tx.transaction(), tx.valid(), size);
+    if (tx.levels() != null && tx.levels().size() > 1) {
+      for (TxLevelProjection.TxLevel level : tx.levels()) {
+        if (level.conway() != tx.transaction()) {
+          tally.add(level.conway(), tx.valid(), 0L);
+        }
+      }
+    }
   }
 
   /** As above, with the build's per-transaction facts scope (null = measure afresh). */
@@ -1591,7 +1621,7 @@ public final class ProducerWiring {
         }
         return candidates.subList(0, i);
       }
-      tally.add(tx.transaction(), tx.valid(), size);
+      addToTally(tally, tx, size);
     }
     return candidates;
   }
@@ -1671,7 +1701,7 @@ public final class ProducerWiring {
             protocolMajor, ph.countingLookup("eb", parentState.base()::get));
     for (Mempool.Tx tx : bodySelected) {
       ph.walkTx("eb");
-      tally.add(tx.transaction(), tx.valid(), measureRefScripts(tally, tx, parentOnlyMemo, facts));
+      addToTally(tally, tx, measureRefScripts(tally, tx, parentOnlyMemo, facts));
     }
     long used = 0;
     for (int i = 0; i < overflow.size(); i++) {
@@ -1694,7 +1724,7 @@ public final class ProducerWiring {
         return withholdDescendantsOfWithheld(overflow, overflow.subList(0, i), slot, sink);
       }
       used += size;
-      tally.add(tx.transaction(), tx.valid(), size);
+      addToTally(tally, tx, size);
     }
     return overflow;
   }

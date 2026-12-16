@@ -1235,6 +1235,13 @@ public final class LeiosProducerService {
   /** WP8: received votes naming an announcing RB bean never observed (the receipt blind spot). */
   private final AtomicLong votesForUnknownRb = new AtomicLong();
 
+  /**
+   * consensus#2584 (rc-2026w50): received votes claiming a committee seat that does not exist
+   * ({@code seat < 0 || seat >= committeeSize}) — rejected on arrival, before any tally,
+   * buffering or certificate assembly.
+   */
+  private final AtomicLong votesOutOfRangeSeat = new AtomicLong();
+
   /** WP8: pulse liveness — the wall-clock millis of the last vote-pulse tick (0 = never). */
   private volatile long lastPulseTickMillis;
 
@@ -4482,6 +4489,11 @@ public final class LeiosProducerService {
     return skipWindowMissed.get();
   }
 
+  /** consensus#2584: votes rejected on arrival for claiming a non-existent committee seat. */
+  public long votesOutOfRangeSeat() {
+    return votesOutOfRangeSeat.get();
+  }
+
   /** Windows where every earlier gate passed but bean held no seat on the current committee. */
   public long voteSkipNoLocalSeat() {
     return skipNoLocalSeat.get();
@@ -4513,6 +4525,17 @@ public final class LeiosProducerService {
           LeiosIngestProbe.unknownRb(
               vote.rbHash(), vote.voterId(), committeeState.committee(), lastSweptSlot.get());
         }
+        continue;
+      }
+      // consensus#2584 (rc-2026w50): a vote claiming a non-existent committee seat is rejected
+      // HERE, on arrival — before the tally, any buffering, or certificate assembly. The tally
+      // applies the same bound (LeiosVoteTally.judge), but arrival is the producer's contract:
+      // an out-of-range seat must cost no pairing and enter no queue. committeeState is the
+      // committee offerJudged judges under (advanceTo installs it or drops the vote), so the
+      // bound below is the tally's bound, checked one layer earlier.
+      int committeeSize = committeeState.committee().size();
+      if (vote.voterId() < 0 || vote.voterId() >= committeeSize) {
+        votesOutOfRangeSeat.incrementAndGet();
         continue;
       }
       // PER VOTE, not per batch (see committeeLifecycle): each offer runs at least one BLS pairing
@@ -4720,6 +4743,10 @@ public final class LeiosProducerService {
       }
       if (!ctx.certificateLikely(inForce.generation())) {
         return "no-quorum";
+      }
+      // #2558 parity: certifyFor embeds only when the held closure also applies.
+      if (voteClosureCheck != null && !closureAppliesForCertify(ctx)) {
+        return "closure-invalid";
       }
       if (!inForce.validForEpoch(slotToEpoch.applyAsLong(parentSlot))) {
         return "committee-epoch";
@@ -5510,6 +5537,21 @@ public final class LeiosProducerService {
         reason = "EMBED-FULL";
       }
     }
+    // consensus#2558 (rc-2026w50): certify an EB only if we hold its closure AND the closure
+    // applies. Holding it is the gate above; applying is judged here, on the candidate embed
+    // only (proven or full), through the wired vote-time closure check — the same Gate B rules
+    // the fold uses. A closure that does not apply (or cannot be judged) falls back to an
+    // ordinary RB: the cert is dropped, the slot is still forged, and the open-EB veto below
+    // must not decline it. Unwired (no check) preserves the pre-#2558 behaviour for tests and
+    // non-Leios-wire boots.
+    boolean closureApplies = true;
+    if (result.isPresent() && shadowCtx != null && voteClosureCheck != null) {
+      closureApplies = closureAppliesForCertify(shadowCtx);
+      if (!closureApplies) {
+        result = Optional.empty();
+        reason = "closure-invalid";
+      }
+    }
     // F5: never forge a CertRB this node's own fold sinks would refuse at adoption. The full-vote
     // certificate was verified above; the proven one is checked here.
     if ("EMBED".equals(reason) && result.isPresent()) {
@@ -5572,7 +5614,7 @@ public final class LeiosProducerService {
             slot,
             parentHash == null ? new byte[0] : parentHash.clone(),
             parentSlot,
-            declineOpenEb(result.isPresent(), announcer, closure)));
+            declineOpenEb(result.isPresent(), announcer, closure && closureApplies)));
     return result;
   }
 
@@ -6227,6 +6269,40 @@ public final class LeiosProducerService {
    * possible-but-rare eviction between the cast and the window-close check, since {@link
    * #closureHeld} was already {@code true} at cast time).
    */
+  /**
+   * consensus#2558: whether {@code ctx}'s held EB closure applies under the wired vote-time
+   * closure check (the Gate B rules), judged at certify time against the announcer ledger the
+   * context captured — or, when none was captured, the check's own base, which at certify time
+   * is the announcing parent itself (the tip being extended). Fail closed: no held bytes, a
+   * throwing check, or any non-{@code VALID} outcome means the closure does not apply and the
+   * forge falls back to an ordinary RB. Direct (not {@link #closureCheckOnce}) so the vote
+   * path's MONITOR short-circuit — "not judged" without an announcer snapshot — cannot be
+   * mistaken for an application judgement at the slot that must decide.
+   */
+  private boolean closureAppliesForCertify(RbContext ctx) {
+    LeiosVoteClosureCheck check = voteClosureCheck;
+    if (check == null) {
+      return true; // unwired: no applies judgement exists to fail (see certifyFor)
+    }
+    List<byte[]> closure = heldClosureBytes(ctx);
+    if (closure == null) {
+      return false;
+    }
+    try {
+      LeiosVoteClosureCheck.Outcome outcome =
+          check.check(ctx.announceSlot, ctx.ebHash, closure, ctx.voteLedger);
+      return outcome != null && outcome.status() == LeiosVoteClosureCheck.Status.VALID;
+    } catch (RuntimeException failed) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "🏅 certify: closure-applies check threw for EB "
+              + shortHex(ctx.ebHash)
+              + " — treating the closure as not applying (#2558): "
+              + failed);
+      return false;
+    }
+  }
+
   private List<byte[]> heldClosureBytes(RbContext ctx) {
     List<byte[]> viaCip = ebTxsByHash.get(ctx.ebHash);
     if (viaCip != null) {

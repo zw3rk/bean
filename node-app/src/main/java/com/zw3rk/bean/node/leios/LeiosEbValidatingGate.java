@@ -834,6 +834,38 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
               + (liveGovState != null)
               + ")");
     }
+    // consensus#2581 (rc-2026w50): an EB must not reference a transaction whose serialized size
+    // exceeds maxTxSize. The single-level Dijkstra fold charges fee/size through the bare Conway
+    // applyTransaction, which omits the size rule (only the sub-transaction path prices it), so
+    // judge the canonical standalone size here, once, for every decodable closure entry. The
+    // measure mirrors the ledger's toCBORForSizeComputation: a fixed 3-element
+    // [body, wits, aux/null] envelope over the preserved raw parts.
+    if (ledgerBearing
+        && livePparams != null
+        && (livePparams.maxTxSizePresent() || livePparams.maxTxSize() > 0)) {
+      for (int index = 0; index < decodedTxs.length; index++) {
+        DijkstraTx.DecodedTransaction decoded = decodedTxs[index];
+        if (decoded == null) {
+          continue; // undecodable entries are judged by the fold below
+        }
+        long size =
+            1L
+                + (decoded.rawBody() == null ? 0L : decoded.rawBody().length)
+                + (decoded.rawWitnessSet() == null ? 1L : decoded.rawWitnessSet().length)
+                + (decoded.rawAuxiliaryData() == null ? 1L : decoded.rawAuxiliaryData().length);
+        if (Long.compareUnsigned(size, livePparams.maxTxSize()) > 0) {
+          return invalidVerdict(
+              "certified EB "
+                  + shortHex(ebHash)
+                  + " closure entry "
+                  + index
+                  + " serialized size "
+                  + size
+                  + " exceeds maxTxSize "
+                  + livePparams.maxTxSize());
+        }
+      }
+    }
     LedgerHandleTxApplier applier =
         ledgerBearing
             ? new LedgerHandleTxApplier(

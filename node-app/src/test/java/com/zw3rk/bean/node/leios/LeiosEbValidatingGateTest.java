@@ -169,6 +169,43 @@ final class LeiosEbValidatingGateTest {
     }
   }
 
+  // ---- consensus#2581 (rc-2026w50): EB closure entry exceeding maxTxSize ---------------------
+
+  @Test
+  void ledgerBearingClosureEntryExceedingMaxTxSizeNeverFolds(@TempDir Path dir) throws Exception {
+    byte[] vkey = Ed25519.derivePublicKey(SEED);
+    byte[] inAddr = enterprise(Blake2b.hash224(vkey));
+    byte[] seedInput = filled(32, 0xAD);
+    byte[] tx = spend(vkey, seedInput, 0, inAddr, 1_000_000, 170_000);
+    long maxTxSize = 10L; // every decodable closure entry exceeds this
+    assertTrue(tx.length > maxTxSize, "fixture: the spend is larger than the governed cap");
+    try (LsmUtxoStore store = settledWith(dir, seedInput, inAddr, 1_170_000)) {
+      // (-) a governed maxTxSize below the entry's serialized size (#2581): never FOLD.
+      EbFoldingBlockSink.Verdict refused =
+          ledgerGate(
+                  () -> LedgerHandle.base(store),
+                  () -> new ProtocolParams(0, 0, 0, 0, maxTxSize, 0, Ratio.ZERO, 0))
+              .validate(EB_SLOT, filled(32, 0x0D), List.of(tx));
+      assertEquals(
+          EbFoldingBlockSink.Verdict.Decision.BODY_ONLY,
+          refused.decision(),
+          "an EB referencing a tx over maxTxSize must not fold (MONITOR body-only)");
+      assertTrue(
+          refused.reason() != null && refused.reason().contains("maxTxSize"),
+          "the refusal names maxTxSize: " + refused.reason());
+      // (+) the same entry under a cap it fits still folds.
+      EbFoldingBlockSink.Verdict folded =
+          ledgerGate(
+                  () -> LedgerHandle.base(store),
+                  () -> new ProtocolParams(0, 0, 0, 0, 16_384, 0, Ratio.ZERO, 0))
+              .validate(EB_SLOT, filled(32, 0x0E), List.of(tx));
+      assertEquals(
+          EbFoldingBlockSink.Verdict.Decision.FOLD,
+          folded.decision(),
+          "the same tx under a fitting maxTxSize still folds");
+    }
+  }
+
   @Test
   void ledgerBearingUndecodableEntryAndMissingStateNeverFold(@TempDir Path dir) throws Exception {
     try (LsmUtxoStore store = settledWith(dir, filled(32, 0xAB), com.zw3rk.bean.testkit.TestAddresses.enterprise(0x20), 9)) {

@@ -680,20 +680,28 @@ final class SnapshotBoot {
                 // gating it would wedge the boot under offerOnly instead of protecting a relay.
                 // The live paths (CertRB backstop, prefetch, ladder) enforce offer-only once
                 // the book exists.
-                return bootClosureSources.sweep(
+                // consensus#2513: the no-book overload is still offer-only gated (a null book
+                // dials nothing under offerOnly), so this certified fetch presents the ring as
+                // offerers via LeiosBootWiring.certifiedOfferBook — the replay only ever asks
+                // for EBs a certificate in the chain already proves exist.
+                var bootPoint =
                     new com.zw3rk.bean.network.protocols.leios.demo.DemoPoint(
-                        announceSlot, ebHash),
+                        announceSlot, ebHash);
+                return bootClosureSources.sweep(
+                    bootPoint,
                     com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower
                         .TARGETED_REPLY_TIMEOUT_NANOS,
                     (source, point, replyTimeoutNanos) ->
                         LeiosBootWiring.fetchClosureAt(
-                                source,
-                                point,
-                                bootFetchStore,
-                                replyTimeoutNanos,
-                                leiosParamsForEpoch,
-                                leiosEpochs)
-                            .held());
+                            source,
+                            point,
+                            bootFetchStore,
+                            replyTimeoutNanos,
+                            leiosParamsForEpoch,
+                            leiosEpochs),
+                    com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSources.AttemptObserver
+                        .NONE,
+                    LeiosBootWiring.certifiedOfferBook(bootPoint, bootClosureSources));
               } catch (RuntimeException never) {
                 // ClosureFetcher contract: NEVER throws. fetchClosure already swallows
                 // connection/protocol

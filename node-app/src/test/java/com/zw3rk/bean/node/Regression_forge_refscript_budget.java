@@ -153,6 +153,55 @@ final class Regression_forge_refscript_budget {
         "a Conway array has no index 31: the constant 1 MiB applies");
   }
 
+  // ---- consensus#2580 (rc-2026w50): sub-transaction reference scripts count ------------------
+
+  @Test
+  void aDijkstraBatchCountsItsSubTransactionsReferenceScripts() {
+    byte[] top1 = filled(32, 0x51);
+    byte[] sub1 = filled(32, 0x52);
+    byte[] top2 = filled(32, 0x53);
+    byte[] sub2 = filled(32, 0x54);
+    Map<Transaction.Input, UtxoEntry> tip = tipWith(List.of(top1, sub1, top2, sub2), PER_TX_MAX);
+    List<Mempool.Tx> batches = List.of(batch(top1, sub1), batch(top2, sub2));
+    int dijkstra = Era.DIJKSTRA.protocolMajorLow();
+    ProtocolParams pp = SnapshotLoader.protocolParamsFromArray(dijkstraArray(409_600));
+
+    // Each batch costs batchNonDistinctRefScriptsSize = 204800 (top) + 204800 (sub) = 409600,
+    // so the governed per-block cap admits exactly one batch. Counting the top level alone
+    // would wrongly admit both (2 x 204800 = 409600).
+    assertEquals(
+        1,
+        ProducerWiring.retainWithinRefScriptBudget(
+                batches, dijkstra, state(tip, pp), SLOT, null)
+            .size(),
+        "the RB budget charges the whole batch, sub-transactions included (#2580)");
+    assertEquals(
+        1,
+        ProducerWiring.retainWithinEbRefScriptBudget(
+                batches, List.of(), dijkstra, state(tip, pp), 409_600, SLOT, null)
+            .size(),
+        "the EB budget charges the whole batch, sub-transactions included (#2580)");
+  }
+
+  /** A two-level Dijkstra batch: {@code subInput} at the sub level, {@code topInput} on top. */
+  private static Mempool.Tx batch(byte[] topInput, byte[] subInput) {
+    Mempool.Tx top = Mempool.Tx.decode(tx(topInput));
+    Mempool.Tx sub = Mempool.Tx.decode(tx(subInput));
+    return new Mempool.Tx(
+        top.transaction(),
+        top.witnessSet(),
+        top.rawBody(),
+        top.rawWitnessSet(),
+        top.rawAuxiliaryData(),
+        top.standalone(),
+        top.valid(),
+        top.size(),
+        top.withdrawalRule(),
+        List.of(
+            com.zw3rk.bean.ledger.conway.TxLevelProjection.TxLevel.of(sub.transaction()),
+            com.zw3rk.bean.ledger.conway.TxLevelProjection.TxLevel.of(top.transaction())));
+  }
+
   // ── harness ───────────────────────────────────────────────────────────────────────────────────
 
   private static java.util.function.LongFunction<List<RawTx>> supplier(
