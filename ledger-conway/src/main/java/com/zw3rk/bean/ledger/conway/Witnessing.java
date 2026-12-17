@@ -338,9 +338,21 @@ public final class Witnessing {
    * surface the structured {@link ConwayApplyTxErr.InvalidWitnesses} reject reason (#102).
    */
   public static List<byte[]> invalidVkeys(byte[] txId, WitnessSet witnessSet) {
+    return invalidVkeys(txId, witnessSet, false);
+  }
+
+  /**
+   * Single-pass classical Ed25519 verification that optionally also refuses CIP-0206 PQ witness
+   * objects in the same traversal (preserving the single-pass witness-read guarantee while keeping
+   * the classical gate's {@code PQ_NOT_ENABLED} refusal).
+   */
+  static List<byte[]> invalidVkeys(byte[] txId, WitnessSet witnessSet, boolean rejectPq) {
     Preverified pre = CURRENT_PREVERIFIED.get();
     List<byte[]> bad = new ArrayList<>();
     for (WitnessSet.VkeyWitness witness : witnessSet.vkeyWitnesses()) {
+      if (rejectPq) {
+        PqWitnessValidator.rejectIfPqObject(witness);
+      }
       if (pre != null && pre.isVerified(witness.vkey(), txId, witness.signature())) {
         continue;
       }

@@ -67,11 +67,20 @@ public final class PqWitnessValidator {
       return;
     }
     for (WitnessSet.VkeyWitness witness : witnessSet.vkeyWitnesses()) {
-      if (PqObject.isObject(witness.vkey()) || PqObject.isObject(witness.signature())) {
-        throw new ValidationException(
-            "post-quantum vkey witness rejected: not enabled on this network: "
-                + PqConfig.ERR_NOT_ENABLED.getMessage());
-      }
+      rejectIfPqObject(witness);
+    }
+  }
+
+  /**
+   * Single-witness form of {@link #rejectPqObjects(WitnessSet)}, so the classical
+   * {@link Witnessing#invalidVkeys} path can reject PQ objects in the same single pass
+   * over {@code witnessSet.vkeyWitnesses()}.
+   */
+  static void rejectIfPqObject(WitnessSet.VkeyWitness witness) {
+    if (PqObject.isObject(witness.vkey()) || PqObject.isObject(witness.signature())) {
+      throw new ValidationException(
+          "post-quantum vkey witness rejected: not enabled on this network: "
+              + PqConfig.ERR_NOT_ENABLED.getMessage());
     }
   }
 

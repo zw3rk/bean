@@ -343,17 +343,18 @@ final class WitnessValidator {
     // below unchanged. The Ed25519 pre-verified batch never substitutes for the PQ pass.
     if (PqConfig.active(pqConfig)) {
       PqWitnessValidator.validate(tx.txId(), witnessSet, pqConfig);
-    } else {
+    } else if (vkeyWitnessesPreVerified) {
       PqWitnessValidator.rejectPqObjects(witnessSet);
     }
     // The Ed25519 vkey-witness check is the costly part of UTXOW. Skip it here only when the
     // orchestrator already verified the whole block's witnesses in one parallel batch (T2); that
     // batch covers a superset of these (every block tx), so a true result means these are valid
-    // too. Otherwise verify per-tx as before. The completeness/script checks below always run.
+    // too. Otherwise verify per-tx as before (in a single pass that also rejects PQ objects when
+    // PQ is disabled). The completeness/script checks below always run.
     if (!vkeyWitnessesPreVerified && !PqConfig.active(pqConfig)) {
       // InvalidWitnessesUTXOW (UTXOW Sum 1): verify every vkey witness in a single pass and collect
       // the NonEmpty (VKey Witness) whose Ed25519 signatures over this tx id do not verify (#102).
-      List<byte[]> badVkeys = Witnessing.invalidVkeys(tx.txId(), witnessSet);
+      List<byte[]> badVkeys = Witnessing.invalidVkeys(tx.txId(), witnessSet, true);
       if (!badVkeys.isEmpty()) {
         throw new ValidationException(
             "invalid vkey witness in tx " + id(tx),
