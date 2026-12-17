@@ -58,6 +58,14 @@ import java.util.Optional;
  *       --funding-addr ADDR --min-fee-a N --min-fee-b N --ttl SLOT --payment-skey FILE
  *       --cold-skey FILE (--owner-skey FILE ... | --no-owner-witnesses) --out-file FILE
  *   bean-wallet verify --cert-file FILE
+ *   bean-wallet pq-keygen --alg ALG [--kind payment|stake|cold|vote] [--seed-hex HEX |
+ *       --entropy-hex HEX [--account N] [--index N]] [--vrf-seed-hex HEX] --skey-out FILE
+ *       --vkey-out FILE
+ *   bean-wallet pq-address --type base|enterprise|reward [--payment-vkey-file FILE]
+ *       [--stake-vkey-file FILE] [--network-id 0|1]
+ *   bean-wallet pq-sign --tx-hash HEX32 --skey FILE ... --out-file FILE
+ *   bean-wallet pq-opcert --cold-skey FILE (--kes-vkey-hex HEX32 | --kes-vkey-file FILE)
+ *       --issue-counter N --kes-period N --out-file FILE
  * </pre>
  *
  * <p>Global flags, accepted anywhere: {@code --dijkstra-genesis FILE} or {@code --prototype
@@ -124,6 +132,10 @@ public final class WalletCliMain {
         case "pool-registration-transaction" ->
             PoolRegistrationTransactionVerb.run(List.of(args).subList(1, args.length), out, err);
         case "verify" -> verify(List.of(args).subList(1, args.length), out, err);
+        case "pq-keygen" -> PqWalletKeys.keygen(List.of(args).subList(1, args.length), out, err);
+        case "pq-address" -> PqWalletKeys.address(List.of(args).subList(1, args.length), out, err);
+        case "pq-sign" -> PqWalletKeys.sign(List.of(args).subList(1, args.length), out, err);
+        case "pq-opcert" -> PqWalletKeys.opcert(List.of(args).subList(1, args.length), out, err);
         default -> usage(err, "unknown subcommand: " + args[0]);
       };
     } catch (FlagSyntaxException badFlag) {
@@ -890,7 +902,8 @@ public final class WalletCliMain {
     err.println("error: " + problem);
     err.println(
         "usage: bean-wallet <bls-registration-certificate|pool-registration|"
-            + "stake-registration|stake-delegation|pool-registration-transaction|verify> [flags]"
+            + "stake-registration|stake-delegation|pool-registration-transaction|verify|"
+            + "pq-keygen|pq-address|pq-sign|pq-opcert> [flags]"
             + " (global: --dijkstra-genesis FILE | --prototype w49|w42)");
     return 2;
   }
