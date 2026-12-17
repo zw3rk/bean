@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.crypto.BytesKey;
+import com.zw3rk.bean.crypto.pq.PqConfig;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -103,6 +104,18 @@ final class WitnessValidator {
   /** See {@link LedgerValidator#setVkeyWitnessesPreVerified}, which owns the public contract. */
   void setVkeyWitnessesPreVerified(boolean preVerified) {
     this.vkeyWitnessesPreVerified = preVerified;
+  }
+
+  // The network's post-quantum gate (Shelley genesis "pqCrypto", via PqGenesis). Default
+  // disabled: classical Ed25519 witnesses exactly as before, and a PQ witness object is
+  // refused as not-enabled. When active, PqWitnessValidator verifies CIP-0206 witness
+  // objects instead of the Ed25519 pass below; the completeness checks are unchanged
+  // (a PQ witness provides Blake2b-224(vkey-object-bytes), like any other vkey bytes).
+  private PqConfig pqConfig = PqConfig.disabled();
+
+  /** Set the network's post-quantum gate; {@code null} reads as disabled. */
+  void setPqConfig(PqConfig pqConfig) {
+    this.pqConfig = pqConfig == null ? PqConfig.disabled() : pqConfig;
   }
 
   /** See {@link LedgerValidator#setBootstrapWitnessEnforce}, which owns the public contract. */
@@ -325,11 +338,19 @@ final class WitnessValidator {
 
   private void requireVkeyWitnesses(
       Transaction tx, WitnessSet witnessSet, PresentKeyHashes signers) {
+    // Post-quantum gate: enabled networks verify CIP-0206 witness objects and refuse
+    // classical ones; disabled networks refuse PQ objects and run the classical pass
+    // below unchanged. The Ed25519 pre-verified batch never substitutes for the PQ pass.
+    if (PqConfig.active(pqConfig)) {
+      PqWitnessValidator.validate(tx.txId(), witnessSet, pqConfig);
+    } else {
+      PqWitnessValidator.rejectPqObjects(witnessSet);
+    }
     // The Ed25519 vkey-witness check is the costly part of UTXOW. Skip it here only when the
     // orchestrator already verified the whole block's witnesses in one parallel batch (T2); that
     // batch covers a superset of these (every block tx), so a true result means these are valid
     // too. Otherwise verify per-tx as before. The completeness/script checks below always run.
-    if (!vkeyWitnessesPreVerified) {
+    if (!vkeyWitnessesPreVerified && !PqConfig.active(pqConfig)) {
       // InvalidWitnessesUTXOW (UTXOW Sum 1): verify every vkey witness in a single pass and collect
       // the NonEmpty (VKey Witness) whose Ed25519 signatures over this tx id do not verify (#102).
       List<byte[]> badVkeys = Witnessing.invalidVkeys(tx.txId(), witnessSet);

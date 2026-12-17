@@ -363,8 +363,15 @@ public sealed interface DemoLeiosNotify {
           m.hasRbHeader() ? 16 + m.rbHeader().length : 64 + m.announcement().ebHash().length;
       case BlockOffer ignored -> 80;
       case BlockTxsOffer ignored -> 64;
-      // One array head plus, per vote, the [rbHash32, voterId, sig48] triple.
-      case Votes m -> 16 + m.votes().size() * 104;
+      // One array head plus, per vote, the [rbHash32, voterId, sig] triple; the
+      // signature is 48 bytes (BLS) or a CIP-0206 object (~670 bytes) on a PQ network.
+      case Votes m -> {
+        int capacity = 16;
+        for (Vote v : m.votes()) {
+          capacity += 40 + v.signature().length;
+        }
+        yield capacity;
+      }
       case Done ignored -> 8;
       case Quit ignored -> 8;
       case Canceled ignored -> 8;
@@ -592,11 +599,16 @@ public sealed interface DemoLeiosNotify {
             "LeiosNotify vote voterId out of Word16 range: " + rawVoterId);
       }
       byte[] sig = r.readBytes();
-      if (sig.length != 48) {
+      if (sig.length != 48 && !com.zw3rk.bean.crypto.pq.PqSignatures.isSignatureObject(sig)) {
+        // Context-free shape (gouroboros common.ValidateLeiosSignature): a 48-byte BLS
+        // signature, or a CIP-0206 signature object on a PQ network. Which form the
+        // network accepts is the verifier's gate, not the decoder's — a compressed BLS
+        // point always has its top bit set, so the two forms cannot be confused.
         throw new IllegalStateException(
-            "LeiosNotify vote signature must be 48 bytes, got " + sig.length);
+            "LeiosNotify vote signature must be 48 bytes or a post-quantum signature object, got "
+                + sig.length);
       }
-      if ((sig[0] & COMPRESSION_FLAG) == 0) {
+      if (sig.length == 48 && (sig[0] & COMPRESSION_FLAG) == 0) {
         // rc-2026w47 refuses this at decode (mkLeiosSignatureBytes, LeiosDemoTypes.hs:1362-1366,
         // 1398 at d91b35575: "LeiosVote: not a compressed signature"); rc-2026w46 refuses it too,
         // its decodeFixedSized unpacking the point (cardano-base c1e1ed8d7 blsUncompress,

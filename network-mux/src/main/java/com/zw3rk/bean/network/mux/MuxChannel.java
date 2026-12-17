@@ -55,6 +55,19 @@ public final class MuxChannel {
   public static final int TX_SUBMISSION2_MAX_MESSAGE_BYTES = 721_424;
 
   /**
+   * ChainSync initiator-direction reassembly ceiling when the network has enabled
+   * post-quantum cryptography: a full pipeline of 100 headers of up to 32 KiB each,
+   * with the same 10% allowance as the classical figure ({@code 100·32768·1.1} =
+   * 3_604_480). Mirrors gouroboros {@code PostQuantumMaxPendingMessageBytes}
+   * ({@code protocol/chainsync}). The classical 462_000 budget cannot hold a full
+   * pipeline of PQ headers (~27.6 KiB each), so the initiator cap — the direction
+   * that receives a peer's header replies — rises only while PQ is enabled. The
+   * responder-direction ChainSync cap (73_728) is deliberately unchanged: requests
+   * stay small on a PQ network too.
+   */
+  public static final int PQ_CHAINSYNC_MAX_PENDING_BYTES = 100 * 32 * 1024 * 11 / 10;
+
+  /**
    * Per-mini-protocol inbound reassembly cap (the un-decoded bytes a peer can make us hold before
    * we tear the channel down) for the <b>Node-to-Node</b> protocols — the ouroboros-network {@code
    * maximumIngressQueue} values, which already fold in a +10% safety margin. A single blanket cap
@@ -83,6 +96,20 @@ public final class MuxChannel {
    * request-side bounds. TxSubmission2 is the exception: both directions carry transaction
    * bodies, so its cap does not narrow.
    */
+  /**
+   * Post-quantum-aware form of {@link #ingressCapFor(int, boolean)}: with {@code
+   * postQuantum} set, the ChainSync <b>initiator</b> cap rises to {@link
+   * #PQ_CHAINSYNC_MAX_PENDING_BYTES} so a full pipeline of PQ headers fits; every
+   * other cap — including the ChainSync responder cap — is unchanged. With {@code
+   * postQuantum} clear this is exactly the classical table.
+   */
+  static int ingressCapFor(int protocolId, boolean responder, boolean postQuantum) {
+    if (postQuantum && !responder && protocolId == 2) {
+      return PQ_CHAINSYNC_MAX_PENDING_BYTES;
+    }
+    return ingressCapFor(protocolId, responder);
+  }
+
   static int ingressCapFor(int protocolId, boolean responder) {
     if (!responder) {
       return switch (protocolId) {

@@ -30,6 +30,7 @@ import com.zw3rk.bean.cbor.TxEnvelope;
 import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.BytesKey;
+import com.zw3rk.bean.crypto.pq.PqSignatures;
 import java.lang.foreign.MemorySegment;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
@@ -2645,10 +2646,25 @@ public final class ConwayTx {
                   protocolMajor >= 9,
                   () -> {
                     boolean indef = sr.readRecordHeader(2);
-                    // key and signature through decodeFixedSized: Ed25519 sizes 32 and 64
-                    // (Keys/WitVKey.hs:106-109; DecCBOR.hs:527-541)
-                    byte[] vkey = ConwayCbor.readHash(r, 32, "vkey witness key");
-                    byte[] signature = ConwayCbor.readHash(r, 64, "vkey witness signature");
+                    // Context-free decode (gouroboros ledger/common/witness.go): each field
+                    // is the classical Ed25519 length (Keys/WitVKey.hs:106-109) or a
+                    // well-formed CIP-0206 object; whether the network accepts the object
+                    // is PqWitnessValidator's decision at validation, not the decoder's.
+                    byte[] vkey = bytes(r.readByteString());
+                    if (vkey.length != 32 && !PqSignatures.isSignaturePublicKeyObject(vkey)) {
+                      throw new TxFieldRefused(
+                          "vkey witness vkey must be 32 bytes or a post-quantum key object, got "
+                              + vkey.length
+                              + " bytes");
+                    }
+                    byte[] signature = bytes(r.readByteString());
+                    if (signature.length != 64 && !PqSignatures.isSignatureObject(signature)) {
+                      throw new TxFieldRefused(
+                          "vkey witness signature must be 64 bytes or a post-quantum signature"
+                              + " object, got "
+                              + signature.length
+                              + " bytes");
+                    }
                     sr.readRecordEnd(indef);
                     if (seen != null && !seen.add(new VkeyWitKey(vkey, signature))) {
                       throw new IllegalStateException(

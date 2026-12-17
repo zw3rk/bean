@@ -18,7 +18,9 @@ package com.zw3rk.bean.consensus.leios;
 
 import com.zw3rk.bean.consensus.FixedPoint;
 import com.zw3rk.bean.crypto.BlsVote;
+import com.zw3rk.bean.crypto.pq.PqConfig;
 import com.zw3rk.bean.network.protocols.leios.LeiosCertificate;
+import com.zw3rk.bean.network.protocols.leios.PqVoteListCert;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -298,6 +300,108 @@ public final class EbCertVerifier {
       return Result.fail("aggregate BLS signature does not verify");
     }
     return Result.ok();
+  }
+
+  /**
+   * Verify a post-quantum vote-list certificate: the persistent-only path of {@link
+   * #verify} with the BLS aggregate replaced by an FN-DSA-512 vote list ({@link
+   * PqVoteListCert}). Each listed signer's FN-DSA-512 signature object (in certificate
+   * signer order) must verify under its registered FN-DSA-512 public-key object over
+   * {@code electionId ‖ ebHash} — the PQ analogue of the BLS augmentation message.
+   * The distinctness, membership and quorum checks are the classical path's, unchanged.
+   *
+   * <p>Gate: PQ disabled refuses a vote-list body as not-enabled; PQ enabled refuses a
+   * BLS-aggregate body as legacy. {@link #verify} remains the classical path untouched.
+   *
+   * @param committeeFnPublicKeys the registered FN-DSA-512 key objects, indexed by
+   *     {@code persistent_voter_id}
+   */
+  public static Result verifyPqVoteList(
+      LeiosCommittee committee,
+      List<byte[]> committeeFnPublicKeys,
+      LeiosCertificate certificate,
+      byte[] electionId,
+      byte[] ebHash,
+      long tauNum,
+      long tauDen,
+      PqConfig pqConfig) {
+    if (!PqConfig.active(pqConfig)) {
+      return certificate.isPqVoteList()
+          ? Result.fail(PqConfig.ERR_NOT_ENABLED.getMessage())
+          : Result.fail("not a post-quantum vote-list certificate");
+    }
+    if (!certificate.isPqVoteList()) {
+      return Result.fail(
+          "certificate carries a classical BLS aggregate: "
+              + PqConfig.ERR_LEGACY_REJECTED.getMessage());
+    }
+    if (committeeFnPublicKeys.size() != committee.size()) {
+      return Result.fail(
+          "key set size "
+              + committeeFnPublicKeys.size()
+              + " does not match committee size "
+              + committee.size());
+    }
+    if (!Arrays.equals(certificate.electionId(), electionId)) {
+      return Result.fail("certificate election_id does not match");
+    }
+    if (!Arrays.equals(certificate.ebHash(), ebHash)) {
+      return Result.fail("certificate endorser_block_hash does not match");
+    }
+    if (!certificate.nonpersistentVoters().isEmpty()) {
+      return Result.fail("non-persistent signers not yet verifiable (Fait-Accompli step 3)");
+    }
+    List<Integer> signers = certificate.persistentVoters();
+    if (signers.isEmpty()) {
+      return Result.fail("certificate names no signers");
+    }
+    int committeeSize = committee.size();
+    java.util.BitSet seen = new java.util.BitSet(committeeSize);
+    boolean duplicate = false;
+    long signedStake = 0;
+    for (Integer boxed : signers) {
+      if (boxed == null || boxed < 0 || boxed >= committeeSize) {
+        return Result.fail("certificate names a non-member signer");
+      }
+      int id = boxed;
+      if (seen.get(id)) {
+        duplicate = true;
+      } else {
+        seen.set(id);
+        signedStake += committee.memberStake(id);
+      }
+    }
+    if (duplicate) {
+      return Result.fail(DUPLICATE_PERSISTENT);
+    }
+    if (tauDen <= 0 || tauNum < 0) {
+      throw new IllegalArgumentException("invalid quorum threshold " + tauNum + "/" + tauDen);
+    }
+    if (!LeiosCommittee.atLeastRatio(signedStake, committee.totalActiveStake(), tauNum, tauDen)) {
+      return Result.fail(
+          "signed stake "
+              + signedStake
+              + " below quorum "
+              + tauNum
+              + "/"
+              + tauDen
+              + " of "
+              + committee.totalActiveStake());
+    }
+    List<byte[]> signerKeys = new ArrayList<>(signers.size());
+    for (int id : signers) {
+      signerKeys.add(committeeFnPublicKeys.get(id));
+    }
+    byte[] signedMessage = new byte[electionId.length + ebHash.length];
+    System.arraycopy(electionId, 0, signedMessage, 0, electionId.length);
+    System.arraycopy(ebHash, 0, signedMessage, electionId.length, ebHash.length);
+    boolean ok;
+    try {
+      ok = PqVoteListCert.verify(certificate.aggregatedVoteSig(), signerKeys, signedMessage, pqConfig);
+    } catch (IllegalArgumentException gate) {
+      return Result.fail(gate.getMessage());
+    }
+    return ok ? Result.ok() : Result.fail("FN-DSA-512 vote-list signature does not verify");
   }
 
   /** Whether every named signer id occurs at most once (A-HIGH-09). */

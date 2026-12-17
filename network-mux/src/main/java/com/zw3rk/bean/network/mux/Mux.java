@@ -289,6 +289,12 @@ public final class Mux implements AutoCloseable {
    * session here, not a fault worth a WARNING. See {@link #quietTermination}.
    */
   private volatile boolean localClient;
+  // PQ ingress: when the network's Shelley genesis enables post-quantum cryptography,
+  // the ChainSync initiator-direction reassembly/SDU cap rises to hold a full pipeline
+  // of PQ headers (see MuxChannel.PQ_CHAINSYNC_MAX_PENDING_BYTES). Default false: the
+  // classical caps apply byte-for-byte. Set by the composition root from the genesis
+  // gate before the bearer serves traffic; channels already created keep their cap.
+  private volatile boolean postQuantumIngress;
 
   // The owning socket when built by connectTcp — lets a caller retune the read timeout after
   // construction (e.g. a short handshake gate raised to the steady-state timeout once connected).
@@ -327,6 +333,21 @@ public final class Mux implements AutoCloseable {
     this.bearer = bearer;
     this.writeTimeoutMillis = writeTimeoutMillis;
     this.allowedProtocols = allowedProtocols == null ? null : Set.copyOf(allowedProtocols);
+  }
+
+  /**
+   * Enable or disable the post-quantum ChainSync ingress budget on this bearer: with
+   * {@code true}, channels created afterwards (and the per-SDU cap check) use the
+   * raised initiator-direction cap that holds a full pipeline of PQ headers. The
+   * responder-direction cap never changes. Default {@code false} — classical caps.
+   */
+  public void setPostQuantumIngress(boolean postQuantumIngress) {
+    this.postQuantumIngress = postQuantumIngress;
+  }
+
+  /** Whether the post-quantum ChainSync ingress budget is enabled on this bearer. */
+  public boolean postQuantumIngress() {
+    return postQuantumIngress;
   }
 
   /**
@@ -1007,7 +1028,7 @@ public final class Mux implements AutoCloseable {
                       this,
                       protocolId,
                       responder,
-                      MuxChannel.ingressCapFor(protocolId, responder)));
+                      MuxChannel.ingressCapFor(protocolId, responder, postQuantumIngress)));
     }
     // If the mux has already torn down, a freshly-created channel must reflect
     // that so a subsequent receive() fails fast instead of blocking forever.
@@ -1282,7 +1303,7 @@ public final class Mux implements AutoCloseable {
       // W50: the cap follows the direction we RECEIVE this SDU on — our responder channel when
       // the peer sent it as initiator (M=0), our initiator channel when it sent as responder
       // (M=1) — exactly the channel channelFor(protocolId, !fromResponder) routes it to.
-      int sduCap = MuxChannel.ingressCapFor(protocolId, !fromResponder);
+      int sduCap = MuxChannel.ingressCapFor(protocolId, !fromResponder, postQuantumIngress);
       if (length > sduCap) {
         throw new MuxException(
             "SDU length " + length + " for mini-protocol " + protocolId + " exceeds cap " + sduCap);

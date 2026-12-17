@@ -20,6 +20,8 @@ import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.crypto.pq.PqAlgId;
+import com.zw3rk.bean.crypto.pq.PqObject;
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -109,9 +111,15 @@ public record LeiosCertificate(
         throw new IllegalArgumentException("persistent_voter_id must be a word16: " + voterId);
       }
     }
-    if (aggregatedVoteSig.length != LeiosVote.SIGNATURE_SIZE) {
+    if (aggregatedVoteSig.length != LeiosVote.SIGNATURE_SIZE
+        && !isPqVoteListObject(aggregatedVoteSig)) {
+      // Context-free shape (gouroboros common.ValidateLeiosSignature): a 48-byte BLS
+      // aggregate, or an FN-DSA-512 vote-list object on a PQ network. The gate that
+      // decides which form this network accepts is the certificate verifier's.
       throw new IllegalArgumentException(
-          "aggregated_vote_sig must be " + LeiosVote.SIGNATURE_SIZE + " bytes");
+          "aggregated_vote_sig must be "
+              + LeiosVote.SIGNATURE_SIZE
+              + " bytes or a post-quantum vote-list object");
     }
     electionId = electionId.clone();
     ebHash = ebHash.clone();
@@ -136,6 +144,24 @@ public record LeiosCertificate(
   @Override
   public byte[] aggregatedVoteSig() {
     return aggregatedVoteSig;
+  }
+
+  /**
+   * Whether {@code sig} is a well-formed FN-DSA-512 vote-list signature object (the PQ
+   * certificate body: one FN-DSA-512 signature object per signer, in signer order).
+   */
+  public static boolean isPqVoteListObject(byte[] sig) {
+    try {
+      return PqObject.decodeAs(sig, PqObject.Kind.SIGNATURE).alg()
+          == PqAlgId.FN_DSA_512_VOTE_LIST;
+    } catch (RuntimeException malformed) {
+      return false;
+    }
+  }
+
+  /** Whether this certificate carries the PQ vote-list body rather than a BLS aggregate. */
+  public boolean isPqVoteList() {
+    return aggregatedVoteSig.length != LeiosVote.SIGNATURE_SIZE;
   }
 
   /** Encode as the CBOR array form (see class CDDL). */

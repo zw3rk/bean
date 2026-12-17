@@ -1371,6 +1371,17 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   /**
+   * Set the network's post-quantum gate (the Shelley genesis {@code "pqCrypto"} object,
+   * read by {@link PqGenesis}). {@code null} or a disabled config — the default on
+   * every classical network — leaves UTXOW exactly as before, except that a CIP-0206
+   * witness object is refused as not-enabled. An active config makes UTXOW verify
+   * CIP-0206 vkey witness objects and refuse classical Ed25519 witnesses.
+   */
+  public void setPqConfig(com.zw3rk.bean.crypto.pq.PqConfig pqConfig) {
+    witnesses.setPqConfig(pqConfig);
+  }
+
+  /**
    * Wire the live {@link CertState} (HE-B4) so the pool-registration deposit can be accounted in
    * value conservation. With it set (and protocol parameters available), a pool-registration tx is
    * conservation-checked — a first registration must balance with {@code poolDeposit} on the
