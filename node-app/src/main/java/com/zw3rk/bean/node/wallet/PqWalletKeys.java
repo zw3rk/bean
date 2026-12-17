@@ -157,7 +157,15 @@ final class PqWalletKeys {
    * path derives (the mnemonic words themselves only encode this entropy).
    */
   static byte[] rootPrivateKey(byte[] entropy) {
-    byte[] master = pbkdf2HmacSha512(new byte[0], entropy, 4096, 96);
+    return rootPrivateKey(entropy, new byte[0]);
+  }
+
+  /**
+   * The CIP-3 Icarus root private key for {@code entropy} under an explicit password (bursa's
+   * {@code FromBip39Entropy(entropy, password)}; bursa passes the mnemonic password bytes as-is).
+   */
+  static byte[] rootPrivateKey(byte[] entropy, byte[] password) {
+    byte[] master = pbkdf2HmacSha512(password, entropy, 4096, 96);
     master[0] &= (byte) 0xF8;
     master[31] &= (byte) 0x1F;
     master[31] |= (byte) 0x40;
@@ -235,6 +243,26 @@ final class PqWalletKeys {
   static byte[] deriveSeedFromEntropy(
       byte[] entropy, String role, long account, long index, int size) {
     return deriveSeed(rootPrivateKey(entropy), role, account, index, size);
+  }
+
+  /** Derive a scheme seed from entropy under a mnemonic password (empty = the plain form). */
+  static byte[] deriveSeedFromEntropy(
+      byte[] entropy, String role, long account, long index, int size, byte[] password) {
+    return deriveSeed(rootPrivateKey(entropy, password), role, account, index, size);
+  }
+
+  /**
+   * Decode a BIP39 mnemonic phrase to its entropy — the same entropy bursa's {@code
+   * EntropyFromMnemonic} (go-bip39) decodes, checksum verified. Composing this with {@link
+   * #deriveSeedFromEntropy} is exactly bursa's {@code GetRootKeyFromMnemonic} path.
+   */
+  static byte[] entropyFromMnemonic(String phrase) {
+    return Bip39English.entropyFromMnemonic(phrase);
+  }
+
+  /** Encode entropy as a BIP39 mnemonic phrase (checksum included). */
+  static String mnemonicFromEntropy(byte[] entropy) {
+    return Bip39English.mnemonicFromEntropy(entropy);
   }
 
   /** The bursa role string for a wallet key kind (vote keys are a local extension). */
@@ -871,9 +899,11 @@ final class PqWalletKeys {
 
   /**
    * {@code pq-keygen --alg ALG [--kind payment|stake|cold|vote] [--seed-hex HEX | --entropy-hex HEX
-   * [--account N] [--index N]] [--vrf-seed-hex HEX] --skey-out FILE --vkey-out FILE}. Without a
-   * seed source the seed is random. Entropy derivation is bursa's (see the class doc); {@code
-   * --vrf-seed-hex} is the network's LaV parameter seed and is required for {@code lav}.
+   * | --mnemonic-phrase PHRASE | --mnemonic-file FILE [--mnemonic-password PW]] [--account N]
+   * [--index N]] [--vrf-seed-hex HEX] --skey-out FILE --vkey-out FILE}. Without a seed source the
+   * seed is random. Entropy derivation is bursa's (see the class doc); a mnemonic phrase decodes to
+   * its BIP39 entropy first, exactly as bursa's mnemonic path does. {@code --vrf-seed-hex} is the
+   * network's LaV parameter seed and is required for {@code lav}.
    */
   static int keygen(List<String> args, PrintStream out, PrintStream err) throws IOException {
     try {
@@ -881,6 +911,9 @@ final class PqWalletKeys {
       String kind = null;
       String seedHex = null;
       String entropyHex = null;
+      String mnemonicPhrase = null;
+      Path mnemonicFile = null;
+      String mnemonicPassword = "";
       String vrfSeedHex = null;
       long account = 0;
       long index = 0;
@@ -895,6 +928,9 @@ final class PqWalletKeys {
           case "--kind" -> kind = value(args, ++i, flag);
           case "--seed-hex" -> seedHex = value(args, ++i, flag);
           case "--entropy-hex" -> entropyHex = value(args, ++i, flag);
+          case "--mnemonic-phrase" -> mnemonicPhrase = value(args, ++i, flag);
+          case "--mnemonic-file" -> mnemonicFile = Path.of(value(args, ++i, flag));
+          case "--mnemonic-password" -> mnemonicPassword = value(args, ++i, flag);
           case "--vrf-seed-hex" -> vrfSeedHex = value(args, ++i, flag);
           case "--account" -> {
             account = unsigned(value(args, ++i, flag), flag);
@@ -919,11 +955,21 @@ final class PqWalletKeys {
       if (vkeyOut == null) {
         throw new Refusal("--vkey-out is required");
       }
-      if (seedHex != null && entropyHex != null) {
-        throw new Refusal("--seed-hex and --entropy-hex are exclusive");
+      boolean mnemonicGiven = mnemonicPhrase != null || mnemonicFile != null;
+      if (mnemonicPhrase != null && mnemonicFile != null) {
+        throw new Refusal("--mnemonic-phrase and --mnemonic-file are exclusive");
       }
-      if ((accountGiven || indexGiven) && entropyHex == null) {
-        throw new Refusal("--account/--index need --entropy-hex");
+      int sources =
+          (seedHex != null ? 1 : 0) + (entropyHex != null ? 1 : 0) + (mnemonicGiven ? 1 : 0);
+      if (sources > 1) {
+        throw new Refusal(
+            "--seed-hex, --entropy-hex and --mnemonic-phrase/--mnemonic-file are exclusive");
+      }
+      if (!mnemonicGiven && !mnemonicPassword.isEmpty()) {
+        throw new Refusal("--mnemonic-password needs --mnemonic-phrase or --mnemonic-file");
+      }
+      if ((accountGiven || indexGiven) && entropyHex == null && !mnemonicGiven) {
+        throw new Refusal("--account/--index need --entropy-hex or a mnemonic phrase");
       }
       if (alg == PqAlgId.LAV_128_FS && vrfSeedHex == null) {
         throw new Refusal("--alg lav needs --vrf-seed-hex (the network LaV parameter seed)");
@@ -963,6 +1009,26 @@ final class PqWalletKeys {
           throw new Refusal("--entropy-hex must be at least 16 bytes");
         }
         seed = deriveSeedFromEntropy(entropy, role, account, index, seedSize(alg));
+      } else if (mnemonicGiven) {
+        String phrase =
+            mnemonicPhrase != null
+                ? mnemonicPhrase
+                : Files.readString(mnemonicFile, StandardCharsets.UTF_8).trim();
+        byte[] entropy;
+        try {
+          entropy = Bip39English.entropyFromMnemonic(phrase);
+        } catch (IllegalArgumentException badMnemonic) {
+          throw new Refusal(badMnemonic.getMessage());
+        }
+        seed =
+            deriveSeedFromEntropy(
+                entropy,
+                role,
+                account,
+                index,
+                seedSize(alg),
+                mnemonicPassword.getBytes(StandardCharsets.UTF_8));
+        Arrays.fill(entropy, (byte) 0);
       } else {
         seed = randomSeed(alg);
       }

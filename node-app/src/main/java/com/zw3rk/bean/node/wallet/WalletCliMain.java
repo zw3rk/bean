@@ -59,8 +59,9 @@ import java.util.Optional;
  *       --cold-skey FILE (--owner-skey FILE ... | --no-owner-witnesses) --out-file FILE
  *   bean-wallet verify --cert-file FILE
  *   bean-wallet pq-keygen --alg ALG [--kind payment|stake|cold|vote] [--seed-hex HEX |
- *       --entropy-hex HEX [--account N] [--index N]] [--vrf-seed-hex HEX] --skey-out FILE
- *       --vkey-out FILE
+ *       --entropy-hex HEX | --mnemonic-phrase PHRASE | --mnemonic-file FILE
+ *       [--mnemonic-password PW]] [--account N] [--index N]] [--vrf-seed-hex HEX]
+ *       --skey-out FILE --vkey-out FILE
  *   bean-wallet pq-address --type base|enterprise|reward [--payment-vkey-file FILE]
  *       [--stake-vkey-file FILE] [--network-id 0|1]
  *   bean-wallet pq-sign --tx-hash HEX32 --skey FILE ... --out-file FILE

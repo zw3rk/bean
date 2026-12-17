@@ -19,6 +19,8 @@ package com.zw3rk.bean.node.wallet;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborReader;
@@ -154,6 +156,172 @@ final class WalletCliMainPqTest {
     assertEquals(
         "a34b82179e628ffcd9646cf10aca17243a3d25e26514e3973afe503eefac8823",
         HEX.formatHex(key.seed()));
+  }
+
+  // ---- BIP39 mnemonic decoding -------------------------------------------------
+
+  private static final String ZERO_12 =
+      "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon"
+          + " about";
+  private static final String ZERO_24 =
+      "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon"
+          + " abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon"
+          + " abandon abandon art";
+
+  @Test
+  void mnemonicDecodesKnownVectors() {
+    // BIP39 reference vectors: zero entropy and 0x7f entropy, checksum included.
+    assertArrayEquals(new byte[16], PqWalletKeys.entropyFromMnemonic(ZERO_12));
+    assertArrayEquals(new byte[32], PqWalletKeys.entropyFromMnemonic(ZERO_24));
+    byte[] sevenF = new byte[16];
+    Arrays.fill(sevenF, (byte) 0x7F);
+    assertArrayEquals(
+        sevenF,
+        PqWalletKeys.entropyFromMnemonic(
+            "legal winner thank year wave sausage worth useful legal winner thank yellow"));
+    assertEquals(ZERO_12, PqWalletKeys.mnemonicFromEntropy(new byte[16]));
+    assertEquals(ZERO_24, PqWalletKeys.mnemonicFromEntropy(new byte[32]));
+    assertArrayEquals(
+        pattern(32),
+        PqWalletKeys.entropyFromMnemonic(PqWalletKeys.mnemonicFromEntropy(pattern(32))));
+  }
+
+  @Test
+  void mnemonicRejectionsNameTheDefect() {
+    IllegalArgumentException checksum =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                PqWalletKeys.entropyFromMnemonic(
+                    "abandon abandon abandon abandon abandon abandon abandon abandon abandon"
+                        + " abandon abandon ability"));
+    assertTrue(checksum.getMessage().contains("checksum"), checksum.getMessage());
+    IllegalArgumentException unknown =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                PqWalletKeys.entropyFromMnemonic(
+                    "notaword abandon abandon abandon abandon abandon abandon abandon abandon"
+                        + " abandon abandon about"));
+    assertTrue(unknown.getMessage().contains("not in the BIP39"), unknown.getMessage());
+    IllegalArgumentException count =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> PqWalletKeys.entropyFromMnemonic("abandon abandon abandon"));
+    assertTrue(count.getMessage().contains("must be 12"), count.getMessage());
+  }
+
+  @Test
+  void mnemonicKeygenDerivesTheSameSeedAsItsEntropy() throws Exception {
+    // The 24-word zero phrase is the 32-byte zero entropy: the bursa payment vector applies.
+    Result byMnemonic =
+        run(
+            "pq-keygen",
+            "--alg",
+            "ml-dsa-44",
+            "--kind",
+            "payment",
+            "--mnemonic-phrase",
+            ZERO_24,
+            "--skey-out",
+            dir.resolve("mn.skey").toString(),
+            "--vkey-out",
+            dir.resolve("mn.vkey").toString());
+    assertEquals(0, byMnemonic.status(), byMnemonic.err());
+    assertEquals(
+        "f0b0cfcddfa4530218e252be6a95d0d4835a83446b6dfd6e4ad0d563c119f380",
+        HEX.formatHex(PqWalletKeys.parseSigSkeyFile(dir.resolve("mn.skey")).seed()));
+
+    // File form and entropy form of the same 12-word phrase agree byte for byte.
+    Files.writeString(dir.resolve("words.txt"), ZERO_12 + "\n");
+    Result byFile =
+        run(
+            "pq-keygen",
+            "--alg",
+            "fn-dsa-512",
+            "--kind",
+            "cold",
+            "--mnemonic-file",
+            dir.resolve("words.txt").toString(),
+            "--skey-out",
+            dir.resolve("mnf.skey").toString(),
+            "--vkey-out",
+            dir.resolve("mnf.vkey").toString());
+    assertEquals(0, byFile.status(), byFile.err());
+    Result byEntropy =
+        run(
+            "pq-keygen",
+            "--alg",
+            "fn-dsa-512",
+            "--kind",
+            "cold",
+            "--entropy-hex",
+            HEX.formatHex(new byte[16]),
+            "--skey-out",
+            dir.resolve("ent.skey").toString(),
+            "--vkey-out",
+            dir.resolve("ent.vkey").toString());
+    assertEquals(0, byEntropy.status(), byEntropy.err());
+    assertArrayEquals(
+        PqWalletKeys.parseSigSkeyFile(dir.resolve("ent.skey")).seed(),
+        PqWalletKeys.parseSigSkeyFile(dir.resolve("mnf.skey")).seed());
+    assertArrayEquals(
+        PqWalletKeys.parseSigVkeyFile(dir.resolve("ent.vkey"), new PqAlgId[1], new String[1]),
+        PqWalletKeys.parseSigVkeyFile(dir.resolve("mnf.vkey"), new PqAlgId[1], new String[1]));
+
+    // A mnemonic password changes the root (and therefore the seed), as in bursa.
+    Result byPassword =
+        run(
+            "pq-keygen",
+            "--alg",
+            "ml-dsa-44",
+            "--kind",
+            "payment",
+            "--mnemonic-phrase",
+            ZERO_24,
+            "--mnemonic-password",
+            "test",
+            "--skey-out",
+            dir.resolve("mnp.skey").toString(),
+            "--vkey-out",
+            dir.resolve("mnp.vkey").toString());
+    assertEquals(0, byPassword.status(), byPassword.err());
+    assertNotEquals(
+        HEX.formatHex(PqWalletKeys.parseSigSkeyFile(dir.resolve("mn.skey")).seed()),
+        HEX.formatHex(PqWalletKeys.parseSigSkeyFile(dir.resolve("mnp.skey")).seed()));
+
+    // A bad-checksum phrase and a mixed source are refusals, not keys.
+    Result badChecksum =
+        run(
+            "pq-keygen",
+            "--alg",
+            "ml-dsa-44",
+            "--kind",
+            "payment",
+            "--mnemonic-phrase",
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon"
+                + " abandon ability",
+            "--skey-out",
+            dir.resolve("bad.skey").toString(),
+            "--vkey-out",
+            dir.resolve("bad.vkey").toString());
+    assertEquals(2, badChecksum.status());
+    Result mixed =
+        run(
+            "pq-keygen",
+            "--alg",
+            "ml-dsa-44",
+            "--kind",
+            "payment",
+            "--mnemonic-phrase",
+            ZERO_12,
+            "--seed-hex",
+            HEX.formatHex(pattern(32)),
+            "--skey-out",
+            dir.resolve("mix.skey").toString(),
+            "--vkey-out",
+            dir.resolve("mix.vkey").toString());
+    assertEquals(2, mixed.status());
   }
 
   // ---- keygen + envelope round-trip for every signature algorithm -------------
