@@ -2733,6 +2733,8 @@ public final class BlockValidator {
     }
     LedgerValidator validator =
         new LedgerValidator(view, rules.params(), networkId, govResolver, slotTime);
+    // Stage 3 (PQ prototype): propagate the genesis pqCrypto gate (a no-op when disabled).
+    com.zw3rk.bean.node.pq.PqNodeGate.applyTo(validator);
     validator.setBootstrapWitnessEnforce(bootstrapWitnessEnforce);
     // Resolve once so ordinary transactions and Dijkstra hierarchies share the same policy.
     String scriptIntegrityOverride =

@@ -58,17 +58,17 @@ import org.bouncycastle.crypto.digests.Blake2bDigest;
  * 4096, 96)} with Ed25519-BIP32 clamping, then {@code seed = BLAKE2b-512(key=root[0:64],
  * "bursa-pq-v1" || 0x00 || role || 0x00 || account BE32 || index BE32)[:seedSize]}.
  */
-final class PqWalletKeys {
+public final class PqWalletKeys {
 
   private PqWalletKeys() {}
 
   private static final HexFormat HEX = HexFormat.of();
   private static final SecureRandom RANDOM = new SecureRandom();
 
-  static final String KIND_PAYMENT = "payment";
-  static final String KIND_STAKE = "stake";
-  static final String KIND_COLD = "cold";
-  static final String KIND_VOTE = "vote";
+  public static final String KIND_PAYMENT = "payment";
+  public static final String KIND_STAKE = "stake";
+  public static final String KIND_COLD = "cold";
+  public static final String KIND_VOTE = "vote";
 
   // ---- algorithm names ---------------------------------------------------
 
@@ -279,8 +279,8 @@ final class PqWalletKeys {
   // ---- key material -------------------------------------------------------
 
   /** A signature signing key held as its seed, with the role it was minted for. */
-  record SigSkey(PqAlgId alg, String kind, byte[] seed) {
-    SigSkey {
+  public record SigSkey(PqAlgId alg, String kind, byte[] seed) {
+    public SigSkey {
       if (!isSignatureAlg(alg)) {
         throw new IllegalArgumentException(alg.displayName() + " is not a signature scheme");
       }
@@ -288,59 +288,59 @@ final class PqWalletKeys {
       seed = seed.clone();
     }
 
-    byte[] verificationKeyObject() {
+    public byte[] verificationKeyObject() {
       return PqSignatures.publicKeyObject(alg, seed);
     }
 
     /** The 28-byte credential: Blake2b-224 of the public key object. */
-    byte[] keyHash() {
+    public byte[] keyHash() {
       return credentialHash(verificationKeyObject());
     }
 
-    byte[] signObject(byte[] msg) {
+    public byte[] signObject(byte[] msg) {
       return PqSignatures.signObject(alg, seed, msg);
     }
   }
 
   /** A Sum6KES signing key rebuilt from its stored bytes at its period. */
-  record KesSkey(PqSum6Kes.Variant variant, long period, byte[] data) {
-    KesSkey {
+  public record KesSkey(PqSum6Kes.Variant variant, long period, byte[] data) {
+    public KesSkey {
       data = data.clone();
     }
 
-    PqSum6Kes key() {
+    public PqSum6Kes key() {
       return PqSum6Kes.fromStoredBytes(variant, period, data);
     }
 
-    byte[] verificationKey() {
+    public byte[] verificationKey() {
       return key().publicKey();
     }
   }
 
-  static SigSkey sigKey(PqAlgId alg, String kind, byte[] seed) {
+  public static SigSkey sigKey(PqAlgId alg, String kind, byte[] seed) {
     return new SigSkey(alg, kind, seed);
   }
 
   /** The LaV verification key object for a proving seed under a network parameter seed. */
-  static byte[] lavVerificationKeyObject(byte[] paramsSeed, byte[] seed) {
+  public static byte[] lavVerificationKeyObject(byte[] paramsSeed, byte[] seed) {
     checkSeed(PqAlgId.LAV_128_FS, seed);
     return new LavVrf.Params(paramsSeed).publicKeyObject(seed);
   }
 
   /** A freshly derived Sum6KES key at period 0 from its 32-byte seed. */
-  static PqSum6Kes kesKey(PqAlgId alg, byte[] seed) {
+  public static PqSum6Kes kesKey(PqAlgId alg, byte[] seed) {
     checkSeed(alg, seed);
     return PqSum6Kes.keyGen(alg, seed);
   }
 
   /** Blake2b-224 of a whole public key object — the payment/stake/pool credential. */
-  static byte[] credentialHash(byte[] verificationKeyObject) {
+  public static byte[] credentialHash(byte[] verificationKeyObject) {
     PqObject.decodeAs(verificationKeyObject, PqObject.Kind.PUBLIC_KEY);
     return Blake2b.hash224(verificationKeyObject);
   }
 
   /** Blake2b-256 of a LaV verification key object — the VRF key hash a pool carries. */
-  static byte[] vrfKeyHash(byte[] lavVerificationKeyObject) {
+  public static byte[] vrfKeyHash(byte[] lavVerificationKeyObject) {
     PqObject obj = PqObject.decodeAs(lavVerificationKeyObject, PqObject.Kind.PUBLIC_KEY);
     if (obj.alg() != PqAlgId.LAV_128_FS) {
       throw new IllegalArgumentException(obj.alg().displayName() + " is not a LaV key");
@@ -493,19 +493,19 @@ final class PqWalletKeys {
     return kindPrefix(kind) + "VerificationKeyPQ_" + algTag(alg) + "_EXPERIMENTAL";
   }
 
-  static final String LAV_SIGNING_TYPE = "VrfSigningKeyPQ_lav128_EXPERIMENTAL";
-  static final String LAV_VERIFICATION_TYPE = "VrfVerificationKeyPQ_lav128_EXPERIMENTAL";
-  static final String KES_SIGNING_TYPE = "KesSigningKeyPQ_sum6kes_fndsa512_EXPERIMENTAL";
-  static final String KES_VERIFICATION_TYPE = "KesVerificationKeyPQ_sum6kes_fndsa512_EXPERIMENTAL";
+  public static final String LAV_SIGNING_TYPE = "VrfSigningKeyPQ_lav128_EXPERIMENTAL";
+  public static final String LAV_VERIFICATION_TYPE = "VrfVerificationKeyPQ_lav128_EXPERIMENTAL";
+  public static final String KES_SIGNING_TYPE = "KesSigningKeyPQ_sum6kes_fndsa512_EXPERIMENTAL";
+  public static final String KES_VERIFICATION_TYPE = "KesVerificationKeyPQ_sum6kes_fndsa512_EXPERIMENTAL";
 
   /** One parsed TextEnvelope: its {@code type} and the CBOR bytes its {@code cborHex} holds. */
-  record Envelope(String type, byte[] cbor) {
-    Envelope {
+  public record Envelope(String type, byte[] cbor) {
+    public Envelope {
       cbor = cbor.clone();
     }
 
     /** The payload of a key envelope: the single byte string the CBOR holds. */
-    byte[] payload() {
+    public byte[] payload() {
       CborReader reader = new CborReader(MemorySegment.ofArray(cbor));
       byte[] payload = CborSegments.bytes(reader.readByteString());
       if (reader.hasRemaining()) {
@@ -516,7 +516,7 @@ final class PqWalletKeys {
     }
   }
 
-  static Envelope readEnvelope(Path file) throws IOException {
+  public static Envelope readEnvelope(Path file) throws IOException {
     String json = Files.readString(file, StandardCharsets.UTF_8);
     Map<String, Object> env;
     try {
@@ -535,7 +535,7 @@ final class PqWalletKeys {
   }
 
   /** Write an envelope whose {@code cborHex} is {@code cbor} itself; refuses to replace a file. */
-  static void writeEnvelope(Path file, String type, String description, byte[] cbor)
+  public static void writeEnvelope(Path file, String type, String description, byte[] cbor)
       throws IOException {
     String json =
         "{\n    \"type\": \""
@@ -556,13 +556,13 @@ final class PqWalletKeys {
   /**
    * Write a key envelope whose {@code cborHex} holds the CBOR byte string wrapping {@code payload}.
    */
-  static void writeKeyEnvelope(Path file, String type, String description, byte[] payload)
+  public static void writeKeyEnvelope(Path file, String type, String description, byte[] payload)
       throws IOException {
     writeEnvelope(file, type, description, new CborWriter().writeBytes(payload).toByteArray());
   }
 
   /** Write signing + verification envelopes for a signature key. */
-  static void writeSigKeyFiles(Path skeyOut, Path vkeyOut, SigSkey key) throws IOException {
+  public static void writeSigKeyFiles(Path skeyOut, Path vkeyOut, SigSkey key) throws IOException {
     writeKeyEnvelope(
         skeyOut,
         sigSigningType(key.kind(), key.alg()),
@@ -576,7 +576,7 @@ final class PqWalletKeys {
   }
 
   /** Write signing + verification envelopes for a LaV key (seed + public key object). */
-  static void writeLavKeyFiles(Path skeyOut, Path vkeyOut, byte[] seed, byte[] paramsSeed)
+  public static void writeLavKeyFiles(Path skeyOut, Path vkeyOut, byte[] seed, byte[] paramsSeed)
       throws IOException {
     writeKeyEnvelope(
         skeyOut, LAV_SIGNING_TYPE, "VRF Signing Key (post-quantum, experimental)", seed);
@@ -591,7 +591,7 @@ final class PqWalletKeys {
    * Write signing + verification envelopes for a KES key: {@code [period, data]} and the raw root
    * key.
    */
-  static void writeKesKeyFiles(Path skeyOut, Path vkeyOut, PqSum6Kes key) throws IOException {
+  public static void writeKesKeyFiles(Path skeyOut, Path vkeyOut, PqSum6Kes key) throws IOException {
     byte[] secret =
         new CborWriter()
             .writeArrayHeader(2)
@@ -618,7 +618,7 @@ final class PqWalletKeys {
   }
 
   /** Parse a bursa PQ signature signing key file; the kind and algorithm come from its type. */
-  static SigSkey parseSigSkeyFile(Path file) throws IOException {
+  public static SigSkey parseSigSkeyFile(Path file) throws IOException {
     Envelope env = readEnvelope(file);
     String[] parts = splitSigType(env.type(), "SigningKeyPQ_");
     String kind = kindFromPrefix(parts[0], env.type());
@@ -631,7 +631,7 @@ final class PqWalletKeys {
   }
 
   /** Parse a bursa PQ signature verification key file and return its public key object. */
-  static byte[] parseSigVkeyFile(Path file, PqAlgId[] algOut, String[] kindOut) throws IOException {
+  public static byte[] parseSigVkeyFile(Path file, PqAlgId[] algOut, String[] kindOut) throws IOException {
     Envelope env = readEnvelope(file);
     String[] parts = splitSigType(env.type(), "VerificationKeyPQ_");
     String kind = kindFromPrefix(parts[0], env.type());
@@ -648,7 +648,7 @@ final class PqWalletKeys {
   }
 
   /** Parse a LaV signing key file and return its 32-byte proving seed. */
-  static byte[] parseLavSkeyFile(Path file) throws IOException {
+  public static byte[] parseLavSkeyFile(Path file) throws IOException {
     Envelope env = readEnvelope(file);
     if (!env.type().equals(LAV_SIGNING_TYPE)) {
       throw new IOException(
@@ -662,7 +662,7 @@ final class PqWalletKeys {
   }
 
   /** Parse a LaV verification key file and return its public key object. */
-  static byte[] parseLavVkeyFile(Path file) throws IOException {
+  public static byte[] parseLavVkeyFile(Path file) throws IOException {
     Envelope env = readEnvelope(file);
     if (!env.type().equals(LAV_VERIFICATION_TYPE)) {
       throw new IOException(
@@ -696,7 +696,7 @@ final class PqWalletKeys {
    * Parse a KES signing key file: the CBOR array {@code [period, data]}; the variant follows the
    * size.
    */
-  static KesSkey parseKesSkeyFile(Path file) throws IOException {
+  public static KesSkey parseKesSkeyFile(Path file) throws IOException {
     Envelope env = readEnvelope(file);
     if (!env.type().equals(KES_SIGNING_TYPE)) {
       throw new IOException(
@@ -737,7 +737,7 @@ final class PqWalletKeys {
   }
 
   /** Parse a KES verification key file and return the raw 32-byte root key. */
-  static byte[] parseKesVkeyFile(Path file) throws IOException {
+  public static byte[] parseKesVkeyFile(Path file) throws IOException {
     Envelope env = readEnvelope(file);
     if (!env.type().equals(KES_VERIFICATION_TYPE)) {
       throw new IOException(
@@ -760,7 +760,7 @@ final class PqWalletKeys {
    * signatureObject]}, both CIP-0206 objects. The witness is self-verified before it is returned,
    * as bursa's {@code CreatePQWitness} requires.
    */
-  static byte[][] witness(SigSkey key, byte[] txHash) {
+  public static byte[][] witness(SigSkey key, byte[] txHash) {
     if (txHash.length != 32) {
       throw new IllegalArgumentException("transaction hash must be 32 bytes, got " + txHash.length);
     }
@@ -772,10 +772,15 @@ final class PqWalletKeys {
     return new byte[][] {vkey, signature};
   }
 
+  /** Alias for {@link #witness}: one vkey witness {@code [vkeyObject, signatureObject]} over a tx hash. */
+  public static byte[][] signTxHash(SigSkey key, byte[] txHash) {
+    return witness(key, txHash);
+  }
+
   /**
    * The CBOR array of vkey witnesses {@code [[vkey, signature], …]} a signed transaction carries.
    */
-  static byte[] witnessesCbor(List<byte[][]> witnesses) {
+  public static byte[] witnessesCbor(List<byte[][]> witnesses) {
     CborWriter w = new CborWriter().writeArrayHeader(witnesses.size());
     for (byte[][] witness : witnesses) {
       w.writeArrayHeader(2).writeBytes(witness[0]).writeBytes(witness[1]);
@@ -790,7 +795,7 @@ final class PqWalletKeys {
    * 32 bytes) || issue counter BE64 || KES period BE64 — the raw OCertSignable representation, not
    * CBOR (gouroboros {@code OpCertSignableBytes}).
    */
-  static byte[] opCertSignable(byte[] hotKesVk, long issueCounter, long kesPeriod) {
+  public static byte[] opCertSignable(byte[] hotKesVk, long issueCounter, long kesPeriod) {
     if (hotKesVk.length != 32) {
       throw new IllegalArgumentException(
           "KES verification key must be 32 bytes, got " + hotKesVk.length);
@@ -810,8 +815,8 @@ final class PqWalletKeys {
   /**
    * An issued operational certificate: its envelope CBOR plus the cold key object and signature.
    */
-  record OpCertIssued(byte[] certCbor, byte[] coldVkeyObject, byte[] signatureObject) {
-    OpCertIssued {
+  public record OpCertIssued(byte[] certCbor, byte[] coldVkeyObject, byte[] signatureObject) {
+    public OpCertIssued {
       certCbor = certCbor.clone();
       coldVkeyObject = coldVkeyObject.clone();
       signatureObject = signatureObject.clone();
@@ -823,7 +828,7 @@ final class PqWalletKeys {
    * certificate is the CBOR {@code [[hotKesVk, issueCounter, kesPeriod, signatureObject],
    * coldVkeyObject]} a {@code NodeOperationalCertificate} envelope carries.
    */
-  static OpCertIssued issueOpCert(
+  public static OpCertIssued issueOpCert(
       SigSkey cold, byte[] hotKesVk, long issueCounter, long kesPeriod) {
     byte[] signable = opCertSignable(hotKesVk, issueCounter, kesPeriod);
     byte[] coldVkey = cold.verificationKeyObject();
@@ -846,7 +851,7 @@ final class PqWalletKeys {
   }
 
   /** Verify a PQ operational certificate signature over the OCertSignable bytes. */
-  static boolean verifyOpCert(
+  public static boolean verifyOpCert(
       byte[] coldVkeyObject,
       byte[] hotKesVk,
       long issueCounter,

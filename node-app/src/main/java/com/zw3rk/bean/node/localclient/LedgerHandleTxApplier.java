@@ -352,6 +352,8 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
             };
     DijkstraLedgerValidator validator =
         new DijkstraLedgerValidator(validationView, pparams, networkId);
+    // Stage 3 (PQ prototype): propagate the genesis pqCrypto gate (a no-op when disabled).
+    com.zw3rk.bean.node.pq.PqNodeGate.applyTo(validator);
     validator.setCertState(certState);
     validator.setGovState(govState);
     validator.setHardForkBase(hardForkBase);

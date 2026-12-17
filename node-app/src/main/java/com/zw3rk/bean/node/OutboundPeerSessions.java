@@ -217,6 +217,9 @@ final class OutboundPeerSessions {
                   // advertises + serves the responder to match.
                   1)
               .mux();
+      // Stage 3 (PQ prototype): PQ chain-sync ingress on this mux only while the genesis
+      // pqCrypto gate is enabled (a no-op on classical networks).
+      com.zw3rk.bean.node.pq.PqNodeGate.applyTo(mux);
     } catch (PeerConnectionException e) {
       // #130: a wrong-network / version-data mismatch (e.g. a Preview-registered DNS relay that
       // actually serves preprod) will refuse every retry — ban it so ledger-peer churn stops

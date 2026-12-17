@@ -30,7 +30,9 @@ import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraTxLevels;
+import com.zw3rk.bean.ledger.conway.PqGenesis;
 import com.zw3rk.bean.node.genesis.ConwayGenesis;
+import com.zw3rk.bean.node.pq.PqNodeGate;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -154,7 +156,10 @@ final class BootConfigStage {
       com.zw3rk.bean.node.sync.SyncTimers syncTimers,
       // rc-2026w44: the network's node config, read ONCE here (NodeConfigFile); the egress budget
       // and the other node settings bean honours read it.
-      NodeConfigFile nodeConfig) {}
+      NodeConfigFile nodeConfig,
+      // Stage 3 (PQ prototype): the Shelley genesis "pqCrypto" gate read once at boot
+      // (PqGenesis.disabled() unless the genesis enables PQ — the classical default).
+      PqGenesis pqGenesis) {}
 
   /**
    * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order, the
@@ -229,6 +234,21 @@ final class BootConfigStage {
                 .phase(
                     "boot.genesis-parse",
                     () -> Optional.of(ShelleyGenesis.parse(shelleyGenesisJson)));
+    // Stage 3 (PQ prototype): the genesis "pqCrypto" gate, read once here and installed
+    // process-wide (PqNodeGate) before any validator/mux/header path is built. Absent or
+    // disabled (every classical network) installs the disabled reading — a no-op everywhere.
+    final PqGenesis pqGenesis = PqNodeGate.parseShelleyGenesis(shelleyGenesisJson);
+    PqNodeGate.install(pqGenesis);
+    if (pqGenesis.config().enabled) {
+      LOG.log(
+          System.Logger.Level.INFO,
+          "post-quantum gate enabled from shelley genesis pqCrypto: kes="
+              + pqGenesis.config().kesAlgorithm()
+              + " opcertReuse="
+              + pqGenesis.config().opCertReuse
+              + " leiosVotes="
+              + pqGenesis.leiosVoteAlg());
+    }
     // The funding/staking injection, parsed ONCE with the sidecar directory (the same resolution
     // the off-heap UTxO seed uses, so both seeds read one file one way). The UTxO seed, the
     // tracker seed and the rewards seed share this instance instead of re-parsing the document.
@@ -576,7 +596,8 @@ final class BootConfigStage {
         warmPool,
         vrfKeyBinding,
         com.zw3rk.bean.node.sync.SyncTimers.fromSystemProperty(),
-        nodeConfig);
+        nodeConfig,
+        pqGenesis);
   }
 
   /**

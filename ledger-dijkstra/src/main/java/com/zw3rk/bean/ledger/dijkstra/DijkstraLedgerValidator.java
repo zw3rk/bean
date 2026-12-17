@@ -212,6 +212,7 @@ public final class DijkstraLedgerValidator {
   private RewardAccountView.Overlay pinnedAccounts;
 
   private CertState certState;
+  private com.zw3rk.bean.crypto.pq.PqConfig pqConfig;
   private GovState govState;
   private boolean certStateRequired;
   private LedgerValidator.PoolVrfKeyHashSource poolVrfKeyHashSource;
@@ -387,6 +388,15 @@ public final class DijkstraLedgerValidator {
 
   public void setCertState(CertState certState) {
     this.certState = certState;
+  }
+
+  /**
+   * The network's post-quantum gate (Shelley genesis {@code "pqCrypto"}), forwarded to every
+   * per-level Conway delegate this validator builds. {@code null} (the default) leaves the
+   * delegates on their classical default — UTXOW exactly as before.
+   */
+  public void setPqConfig(com.zw3rk.bean.crypto.pq.PqConfig pqConfig) {
+    this.pqConfig = pqConfig;
   }
 
   /**
@@ -765,6 +775,9 @@ public final class DijkstraLedgerValidator {
       validator.setRewardAccounts(rewardAccounts);
     }
     validator.setCertState(state.certs());
+    if (pqConfig != null) {
+      validator.setPqConfig(pqConfig);
+    }
     if (certStateRequired) {
       validator.requireCertState();
     }

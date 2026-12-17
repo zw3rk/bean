@@ -353,6 +353,9 @@ public final class NodeToClientServer implements AutoCloseable {
       // attributed to a client at all. A unix socket has no useful remote address, so the ordinal
       // IS the identity: it correlates the accept, the session, and the termination line.
       mux.peerLabel("n2c#" + sessions.incrementAndGet()).localClient();
+      // Stage 3 (PQ prototype): raise the chain-sync ingress cap for PQ headers only while the
+      // genesis pqCrypto gate is enabled (a no-op on classical networks).
+      com.zw3rk.bean.node.pq.PqNodeGate.applyTo(mux);
       // NET-6: this side runs responders only — an inbound SDU with M=1 would land in an
       // initiator-direction channel nobody here reads (a pure sink up to the per-bearer cap),
       // so refuse it at the framing layer like the N2N relay does. Plus the steady-state

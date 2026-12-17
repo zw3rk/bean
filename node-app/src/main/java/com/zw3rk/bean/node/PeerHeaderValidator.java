@@ -729,8 +729,18 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     for (PoolDistribution.PoolStake p : poolDistr.pools()) {
       byPool.put(HEX.formatHex(p.poolId()), p);
     }
+    // Stage 3 (PQ prototype): while the genesis pqCrypto gate is enabled, the enforce-mode
+    // crypto chain is the PQ pipeline (LaV VRF + Sum6KES + PQ OpCert, ancestor lookup via a
+    // per-validator tracker); disabled, the classical ValidatorCrypto exactly as before.
     HeaderCrypto crypto =
-        new ValidatorCrypto(activeSlotCoeff, slotsPerKesPeriod, maxKesEvolutions, vrfKeyBinding);
+        com.zw3rk.bean.node.pq.PqNodeGate.enabled()
+            ? new com.zw3rk.bean.node.pq.PqHeaderPipeline.PqHeaderCrypto(
+                slotsPerKesPeriod,
+                maxKesEvolutions,
+                activeSlotCoeff,
+                new com.zw3rk.bean.node.pq.PqOpCertTracker())
+            : new ValidatorCrypto(
+                activeSlotCoeff, slotsPerKesPeriod, maxKesEvolutions, vrfKeyBinding);
     return new PeerHeaderValidator(
         seedNonces,
         seedEpoch,

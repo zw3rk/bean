@@ -277,7 +277,12 @@ public final class NodeFollower {
   private static PeerConnector.Connected connectAndHandshake(
       String host, int port, long networkMagic, boolean initiatorOnly) {
     try {
-      return PeerConnector.connect(host, port, 10_000, networkMagic, initiatorOnly);
+      PeerConnector.Connected connected =
+          PeerConnector.connect(host, port, 10_000, networkMagic, initiatorOnly);
+      // Stage 3 (PQ prototype): PQ chain-sync ingress on this mux only while the genesis
+      // pqCrypto gate is enabled (a no-op on classical networks).
+      com.zw3rk.bean.node.pq.PqNodeGate.applyTo(connected.mux());
+      return connected;
     } catch (PeerConnectionException e) {
       throw new ProtocolException("handshake refused: " + e.result());
     }

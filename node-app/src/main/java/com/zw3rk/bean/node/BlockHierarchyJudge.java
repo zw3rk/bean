@@ -519,6 +519,8 @@ public final class BlockHierarchyJudge {
     DijkstraLedgerValidator validator =
         new DijkstraLedgerValidator(
             input -> Optional.ofNullable(view.get(input)), params, networkId);
+    // Stage 3 (PQ prototype): propagate the genesis pqCrypto gate (a no-op when disabled).
+    com.zw3rk.bean.node.pq.PqNodeGate.applyTo(validator);
     // NDC-2: SCRIPT_WELL_FORMED is count-first on a followed block
     validator.setWellFormedCountOnly(true);
     validator.setCertState(certState);

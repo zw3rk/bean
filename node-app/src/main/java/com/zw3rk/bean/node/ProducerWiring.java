@@ -6067,6 +6067,37 @@ public final class ProducerWiring {
         // whose cold signature does not verify — either makes every forged block invalid. The
         // IOException lands in the per-pool catch below: this pool is disabled loudly, the others
         // keep forging, and requireStartedPools fails the boot if none is left.
+        // Stage 3 (PQ prototype): while the genesis pqCrypto gate is enabled this pool's
+        // keys are the PQ envelopes (LaV VRF + Sum6KES + PQ OpCert + optional FN-DSA-512 vote
+        // key). Load and cross-check them, register the producer-pool material and its vote
+        // key, and skip the classical PoolKeys/ForgeLoop build for this pool. Disabled: this
+        // branch never runs and the classical load below is byte-identical.
+        if (com.zw3rk.bean.node.pq.PqNodeGate.enabled()) {
+          com.zw3rk.bean.node.pq.PqPoolKeys pqKeys =
+              com.zw3rk.bean.node.pq.PqPoolKeys.loadFrom(
+                  keysDir, com.zw3rk.bean.node.pq.PqNodeGate.config());
+          com.zw3rk.bean.node.pq.PqProducerRegistry.register(
+              pqKeys, praos.slotsPerKesPeriod());
+          com.zw3rk.bean.node.leios.PqLeiosVoteCaster.register(
+              pqKeys.poolId(), pqKeys.voteKey());
+          watchedPools.add(HexFormat.of().formatHex(pqKeys.poolId()));
+          LOG.log(
+              System.Logger.Level.INFO,
+              "PQ pool keys loaded from "
+                  + keysDir
+                  + ": pool="
+                  + HexFormat.of().formatHex(pqKeys.poolId())
+                  + " kesPeriod="
+                  + pqKeys.kes().period()
+                  + " ocertCounter="
+                  + pqKeys.ocertCounter()
+                  + " ocertKesPeriod="
+                  + pqKeys.ocertKesPeriod()
+                  + " voteKey="
+                  + (pqKeys.voteKey() != null));
+          started++;
+          continue;
+        }
         PoolKeys keys = PoolKeys.loadForForging(keysDir);
         String beanPoolId = HexFormat.of().formatHex(Blake2b.hash224(keys.coldVerificationKey()));
         com.zw3rk.bean.node.forge.PendingParentFeed.shared()

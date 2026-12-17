@@ -6085,6 +6085,14 @@ public final class LeiosProducerService {
         // The at-most-once guard lives INSIDE the context monitor (reserveOwnIfFirst) and is scoped
         // to the generation. Checking it out here is what made the reseat repair dead code.
         BigInteger secret = local.get().votingSecretKey();
+        // Stage 3 (PQ prototype): on a genesis pqCrypto network whose leiosVotes is fn-dsa-512,
+        // votes are FN-DSA-512 objects under the pool's registered PQ vote key. No registered
+        // key means no vote — a BLS vote here would be refused as legacy by PQ peers. Disabled
+        // (every classical network): pqVotes is false and the BLS path below is untouched.
+        boolean pqVotes = com.zw3rk.bean.node.pq.PqNodeGate.pqLeiosVotesEnabled();
+        if (pqVotes && PqLeiosVoteCaster.registeredKey(poolId).isEmpty()) {
+          continue;
+        }
         RbContext.OwnVote outcome =
             ctx.reserveOwnIfFirst(
                 current,
@@ -6092,10 +6100,13 @@ public final class LeiosProducerService {
                 () -> {
                   long signStart = signNanos == null ? 0L : System.nanoTime();
                   DemoLeiosNotify.Vote signed =
-                      new DemoLeiosNotify.Vote(
-                          ctx.rbHash,
-                          voterId,
-                          BlsVote.signDemoVote(secret, LeiosVoteTally.signableMessage(ctx.rbHash)));
+                      pqVotes
+                          ? PqLeiosVoteCaster.castFor(poolId, voterId, ctx.rbHash).orElseThrow()
+                          : new DemoLeiosNotify.Vote(
+                              ctx.rbHash,
+                              voterId,
+                              BlsVote.signDemoVote(
+                                  secret, LeiosVoteTally.signableMessage(ctx.rbHash)));
                   if (signNanos != null) {
                     signNanos[0] += System.nanoTime() - signStart;
                   }
