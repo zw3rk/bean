@@ -83,6 +83,7 @@ final class Regression_lf4_w41_leios_header_checks {
   @AfterEach
   void restoreTheProcessRules() {
     PraosHeaderCodec.useRules(PraosHeaderCodec.Rules.UP_TO_W36);
+    com.zw3rk.bean.network.protocols.chainsync.PqHeaderCodec.usePqHeaders(false);
     com.zw3rk.bean.consensus.leios.LeiosKeptLimitWatch.resetForTesting();
   }
 
@@ -145,6 +146,59 @@ final class Regression_lf4_w41_leios_header_checks {
 
   private static BlockHeader conway(long slot) {
     return BlockHeader.decodeConway(conwayHeaderBytes(slot));
+  }
+
+  /**
+   * A PQ-form Dijkstra header (10-field body, CIP-0206 variable-length objects — the shape a Dingo
+   * PQ producer forges). The classical w41 reader refuses it at the field-count check, so without
+   * PQ dispatch the Leios verdict is MALFORMED and every Dingo block is refused; with the gate
+   * armed the same bytes judge as an uncertified, unannouncing header and pass.
+   */
+  private static BlockHeader pqDijkstra(long slot) {
+    CborWriter w = new CborWriter();
+    w.writeArrayHeader(2);
+    w.writeArrayHeader(10);
+    w.writeUInt(slot);
+    w.writeUInt(slot);
+    w.writeNull();
+    w.writeBytes(filled(901, 0x11));
+    w.writeBytes(filled(6144, 0x22));
+    w.writeArrayHeader(2).writeBytes(filled(32, 0x33)).writeBytes(filled(6144, 0x44));
+    w.writeUInt(4);
+    w.writeBytes(filled(32, 0x55));
+    w.writeArrayHeader(4).writeBytes(filled(32, 0x66)).writeUInt(0).writeUInt(0);
+    w.writeBytes(filled(2420, 0x77));
+    w.writeArrayHeader(2).writeUInt(12).writeUInt(0);
+    w.writeBytes(filled(2780, 0x88));
+    return new BlockHeader(
+        BlockHeader.DIJKSTRA_ERA,
+        slot,
+        slot,
+        new byte[0],
+        filled(28, 0x11),
+        filled(32, 0x33),
+        4,
+        filled(32, 0x55),
+        0,
+        12,
+        0,
+        w.toByteArray());
+  }
+
+  @Test
+  void aPqFormDijkstraHeaderPassesTheLeiosChecksWhenPqDispatchIsArmed() {
+    useW41();
+    BlockHeader h = pqDijkstra(100);
+    LeiosHeaderVerdict refused = check(h, LeiosPredecessor.after(99, false));
+    assertEquals(LeiosHeaderFailure.MALFORMED, refused.failure(), refused.detail());
+    com.zw3rk.bean.network.protocols.chainsync.PqHeaderCodec.usePqHeaders(true);
+    LeiosHeaderVerdict v = check(h, LeiosPredecessor.after(99, false));
+    assertNull(v.failure(), v.detail());
+    assertEquals(LeiosPredecessor.after(100, false), v.next());
+    LeiosHeaderVerdict blockPath =
+        HeaderValidator.leiosBlockPathChecks(
+            h, null, LeiosPredecessor.after(99, false), ANY_SLOT, null, null);
+    assertNull(blockPath.failure(), blockPath.detail());
   }
 
   private static LeiosHeaderVerdict check(BlockHeader h, LeiosPredecessor predecessor) {

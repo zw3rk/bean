@@ -28,6 +28,7 @@ import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.MonitoredRule;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import com.zw3rk.bean.network.protocols.chainsync.PqHeaderCodec;
 import com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec;
 import com.zw3rk.bean.network.protocols.era.Era;
 import java.lang.foreign.MemorySegment;
@@ -482,7 +483,8 @@ public final class HeaderValidator {
     // /) to match ForgeLoop's period math — identical for slot >= 0, but consistent at the
     // boundary if a slot were negative.
     if (slotsPerKesPeriod <= 0 || maxKesEvolutions <= 0) {
-      return refused(Refusal.BAD_KES_PARAMETERS, "non-positive slotsPerKesPeriod or maxKesEvolutions");
+      return refused(
+          Refusal.BAD_KES_PARAMETERS, "non-positive slotsPerKesPeriod or maxKesEvolutions");
     }
     long opcertStart = probe != null ? System.nanoTime() : 0;
     long blockKesPeriod = Math.floorDiv(d.slot(), slotsPerKesPeriod);
@@ -999,6 +1001,26 @@ public final class HeaderValidator {
     if (!leiosHeaderChecksApply(header)) {
       return new LeiosHeaderVerdict(null, "", leiosPredecessorAfter(header));
     }
+    // On a PQ network the header is PQ-form: the classical reader refuses it at the field-count
+    // check, so judge the same four fields off the PQ decode instead.
+    if (PqHeaderCodec.pqHeaders()) {
+      try {
+        PqHeaderCodec.Header pq = PqHeaderCodec.read(reader(header.rawHeader()));
+        return leiosHeaderChecks(
+            pq.slot(),
+            pq.announcedHash(),
+            pq.announcedSize(),
+            pq.leiosCertified(),
+            predecessor,
+            paramsAtSlot,
+            epochOfSlot);
+      } catch (RuntimeException e) {
+        return new LeiosHeaderVerdict(
+            LeiosHeaderFailure.MALFORMED,
+            String.valueOf(e.getMessage()),
+            LeiosPredecessor.after(header.slot(), false));
+      }
+    }
     PraosHeaderCodec.Header h;
     try {
       h =
@@ -1023,13 +1045,37 @@ public final class HeaderValidator {
       LeiosPredecessor predecessor,
       LongFunction<LeiosParams> paramsAtSlot,
       LongUnaryOperator epochOfSlot) {
-    boolean announces = h.announcedHash() != null;
-    LeiosPredecessor next = LeiosPredecessor.after(h.slot(), announces);
-    LeiosParams params = paramsAtSlot == null ? null : paramsAtSlot.apply(h.slot());
+    return leiosHeaderChecks(
+        h.slot(),
+        h.announcedHash(),
+        h.announcedSize(),
+        h.leiosCertified(),
+        predecessor,
+        paramsAtSlot,
+        epochOfSlot);
+  }
+
+  /**
+   * The Leios header checks over the four fields they judge — slot, announced EB hash/size and the
+   * cert bit — so a caller holding either codec's decoded header (the classical {@link
+   * PraosHeaderCodec.Header} or, on a PQ network, {@link PqHeaderCodec.Header}) runs the identical
+   * verdict logic.
+   */
+  private static LeiosHeaderVerdict leiosHeaderChecks(
+      long slot,
+      byte[] announcedHash,
+      long announcedSize,
+      boolean certified,
+      LeiosPredecessor predecessor,
+      LongFunction<LeiosParams> paramsAtSlot,
+      LongUnaryOperator epochOfSlot) {
+    boolean announces = announcedHash != null;
+    LeiosPredecessor next = LeiosPredecessor.after(slot, announces);
+    LeiosParams params = paramsAtSlot == null ? null : paramsAtSlot.apply(slot);
     if (params == null) {
       return new LeiosHeaderVerdict(
           LeiosHeaderFailure.PARAMETERS_UNKNOWN,
-          "no Leios parameters are known for slot " + h.slot(),
+          "no Leios parameters are known for slot " + slot,
           next);
     }
     // 1. LeiosEbTooBig: `when (announced > maxEbBodySize)`.
@@ -1037,29 +1083,29 @@ public final class HeaderValidator {
     // schedule keeps an enacted value above the ceiling out, sizeEb() is the kept (smaller) value
     // and enactedSizeEb() the network's, so the verdict reads the latter (owner rule: accept what
     // upstream accepts). Equal in every other case.
-    if (announces && h.announcedSize() > params.enactedSizeEb()) {
+    if (announces && announcedSize > params.enactedSizeEb()) {
       return new LeiosHeaderVerdict(
           LeiosHeaderFailure.EB_TOO_BIG,
           "announced size "
-              + h.announcedSize()
+              + announcedSize
               + " > maxEndorserBlockReferencesSize "
               + params.enactedSizeEb(),
           next);
     }
-    if (announces && h.announcedSize() > params.sizeEb()) {
+    if (announces && announcedSize > params.sizeEb()) {
       LeiosKeptLimitWatch.record(
-          epochOfSlot == null ? -1 : epochOfSlot.applyAsLong(h.slot()),
-          h.announcedSize(),
+          epochOfSlot == null ? -1 : epochOfSlot.applyAsLong(slot),
+          announcedSize,
           params.sizeEb(),
           params.enactedSizeEb());
     }
-    if (!h.leiosCertified() || !predecessor.known()) {
+    if (!certified || !predecessor.known()) {
       return new LeiosHeaderVerdict(null, "", next);
     }
     // 2. LeiosCertWithoutAnnouncement. Origin and a header that announced nothing are the W41
     // case. Armed W42 also clears an announcement that the epoch tick has passed
     // (PolyPraos.hs:584-585), before the age check, so a crossing is this failure.
-    String cleared = announcementClearedByEpoch(epochOfSlot, predecessor.slot(), h.slot());
+    String cleared = announcementClearedByEpoch(epochOfSlot, predecessor.slot(), slot);
     // An announcement the predecessor did make, cleared only because the epoch ticked. The block
     // path counts this unless LEIOS_CERT_CROSS_EPOCH is enforced. A predecessor that announced
     // nothing is the W41 failure and is not this observation.
@@ -1076,13 +1122,13 @@ public final class HeaderValidator {
     long gap = params.minCertificationGap();
     long earliest =
         predecessor.slot() > Long.MAX_VALUE - gap ? Long.MAX_VALUE : predecessor.slot() + gap;
-    if (h.slot() < earliest) {
+    if (slot < earliest) {
       return new LeiosHeaderVerdict(
           LeiosHeaderFailure.CERT_TOO_YOUNG,
           "announcing slot "
               + predecessor.slot()
               + ", header slot "
-              + h.slot()
+              + slot
               + ", earliest certifying slot "
               + earliest,
           next);
@@ -1122,20 +1168,43 @@ public final class HeaderValidator {
     if (!leiosHeaderChecksApply(header)) {
       return new LeiosHeaderVerdict(null, "", leiosPredecessorAfter(header));
     }
-    final PraosHeaderCodec.Header h;
+    // The four judged fields, from whichever decode this header arrived by: the caller's
+    // already-decoded classical header, a PQ decode on a PQ network (the classical reader
+    // refuses PQ-form bytes), or this method's own classical read.
+    long slot;
+    byte[] announcedHash;
+    long announcedSize;
+    boolean certified;
     try {
-      h =
-          decoded != null
-              ? decoded
-              : PraosHeaderCodec.read(
-                  reader(header.rawHeader()), BlockHeader.DIJKSTRA_ERA, PraosHeaderCodec.Rules.W41);
-    } catch (CborException e) {
+      if (decoded != null) {
+        slot = decoded.slot();
+        announcedHash = decoded.announcedHash();
+        announcedSize = decoded.announcedSize();
+        certified = decoded.leiosCertified();
+      } else if (PqHeaderCodec.pqHeaders()) {
+        PqHeaderCodec.Header pq = PqHeaderCodec.read(reader(header.rawHeader()));
+        slot = pq.slot();
+        announcedHash = pq.announcedHash();
+        announcedSize = pq.announcedSize();
+        certified = pq.leiosCertified();
+      } else {
+        PraosHeaderCodec.Header h =
+            PraosHeaderCodec.read(
+                reader(header.rawHeader()), BlockHeader.DIJKSTRA_ERA, PraosHeaderCodec.Rules.W41);
+        slot = h.slot();
+        announcedHash = h.announcedHash();
+        announcedSize = h.announcedSize();
+        certified = h.leiosCertified();
+      }
+    } catch (RuntimeException e) {
       return new LeiosHeaderVerdict(
           LeiosHeaderFailure.MALFORMED,
           String.valueOf(e.getMessage()),
           LeiosPredecessor.after(header.slot(), false));
     }
-    LeiosHeaderVerdict verdict = leiosHeaderChecks(h, predecessor, paramsAtSlot, epochOfSlot);
+    LeiosHeaderVerdict verdict =
+        leiosHeaderChecks(
+            slot, announcedHash, announcedSize, certified, predecessor, paramsAtSlot, epochOfSlot);
     if (verdict.crossEpochDetail() == null
         || MonitoredRule.LEIOS_CERT_CROSS_EPOCH.enforcementConfigured()) {
       return verdict;
@@ -1143,7 +1212,8 @@ public final class HeaderValidator {
     if (onCount != null) {
       onCount.accept(verdict.crossEpochDetail());
     }
-    return leiosHeaderChecks(h, predecessor, paramsAtSlot, null);
+    return leiosHeaderChecks(
+        slot, announcedHash, announcedSize, certified, predecessor, paramsAtSlot, null);
   }
 
   /**
@@ -1156,11 +1226,15 @@ public final class HeaderValidator {
       return LeiosPredecessor.after(header.slot(), false);
     }
     try {
+      if (PqHeaderCodec.pqHeaders()) {
+        PqHeaderCodec.Header pq = PqHeaderCodec.read(reader(header.rawHeader()));
+        return LeiosPredecessor.after(pq.slot(), pq.announcedHash() != null);
+      }
       PraosHeaderCodec.Header h =
           PraosHeaderCodec.read(
               reader(header.rawHeader()), BlockHeader.DIJKSTRA_ERA, PraosHeaderCodec.Rules.W41);
       return LeiosPredecessor.after(h.slot(), h.announcedHash() != null);
-    } catch (CborException e) {
+    } catch (RuntimeException e) {
       return LeiosPredecessor.after(header.slot(), false);
     }
   }

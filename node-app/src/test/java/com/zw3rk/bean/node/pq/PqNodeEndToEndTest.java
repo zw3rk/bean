@@ -61,12 +61,12 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 /**
- * Stage-3 end-to-end PQ integration over the node-app stack: Shelley genesis {@code pqCrypto}
- * gate → {@code PqWalletKeys} keyset on disk → parallel LaV leader schedule with proof cache →
- * PQ block forging with persisted Sum6KES evolution and OpCert reuse → {@code PqHeaderCodec} +
- * {@code PqHeaderValidator} acceptance → PQ-witness transaction validation under {@code
- * LedgerValidator} (and classical rejection in both directions) → FN-DSA-512 Leios votes and a
- * vote-list certificate verifying under {@code EbCertVerifier.verifyPqVoteList}.
+ * Stage-3 end-to-end PQ integration over the node-app stack: Shelley genesis {@code pqCrypto} gate
+ * → {@code PqWalletKeys} keyset on disk → parallel LaV leader schedule with proof cache → PQ block
+ * forging with persisted Sum6KES evolution and OpCert reuse → {@code PqHeaderCodec} + {@code
+ * PqHeaderValidator} acceptance → PQ-witness transaction validation under {@code LedgerValidator}
+ * (and classical rejection in both directions) → FN-DSA-512 Leios votes and a vote-list certificate
+ * verifying under {@code EbCertVerifier.verifyPqVoteList}.
  *
  * <p>Deterministic: every seed is a fixed fill byte; {@code f = 1} makes every scheduled slot a
  * leader slot. The one randomized element is LaV proof randomness, which never changes verdicts.
@@ -140,11 +140,8 @@ final class PqNodeEndToEndTest {
     PqWalletKeys.writeKesKeyFiles(
         poolDir.resolve(PqPoolKeys.KES_SKEY), poolDir.resolve(PqPoolKeys.KES_VKEY), kes);
     PqWalletKeys.writeSigKeyFiles(
-        poolDir.resolve(PqPoolKeys.VOTE_SKEY),
-        root.resolve("vote.vkey"),
-        voteKey);
-    PqWalletKeys.OpCertIssued opcert =
-        PqWalletKeys.issueOpCert(coldKey, kes.publicKey(), 0, 0);
+        poolDir.resolve(PqPoolKeys.VOTE_SKEY), root.resolve("vote.vkey"), voteKey);
+    PqWalletKeys.OpCertIssued opcert = PqWalletKeys.issueOpCert(coldKey, kes.publicKey(), 0, 0);
     originalKesSkey = Files.readAllBytes(poolDir.resolve(PqPoolKeys.KES_SKEY));
     PqWalletKeys.writeEnvelope(
         poolDir.resolve(PqPoolKeys.OPCERT),
@@ -189,8 +186,7 @@ final class PqNodeEndToEndTest {
     PqGenesis off = PqGenesis.parse("{\"networkMagic\": 1}");
     assertFalse(off.config().enabled);
     assertEquals(null, off.leiosVoteAlg());
-    PqGenesis offExplicit =
-        PqGenesis.parse("{\"pqCrypto\": {\"enabled\": false}}");
+    PqGenesis offExplicit = PqGenesis.parse("{\"pqCrypto\": {\"enabled\": false}}");
     assertFalse(offExplicit.config().enabled);
   }
 
@@ -201,8 +197,7 @@ final class PqNodeEndToEndTest {
     PqLeaderSchedule schedule =
         new PqLeaderSchedule(config, keys.lavSigningSeed(), keys.lavVkeyObject());
 
-    List<PqLeaderSchedule.Proven> leaders =
-        schedule.compute(0, 6, EPOCH_NONCE, SIGMA, Ratio.ONE);
+    List<PqLeaderSchedule.Proven> leaders = schedule.compute(0, 6, EPOCH_NONCE, SIGMA, Ratio.ONE);
     assertEquals(6, leaders.size()); // f = 1: every slot leads
     assertEquals(6, schedule.provesAttempted());
     for (int i = 0; i < 6; i++) {
@@ -224,9 +219,7 @@ final class PqNodeEndToEndTest {
         new PqBlockForger(config, keys, never, new PqOpCertTracker(), SLOTS_PER_KES_PERIOD);
     assertThrows(
         IllegalStateException.class,
-        () ->
-            forger.forge(
-                0, 1, null, 0, Blake2b.hash256(new byte[] {9}), 10, 0, EPOCH_NONCE));
+        () -> forger.forge(0, 1, null, 0, Blake2b.hash256(new byte[] {9}), 10, 0, EPOCH_NONCE));
   }
 
   @Test
@@ -238,8 +231,7 @@ final class PqNodeEndToEndTest {
         new PqLeaderSchedule(config, keys.lavSigningSeed(), keys.lavVkeyObject());
     schedule.compute(0, 6, EPOCH_NONCE, SIGMA, Ratio.ONE);
     PqOpCertTracker tracker = new PqOpCertTracker();
-    PqBlockForger forger =
-        new PqBlockForger(config, keys, schedule, tracker, SLOTS_PER_KES_PERIOD);
+    PqBlockForger forger = new PqBlockForger(config, keys, schedule, tracker, SLOTS_PER_KES_PERIOD);
     PqHeaderPipeline.Context ctx = pipelineCtx(tracker, keys);
     byte[] bodyHash = Blake2b.hash256("body".getBytes(java.nio.charset.StandardCharsets.UTF_8));
 
@@ -294,8 +286,7 @@ final class PqNodeEndToEndTest {
     Files.copy(poolDir.resolve("vrf.skey"), dir2.resolve("vrf.skey"));
     Files.copy(poolDir.resolve("vrf.vkey"), dir2.resolve("vrf.vkey"));
     PqSum6Kes hashed =
-        PqWalletKeys.kesKey(
-            PqAlgId.HASHED_COMPACT_SUM6_KES_FN_DSA_512, seed32((byte) 0x23));
+        PqWalletKeys.kesKey(PqAlgId.HASHED_COMPACT_SUM6_KES_FN_DSA_512, seed32((byte) 0x23));
     PqWalletKeys.writeKesKeyFiles(
         dir2.resolve(PqPoolKeys.KES_SKEY), dir2.resolve(PqPoolKeys.KES_VKEY), hashed);
     // The bursa modem type spelling for the hashed-compact variant must also load: rewrite the
@@ -303,11 +294,9 @@ final class PqNodeEndToEndTest {
     String json = Files.readString(dir2.resolve(PqPoolKeys.KES_SKEY));
     json =
         json.replace(
-            PqWalletKeys.KES_SIGNING_TYPE,
-            "KesSigningKeyPQ_fndsa512_hashed_compact_EXPERIMENTAL");
+            PqWalletKeys.KES_SIGNING_TYPE, "KesSigningKeyPQ_fndsa512_hashed_compact_EXPERIMENTAL");
     Files.writeString(dir2.resolve(PqPoolKeys.KES_SKEY), json);
-    PqWalletKeys.OpCertIssued opcert =
-        PqWalletKeys.issueOpCert(coldKey, hashed.publicKey(), 1, 0);
+    PqWalletKeys.OpCertIssued opcert = PqWalletKeys.issueOpCert(coldKey, hashed.publicKey(), 1, 0);
     PqWalletKeys.writeEnvelope(
         dir2.resolve(PqPoolKeys.OPCERT),
         "NodeOperationalCertificate",
@@ -315,8 +304,7 @@ final class PqNodeEndToEndTest {
         opcert.certCbor());
 
     PqConfig hashedConfig =
-        new PqConfig(
-            true, VRF_PARAMS_SEED, PqAlgId.HASHED_COMPACT_SUM6_KES_FN_DSA_512, false);
+        new PqConfig(true, VRF_PARAMS_SEED, PqAlgId.HASHED_COMPACT_SUM6_KES_FN_DSA_512, false);
     PqPoolKeys keys = PqPoolKeys.loadFrom(dir2, hashedConfig);
     assertEquals(PqSum6Kes.Variant.HASHED_COMPACT, keys.kes().variant());
     byte[] body = new byte[64];
@@ -327,6 +315,49 @@ final class PqNodeEndToEndTest {
     assertThrows(java.io.IOException.class, () -> PqPoolKeys.loadFrom(dir2, config));
   }
 
+  /**
+   * A bursa/dingo-generated pool carries its operational certificate under the {@code
+   * NodeOperationalCertificatePQ_EXPERIMENTAL} envelope type (the spelling pqnet writes and the
+   * Dingo PQ loader requires). The same pool must load here: the payload is identical, only the
+   * type label differs.
+   */
+  @Test
+  void bursaSpelledOpCertLoads() throws Exception {
+    Path dir = Files.createDirectories(root.resolve("pool-bursa-opcert"));
+    Files.copy(poolDir.resolve("vrf.skey"), dir.resolve("vrf.skey"));
+    Files.write(poolDir.resolve(PqPoolKeys.KES_SKEY), originalKesSkey);
+    Files.copy(poolDir.resolve(PqPoolKeys.KES_SKEY), dir.resolve(PqPoolKeys.KES_SKEY));
+    String json = Files.readString(poolDir.resolve(PqPoolKeys.OPCERT));
+    json =
+        json.replace(
+            "\"NodeOperationalCertificate\"", "\"NodeOperationalCertificatePQ_EXPERIMENTAL\"");
+    Files.writeString(dir.resolve(PqPoolKeys.OPCERT), json);
+
+    PqPoolKeys keys = PqPoolKeys.loadFrom(dir, config);
+    PqPoolKeys reference = PqPoolKeys.loadFrom(poolDir, config);
+    assertArrayEquals(reference.poolId(), keys.poolId());
+    assertArrayEquals(reference.hotVkey(), keys.hotVkey());
+  }
+
+  /**
+   * A pool dir carrying a classical BLS Leios vote key beside its PQ keys (what pqnet writes on a
+   * BLS-votes network) must still load: the BLS file is skipped, not parsed as a PQ key.
+   */
+  @Test
+  void blsVoteKeyBesidePqKeysIsSkipped() throws Exception {
+    Path dir = Files.createDirectories(root.resolve("pool-bls-vote"));
+    Files.copy(poolDir.resolve("vrf.skey"), dir.resolve("vrf.skey"));
+    Files.write(poolDir.resolve(PqPoolKeys.KES_SKEY), originalKesSkey);
+    Files.copy(poolDir.resolve(PqPoolKeys.KES_SKEY), dir.resolve(PqPoolKeys.KES_SKEY));
+    Files.copy(poolDir.resolve(PqPoolKeys.OPCERT), dir.resolve(PqPoolKeys.OPCERT));
+    PqWalletKeys.writeEnvelope(
+        dir.resolve(PqPoolKeys.VOTE_SKEY),
+        "BLS12-381 Signing Key",
+        "BLS Signing Key",
+        new byte[] {1, 2, 3});
+    PqPoolKeys keys = PqPoolKeys.loadFrom(dir, config);
+    assertEquals(null, keys.voteKey(), "a BLS vote key is not a PQ vote key; pool still loads");
+  }
 
   @Test
   void pqWitnessTxAcceptedAndClassicalRejectedBothWays() {
@@ -345,9 +376,7 @@ final class PqNodeEndToEndTest {
     java.util.function.Supplier<java.util.Map<Transaction.Input, UtxoEntry>> utxo =
         () -> {
           Map<Transaction.Input, UtxoEntry> m = new HashMap<>();
-          m.put(
-              spent,
-              new UtxoEntry(1_170_000, Credential.keyHash(paymentHash), MultiAsset.EMPTY));
+          m.put(spent, new UtxoEntry(1_170_000, Credential.keyHash(paymentHash), MultiAsset.EMPTY));
           return m;
         };
 
@@ -374,8 +403,7 @@ final class PqNodeEndToEndTest {
     LedgerValidator pqValidator2 = new LedgerValidator(utxo.get());
     PqNodeGate.applyTo(pqValidator2);
     ValidationException legacy =
-        assertThrows(
-            ValidationException.class, () -> pqValidator2.applyTransaction(tx, classical));
+        assertThrows(ValidationException.class, () -> pqValidator2.applyTransaction(tx, classical));
     assertTrue(
         legacy.getMessage().contains(PqConfig.ERR_LEGACY_REJECTED.getMessage()),
         legacy.getMessage());
@@ -390,6 +418,71 @@ final class PqNodeEndToEndTest {
         notEnabled.getMessage());
   }
 
+  /**
+   * The relaxed (witness-only) mempool admission branch must run the PQ witness gate, not the
+   * Ed25519-only check: with the gate installed a PQ-signed tx is admitted; without it the same
+   * tx is refused. Regression cover for pool2 rejecting every pqload submission live ("invalid
+   * vkey witness") while Dingo accepted and forged the same txs.
+   */
+  @Test
+  void relaxedMempoolAdmitsPqWitnessedTxWhenGateInstalled() {
+    byte[] paymentHash = PqWalletKeys.credentialHash(paymentKey.verificationKeyObject());
+    byte[] addr = new byte[29];
+    addr[0] = 0x60;
+    System.arraycopy(paymentHash, 0, addr, 1, 28);
+    Transaction.Input spent = new Transaction.Input(seed32((byte) 0x01), 0);
+    byte[] rawBody =
+        new com.zw3rk.bean.cbor.CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(spent.txId())
+            .writeUInt(spent.index())
+            .writeUInt(1)
+            .writeArrayHeader(1)
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeBytes(addr)
+            .writeUInt(1)
+            .writeUInt(1_000_000)
+            .writeUInt(2)
+            .writeUInt(170_000)
+            .toByteArray();
+    byte[] txId = Blake2b.hash256(rawBody);
+    byte[][] w = PqWalletKeys.signTxHash(paymentKey, txId);
+    byte[] rawWits =
+        new com.zw3rk.bean.cbor.CborWriter()
+            .writeMapHeader(1)
+            .writeUInt(0)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(w[0])
+            .writeBytes(w[1])
+            .toByteArray();
+    byte[] txCbor =
+        new com.zw3rk.bean.cbor.CborWriter()
+            .writeArrayHeader(4)
+            .writeEncoded(rawBody)
+            .writeEncoded(rawWits)
+            .writeBool(true)
+            .writeNull()
+            .toByteArray();
+
+    com.zw3rk.bean.ledger.conway.Mempool gated = com.zw3rk.bean.ledger.conway.Mempool.witnessesValid(1 << 20);
+    gated.setPqConfig(config);
+    assertTrue(
+        gated.admit(txCbor) instanceof com.zw3rk.bean.ledger.conway.Mempool.Accepted,
+        "PQ-signed tx must be admitted on a PQ network");
+
+    com.zw3rk.bean.ledger.conway.Mempool ungated =
+        com.zw3rk.bean.ledger.conway.Mempool.witnessesValid(1 << 20);
+    assertTrue(
+        ungated.admit(txCbor) instanceof com.zw3rk.bean.ledger.conway.Mempool.Rejected,
+        "same tx refused without the PQ gate");
+    assertEquals(0, ungated.size());
+  }
+
   @Test
   void leiosFnDsaVotesAndVoteListCertificate() throws Exception {
     PqPoolKeys keys = PqPoolKeys.loadFrom(poolDir, config);
@@ -398,8 +491,7 @@ final class PqNodeEndToEndTest {
 
     // Demo vote over the announcing RB hash, verified through the gate.
     byte[] rbHash = seed32((byte) 0x41);
-    DemoLeiosNotify.Vote vote =
-        PqLeiosVoteCaster.castFor(keys.poolId(), 0, rbHash).orElseThrow();
+    DemoLeiosNotify.Vote vote = PqLeiosVoteCaster.castFor(keys.poolId(), 0, rbHash).orElseThrow();
     assertTrue(
         PqLeiosVoteCaster.verifyVote(
             keys.voteKey().verificationKeyObject(), rbHash, vote.signature()));
@@ -448,10 +540,7 @@ final class PqNodeEndToEndTest {
     // The same body verifies through the ledger-dijkstra vote-list certificate codec.
     assertTrue(
         PqVoteListCertificate.verify(
-            cert.aggregatedVoteSig(),
-            committeePks,
-            assembler.signedMessage(),
-            config));
+            cert.aggregatedVoteSig(), committeePks, assembler.signedMessage(), config));
     // And is refused as not-enabled while PQ is off (the Musashi posture).
     EbCertVerifier.Result off =
         EbCertVerifier.verifyPqVoteList(

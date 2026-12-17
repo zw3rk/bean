@@ -75,6 +75,9 @@ final class MempoolBoot {
             cfg.mempoolCapacityBytes(),
             () -> FullNodeMain.defaultMempoolBytes(cfg, leiosParams, maxBlockBodySize));
     Mempool mempool = Mempool.witnessesValid(mempoolBytes);
+    // PQ gate: a disabled config is a no-op; on a PQ network this is what lets admission
+    // verify CIP-0206 witnesses instead of refusing them with the Ed25519-only check.
+    mempool.setPqConfig(com.zw3rk.bean.node.pq.PqNodeGate.config());
     // CN19: the exUnits / reference-script budgets (2x the ranking block's) bind off Leios only;
     // the Leios capacity adds an endorser block's measure, which bean models for bytes alone.
     mempool.setExtraDimensionBudgets(!(cfg.leios() && cfg.leiosWire() != NodeConfig.LeiosWire.NONE));

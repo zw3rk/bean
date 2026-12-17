@@ -36,7 +36,6 @@ import com.zw3rk.bean.ledger.conway.CertStateSource;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
-import com.zw3rk.bean.ledger.conway.TickedLedgerView;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Mempool;
@@ -46,6 +45,7 @@ import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.RawTx;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
+import com.zw3rk.bean.ledger.conway.TickedLedgerView;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.network.mux.NodeFatal;
@@ -149,9 +149,9 @@ public final class ProducerWiring {
 
   /**
    * AD25: the enacted protocol major of the served pparams array, or {@link
-   * java.util.OptionalLong#empty()} when the array is null, empty or undecodable, so the
-   * hard-fork refuse gate degrades (fails open, like every sibling reader of the served pparams)
-   * instead of throwing on the forge thread.
+   * java.util.OptionalLong#empty()} when the array is null, empty or undecodable, so the hard-fork
+   * refuse gate degrades (fails open, like every sibling reader of the served pparams) instead of
+   * throwing on the forge thread.
    */
   static java.util.OptionalLong enactedMajorOf(byte[] servedPParams) {
     if (servedPParams == null || servedPParams.length == 0) {
@@ -3010,8 +3010,8 @@ public final class ProducerWiring {
 
   /**
    * P2-B: the outcome of a successful speculative {@code TICK}: the parent state ticked across the
-   * boundary, the candidates with governance transactions (and their descendants) withheld, and
-   * the reward-account view the re-check packs against.
+   * boundary, the candidates with governance transactions (and their descendants) withheld, and the
+   * reward-account view the re-check packs against.
    */
   record SpeculativeTickOutcome(
       Mempool.ForgeValidationState parentState,
@@ -3020,11 +3020,10 @@ public final class ProducerWiring {
 
   /**
    * P2-B: attempt a speculative {@code TICK} for {@code slot}. Returns null when any check fails
-   * (the caller falls through to the exact NDC-B22 empty-body path): the source is empty, the
-   * view is for another epoch, or the boundary carries governance inputs without an outcome.
-   * Never weakens a ledger check: governance proposals, votes and governance/DRep/committee
-   * certificates are withheld (the view carries no ticked {@code GovState}), with their UTxO
-   * descendants.
+   * (the caller falls through to the exact NDC-B22 empty-body path): the source is empty, the view
+   * is for another epoch, or the boundary carries governance inputs without an outcome. Never
+   * weakens a ledger check: governance proposals, votes and governance/DRep/committee certificates
+   * are withheld (the view carries no ticked {@code GovState}), with their UTxO descendants.
    */
   static SpeculativeTickOutcome trySpeculativeTick(
       long slot,
@@ -3119,8 +3118,7 @@ public final class ProducerWiring {
       java.util.List<Mempool.Tx> filtered =
           withheld.isEmpty()
               ? safe
-              : withholdDescendantsOfWithheld(
-                  withheld, safe, slot, ForgeTelemetrySink.DIRECT);
+              : withholdDescendantsOfWithheld(withheld, safe, slot, ForgeTelemetrySink.DIRECT);
       return new SpeculativeTickOutcome(
           tickedState, List.copyOf(filtered), fixedRewardAccounts(view.accounts()));
     } catch (RuntimeException failed) {
@@ -3131,8 +3129,8 @@ public final class ProducerWiring {
   /**
    * P2-B: whether {@code mt} carries anything the ticked view cannot judge: a governance vote or
    * proposal, or a governance/DRep/committee certificate. The view carries no ticked {@code
-   * GovState}, so these are conservatively withheld (never weakened). Transfers, withdrawals,
-   * stake registration/de-registration/delegation and pool registration/retirement all pack.
+   * GovState}, so these are conservatively withheld (never weakened). Transfers, withdrawals, stake
+   * registration/de-registration/delegation and pool registration/retirement all pack.
    */
   static boolean carriesGovernanceForSpeculativeTick(Mempool.Tx mt) {
     for (com.zw3rk.bean.ledger.conway.TxLevelProjection.TxLevel level : mt.levels()) {
@@ -3534,36 +3532,36 @@ public final class ProducerWiring {
             }
             if (!speculated) {
               ctx.ebOut().set(List.of());
-            long emptied = mempool.registrationRefusals().noteBoundaryEmptyBody();
-            ctx.defer(
-                s ->
-                    consecutiveEpochUnknown.set(
-                        0L)); // a different empty body: ends an epoch-unknown run
-            final long forgeEpochNow = parentState.forgeEpoch();
-            final long ledgerEpochNow = parentState.ledgerEpoch();
-            final int heldNow = held;
-            boolean repeat = lastBoundaryEmpty.getAndSet(ledgerEpochNow) == ledgerEpochNow;
-            sink.submit(
-                () ->
-                    LOG.log(
-                        repeat ? System.Logger.Level.WARNING : System.Logger.Level.INFO,
-                        String.format(
-                            "⚒️  "
-                                + ForgeEmptyBodyStatus.LOG_TAG
-                                + " slot %d is in epoch %d but the ledger has only reached epoch"
-                                + " %d: forging an EMPTY body; %d held tx(s) stay in the mempool"
-                                + " and are re-judged after the boundary; no EB announced (NDC-B22,"
-                                + " boundaryEmpty=%d)%s",
-                            slot,
-                            forgeEpochNow,
-                            ledgerEpochNow,
-                            heldNow,
-                            emptied,
-                            repeat
-                                ? " — SECOND consecutive empty body for the same ledger epoch:"
-                                    + " bean's own crossing block did not advance the ledger"
-                                    + " (displaced by a reorg, or the SIGMA sink is not folding)"
-                                : "")));
+              long emptied = mempool.registrationRefusals().noteBoundaryEmptyBody();
+              ctx.defer(
+                  s ->
+                      consecutiveEpochUnknown.set(
+                          0L)); // a different empty body: ends an epoch-unknown run
+              final long forgeEpochNow = parentState.forgeEpoch();
+              final long ledgerEpochNow = parentState.ledgerEpoch();
+              final int heldNow = held;
+              boolean repeat = lastBoundaryEmpty.getAndSet(ledgerEpochNow) == ledgerEpochNow;
+              sink.submit(
+                  () ->
+                      LOG.log(
+                          repeat ? System.Logger.Level.WARNING : System.Logger.Level.INFO,
+                          String.format(
+                              "⚒️  "
+                                  + ForgeEmptyBodyStatus.LOG_TAG
+                                  + " slot %d is in epoch %d but the ledger has only reached epoch"
+                                  + " %d: forging an EMPTY body; %d held tx(s) stay in the mempool"
+                                  + " and are re-judged after the boundary; no EB announced"
+                                  + " (NDC-B22, boundaryEmpty=%d)%s",
+                              slot,
+                              forgeEpochNow,
+                              ledgerEpochNow,
+                              heldNow,
+                              emptied,
+                              repeat
+                                  ? " — SECOND consecutive empty body for the same ledger epoch:"
+                                      + " bean's own crossing block did not advance the ledger"
+                                      + " (displaced by a reorg, or the SIGMA sink is not folding)"
+                                  : "")));
               submitForgeBodyTelemetry(ctx, slot, true, held, 0, 0, 0, false, mempool);
               return List.of();
             }
@@ -4395,11 +4393,10 @@ public final class ProducerWiring {
   }
 
   /**
-   * The major the forge actually forges at: the birth-era floor when one is armed (birth wins
-   * shape — a Conway birth stamped 12 still forges the Conway arm), else the forge stamp. Sizing
-   * the pack for the stamp over-reserves on a stamped-12 Conway birth (harmless — {@code
-   * maxBlockBodySize} refuses the overshoot — but a lost slot), so both pack call sites resolve
-   * through here.
+   * The major the forge actually forges at: the birth-era floor when one is armed (birth wins shape
+   * — a Conway birth stamped 12 still forges the Conway arm), else the forge stamp. Sizing the pack
+   * for the stamp over-reserves on a stamped-12 Conway birth (harmless — {@code maxBlockBodySize}
+   * refuses the overshoot — but a lost slot), so both pack call sites resolve through here.
    */
   static int forgeEraMajor(
       int stampMajor, com.zw3rk.bean.ledger.conway.Mempool.ForgeValidationState state) {
@@ -5312,7 +5309,8 @@ public final class ProducerWiring {
                   // fired.
                   String forgeDist = latency.formatLifetime("forge");
                   if (!forgeDist.isEmpty()) {
-                    LOG.log(System.Logger.Level.INFO, String.format("📈 forge[life] %s", forgeDist));
+                    LOG.log(
+                        System.Logger.Level.INFO, String.format("📈 forge[life] %s", forgeDist));
                   }
                 } catch (RuntimeException telemetryFailure) {
                   LOG.log(
@@ -5344,7 +5342,8 @@ public final class ProducerWiring {
     // MultiPeerSelection with ChainOrder.conway()), so the forge gate's equal-height VRF tiebreak
     // and fork choice can never disagree. Immutable — shared freely across the forge threads.
     final ChainOrder forgeChainOrder = ChainOrder.conway();
-    // -Dcardano.bean.forge.waitForPendingMs (default 400; 0 = off): at a led slot wait that long for
+    // -Dcardano.bean.forge.waitForPendingMs (default 400; 0 = off): at a led slot wait that long
+    // for
     // a validated-but-unadopted block, then forge on the newest tip. Since vetoge2 one above
     // never skips the slot (fair slot battle) with the wait on or off; two or more above still
     // skips (TIP_TOO_STALE) either way.
@@ -6076,10 +6075,9 @@ public final class ProducerWiring {
           com.zw3rk.bean.node.pq.PqPoolKeys pqKeys =
               com.zw3rk.bean.node.pq.PqPoolKeys.loadFrom(
                   keysDir, com.zw3rk.bean.node.pq.PqNodeGate.config());
-          com.zw3rk.bean.node.pq.PqProducerRegistry.register(
-              pqKeys, praos.slotsPerKesPeriod());
-          com.zw3rk.bean.node.leios.PqLeiosVoteCaster.register(
-              pqKeys.poolId(), pqKeys.voteKey());
+          com.zw3rk.bean.node.pq.PqProducerRegistry.register(pqKeys, praos.slotsPerKesPeriod());
+          com.zw3rk.bean.node.forge.PendingParentFeed.shared().registerOwnIssuer(pqKeys.poolId());
+          com.zw3rk.bean.node.leios.PqLeiosVoteCaster.register(pqKeys.poolId(), pqKeys.voteKey());
           watchedPools.add(HexFormat.of().formatHex(pqKeys.poolId()));
           LOG.log(
               System.Logger.Level.INFO,
@@ -6423,8 +6421,43 @@ public final class ProducerWiring {
         LOG.log(System.Logger.Level.WARNING, "--producer: pool in " + keysDir + " disabled", e);
       }
     }
+    // The PQ forge loop: PQ pools skipped the classical ForgeLoop build above, so drive them
+    // per-slot from the registry they registered into. Without this a PQ-only producer loaded
+    // its keys, announced "producer ready", and never forged a block.
+    if (!com.zw3rk.bean.node.pq.PqProducerRegistry.pools().isEmpty()) {
+      PqForgeLoop pqForge =
+          new PqForgeLoop(
+              List.copyOf(com.zw3rk.bean.node.pq.PqProducerRegistry.pools()),
+              chainDb,
+              spec.mempool(),
+              forgeSlotClock,
+              forgeEpochs,
+              overrideEpochNonce != null ? overrideEpochNonce : followEpochNonce,
+              pool ->
+                  new com.zw3rk.bean.node.forge.PoolStakeLookup(
+                          liveLedger != null ? liveLedger : (LedgerStateTracker) tracker,
+                          java.util.HexFormat.of().formatHex(pool.keys().poolId()))
+                      ::liveSigma,
+              forgeActiveSlotCoeff,
+              protocolMajor,
+              shelleyGenesis.map(g -> g.protocolMinor()).orElse(0),
+              spec.announceBuffer(),
+              localAdoptionSink,
+              spec.diffusion(),
+              spec.forgeAdoption(),
+              spec.running(),
+              200_000);
+      Thread pqForgeThread =
+          Thread.ofVirtual().name("pq-forge").unstarted(pqForge);
+      pqForgeThread.start();
+    }
     if (poolProducers.isEmpty()) {
-      LOG.log(System.Logger.Level.WARNING, "--producer disabled: no pools could be started");
+      // PQ pools count in `started` but never enter `poolProducers` (the PQ branch above
+      // registers into PqProducerRegistry instead), so only claim "disabled" when truly none
+      // started; requireStartedPools still throws then.
+      if (started == 0) {
+        LOG.log(System.Logger.Level.WARNING, "--producer disabled: no pools could be started");
+      }
       requireStartedPools(started, keyDirs);
     } else {
       if (started > 1) {

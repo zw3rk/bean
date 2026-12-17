@@ -173,6 +173,26 @@ final class ChainDbChainReaderTest {
     }
   }
 
+  /**
+   * The outbound-duplex reader MultiPeerFollowBoot builds for a snapshot-less from-genesis boot
+   * (5-arg construction, genesisRooted=true): a full-duplex peer (e.g. Dingo) runs its own
+   * ChainSync client on the same mux and offers origin while our store is empty; answering
+   * IntersectNotFound makes it tear the connection down, aborting our follow fragment too.
+   */
+  @Test
+  void multiPeerDuplexReaderOnFromGenesisBootServesOriginWhileEmpty(@TempDir Path dir) {
+    try (ChainDb db = open(dir, 2)) {
+      ChainDbChainReader duplex = new ChainDbChainReader(db, false, null, null, true);
+      Optional<Point> r = duplex.findIntersect(List.of(Point.ORIGIN));
+      assertTrue(
+          r.isPresent() && r.get().isOrigin(),
+          "the from-genesis multi-peer duplex reader must intersect at origin while empty");
+      assertTrue(
+          duplex.servesCursor(Point.ORIGIN),
+          "the from-genesis multi-peer duplex reader must park an origin cursor, not end it");
+    }
+  }
+
   @Test
   void tipFindIntersectRollbackPointServesCursorAndNextHeaderDoNotReadSettledBlockBodies(
       @TempDir Path dir) {
@@ -243,8 +263,7 @@ final class ChainDbChainReaderTest {
       // And header-only reads must NOT mark the entry verified: a subsequent full body read via
       // block() still runs SettledContentVerifier and fails closed with StorageException.
       org.junit.jupiter.api.Assertions.assertThrows(
-          com.zw3rk.bean.storage.StorageException.class,
-          () -> reader.block(Point.at(0, hash(0))));
+          com.zw3rk.bean.storage.StorageException.class, () -> reader.block(Point.at(0, hash(0))));
     }
   }
 
@@ -302,16 +321,15 @@ final class ChainDbChainReaderTest {
 
   /**
    * F-intersect liveness hole 2 (+): a from-genesis boot with NOTHING stored yet must still
-   * intersect at an offered origin — on a genesis-rooted network the origin is an ancestor of
-   * every chain. Only the explicitly genesisRooted reader answers.
+   * intersect at an offered origin — on a genesis-rooted network the origin is an ancestor of every
+   * chain. Only the explicitly genesisRooted reader answers.
    */
   @Test
   void emptyGenesisRootedStoreOffersOrigin(@TempDir Path dir) {
     try (ChainDb db = open(dir, 2)) {
       ChainDbChainReader reader = new ChainDbChainReader(db, false, null, true);
       Optional<Point> r = reader.findIntersect(List.of(Point.ORIGIN));
-      assertTrue(
-          r.isPresent(), "an empty genesis-rooted store honestly intersects at the origin");
+      assertTrue(r.isPresent(), "an empty genesis-rooted store honestly intersects at the origin");
       assertTrue(r.get().isOrigin());
       assertTrue(
           reader.servesCursor(Point.ORIGIN),
@@ -378,8 +396,7 @@ final class ChainDbChainReaderTest {
           defaultReader.findIntersect(List.of(Point.ORIGIN)).isEmpty(),
           "and the default reader refuses too (unchanged)");
       assertFalse(
-          defaultReader.servesCursor(Point.ORIGIN),
-          "and the default reader must not serve ORIGIN");
+          defaultReader.servesCursor(Point.ORIGIN), "and the default reader must not serve ORIGIN");
     }
   }
 }

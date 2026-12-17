@@ -27,13 +27,14 @@ import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.ledger.conway.AdmissionMode;
 import com.zw3rk.bean.ledger.conway.LeiosKeyRegistrationRule;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
+import com.zw3rk.bean.ledger.conway.PqGenesis;
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraTxLevels;
-import com.zw3rk.bean.ledger.conway.PqGenesis;
+import com.zw3rk.bean.network.protocols.chainsync.PqHeaderCodec;
 import com.zw3rk.bean.node.genesis.ConwayGenesis;
-import com.zw3rk.bean.node.pq.PqNodeGate;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
+import com.zw3rk.bean.node.pq.PqNodeGate;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -239,6 +240,10 @@ final class BootConfigStage {
     // disabled (every classical network) installs the disabled reading — a no-op everywhere.
     final PqGenesis pqGenesis = PqNodeGate.parseShelleyGenesis(shelleyGenesisJson);
     PqNodeGate.install(pqGenesis);
+    // Arm the PQ header dispatch for the shared summary readers (BlockHeader/BlockView):
+    // without it a PQ header dies in the classical fixed-size reader before fork choice can
+    // even name it (the Bean+Dingo devnet adoption loop). Off on every classical network.
+    PqHeaderCodec.usePqHeaders(pqGenesis.config().enabled);
     if (pqGenesis.config().enabled) {
       LOG.log(
           System.Logger.Level.INFO,
@@ -602,10 +607,9 @@ final class BootConfigStage {
 
   /**
    * Item 4: the shelley genesis from {@code config.json}'s {@code ShelleyGenesisFile} when no
-   * {@code --shelley-genesis} was passed. Adopted only when it resolves cleanly to a readable
-   * file (relative to the config's directory unless absolute); anything else keeps the
-   * historical null so boots and tests that rely on a missing shelley genesis failing behave
-   * exactly as before.
+   * {@code --shelley-genesis} was passed. Adopted only when it resolves cleanly to a readable file
+   * (relative to the config's directory unless absolute); anything else keeps the historical null
+   * so boots and tests that rely on a missing shelley genesis failing behave exactly as before.
    */
   private static Path shelleyGenesisFromConfig(NodeConfigFile nodeConfig) {
     if (nodeConfig == null || !nodeConfig.loaded()) {
@@ -626,7 +630,7 @@ final class BootConfigStage {
       LOG.log(
           System.Logger.Level.INFO,
           "🌿 shelley genesis from --node-config ShelleyGenesisFile: "
-+              file
+              + file
               + " (no --shelley-genesis given)");
       return file;
     }

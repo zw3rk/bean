@@ -19,6 +19,7 @@ package com.zw3rk.bean.ledger.conway;
 import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.TxEnvelope;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.crypto.pq.PqConfig;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.AbstractMap;
@@ -2156,6 +2157,12 @@ public final class Mempool {
   // class javadoc.
   private boolean scriptPlanEnforce = defaultScriptPlanEnforceAtAdmission();
 
+  // Post-quantum gate (CIP-0206): forwarded to every validator this pool builds and consulted
+  // directly on the relaxed (witness-only) admission branch, where the Ed25519-only check would
+  // refuse every PQ-signed tx on a PQ network. Disabled by default — classical admission is
+  // byte-identical until the composition root installs the genesis pqCrypto config.
+  private volatile PqConfig pqConfig = PqConfig.disabled();
+
   /**
    * {@link #scriptPlanEnforce}'s default: the shared kill-switch {@link
    * ScriptPurposePlan#killSwitchEnabled()} — true unless explicitly set to {@code false} — so
@@ -2783,6 +2790,14 @@ public final class Mempool {
     this.strictWireEnforce = enforce;
   }
 
+  /** Install the network's post-quantum gate ({@code null} reads as disabled). */
+  public synchronized void setPqConfig(PqConfig pqConfig) {
+    this.pqConfig = pqConfig == null ? PqConfig.disabled() : pqConfig;
+    if (validator != null) {
+      validator.setPqConfig(this.pqConfig);
+    }
+  }
+
   /** Enable or disable authoritative script-purpose admission checks (default: disabled). */
   public synchronized void setScriptPlanEnforce(boolean enforce) {
     this.scriptPlanEnforce = enforce;
@@ -3336,6 +3351,7 @@ public final class Mempool {
     v.setWithdrawalPrototype(activeAdmissionGeneration());
     v.setScriptPlanEnforce(scriptPlanEnforce);
     v.setBootstrapWitnessEnforce(bootstrapWitnessEnforce);
+    v.setPqConfig(pqConfig);
     if (certStateRequired) {
       v.requireCertState();
     }
@@ -9928,6 +9944,18 @@ public final class Mempool {
           new Reject(badMetadata.getMessage(), Optional.of(new ConwayApplyTxErr.InvalidMetadata())));
     }
     if (!fullValidation) {
+      // Relaxed admission mirrors the full path's witness gate: on a PQ network the witnesses
+      // are CIP-0206 objects verified by PqWitnessValidator, never Ed25519 — the classical check
+      // below would refuse every PQ-signed tx (seen live against Dingo: pool2 rejected all
+      // pqload submissions as "invalid vkey witness" while pool1 accepted and forged them).
+      if (PqConfig.active(pqConfig)) {
+        try {
+          PqWitnessValidator.validate(tx.transaction().txId(), tx.witnessSet(), pqConfig);
+          return Optional.empty();
+        } catch (ValidationException pqWitness) {
+          return Optional.of(Reject.text(pqWitness.getMessage()));
+        }
+      }
       return Witnessing.vkeyWitnessesValid(tx.transaction(), tx.witnessSet())
           ? Optional.empty()
           : Optional.of(Reject.text("invalid vkey witness"));

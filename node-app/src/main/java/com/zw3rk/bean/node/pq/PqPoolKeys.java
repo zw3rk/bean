@@ -37,8 +37,8 @@ import java.util.Set;
  * PqConfig#active(PqConfig)}. File contract (the three secrets, as classical):
  *
  * <ul>
- *   <li>{@code kes.skey} — {@code [period, data]} Sum6KES envelope. Accepted types are
- *       {@code PqWalletKeys}' sum6kes type plus the bursa spellings {@code
+ *   <li>{@code kes.skey} — {@code [period, data]} Sum6KES envelope. Accepted types are {@code
+ *       PqWalletKeys}' sum6kes type plus the bursa spellings {@code
  *       KesSigningKeyPQ_fndsa512_EXPERIMENTAL} and {@code
  *       KesSigningKeyPQ_fndsa512_hashed_compact_EXPERIMENTAL} (and the hashed-compact sum6kes
  *       spelling); the variant follows the data size and must match the network's {@code
@@ -138,14 +138,20 @@ public final class PqPoolKeys {
     try {
       kes = PqSum6Kes.fromStoredBytes(variant, periodOut[0], dataOut[0]);
     } catch (RuntimeException malformed) {
-      throw new IOException(kesFile + ": malformed KES secret: " + malformed.getMessage(), malformed);
+      throw new IOException(
+          kesFile + ": malformed KES secret: " + malformed.getMessage(), malformed);
     }
     Path kesVkeyFile = dir.resolve(KES_VKEY);
     if (Files.exists(kesVkeyFile)) {
       byte[] vk = PqWalletKeys.parseKesVkeyFile(kesVkeyFile);
       if (!Arrays.equals(vk, kes.publicKey())) {
         throw new IOException(
-            KES_VKEY + " does not match the KES key derived from " + KES_SKEY + " (" + kesVkeyFile + ")");
+            KES_VKEY
+                + " does not match the KES key derived from "
+                + KES_SKEY
+                + " ("
+                + kesVkeyFile
+                + ")");
       }
     }
     // --- LaV VRF key ---
@@ -156,7 +162,12 @@ public final class PqPoolKeys {
       byte[] loaded = PqWalletKeys.parseLavVkeyFile(lavVkeyFile);
       if (!Arrays.equals(loaded, lavVkey)) {
         throw new IOException(
-            VRF_VKEY + " does not match the LaV key derived from " + VRF_SKEY + " (" + lavVkeyFile + ")");
+            VRF_VKEY
+                + " does not match the LaV key derived from "
+                + VRF_SKEY
+                + " ("
+                + lavVkeyFile
+                + ")");
       }
     }
     // --- OpCert ---
@@ -173,7 +184,11 @@ public final class PqPoolKeys {
               + " — every block forged with this pair would fail");
     }
     if (!PqWalletKeys.verifyOpCert(
-        opcert.coldVkey(), opcert.hotVkey(), opcert.counter(), opcert.kesPeriod(), opcert.signature())) {
+        opcert.coldVkey(),
+        opcert.hotVkey(),
+        opcert.counter(),
+        opcert.kesPeriod(),
+        opcert.signature())) {
       throw new IOException(
           OPCERT + " in " + dir + ": the cold signature does not verify under the pool's cold key");
     }
@@ -188,16 +203,23 @@ public final class PqPoolKeys {
       }
     }
     // --- Optional FN-DSA-512 Leios vote key ---
+    // A BLS vote key (the classical Leios credential pqnet writes beside the PQ keys on a
+    // BLS-votes network) is not a PQ vote key: skip it rather than fail the whole pool load.
+    // The PQ vote slot stays empty, exactly as when no vote file exists.
     PqWalletKeys.SigSkey voteKey = null;
     Path voteFile = dir.resolve(VOTE_SKEY);
     if (!Files.exists(voteFile)) {
       voteFile = dir.resolve(VOTE_SKEY_ALT);
     }
-    if (Files.exists(voteFile)) {
+    if (Files.exists(voteFile)
+        && !PqWalletKeys.readEnvelope(voteFile).type().equals("BLS12-381 Signing Key")) {
       voteKey = PqWalletKeys.parseSigSkeyFile(voteFile);
       if (voteKey.alg() != PqAlgId.FN_DSA_512) {
         throw new IOException(
-            voteFile + " is a " + voteKey.alg().displayName() + " key; Leios vote keys are FN-DSA-512");
+            voteFile
+                + " is a "
+                + voteKey.alg().displayName()
+                + " key; Leios vote keys are FN-DSA-512");
       }
     }
     return new PqPoolKeys(
@@ -214,18 +236,29 @@ public final class PqPoolKeys {
         voteKey);
   }
 
-  private record OpcertFields(byte[] hotVkey, long counter, long kesPeriod, byte[] signature, byte[] coldVkey) {}
+  private record OpcertFields(
+      byte[] hotVkey, long counter, long kesPeriod, byte[] signature, byte[] coldVkey) {}
+
+  /**
+   * The TextEnvelope types a PQ operational certificate may carry: the classical cardano-cli
+   * spelling bean-wallet writes, and the bursa/dingo PQ spelling ({@code
+   * NodeOperationalCertificatePQ_EXPERIMENTAL}) pqnet-generated pool keys carry. The payload is
+   * identical either way, so a pool keyed for a Dingo producer must also load here.
+   */
+  static final Set<String> OPCERT_TYPES =
+      Set.of("NodeOperationalCertificate", "NodeOperationalCertificatePQ_EXPERIMENTAL");
 
   private static OpcertFields readOpcert(Path file) throws IOException {
     PqWalletKeys.Envelope env = PqWalletKeys.readEnvelope(file);
-    if (!env.type().equals("NodeOperationalCertificate")) {
+    if (!OPCERT_TYPES.contains(env.type())) {
       throw new IOException(
-          file + " has type \"" + env.type() + "\", not NodeOperationalCertificate");
+          file + " has type \"" + env.type() + "\", not a recognised operational certificate type");
     }
     CborReader r = new CborReader(MemorySegment.ofArray(env.cbor()));
     try {
       if (r.readArrayHeader() != 2 || r.readArrayHeader() != 4) {
-        throw new IOException(file + ": operational certificate must be [[hot, counter, period, sig], cold]");
+        throw new IOException(
+            file + ": operational certificate must be [[hot, counter, period, sig], cold]");
       }
       byte[] hot = CborSegments.bytes(r.readByteString());
       long counter = r.readUInt();
@@ -239,7 +272,8 @@ public final class PqPoolKeys {
     } catch (IOException e) {
       throw e;
     } catch (RuntimeException malformed) {
-      throw new IOException(file + ": malformed operational certificate: " + malformed.getMessage(), malformed);
+      throw new IOException(
+          file + ": malformed operational certificate: " + malformed.getMessage(), malformed);
     }
   }
 
@@ -263,9 +297,14 @@ public final class PqPoolKeys {
       }
     }
     throw new IOException(
-        file + ": KES secret data is " + data.length + " bytes, want "
-            + kesSkSize(PqSum6Kes.Variant.PLAIN, PqSum6Kes.DEPTH) + " (plain) or "
-            + kesSkSize(PqSum6Kes.Variant.HASHED_COMPACT, PqSum6Kes.DEPTH) + " (hashed compact)");
+        file
+            + ": KES secret data is "
+            + data.length
+            + " bytes, want "
+            + kesSkSize(PqSum6Kes.Variant.PLAIN, PqSum6Kes.DEPTH)
+            + " (plain) or "
+            + kesSkSize(PqSum6Kes.Variant.HASHED_COMPACT, PqSum6Kes.DEPTH)
+            + " (hashed compact)");
   }
 
   public Path dir() {
@@ -307,6 +346,27 @@ public final class PqPoolKeys {
     return Blake2b.hash224(coldVkeyObject);
   }
 
+  /**
+   * The pool id of the pool keyed in {@code dir}, read WITHOUT loading (and cross-checking) the
+   * full PQ signing material — the lightweight identity lookup {@code NodeBootstrap.ownPoolIds}
+   * needs for ledger-peer self-exclusion, where the classical {@code PoolKeys.loadFrom} fails on a
+   * PQ dir at its first file ({@code kes.skey} is a CBOR array, not the byte string the classical
+   * loader reads: "expected major type 2 but found major type 4"). The cold key is taken from a
+   * PQ-spelled {@code cold.vkey} when one is present ({@code
+   * StakePoolVerificationKeyPQ_…_EXPERIMENTAL}), else from the operational certificate's trailing
+   * cold-key element — the same bytes {@link #poolId()} hashes, so the two agree on a PQ dir (and
+   * on a classical one, whose opcert cold element is the raw 32-byte key).
+   */
+  public static byte[] poolIdFromDir(Path dir) throws IOException {
+    Path coldVkeyFile = dir.resolve(COLD_VKEY);
+    if (Files.exists(coldVkeyFile)
+        && PqWalletKeys.readEnvelope(coldVkeyFile).type().contains("VerificationKeyPQ_")) {
+      byte[] object = PqWalletKeys.parseSigVkeyFile(coldVkeyFile, new PqAlgId[1], new String[1]);
+      return Blake2b.hash224(object);
+    }
+    return Blake2b.hash224(readOpcert(dir.resolve(OPCERT)).coldVkey());
+  }
+
   public long ocertCounter() {
     return ocertCounter;
   }
@@ -326,8 +386,8 @@ public final class PqPoolKeys {
   }
 
   /**
-   * Evolve the KES key forward to {@code targetStoredPeriod} and atomically persist it; returns
-   * the signing key at that period. Evolving erases each prior period.
+   * Evolve the KES key forward to {@code targetStoredPeriod} and atomically persist it; returns the
+   * signing key at that period. Evolving erases each prior period.
    */
   public synchronized PqSum6Kes evolveKesTo(long targetStoredPeriod) throws IOException {
     kes = PqKesStore.evolveAndPersist(kesSkeyFile, kesEnvelopeType, kes, targetStoredPeriod);

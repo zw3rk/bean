@@ -22,11 +22,10 @@ import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 
 /**
- * The context-free reader of a post-quantum Praos header, {@code [header_body,
- * kes_signature]}, for networks whose Shelley genesis enables PQ cryptography. The
- * body is the classical 10-field Praos shape (or the 12-field Dijkstra Leios form)
- * with CIP-0206 objects in the key/signature positions and variable-length byte
- * strings throughout:
+ * The context-free reader of a post-quantum Praos header, {@code [header_body, kes_signature]}, for
+ * networks whose Shelley genesis enables PQ cryptography. The body is the classical 10-field Praos
+ * shape (or the 12-field Dijkstra Leios form) with CIP-0206 objects in the key/signature positions
+ * and variable-length byte strings throughout:
  *
  * <pre>
  *   header_body = [ block_no, slot, prev_hash/null, issuer_vkey, vrf_vkey,
@@ -39,12 +38,11 @@ import com.zw3rk.bean.cbor.CborWriter;
  *             | [[cold_vkey, sig]]    (introduces the certificate on this header)
  * </pre>
  *
- * <p>In the reuse form the issuer position carries the pool key hash (Blake2b-224 of
- * the cold key object), not the cold key itself — gouroboros {@code
- * ledger/dijkstra/header_body.go} / {@code pq_opcert_reuse_test.go}. Decoding is
- * context-free: whether a field's object form is acceptable on this network is the
- * validator's gate ({@code PqHeaderValidator} in consensus), not the reader's. The
- * classical reader ({@link PraosHeaderCodec}) is untouched and remains the only
+ * <p>In the reuse form the issuer position carries the pool key hash (Blake2b-224 of the cold key
+ * object), not the cold key itself — gouroboros {@code ledger/dijkstra/header_body.go} / {@code
+ * pq_opcert_reuse_test.go}. Decoding is context-free: whether a field's object form is acceptable
+ * on this network is the validator's gate ({@code PqHeaderValidator} in consensus), not the
+ * reader's. The classical reader ({@link PraosHeaderCodec}) is untouched and remains the only
  * reader a classical network uses.
  */
 public final class PqHeaderCodec {
@@ -52,15 +50,33 @@ public final class PqHeaderCodec {
   private PqHeaderCodec() {}
 
   /**
-   * A decoded PQ header. {@code byte[]} components are internal references; do not
-   * mutate them.
+   * Whether this process's networks speak PQ headers — the dispatch gate for the shared summary
+   * readers ({@code BlockHeader}, {@code BlockView}), which otherwise read every header through the
+   * classical fixed-size {@link PraosHeaderCodec} and refuse a PQ header at its first
+   * variable-length field. Mirrors {@code PraosHeaderCodec.useRules}: default off (a classical
+   * process never changes behavior), armed once by the node's boot when the Shelley genesis {@code
+   * pqCrypto} gate is enabled, next to {@code PqNodeGate.install}.
+   */
+  private static volatile boolean pqHeaders;
+
+  /** Arm/disarm PQ header dispatch for this process; set once by the node's boot. */
+  public static void usePqHeaders(boolean pqHeaders) {
+    PqHeaderCodec.pqHeaders = pqHeaders;
+  }
+
+  /** Whether PQ header dispatch is armed in this process (see {@link #usePqHeaders}). */
+  public static boolean pqHeaders() {
+    return pqHeaders;
+  }
+
+  /**
+   * A decoded PQ header. {@code byte[]} components are internal references; do not mutate them.
    *
-   * @param issuerVkey the issuer-position bytes as carried: the cold key object in
-   *     the classic form, the 28-byte pool key hash in the reuse form
-   * @param ocertSigma the cold signature in the classic form and in a reuse
-   *     introduction; {@code null} on an empty-auth reuse header
-   * @param coldVkey the cold key object of a reuse introduction; {@code null}
-   *     otherwise
+   * @param issuerVkey the issuer-position bytes as carried: the cold key object in the classic
+   *     form, the 28-byte pool key hash in the reuse form
+   * @param ocertSigma the cold signature in the classic form and in a reuse introduction; {@code
+   *     null} on an empty-auth reuse header
+   * @param coldVkey the cold key object of a reuse introduction; {@code null} otherwise
    * @param compact whether the operational certificate is in the reuse form
    * @param announcedHash the announced EB hash, or {@code null}
    */
@@ -91,11 +107,12 @@ public final class PqHeaderCodec {
       byte[] announcementRaw,
       byte[] kesSignature) {
 
-    /** The pool key hash this header names: the carried issuer hash (reuse) or Blake2b-224 of the cold key (classic). */
+    /**
+     * The pool key hash this header names: the carried issuer hash (reuse) or Blake2b-224 of the
+     * cold key (classic).
+     */
     public byte[] poolKeyHash() {
-      return compact
-          ? issuerVkey
-          : com.zw3rk.bean.crypto.Blake2b.hash224(issuerVkey);
+      return compact ? issuerVkey : com.zw3rk.bean.crypto.Blake2b.hash224(issuerVkey);
     }
 
     /** The cold verification key this header carries, where it carries one. */
@@ -104,8 +121,8 @@ public final class PqHeaderCodec {
     }
 
     /**
-     * The canonical re-encoding of the body (definite arrays/strings, minimal
-     * integer heads) — the bytes the KES signature covers for a node-written header.
+     * The canonical re-encoding of the body (definite arrays/strings, minimal integer heads) — the
+     * bytes the KES signature covers for a node-written header.
      */
     public byte[] canonicalBody() {
       CborWriter w = new CborWriter(512);

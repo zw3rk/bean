@@ -32,6 +32,7 @@ import com.zw3rk.bean.node.forge.PoolKeys;
 import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;
 import com.zw3rk.bean.node.perf.LiveMetrics;
 import com.zw3rk.bean.node.perf.MetricsServer;
+import com.zw3rk.bean.node.pq.PqPoolKeys;
 import com.zw3rk.bean.node.sync.SyncTimers;
 import java.nio.file.Path;
 import java.util.HexFormat;
@@ -181,10 +182,24 @@ final class NodeBootstrap {
       try {
         ids.add(
             HexFormat.of().formatHex(Blake2b.hash224(PoolKeys.loadFrom(d).coldVerificationKey())));
-      } catch (Exception e) {
-        LOG.log(
-            System.Logger.Level.WARNING,
-            "⚠ could not load pool id from " + d + " for self-exclusion: " + e.getMessage());
+      } catch (Exception classical) {
+        // A PQ pool dir (pqnet/bursa keys) is not loadable by the classical loader — its
+        // kes.skey is a CBOR array, so the byte-string read fails with "expected major type 2
+        // but found major type 4" — but its pool id is still needed for self-exclusion. Read
+        // just the cold key the PQ way (cold.vkey, else the opcert's trailing element).
+        try {
+          ids.add(HexFormat.of().formatHex(PqPoolKeys.poolIdFromDir(d)));
+        } catch (Exception pq) {
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "⚠ could not load pool id from "
+                  + d
+                  + " for self-exclusion: "
+                  + classical.getMessage()
+                  + " (PQ fallback: "
+                  + pq.getMessage()
+                  + ")");
+        }
       }
     }
     return ids;
@@ -229,10 +244,10 @@ final class NodeBootstrap {
   /**
    * As above, recording each block's forfeited collateral into {@code collateralFees} (WS44). The
    * UTxO slot records every phase-2-invalid transaction's collateral balance against {@code utxo}
-   * (the query view the UTxO sink publishes, i.e. the block's parent) before the block applies,
-   * and records it after ({@link #recordingUtxoSlot}). The σ tracker further down the fan-out
-   * reads that record for the same block. {@code null} records nothing; a σ tracker that then
-   * meets a forfeited collateral quarantines instead of guessing.
+   * (the query view the UTxO sink publishes, i.e. the block's parent) before the block applies, and
+   * records it after ({@link #recordingUtxoSlot}). The σ tracker further down the fan-out reads
+   * that record for the same block. {@code null} records nothing; a σ tracker that then meets a
+   * forfeited collateral quarantines instead of guessing.
    *
    * <p>This composite is also the boot replay's sink (serial and parallel, the TRUST replay) and
    * the deep re-anchor's re-derive sink, so they all record through the same wrapper.
@@ -303,11 +318,11 @@ final class NodeBootstrap {
   }
 
   /**
-   * As above, with the fold-l0 S3 {@link TipPublisher} as the last composite member. The
-   * publisher is a passive observer (empty {@code appliedPoint}, no scopes, no batch work), so a
-   * null publisher builds byte-for-byte the composite above; a live one publishes the volatile
-   * tip after every apply and rollback. It stays last: every state sink must have committed
-   * before the record is republished.
+   * As above, with the fold-l0 S3 {@link TipPublisher} as the last composite member. The publisher
+   * is a passive observer (empty {@code appliedPoint}, no scopes, no batch work), so a null
+   * publisher builds byte-for-byte the composite above; a live one publishes the volatile tip after
+   * every apply and rollback. It stays last: every state sink must have committed before the record
+   * is republished.
    */
   static BlockSink composeFollowSink(
       LiveUtxo utxo,
@@ -391,10 +406,12 @@ final class NodeBootstrap {
     // adoption.
     //
     // CN18: the enacted major no longer arrives one block late. RatifyMonitor's pre-block capture
-    // hands the boundary's decided parameters to governance at the epoch tick (Epoch.hs:367-374 runs
+    // hands the boundary's decided parameters to governance at the epoch tick (Epoch.hs:367-374
+    // runs
     // HARDFORK before the block's body), and σ takes the same major inside the crossing block's
     // frame (GovernanceTracker#tickMajorFor). GovernanceBoot's ratify sink calls setProtocolMajor
-    // again with the same value. A boundary with no frozen pulser still adopts after the block; there
+    // again with the same value. A boundary with no frozen pulser still adopts after the block;
+    // there
     // a DRep certificate in that first PV10 block (vote re-delegation, reg_drep, unreg_drep,
     // update_drep, or a stake-and-vote delegation) folds at the pre-boundary major. Dormant on
     // preview, preprod, and mainnet. Koios block_tx_info on 2026-09-29: the first block of the
@@ -425,10 +442,10 @@ final class NodeBootstrap {
    * <p>A certified closure is applied by {@link EbFoldingBlockSink} to its delegate, at the
    * certifying ranking block. A CertRB body is empty, so a recorder wrapped around the folder
    * prices nothing and σ quarantines. The recorder therefore sits inside the folder. A raw sink,
-   * the non-Leios and WS44 shape, is still wrapped on the outside. A second call on the same
-   * folder is a no-op, so the live follow and the settled-replay wrap share one recorder and a
-   * plain invalid ranking block is not recorded twice. {@code SnapshotBoot}'s from-genesis
-   * backfill already puts the folder outside a recorder and does not use this helper.
+   * the non-Leios and WS44 shape, is still wrapped on the outside. A second call on the same folder
+   * is a no-op, so the live follow and the settled-replay wrap share one recorder and a plain
+   * invalid ranking block is not recorded twice. {@code SnapshotBoot}'s from-genesis backfill
+   * already puts the folder outside a recorder and does not use this helper.
    */
   static BlockSink recordingUtxoSlot(
       BlockSink utxoSink, LiveUtxo utxo, com.zw3rk.bean.storage.CollateralFeeStore store) {

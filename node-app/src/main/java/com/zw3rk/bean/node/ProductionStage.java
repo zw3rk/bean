@@ -77,6 +77,16 @@ final class ProductionStage {
    * storm. A relayed vote's signature must also decode as a G1 point in the subgroup, as the peers'
    * decoders require. The tally still sees every vote (rc-2026w46 counts any point).
    */
+  /**
+   * Whether the inbound relay should hold LeiosNotify(18)/LeiosFetch(19) with an empty store: Leios
+   * is on, no demo-wire store was built to serve the real EB layer, and there is a relay listening.
+   * Package-private seam for {@code ProductionStageLeiosHoldTest}.
+   */
+  static boolean shouldHoldInboundLeios(
+      boolean leios, boolean demoStorePresent, boolean relayPresent) {
+    return leios && !demoStorePresent && relayPresent;
+  }
+
   static void relayVotesInWindow(LeiosRelayStore store, ChainDb chainDb) {
     store.setVotable(
         com.zw3rk.bean.node.leios.LeiosChainVoteWindow.of(chainDb),
@@ -429,8 +439,7 @@ final class ProductionStage {
                 + cfg.leiosMinOfferLead()
                 + " slots do not apply");
       }
-      demoLeiosStore.setOfferLead(
-          () -> chainDb.immutable().tipSlot().orElse(0L), minOfferLead);
+      demoLeiosStore.setOfferLead(() -> chainDb.immutable().tipSlot().orElse(0L), minOfferLead);
       // w44 egress: an EB closure first held (fetched or forged) refills the egress credit by its
       // bytes while its announcement is fresh (LeiosDemoLogic.hs:1112-1132). Inert unscheduled.
       egressClosures(demoLeiosStore, FollowSinkStage.egressOnsetMillis(bootConfig));
@@ -479,6 +488,24 @@ final class ProductionStage {
       demoLeiosStore.setVoteObserver(leiosProducer::onDemoVotes);
     }
     wireEbTxObservers(ebTxStore, voteLedger, demoLeiosStore, leiosProducer);
+    // Inbound Leios hold (the Dingo interop gap): a full-duplex Leios peer (Dingo) opens
+    // LeiosNotify(18)/LeiosFetch(19) as INITIATOR on the connection it dials INTO our relay.
+    // RelayServer admits 18/19 only when a Leios store is wired (N-SINK: an admitted but
+    // unanswered id would be a reassembly sink), and the demo wire is the only store-wiring
+    // path — so on a --leios boot whose wire is CIP/NONE (no demo store) the peer's first 18
+    // SDU was a framing violation that tore down the whole bearer, ChainSync included. Attach
+    // an EMPTY store instead: the notify/fetch responders then hold the peer's requests
+    // (waitForever is the protocol-legal steady state for an empty store), the bearer stays
+    // up for ChainSync/BlockFetch/TxSubmission, and EB participation remains whatever the
+    // configured wire (CIP outbound / none) already does.
+    if (shouldHoldInboundLeios(cfg.leios(), demoLeiosStore != null, relay != null)) {
+      relay.leiosRelay(new LeiosRelayStore(), demoWire);
+      LOG.log(
+          System.Logger.Level.INFO,
+          "🌿 leios: holding inbound LeiosNotify/LeiosFetch (mux 18/19) with an empty store on :"
+              + listenPort
+              + " — a Leios peer opening them inbound no longer tears down the bearer");
+    }
     startDemoLeiosWire(
         demoLeiosStore,
         leiosProducer,

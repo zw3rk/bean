@@ -59,11 +59,14 @@ public final class ChainSync {
   /**
    * Generous DoS bound on a followed RollForward header (CONS-9). The ChainSync ingress cap (462
    * kB) already bounds the whole message, but a real Conway header is ~1 kB (the node's {@code
-   * maxBlockHeaderSize} is ~1100), so an explicit 16 kB cap rejects an absurdly-oversized header
-   * before it is materialised/decoded/hashed — a framing/DoS guard, well above any header the
-   * network produces (never a false reject), not a consensus-validity rule.
+   * maxBlockHeaderSize} is ~1100), so an explicit cap rejects an absurdly-oversized header before
+   * it is materialised/decoded/hashed — a framing/DoS guard, well above any header the network
+   * produces (never a false reject), not a consensus-validity rule. The bound must also admit
+   * post-quantum headers: a LaV proof plus a Sum6KES signature put a PQ header at ~25 kB on the
+   * wire (the PQ devnet genesis declares {@code maxBlockHeaderSize} 32768), so 16 kB false-rejected
+   * every PQ block a Dingo producer forged. 64 kB stays far below the ingress cap.
    */
-  private static final int MAX_HEADER_BYTES = 16 * 1024;
+  static final int MAX_HEADER_BYTES = 64 * 1024;
 
   /**
    * Cap on the points in a {@code FindIntersect} request (N2N-PTS-1). bean is the server here; a

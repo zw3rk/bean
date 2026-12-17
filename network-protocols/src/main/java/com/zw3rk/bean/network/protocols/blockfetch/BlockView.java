@@ -23,6 +23,7 @@ import com.zw3rk.bean.cbor.StrictCborReader;
 import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import com.zw3rk.bean.network.protocols.chainsync.PqHeaderCodec;
 import com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec;
 import com.zw3rk.bean.network.protocols.era.DijkstraIntake;
 import com.zw3rk.bean.network.protocols.era.Era;
@@ -265,8 +266,18 @@ public record BlockView(
     if (blockLen >= 0 && blockLen != 2) {
       return null;
     }
-    PraosHeaderCodec.Header typedHeader =
-        PraosHeaderCodec.readForSummary(r, BlockHeader.DIJKSTRA_ERA);
+    byte[] sliceHeaderBytes;
+    byte[] sliceBodyHash;
+    if (PqHeaderCodec.pqHeaders()) {
+      PqHeaderCodec.Header pq = PqHeaderCodec.read(r);
+      sliceHeaderBytes = pq.headerBytes();
+      sliceBodyHash = pq.bodyHash();
+    } else {
+      PraosHeaderCodec.Header typedHeader =
+          PraosHeaderCodec.readForSummary(r, BlockHeader.DIJKSTRA_ERA);
+      sliceHeaderBytes = typedHeader.headerBytes();
+      sliceBodyHash = typedHeader.bodyHash();
+    }
     long bodyStart = r.position();
     r.skipValue();
     byte[] body = r.copyBytes(bodyStart, r.position());
@@ -279,8 +290,7 @@ public record BlockView(
     if (r.hasRemaining()) {
       throw new CborException("BlockView: trailing bytes after outer block");
     }
-    return new NonSegregatedDijkstraSlice(
-        eraIndex, typedHeader.headerBytes(), typedHeader.bodyHash(), body);
+    return new NonSegregatedDijkstraSlice(eraIndex, sliceHeaderBytes, sliceBodyHash, body);
   }
 
   /** Body segments of a Conway block; the block record has this many plus the header. */
@@ -355,9 +365,19 @@ public record BlockView(
     // consensus form `9f ff body sig` that a skip would cut after two bytes.
     int headerEra = era == CONWAY_BLOCK ? BlockHeader.CONWAY_ERA : BlockHeader.DIJKSTRA_ERA;
     // The summary read: BlockView keeps the header bytes and the parsed fields, never the
-    // bodyBytes/announcementRaw copies.
-    PraosHeaderCodec.Header typedHeader = PraosHeaderCodec.readForSummary(r, headerEra);
-    byte[] headerCbor = typedHeader.headerBytes();
+    // bodyBytes/announcementRaw copies. On a PQ network the header is PQ-form and the classical
+    // fixed-size reader refuses it, so dispatch on the same boot-armed gate BlockHeader uses.
+    BlockHeader header;
+    byte[] headerCbor;
+    if (PqHeaderCodec.pqHeaders()) {
+      PqHeaderCodec.Header pq = PqHeaderCodec.read(r);
+      headerCbor = pq.headerBytes();
+      header = BlockHeader.of(pq, headerEra);
+    } else {
+      PraosHeaderCodec.Header typedHeader = PraosHeaderCodec.readForSummary(r, headerEra);
+      headerCbor = typedHeader.headerBytes();
+      header = BlockHeader.of(typedHeader, headerEra);
+    }
     // WS75 (D-ENV-RECD-QUIRK): a segregated segment ends where the node's decoder ends it, which is
     // not where a structural skip does once a transaction part holds a record framed header-first
     // (`9f ff f1 … fk`, accepted below decoder version 12 — TxPartGrammar). The node decodes a
@@ -421,7 +441,6 @@ public record BlockView(
       // a forged block.
       throw new CborException("block: trailing bytes after the era-tagged block");
     }
-    BlockHeader header = BlockHeader.of(typedHeader, headerEra);
     return new BlockView(era, header, headerCbor, segments, blockBytes);
   }
 
@@ -450,8 +469,7 @@ public record BlockView(
    * com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec.Rules#W49} the body-and-signature
    * hash for a Dijkstra header (see {@link
    * com.zw3rk.bean.network.protocols.chainsync.BlockHeader#headerHash}). Equals the chain-sync
-   * Point hash the relay uses to
-   * name this block.
+   * Point hash the relay uses to name this block.
    */
   public byte[] headerHash() {
     requireParsed(); // an un-parsed era has empty headerCbor — refuse to hash nothing

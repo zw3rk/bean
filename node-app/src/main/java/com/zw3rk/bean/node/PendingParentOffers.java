@@ -23,6 +23,7 @@ import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import com.zw3rk.bean.network.protocols.chainsync.PqHeaderCodec;
 import com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec;
 import com.zw3rk.bean.node.forge.PendingParent;
 import com.zw3rk.bean.node.forge.PendingParentFeed;
@@ -89,6 +90,10 @@ final class PendingParentOffers {
       return false;
     }
     try {
+      if (PqHeaderCodec.pqHeaders()) {
+        return PqHeaderCodec.read(new CborReader(MemorySegment.ofArray(header.rawHeader())))
+            .leiosCertified();
+      }
       return PraosHeaderCodec.readForSummary(
               new CborReader(MemorySegment.ofArray(header.rawHeader())), header.eraIndex())
           .leiosCertified();

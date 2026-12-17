@@ -98,6 +98,15 @@ public record EraHeaderPoint(
    * whole-header identity.
    */
   private static byte[] headerHashForArm(int eraArm, byte[] headerCbor) {
+    if (eraArm == Era.DIJKSTRA.blockArm() && PqHeaderCodec.pqHeaders()) {
+      // The PQ identity of BlockHeader.headerHash: 12-field body‖signature, 10-field full
+      // header (gouroboros' rule) — the classical W49 re-read below refuses PQ-form bytes.
+      PqHeaderCodec.Header pq =
+          PqHeaderCodec.read(new CborReader(MemorySegment.ofArray(headerCbor)));
+      return pq.twelveFields()
+          ? PraosHeaderCodec.w49DijkstraHeaderHash(pq.bodyBytes(), pq.kesSignature())
+          : Blake2b.hash256(headerCbor);
+    }
     if (eraArm == Era.DIJKSTRA.blockArm()
         && PraosHeaderCodec.rules() == PraosHeaderCodec.Rules.W49) {
       PraosHeaderCodec.Header full =
@@ -204,7 +213,8 @@ public record EraHeaderPoint(
       }
       slot = Math.addExact(Math.multiplyExact(epoch, byronSlotsPerEpoch), slotInEpoch);
     } catch (ArithmeticException e) {
-      throw new ProtocolException("Byron header epoch/slot out of range: " + epoch + "/" + slotInEpoch);
+      throw new ProtocolException(
+          "Byron header epoch/slot out of range: " + epoch + "/" + slotInEpoch);
     }
     return new EraHeaderPoint(0, blockNo, slot, prevHash, hash);
   }

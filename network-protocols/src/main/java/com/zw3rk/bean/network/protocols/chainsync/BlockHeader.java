@@ -281,6 +281,16 @@ public record BlockHeader(
               + eraIndex
               + ")");
     }
+    if (isDijkstra() && PqHeaderCodec.pqHeaders()) {
+      // PQ identity, mirroring gouroboros' DijkstraBlockHeader.Hash(): a 12-field header hashes
+      // as body‖signature; a 10-field header retains the full-header Blake2b-256 identity. The
+      // W49 classical re-read below refuses PQ-form bytes outright, so dispatch here first.
+      PqHeaderCodec.Header pq =
+          PqHeaderCodec.read(new CborReader(MemorySegment.ofArray(rawHeader)));
+      return pq.twelveFields()
+          ? PraosHeaderCodec.w49DijkstraHeaderHash(pq.bodyBytes(), pq.kesSignature())
+          : Blake2b.hash256(rawHeader);
+    }
     if (isDijkstra() && PraosHeaderCodec.rules() == PraosHeaderCodec.Rules.W49) {
       PraosHeaderCodec.Header full =
           PraosHeaderCodec.read(
@@ -320,11 +330,46 @@ public record BlockHeader(
    * bound, record arities). Review findings D-HDRARITY and CBD header-decoder-skips-fields.
    */
   private static BlockHeader readPraosFields(CborReader source, int eraIndex) {
+    // On a PQ network every header carries CIP-0206 variable-length objects, which the classical
+    // fixed-size reader refuses (first at the rc-2026w41 field-count check, then at the
+    // fixed-size vkey/proof/signature reads). Dispatch to the PQ reader when the boot armed it —
+    // the gate is armed only from an enabled pqCrypto genesis, whose headers are all PQ-form, so
+    // there is no classical fallback to preserve (and CborReader has no rewind with which to
+    // speculatively try one reader then the other on the same cursor).
+    if (PqHeaderCodec.pqHeaders()) {
+      PqHeaderCodec.Header pq = PqHeaderCodec.read(source);
+      if (source.hasRemaining()) {
+        throw new CborException("trailing bytes after block header");
+      }
+      return of(pq, eraIndex);
+    }
     PraosHeaderCodec.Header header = PraosHeaderCodec.readForSummary(source, eraIndex);
     if (source.hasRemaining()) {
       throw new CborException("trailing bytes after block header");
     }
     return of(header, eraIndex);
+  }
+
+  /**
+   * The header record for a PQ header read through {@link PqHeaderCodec}: the same summary fields
+   * the classical summary carries, with the issuer identity as the pool key hash {@link
+   * PqHeaderCodec.Header#poolKeyHash()} (the carried 28-byte hash in the reuse form, Blake2b-224 of
+   * the cold key object in the classic form).
+   */
+  public static BlockHeader of(PqHeaderCodec.Header h, int eraIndex) {
+    return new BlockHeader(
+        eraIndex,
+        h.blockNo(),
+        h.slot(),
+        h.prevHash(),
+        h.poolKeyHash(),
+        h.vrfOutput(),
+        h.bodySize(),
+        h.bodyHash(),
+        h.counter(),
+        h.protocolMajor(),
+        h.protocolMinor(),
+        h.headerBytes());
   }
 
   /**

@@ -1140,7 +1140,17 @@ final class MultiPeerFollowBoot {
                 target.magic(),
                 // #169 (Lat-1): serve outbound-duplex peers from the fast path too, so a multi-peer
                 // producer (e.g. leios) rolls its forged header forward at forge-time.
-                new ChainDbChainReader(chainDb, false, announceBuffer, tentativePipelining),
+                // Genesis-rooted on a snapshot-less from-genesis boot (the FullNodeMain n2nReader
+                // rule): while our store is empty the origin is the honest intersect for a
+                // duplex peer, and answering IntersectNotFound instead makes a full-duplex peer
+                // (e.g. Dingo) tear the whole connection down on its client side — aborting our
+                // own follow fragment on the same mux before block 0 can land.
+                new ChainDbChainReader(
+                    chainDb,
+                    false,
+                    announceBuffer,
+                    tentativePipelining,
+                    fromGenesisSeed != null && snapshotStateBytes == null),
                 mempool,
                 diffusion,
                 consumers,

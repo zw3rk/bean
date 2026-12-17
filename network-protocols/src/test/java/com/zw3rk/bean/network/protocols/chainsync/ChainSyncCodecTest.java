@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import java.lang.foreign.MemorySegment;
@@ -122,11 +123,99 @@ final class ChainSyncCodecTest {
     assertTrue(rf.tip().point().isOrigin());
   }
 
+  /**
+   * A post-quantum header (LaV proof + Sum6KES signature) is ~25 kB on the wire — above the old 16
+   * kB Conway-sized cap, which false-rejected every Dingo-forged PQ block (observed header 24754
+   * bytes). A header item of that size must decode; the cap now admits PQ headers while still
+   * rejecting absurd ones.
+   */
+  @Test
+  void decodesAPqSizedRollForwardHeader() {
+    byte[] pqHeader = new CborWriter().writeBytes(new byte[24754]).toByteArray();
+    byte[] msg =
+        new CborWriter()
+            .writeArrayHeader(3)
+            .writeUInt(2)
+            .writeEncoded(pqHeader)
+            .writeArrayHeader(2)
+            .writeArrayHeader(0)
+            .writeUInt(7) // tip [origin, 7]
+            .toByteArray();
+    ChainSyncMessage.RollForward rf =
+        assertInstanceOf(ChainSyncMessage.RollForward.class, ChainSync.decode(reader(msg)));
+    assertArrayEquals(pqHeader, rf.header());
+  }
+
+  /**
+   * A PQ header summary (ChainSync RollForward / BlockHeader.decode) must decode through the PQ
+   * reader when the boot armed PQ dispatch: the classical fixed-size reader refuses it (the
+   * Bean+Dingo devnet adoption loop — Dingo's headers died at the rc-2026w41 field-count check, and
+   * would die next at the fixed-size vkey/proof reads). With the gate off the classical refusal
+   * stands.
+   */
+  @Test
+  void decodesAPqHeaderSummaryWhenPqDispatchArmed() {
+    byte[] issuer = filled(40, 0x11);
+    byte[] header =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeArrayHeader(10)
+            .writeUInt(7)
+            .writeUInt(42)
+            .writeBytes(filled(32, 0x22))
+            .writeBytes(issuer)
+            .writeBytes(filled(50, 0x33))
+            .writeArrayHeader(2)
+            .writeBytes(filled(32, 0x44))
+            .writeBytes(filled(60, 0x55))
+            .writeUInt(1234)
+            .writeBytes(filled(32, 0x66))
+            .writeArrayHeader(4)
+            .writeBytes(filled(32, 0x77))
+            .writeUInt(3)
+            .writeUInt(9)
+            .writeBytes(filled(70, 0x18))
+            .writeArrayHeader(2)
+            .writeUInt(12)
+            .writeUInt(0)
+            .writeBytes(filled(80, 0x19))
+            .toByteArray();
+    byte[] ns8 =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(BlockHeader.CONWAY_ERA)
+            .writeEncoded(header)
+            .toByteArray();
+    PqHeaderCodec.usePqHeaders(false);
+    try {
+      assertThrows(RuntimeException.class, () -> BlockHeader.decode(ns8));
+    } finally {
+      PqHeaderCodec.usePqHeaders(true);
+    }
+    try {
+      BlockHeader decoded = BlockHeader.decode(ns8);
+      assertEquals(7, decoded.blockNo());
+      assertEquals(42, decoded.slot());
+      assertEquals(1234, decoded.bodySize());
+      assertArrayEquals(Blake2b.hash224(issuer), decoded.issuerVkeyHash());
+      assertArrayEquals(header, decoded.rawHeader());
+      // The PQ Dijkstra identity of a 10-field header is the full-header Blake2b-256
+      // (gouroboros: ten-field Praos headers retain the earlier full-header identity) — and it
+      // must come from the PQ read, since the W49 classical re-read refuses PQ-form bytes.
+      BlockHeader dijkstraSummary =
+          BlockHeader.of(PqHeaderCodec.read(reader(header)), BlockHeader.DIJKSTRA_ERA);
+      assertArrayEquals(Blake2b.hash256(header), dijkstraSummary.headerHash());
+    } finally {
+      PqHeaderCodec.usePqHeaders(false);
+    }
+  }
+
   @Test
   void rejectsAnOversizedRollForwardHeader() {
-    // CONS-9: a followed header above the 16 kB DoS cap (a real Conway header is ~1 kB) is rejected
-    // before it is materialised. Here the header item is a >16 kB byte string.
-    byte[] bigHeader = new CborWriter().writeBytes(new byte[16 * 1024 + 1]).toByteArray();
+    // CONS-9: a followed header above the DoS cap (a real Conway header is ~1 kB, a PQ header
+    // ~25 kB) is rejected before it is materialised. Here the header item is a >64 kB byte string.
+    byte[] bigHeader =
+        new CborWriter().writeBytes(new byte[ChainSync.MAX_HEADER_BYTES + 1]).toByteArray();
     byte[] msg =
         new CborWriter()
             .writeArrayHeader(3)
