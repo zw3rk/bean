@@ -173,25 +173,31 @@ final class PqForgeLoop implements Runnable {
   }
 
   /** The assembled block body and its carried transactions for one forge at {@code slot}. */
-  private record AssembledBody(byte[] nonSegBody, List<byte[]> wholeTxs, List<byte[]> carriedTxIds) {}
+  record AssembledBody(byte[] nonSegBody, List<byte[]> wholeTxs, List<byte[]> carriedTxIds) {}
 
   private AssembledBody assembleBody() {
+    return assembleBody(mempool == null ? List.of() : mempool.forgeSnapshot(), maxBodyBytes);
+  }
+
+  /**
+   * Assemble a non-segregated W36 block body from {@code snapshot}, stopping once adding the next
+   * serialized transaction would exceed {@code maxBodyBytes} (including outer CBOR framing).
+   */
+  static AssembledBody assembleBody(List<Mempool.Tx> snapshot, long maxBodyBytes) {
     List<byte[]> wholeTxs = new ArrayList<>();
     List<byte[]> carriedTxIds = new ArrayList<>();
     // Reserve 16 bytes for the outer W36 non-segregated block body CBOR framing.
-    int totalBodyBytes = 16;
-    if (mempool != null) {
-      for (Mempool.Tx tx : mempool.forgeSnapshot()) {
-        byte[] whole =
-            NonSegregatedBlockBody.blockTransaction(
-                tx.rawBody(), tx.rawWitnessSet(), tx.rawAuxiliaryData(), tx.valid());
-        if (totalBodyBytes + whole.length > maxBodyBytes) {
-          break;
-        }
-        wholeTxs.add(whole);
-        carriedTxIds.add(Blake2b.hash256(tx.rawBody()));
-        totalBodyBytes += whole.length;
+    long totalBodyBytes = 16;
+    for (Mempool.Tx tx : snapshot) {
+      byte[] whole =
+          NonSegregatedBlockBody.blockTransaction(
+              tx.rawBody(), tx.rawWitnessSet(), tx.rawAuxiliaryData(), tx.valid());
+      if (totalBodyBytes + whole.length > maxBodyBytes) {
+        break;
       }
+      wholeTxs.add(whole);
+      carriedTxIds.add(Blake2b.hash256(tx.rawBody()));
+      totalBodyBytes += whole.length;
     }
     byte[] nonSegBody =
         NonSegregatedBlockBody.assembleW36(wholeTxs, Optional.empty(), Optional.empty());

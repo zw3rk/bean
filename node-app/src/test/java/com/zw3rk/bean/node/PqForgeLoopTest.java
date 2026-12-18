@@ -25,6 +25,7 @@ import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.crypto.pq.PqAlgId;
 import com.zw3rk.bean.crypto.pq.PqConfig;
 import com.zw3rk.bean.crypto.pq.PqSum6Kes;
+import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.PqGenesis;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.network.protocols.PendingHeaderBuffer;
@@ -165,5 +166,43 @@ final class PqForgeLoopTest {
       assertEquals(1, tip1.slotNo());
       assertEquals(2, adopted.get(), "each forged block feeds the local adoption sink");
     }
+  }
+
+  private static Mempool.Tx syntheticTx(int bodyPayloadBytes, byte fill) {
+    // Valid CBOR byte string of exact length so blockTransaction embeds it cleanly.
+    byte[] rawBody = new byte[bodyPayloadBytes];
+    Arrays.fill(rawBody, fill);
+    byte[] rawWitness = new byte[] {(byte) 0xa0}; // empty CBOR map
+    return new Mempool.Tx(
+        null, null, rawBody, rawWitness, null, null, true, rawBody.length + rawWitness.length, null, List.of(), null);
+  }
+
+  @Test
+  void assembleBodyCapsByCumulativeBytesNotTxCount() {
+    List<Mempool.Tx> fiveTxs =
+        List.of(
+            syntheticTx(300, (byte) 1),
+            syntheticTx(300, (byte) 2),
+            syntheticTx(300, (byte) 3),
+            syntheticTx(300, (byte) 4),
+            syntheticTx(300, (byte) 5));
+
+    // (+) Positive: generous budget includes all 5 transactions within maxBodyBytes.
+    PqForgeLoop.AssembledBody allFit = PqForgeLoop.assembleBody(fiveTxs, 4096);
+    assertEquals(5, allFit.carriedTxIds().size(), "all 5 txs fit within 4096-byte cap");
+    assertTrue(allFit.nonSegBody().length <= 4096, "assembled body stays within cap");
+
+    // (-) Regression / boundary: 800-byte cap fits only 2 × ~304B txs; the old tx-count bug
+    // (wholeTxs.size() + whole.length > maxBodyBytes) would have packed all 5 (~1520B > 800B).
+    PqForgeLoop.AssembledBody capped = PqForgeLoop.assembleBody(fiveTxs, 800);
+    assertEquals(2, capped.carriedTxIds().size(), "must stop at cumulative byte cap (2 txs)");
+    assertTrue(
+        capped.nonSegBody().length <= 800,
+        "assembled body (" + capped.nonSegBody().length + "B) must not exceed 800B cap");
+
+    // (-) Negative: a single tx larger than maxBodyBytes yields an empty body (0 txs).
+    PqForgeLoop.AssembledBody tooBig = PqForgeLoop.assembleBody(fiveTxs, 200);
+    assertEquals(0, tooBig.carriedTxIds().size(), "oversized single tx must not be included");
+    assertTrue(tooBig.nonSegBody().length <= 200);
   }
 }
