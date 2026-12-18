@@ -533,6 +533,17 @@ public final class InboundN2nListener {
 
     /** Deliver a provider-owned copy of a fetched standalone transaction body. */
     void deliver(byte[] rawCbor);
+
+    /**
+     * {@link #deliver(byte[])} with the HardFork era arm the transaction arrived under (a {@code
+     * GenTxWire} arm code, {@code -1} when unknown). An owner that forwards the transaction must
+     * serve it under this arm: the bytes are that era's transaction, and a peer decodes them with
+     * that era's decoder (2026-12-18: a relay re-tagged the Dijkstra tx 4c9349b8 with the Conway
+     * arm and the producer refused it). Default: {@link #deliver(byte[])}.
+     */
+    default void deliver(byte[] rawCbor, int arm) {
+      deliver(rawCbor);
+    }
   }
 
   /**
@@ -720,9 +731,14 @@ public final class InboundN2nListener {
 
       @Override
       public void receive(byte[] tx) {
+        receive(tx, -1);
+      }
+
+      @Override
+      public void receive(byte[] tx, int arm) {
         Optional<TransactionDelivery> delivery = settings.transactionDelivery();
         if (delivery.isPresent()) {
-          delivery.get().deliver(tx.clone());
+          delivery.get().deliver(tx.clone(), arm);
         } else {
           fallbackEvents.accept(new N2nResponderSession.Event.Transaction(tx, Instant.now()));
         }
