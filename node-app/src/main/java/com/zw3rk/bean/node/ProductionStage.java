@@ -282,6 +282,14 @@ final class ProductionStage {
                   .tip()
                   .map(com.zw3rk.bean.storage.ImmutableDb.StoredBlock::slotNo)
                   .orElse(-1L));
+      // BF-6 (LEIOS-W51 N7): a restart must not forfeit a vote round. The first vote tick
+      // re-emits each stored, re-hash-verified closure whose announcing RB is on the local chain
+      // and whose window is still open; every vote gate then runs unchanged. Default on.
+      if (ebTxStore != null
+          && com.zw3rk.bean.node.leios.LeiosRestartReemit.enabled(
+              System.getProperty(com.zw3rk.bean.node.leios.LeiosRestartReemit.PROPERTY))) {
+        leiosProducer.setStoredAcquisitionSource(new LeiosStoredAcquisitions(chainDb, ebTxStore));
+      }
       // WS93: certify only bits that network-adopted certificates in IMMUTABLE blocks prove (the
       // own-bit fix of L-VOTEID). Without a certificate verifier there is no evidence, so this
       // node certifies nothing rather than embed a bean-local bitfield.

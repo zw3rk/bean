@@ -3424,6 +3424,37 @@ public final class LeiosProducerService {
     acquiredVoteTiming.putIfAbsent(ebHash, () -> governedTimingAtTip(announceSlot));
   }
 
+  /** BF-6: the restart re-emission of stored acquisitions, or {@code null} when not wired. */
+  private volatile LeiosRestartReemit restartReemit;
+
+  /**
+   * BF-6: install the source of pre-restart acquisitions ({@code null} uninstalls). The first vote
+   * tick after this re-emits each one whose window is still open ({@link LeiosRestartReemit}).
+   */
+  public void setStoredAcquisitionSource(LeiosRestartReemit.Source source) {
+    this.restartReemit = source == null ? null : new LeiosRestartReemit(this, source);
+  }
+
+  /** BF-6: the installed re-emission, or {@code null} (counters for the log and tests). */
+  public LeiosRestartReemit restartReemit() {
+    return restartReemit;
+  }
+
+  /**
+   * BF-6: make a stored, re-hash-verified closure held, as the CIP sink does on a live arrival
+   * (timing pinned first, then the closure visible), without re-persisting it. Returns {@code
+   * false} when the closure is already held, which leaves it untouched.
+   */
+  boolean depositStoredClosure(long announceSlot, byte[] ebHash, List<byte[]> closure) {
+    if (closureHeldFor(announceSlot, ebHash)) {
+      return false;
+    }
+    announceSlotByEbHash.put(ebHash.clone(), announceSlot);
+    noteClosureAcquired(announceSlot, ebHash);
+    ebTxsByHash.put(ebHash.clone(), List.copyOf(closure));
+    return true;
+  }
+
   /**
    * The governed vote timing for {@code ctx} (before any override): the timing recorded when its
    * closure was acquired, pinned on the context; until then the timing in force in the announcing
@@ -4167,6 +4198,11 @@ public final class LeiosProducerService {
     // CON7-2: the recheck's fallback clock — the freshest pulse slot. AD49: monotone, so a
     // delayed concurrent tick cannot regress it (a regressed clock lets a TooLate vote through).
     lastVotePulseSlot.accumulateAndGet(now, Math::max);
+    // BF-6: once, before the first gate run, re-emit the acquisitions a restart forgot.
+    LeiosRestartReemit reemit = restartReemit;
+    if (reemit != null) {
+      reemit.runOnce(now);
+    }
     tryVoteRespin(now);
     long previous = lastSweptSlot.getAndAccumulate(now, Math::max);
     if (now > previous) {
