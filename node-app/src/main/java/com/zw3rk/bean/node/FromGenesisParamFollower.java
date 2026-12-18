@@ -171,8 +171,8 @@ public final class FromGenesisParamFollower {
       return new Built(
           new GenesisParamState(
               com.zw3rk.bean.ledger.conway.GenesisPParams.buildConway(
-                  GenesisParamInputs.readConwaySiblings(
-                      shelleyGenesisFile, shelley, nodeConfig))),
+                  GenesisParamInputs.readConwaySiblings(shelleyGenesisFile, shelley, nodeConfig)),
+              dijkstraCostModels(shelleyGenesisFile, nodeConfig)),
           null,
           birth.birth());
     } catch (com.zw3rk.bean.node.NodeConfigFile.GenesisHashMismatchException mismatch) {
@@ -180,6 +180,21 @@ public final class FromGenesisParamFollower {
     } catch (IOException | RuntimeException e) {
       return Built.notBuilt(e.getMessage() == null ? e.toString() : e.getMessage());
     }
+  }
+
+  /**
+   * The Conway to Dijkstra cost-model translation a Conway-born chain applies when a hard fork
+   * takes it into Dijkstra (upstream's {@code upgradeDijkstraPParams}): the staged dijkstra
+   * genesis's PlutusV4 vector over the Conway cost models. {@code null} when no dijkstra genesis
+   * is staged or it carries no PlutusV4 vector (a pre-rc-2026w41 document). A named but
+   * unreadable, unparsable or hash-mismatched file throws, as every other genesis read here.
+   */
+  static java.util.function.UnaryOperator<byte[]> dijkstraCostModels(
+      Path shelleyGenesisFile, com.zw3rk.bean.node.NodeConfigFile nodeConfig) throws IOException {
+    return com.zw3rk.bean.node.genesis.DijkstraGenesis.readSibling(shelleyGenesisFile, nodeConfig)
+        .flatMap(com.zw3rk.bean.node.genesis.DijkstraGenesis::w41)
+        .<java.util.function.UnaryOperator<byte[]>>map(w41 -> w41::costModelsAtTranslation)
+        .orElse(null);
   }
 
   /**
@@ -426,10 +441,17 @@ public final class FromGenesisParamFollower {
       return Optional.empty(); // NONE: the boundary is skipped or its tally threw
     }
     try {
-      byte[] array = state.previewEnactedArray(epoch, decided.get().parameterUpdates());
       Optional<byte[]> decidedArray = monitor.decidedPParamsForEpoch(epoch);
-      if (decidedArray.isPresent()) {
-        array = Enact.applyHardFork(array, Enact.protocolVersionOf(decidedArray.get()));
+      Optional<Governance.ProtocolVersion> version = decidedArray.map(Enact::protocolVersionOf);
+      byte[] array =
+          state.previewEnactedArray(
+              epoch,
+              decided.get().parameterUpdates(),
+              version.isPresent()
+                  ? java.util.OptionalLong.of(version.get().major())
+                  : java.util.OptionalLong.empty());
+      if (version.isPresent()) {
+        array = Enact.applyHardFork(array, version.get());
       }
       return Optional.of(array);
     } catch (RuntimeException unreadable) {
@@ -455,8 +477,13 @@ public final class FromGenesisParamFollower {
   /** The protocol version the monitor enacted, in force from {@code epoch}. */
   public synchronized void onVersion(long epoch, Governance.ProtocolVersion version) {
     // The mempool takes its major from its own sources (the enacted-major sink, the Dijkstra tip);
-    // the version only keeps the folded array whole for the hash and the shadow.
-    state.enactVersion(epoch, version.major(), version.minor());
+    // the version only keeps the folded array whole for the hash and the shadow. A version that
+    // moves the Conway to Dijkstra translation changes the cost models in force from this epoch
+    // (PlutusV4): the monitor reports it after the boundary's updates were applied, so hand the
+    // mempool and the validator the translated parameters now rather than at the next boundary.
+    if (state.enactVersion(epoch, version.major(), version.minor())) {
+      apply(Math.max(epoch, currentEpoch), "dijkstra translation");
+    }
   }
 
   /** A rollback to a point in {@code epoch}: boundaries after it are undone. */

@@ -29,6 +29,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.UnaryOperator;
 
 /**
  * B1: the one from-genesis parameter state. The genesis entries ({@link GenesisPParams}: 54 on a
@@ -50,6 +51,15 @@ import java.util.concurrent.atomic.AtomicLong;
  * </ul>
  *
  * <p>An enactment that touches a deferred key leaves a stale record (epoch, key), logged once.
+ *
+ * <p><b>The Conway to Dijkstra translation.</b> A Conway-born chain that enters Dijkstra (a
+ * governance {@code HardForkInitiation} to major 12, recorded by {@link #enactVersion}) gets the
+ * cost models upstream's era translation leaves: {@code upgradeDijkstraPParams}'s {@code
+ * dppCostModels}, the Conway map with the dijkstra genesis's PlutusV4 vector under language 3
+ * ({@link com.zw3rk.bean.node.genesis.DijkstraGenesis.W41GenesisParams#costModelsAtTranslation}).
+ * Both views apply it from the first epoch at Dijkstra's major, after that boundary's enacted
+ * updates and before any later one. Like everything else here it is a fold of the base and the
+ * history, so a boot that replays the chain re-derives it and a rollback undoes it exactly.
  *
  * <p>The from-genesis mempool runs on {@link #enactedArrayFor} ({@link FromGenesisParamFollower},
  * OWNER 2026-11-02: the network's parameters); {@link #servedArrayFor} is read by the shadow only.
@@ -137,6 +147,13 @@ public final class GenesisParamState {
 
   private final List<byte[]> base;
 
+  /**
+   * The Conway to Dijkstra cost-model translation (Conway map to Dijkstra map), or {@code null}:
+   * set only on a Conway-born base whose dijkstra genesis carries a PlutusV4 vector. A
+   * Dijkstra-born base already holds that vector ({@link GenesisPParams#build}).
+   */
+  private final UnaryOperator<byte[]> dijkstraCostModels;
+
   /** Entering epoch to the enacted update maps, in enactment order. */
   private final TreeMap<Long, List<byte[]>> enacted = new TreeMap<>();
 
@@ -163,6 +180,15 @@ public final class GenesisParamState {
    *     GenesisPParams#WIDTH}), 31 on a Conway-born one ({@link GenesisPParams#CONWAY_WIDTH})
    */
   public GenesisParamState(List<byte[]> baseEntries) {
+    this(baseEntries, null);
+  }
+
+  /**
+   * @param baseEntries as {@link #GenesisParamState(List)}
+   * @param dijkstraCostModels the Conway to Dijkstra cost-model translation of the staged dijkstra
+   *     genesis, or {@code null} when none is staged; ignored on a Dijkstra-born base
+   */
+  public GenesisParamState(List<byte[]> baseEntries, UnaryOperator<byte[]> dijkstraCostModels) {
     if (baseEntries.size() != GenesisPParams.WIDTH
         && baseEntries.size() != GenesisPParams.CONWAY_WIDTH) {
       throw new IllegalArgumentException("expected 54 or 31 entries, got " + baseEntries.size());
@@ -172,6 +198,8 @@ public final class GenesisParamState {
       copy.add(e.clone());
     }
     this.base = List.copyOf(copy);
+    this.dijkstraCostModels =
+        baseEntries.size() == GenesisPParams.CONWAY_WIDTH ? dijkstraCostModels : null;
   }
 
   /**
@@ -250,12 +278,19 @@ public final class GenesisParamState {
     }
   }
 
-  /** Record the protocol version the monitor enacted, in force from {@code epoch}. */
-  public synchronized void enactVersion(long epoch, long major, long minor) {
+  /**
+   * Record the protocol version the monitor enacted, in force from {@code epoch}.
+   *
+   * @return whether this moved the epoch the Conway to Dijkstra translation applies from, so the
+   *     arrays from {@code epoch} on now carry different cost models
+   */
+  public synchronized boolean enactVersion(long epoch, long major, long minor) {
     generation++;
+    Long before = dijkstraEntryEpoch();
     versions.put(
         epoch,
         new CborWriter().writeArrayHeader(2).writeUInt(major).writeUInt(minor).toByteArray());
+    return !java.util.Objects.equals(before, dijkstraEntryEpoch());
   }
 
   /**
@@ -287,9 +322,28 @@ public final class GenesisParamState {
    * version is the one in force before {@code epoch}; the caller applies a decided hard fork.
    */
   public synchronized byte[] previewEnactedArray(long epoch, List<byte[]> updates) {
+    return previewEnactedArray(epoch, updates, java.util.OptionalLong.empty());
+  }
+
+  /**
+   * As {@link #previewEnactedArray(long, List)} when the boundary also enacts a hard fork to {@code
+   * decidedMajor}: a crossing into Dijkstra applies the cost-model translation after {@code
+   * updates}, as {@link #fold} does for a recorded crossing. The protocol version is still the one
+   * in force before {@code epoch}; the caller writes the decided one.
+   */
+  public synchronized byte[] previewEnactedArray(
+      long epoch, List<byte[]> updates, java.util.OptionalLong decidedMajor) {
     List<byte[]> out = fold(epoch - 1, false);
+    boolean beforeDijkstra =
+        dijkstraCostModels != null
+            && majorOf(out.get(GenesisPParams.PROTOCOL_VERSION_INDEX)) < DIJKSTRA_MAJOR;
     for (byte[] update : updates) {
       overlay(out, update, false); // a throw: the caller has no array for that epoch
+    }
+    if (beforeDijkstra
+        && decidedMajor.isPresent()
+        && decidedMajor.getAsLong() >= DIJKSTRA_MAJOR) {
+      translateCostModels(out);
     }
     try {
       out.set(
@@ -369,7 +423,13 @@ public final class GenesisParamState {
 
   private List<byte[]> fold(long epoch, boolean followedOnly) {
     List<byte[]> out = new ArrayList<>(base);
+    Long dijkstraFrom = dijkstraEntryEpoch();
+    boolean translate = dijkstraFrom != null && dijkstraFrom <= epoch;
     for (Map.Entry<Long, List<byte[]>> e : enacted.headMap(epoch, true).entrySet()) {
+      if (translate && e.getKey() > dijkstraFrom) {
+        translateCostModels(out);
+        translate = false;
+      }
       for (byte[] update : e.getValue()) {
         try {
           overlay(out, update, followedOnly);
@@ -377,6 +437,9 @@ public final class GenesisParamState {
           // reported when enacted; the fold keeps the entries it has
         }
       }
+    }
+    if (translate) {
+      translateCostModels(out);
     }
     Map.Entry<Long, byte[]> v = versions.floorEntry(epoch);
     if (v != null) {
@@ -392,6 +455,46 @@ public final class GenesisParamState {
       // keep the entry as folded
     }
     return out;
+  }
+
+  /** Dijkstra's protocol major: a version at or above it is past the Conway to Dijkstra fork. */
+  private static final long DIJKSTRA_MAJOR =
+      com.zw3rk.bean.network.protocols.era.Era.DIJKSTRA.protocolMajorLow();
+
+  /**
+   * The first entering epoch whose recorded version is at Dijkstra's major, when this state
+   * translates (a Conway-born base below that major); else {@code null}.
+   */
+  private Long dijkstraEntryEpoch() {
+    if (dijkstraCostModels == null
+        || majorOf(base.get(GenesisPParams.PROTOCOL_VERSION_INDEX)) >= DIJKSTRA_MAJOR) {
+      return null;
+    }
+    for (Map.Entry<Long, byte[]> v : versions.entrySet()) {
+      if (majorOf(v.getValue()) >= DIJKSTRA_MAJOR) {
+        return v.getKey();
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Upstream's Conway to Dijkstra cost-model translation, in place. The order around that
+   * boundary's own enactments follows {@code upgradeDijkstraPParams} on the ratified parameters:
+   * the boundary's updates first, the genesis PlutusV4 vector over them. Throws when the held map
+   * does not decode; the caller's fold failure handling applies.
+   */
+  private void translateCostModels(List<byte[]> entries) {
+    entries.set(
+        GenesisPParams.COST_MODELS_INDEX,
+        dijkstraCostModels.apply(entries.get(GenesisPParams.COST_MODELS_INDEX)));
+  }
+
+  /** The major of an encoded {@code [major, minor]}. */
+  private static long majorOf(byte[] version) {
+    CborReader r = new CborReader(MemorySegment.ofArray(version));
+    r.readArrayHeader();
+    return r.readUInt();
   }
 
   private static void overlay(List<byte[]> entries, byte[] update, boolean followedOnly) {

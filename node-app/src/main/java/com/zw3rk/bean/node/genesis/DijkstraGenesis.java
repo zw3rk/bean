@@ -94,8 +94,8 @@ import java.util.Optional;
  * from booting; the nine Leios values are, and they are strict. The PlutusV4 cost model is modelled
  * under rc-2026w41 only ({@link W41GenesisParams#plutusV4CostModel}): read strictly and converted
  * to the cost models the Conway to Dijkstra translation leaves ({@link
- * W41GenesisParams#costModelsAtTranslation}), which no boot path applies yet; a w36 document reads
- * as before.
+ * W41GenesisParams#costModelsAtTranslation}), which a Conway-born from-genesis boot applies when a
+ * hard fork takes it into Dijkstra ({@code GenesisParamState}); a w36 document reads as before.
  *
  * <p>DIJKSTRA-PP31-FROMGENESIS: the two reference-script CAPS are modelled. {@code
  * maxRefScriptSizePerBlock} (update key 34, served index 31) bounds a block body and {@code
@@ -143,8 +143,8 @@ public record DijkstraGenesis(
    *
    * <p>Beside the eight, the PlutusV4 cost model: a key of the w36 document too, which bean reads
    * only under rc-2026w41 (Plutus V4 is that generation's ledger language). {@link
-   * #costModelsAtTranslation} gives the Dijkstra cost models it seeds upstream; bean does not apply
-   * them to its parameters yet.
+   * #costModelsAtTranslation} gives the Dijkstra cost models it seeds upstream; a Conway-born
+   * from-genesis boot applies them at its Dijkstra hard fork ({@code GenesisParamState}).
    *
    * @param perasBootstrapRound empty for the genesis's {@code null}
    * @param refInputsCostPerMultiAssetPolicy the multi-asset reference-input cost ({@code Coin},
@@ -224,8 +224,12 @@ public record DijkstraGenesis(
      * {@code d93c6546} and the pin {@code a8202cd7f3} {@code :495-505}), through {@link
      * CostModels#updateEncoded}, bean's {@code updateCostModels}.
      *
-     * <p><b>Not applied yet: no boot path calls this.</b> bean has no Conway to Dijkstra parameter
-     * translation. A snapshot boot takes the cost models, language 3 included, from the Dijkstra
+     * <p><b>Where it applies.</b> A Conway-born from-genesis boot ({@code GenesisParamState}, from
+     * {@code FromGenesisParamFollower.dijkstraCostModels}) applies it from the first epoch at
+     * Dijkstra's major, to the parameters its mempool, block validator and N2C serving read. Before
+     * that, a governance-forked chain such as magic 164 carried no PlutusV4 model, so the first
+     * PlutusV4 guard (slot 1295588, 2026-12-17) failed collection and script integrity. A snapshot
+     * boot takes the cost models, language 3 included, from the Dijkstra
      * parameters of the snapshot, which the Haskell node has already translated ({@code
      * SnapshotLoader.loadProtocolParams} and {@code protocolParamsFromArray}, index 15, through
      * {@link CostModels#decode}, which keeps every {@code Word8} language). A from-genesis boot
