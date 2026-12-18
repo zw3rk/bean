@@ -49,6 +49,16 @@ final class LeiosStoredAcquisitions implements LeiosRestartReemit.Source {
     this.store = Objects.requireNonNull(store, "store");
   }
 
+  /**
+   * The lazy-path lookup over {@code store}: the lock-free in-memory index answers a miss, so only
+   * an EB that is actually stored costs a positional read (on the store's reader threads).
+   */
+  static LeiosRestartReemit.ClosureLookup lookup(EbTxStore store) {
+    Objects.requireNonNull(store, "store");
+    return (slot, ebHash) ->
+        store.contains(slot, ebHash) ? store.get(slot, ebHash) : Optional.empty();
+  }
+
   @Override
   public List<LeiosRestartReemit.StoredAcquisition> scan(LongPredicate stillOpen) {
     List<LeiosRestartReemit.StoredAcquisition> found = new ArrayList<>();

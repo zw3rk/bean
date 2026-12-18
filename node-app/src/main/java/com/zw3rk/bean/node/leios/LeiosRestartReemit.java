@@ -16,9 +16,11 @@
  */
 package com.zw3rk.bean.node.leios;
 
+import com.zw3rk.bean.network.mux.NodeFatal;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongPredicate;
@@ -50,8 +52,16 @@ import java.util.function.LongPredicate;
  * {@code onRbAnnouncement} is {@code computeIfAbsent} per RB, and the context's own-vote
  * reservation is per seat.
  *
- * <p>Default on; {@code -Dcardano.bean.leios.restartReemit=false} turns it off (the boot wiring
- * then installs no source).
+ * <p><b>The lazy path.</b> The startup pass sees only the blocks the chain store kept. After an
+ * ungraceful kill the volatile suffix can be gone (N7 replay 2: {@code chain-store tip (slot —)},
+ * {@code scanned=0}) while the closure store survived, and the announcing RB returns later through
+ * the follow. So when an announcement is registered, or the vote gate finds the closure missing,
+ * the {@link ClosureLookup} is asked for {@code (announce slot, EB hash)} and a stored closure that
+ * passes the same re-hash is deposited the same way ({@link #lazyReemit}). Both paths deposit
+ * through one held-check, so they are idempotent with each other and with a live arrival.
+ *
+ * <p>Default on; {@code -Dcardano.bean.leios.restartReemit=false} turns both paths off (the boot
+ * wiring then installs neither).
  */
 public final class LeiosRestartReemit {
 
@@ -86,8 +96,19 @@ public final class LeiosRestartReemit {
     List<StoredAcquisition> scan(LongPredicate stillOpen);
   }
 
+  /** The durable closure store, asked for one EB at a time (the lazy path). */
+  @FunctionalInterface
+  public interface ClosureLookup {
+    /** The stored closure of the EB {@code ebHash} announced at {@code announceSlot}, if any. */
+    Optional<List<byte[]>> stored(long announceSlot, byte[] ebHash);
+  }
+
   private final LeiosProducerService svc;
   private final Source source;
+  private final ClosureLookup lookup;
+  private final AtomicLong lazyReemitted = new AtomicLong();
+  private final AtomicLong lazyRehashRefused = new AtomicLong();
+  private final AtomicLong lazyFailed = new AtomicLong();
   private final AtomicBoolean ran = new AtomicBoolean();
   private final AtomicLong reemitted = new AtomicLong();
   private final AtomicLong alreadyHeld = new AtomicLong();
@@ -95,9 +116,34 @@ public final class LeiosRestartReemit {
   private final AtomicLong rehashRefused = new AtomicLong();
   private final AtomicLong failed = new AtomicLong();
 
-  LeiosRestartReemit(LeiosProducerService svc, Source source) {
+  /** Either of {@code source} (the startup pass) and {@code lookup} (the lazy path) may be null. */
+  LeiosRestartReemit(LeiosProducerService svc, Source source, ClosureLookup lookup) {
     this.svc = Objects.requireNonNull(svc, "svc");
-    this.source = Objects.requireNonNull(source, "source");
+    this.source = source;
+    this.lookup = lookup;
+  }
+
+  Source source() {
+    return source;
+  }
+
+  ClosureLookup lookup() {
+    return lookup;
+  }
+
+  /** Stored closures deposited by the lazy path. */
+  public long lazyReemitted() {
+    return lazyReemitted.get();
+  }
+
+  /** Stored closures the lazy path refused because they no longer hash to their EB. */
+  public long lazyRehashRefused() {
+    return lazyRehashRefused.get();
+  }
+
+  /** Lazy lookups that threw (logged; nothing deposited). */
+  public long lazyFailed() {
+    return lazyFailed.get();
   }
 
   /** Acquisitions re-emitted into the vote path (including those whose closure was held). */
@@ -134,8 +180,15 @@ public final class LeiosRestartReemit {
   public String status() {
     return String.format(
         "restart-reemit: reemitted=%d already-held=%d window-closed=%d rehash-refused=%d"
-            + " failed=%d",
-        reemitted.get(), alreadyHeld.get(), windowClosed.get(), rehashRefused.get(), failed.get());
+            + " failed=%d lazy-reemitted=%d lazy-rehash-refused=%d lazy-failed=%d",
+        reemitted.get(),
+        alreadyHeld.get(),
+        windowClosed.get(),
+        rehashRefused.get(),
+        failed.get(),
+        lazyReemitted.get(),
+        lazyRehashRefused.get(),
+        lazyFailed.get());
   }
 
   /**
@@ -143,7 +196,7 @@ public final class LeiosRestartReemit {
    * logged and never stops the vote tick: not re-emitting is the pre-BF-6 behaviour.
    */
   void runOnce(long now) {
-    if (ran.get() || !ran.compareAndSet(false, true)) {
+    if (source == null || ran.get() || !ran.compareAndSet(false, true)) {
       return;
     }
     List<StoredAcquisition> found;
@@ -206,6 +259,64 @@ public final class LeiosRestartReemit {
             deadline,
             now,
             a.closure().size()));
+  }
+
+  /**
+   * The lazy path: deposit the stored closure of the EB {@code ebHash} announced at {@code
+   * announceSlot} by the RB {@code rbHash}, if one is stored and still hashes to its EB. The caller
+   * has already judged the window open and found the closure not held. Never throws; registers no
+   * voting context (the caller is the registration or the vote gate itself).
+   *
+   * @return whether a closure was deposited
+   */
+  boolean lazyReemit(byte[] rbHash, long announceSlot, byte[] ebHash) {
+    ClosureLookup l = lookup;
+    if (l == null) {
+      return false;
+    }
+    Optional<List<byte[]>> stored;
+    try {
+      stored = l.stored(announceSlot, ebHash);
+    } catch (RuntimeException e) {
+      NodeFatal.failIfNodeWide("BF-6 lazy stored closure read", e);
+      lazyFailed.incrementAndGet();
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "🗳 BF-6 lazy re-emit: reading the stored closure of EB %s (announce slot %d) failed:"
+                  + " %s",
+              shortHex(ebHash), announceSlot, e));
+      return false;
+    }
+    if (stored.isEmpty() || stored.get().isEmpty()) {
+      return false; // nothing stored: the ordinary acquisition path stays in charge
+    }
+    List<byte[]> closure = stored.get();
+    if (!EbTxClosureCheck.commits(ebHash, closure)) {
+      lazyRehashRefused.incrementAndGet();
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "🗳 BF-6 lazy re-emit refused: the stored closure of EB %s (rb %s, announce slot %d)"
+                  + " no longer hashes to its EB — no vote on it",
+              shortHex(ebHash), shortHex(rbHash), announceSlot));
+      return false;
+    }
+    if (!svc.depositStoredClosure(announceSlot, ebHash, closure)) {
+      return false; // raced with a live arrival or the startup pass: already held
+    }
+    lazyReemitted.incrementAndGet();
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "🗳 BF-6 lazy re-emit: rb=%s eb=%s announceSlot=%d deadlineSlot=%d txs=%d — stored"
+                + " closure re-acquired into the vote path",
+            shortHex(rbHash),
+            shortHex(ebHash),
+            announceSlot,
+            svc.voteDeadlineSlot(announceSlot, ebHash),
+            closure.size()));
+    return true;
   }
 
   private static String shortHex(byte[] b) {

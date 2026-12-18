@@ -289,6 +289,10 @@ final class ProductionStage {
           && com.zw3rk.bean.node.leios.LeiosRestartReemit.enabled(
               System.getProperty(com.zw3rk.bean.node.leios.LeiosRestartReemit.PROPERTY))) {
         leiosProducer.setStoredAcquisitionSource(new LeiosStoredAcquisitions(chainDb, ebTxStore));
+        // The lazy half: the chain store can lose its volatile suffix on a hard kill while the
+        // closure store survives, and the RB then returns through the follow. The index check is
+        // lock-free and in memory; only a stored record costs a read.
+        leiosProducer.setStoredClosureLookup(LeiosStoredAcquisitions.lookup(ebTxStore));
       }
       // WS93: certify only bits that network-adopted certificates in IMMUTABLE blocks prove (the
       // own-bit fix of L-VOTEID). Without a certificate verifier there is no evidence, so this

@@ -2013,6 +2013,10 @@ public final class LeiosProducerService {
     final java.util.concurrent.atomic.AtomicBoolean announcerNeverReadyCounted =
         new java.util.concurrent.atomic.AtomicBoolean();
 
+    /** BF-6: the vote gate asked the durable closure store for this EB once already. */
+    final java.util.concurrent.atomic.AtomicBoolean storedClosureAsked =
+        new java.util.concurrent.atomic.AtomicBoolean();
+
     // P1 cast decomposition. A cast that lands late can be late for three unrelated reasons, and
     // the single "now" on the cast line cannot tell them apart: we may have LEARNED of the RB late,
     // we may have learned in time but waited on the EB closure, or both may have been ready and the
@@ -3431,8 +3435,43 @@ public final class LeiosProducerService {
    * BF-6: install the source of pre-restart acquisitions ({@code null} uninstalls). The first vote
    * tick after this re-emits each one whose window is still open ({@link LeiosRestartReemit}).
    */
-  public void setStoredAcquisitionSource(LeiosRestartReemit.Source source) {
-    this.restartReemit = source == null ? null : new LeiosRestartReemit(this, source);
+  public synchronized void setStoredAcquisitionSource(LeiosRestartReemit.Source source) {
+    LeiosRestartReemit current = restartReemit;
+    installRestartReemit(source, current == null ? null : current.lookup());
+  }
+
+  /**
+   * BF-6: install the durable closure lookup for the lazy path ({@code null} uninstalls): an
+   * announcing RB registered, or voted on, while its closure is not held in memory is looked up in
+   * the store and deposited when it still hashes to its EB ({@link LeiosRestartReemit#lazyReemit}).
+   */
+  public synchronized void setStoredClosureLookup(LeiosRestartReemit.ClosureLookup lookup) {
+    LeiosRestartReemit current = restartReemit;
+    installRestartReemit(current == null ? null : current.source(), lookup);
+  }
+
+  private void installRestartReemit(
+      LeiosRestartReemit.Source source, LeiosRestartReemit.ClosureLookup lookup) {
+    this.restartReemit =
+        source == null && lookup == null ? null : new LeiosRestartReemit(this, source, lookup);
+  }
+
+  /**
+   * BF-6 lazy path for {@code (announceSlot, ebHash)}: only while the window is fresh by the vote
+   * pulse's clock (the same gate the announcement-triggered acquisition uses, so a catch-up replay
+   * reads nothing) and the closure is not already held.
+   */
+  private void lazyReemitIfFresh(byte[] rbHash, long announceSlot, byte[] ebHash) {
+    LeiosRestartReemit reemit = restartReemit;
+    if (reemit == null) {
+      return;
+    }
+    long sweptSlot = lastSweptSlot.get();
+    if (sweptSlot != Long.MIN_VALUE
+        && sweptSlot <= voteDeadlineSlot(announceSlot, ebHash)
+        && !closureHeldFor(announceSlot, ebHash)) {
+      reemit.lazyReemit(rbHash, announceSlot, ebHash);
+    }
   }
 
   /** BF-6: the installed re-emission, or {@code null} (counters for the log and tests). */
@@ -4037,6 +4076,12 @@ public final class LeiosProducerService {
    * (every adopted header whose {@code leios_announcement} is present); idempotent on re-delivery.
    */
   public void onRbAnnouncement(byte[] rbHash, long rbSlot, byte[] announcedEbHash) {
+    // BF-6 lazy path, before registration and outside every lock: a closure that survived a
+    // restart in the durable store is held again before the acquisition trigger below asks.
+    // Only on the first observation of the RB (re-deliveries are frequent and need nothing).
+    if (!byRbHash.containsKey(HashKey.wrap(rbHash))) {
+      lazyReemitIfFresh(rbHash, rbSlot, announcedEbHash);
+    }
     announceSlotByEbHash.put(announcedEbHash, rbSlot);
     LeiosEbAdaptiveTracker adaptive = ebAdaptive;
     if (adaptive != null) {
@@ -5945,7 +5990,14 @@ public final class LeiosProducerService {
     captureAnnouncerLedger(ctx);
     ctx.sawTipMatchInWindow = true; // WP5: the tip gate passed at least once in-window
     if (!closureHeld(ctx)) {
-      return; // the announced EB's txs are not all here yet (AcquiredEbTxs pending)
+      // BF-6 lazy path, once per context: the announcement may have arrived before the first
+      // pulse (no freshness clock yet), so the in-window gate asks the durable store itself.
+      LeiosRestartReemit reemit = restartReemit;
+      if (reemit == null
+          || !ctx.storedClosureAsked.compareAndSet(false, true)
+          || !reemit.lazyReemit(ctx.rbHash, ctx.announceSlot, ctx.ebHash)) {
+        return; // the announced EB's txs are not all here yet (AcquiredEbTxs pending)
+      }
     }
     ctx.sawClosureInWindow = true; // WP5: the closure gate passed in-window too
     if (ctx.closureHeldMillis == 0) {
