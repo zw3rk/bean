@@ -452,14 +452,29 @@ public final class TxSubmission2Server implements Responders.Restartable {
       // virtual thread with no uncaught-exception handler. Attribute the violation to the peer so
       // it
       // is logged + counted (peer de-peerable).
-      //
-      // This responder does NOT tear the bearer down, and neither does either production call site:
-      // RelayServer runs it under startNonFatalResponder (which deliberately contains no
-      // mux.close()) and N2nResponders starts a plain virtual thread that closes nothing. The
-      // comment here used to claim "the supervisor closes the mux on our exit (MUX-W2)", which is
-      // the opposite of the design — a bad tx from an untrusted peer must cost at most this
-      // mini-protocol, never the block diffusion multiplexed on the same bearer.
       Responders.endOnViolation(violations, peer, "tx-submission2", violation);
+      // OWNER 2026-12-18: a peer's tx-submission2 protocol violation (an undecodable or malformed
+      // body, a reply out of protocol) closes the whole connection, as upstream does: the codec or
+      // protocol error ends the mini-protocol thread and that ends the mux (ouroboros-network
+      // TxSubmission2/Codec.hs, Network/Mux.hs, RethrowPolicy.hs). The peer side redials and
+      // tx-submission2 starts afresh. Ending only this responder (BEAN-ADR-20260817-01's
+      // isolation) left nothing that restarts it: 2026-12-16 one bad tx on each relay backhaul
+      // link silenced the producer's only tx feed for 31 h while the links kept serving blocks.
+      // The producer's backhaul loop (RelayUpstreamClient) and the follower redial a closed link.
+      // Not on this path: a well-formed tx the mempool refuses (a consumer verdict, no exception),
+      // our own fault (OwnerCallbackFailure, or a non-peer RuntimeException here), and a quiet
+      // session (IngestWedged, which onDead owns).
+      if (Responders.isPeerFault(violation)) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "tx-submission2: protocol violation by "
+                + peer
+                + " ("
+                + (violation.getMessage() != null ? violation.getMessage() : violation.toString())
+                + "); closing the connection so the peer side redials and tx-submission2"
+                + " restarts");
+        channel.mux().close();
+      }
     }
   }
 
@@ -1024,7 +1039,8 @@ public final class TxSubmission2Server implements Responders.Restartable {
    * MsgReplyTxs}, and a failure ends the mini-protocol with {@code DecoderFailure}, which fails the
    * whole mux and shuts the connection down (ouroboros-network {@code 1.2.0.0}: {@code
    * TxSubmission2/Codec.hs:432-436}, {@code Driver/Limits.hs:139}, {@code Network/Mux.hs:458-463},
-   * {@code RethrowPolicy.hs:99-103}). Bean ends only this responder and keeps the bearer.
+   * {@code RethrowPolicy.hs:99-103}). Bean does the same since 2026-12-18 ({@link #run} closes the
+   * mux on a peer's violation); the violation names the arm, length and a hex prefix of the tx.
    *
    * <p>WS75: the node decodes each tx with the decoder of the era its HardFork arm names, at that
    * era's version (Conway 9, Dijkstra 12), and the two versions frame a {@code RecD} record
@@ -1050,10 +1066,39 @@ public final class TxSubmission2Server implements Responders.Restartable {
       return Blake2b.hash256(TxEnvelope.readBody(standaloneTx, decoderVersionOfArm(era)));
     } catch (TxEnvelope.Malformed malformed) {
       throw new ProtocolException(
-          "provider returned a malformed tx envelope: " + malformed.getMessage(), malformed);
+          "provider returned a malformed tx envelope: "
+              + malformed.getMessage()
+              + " "
+              + describeTx(standaloneTx, era),
+          malformed);
     } catch (RuntimeException malformed) {
-      throw new ProtocolException("provider returned an undecodable tx body", malformed);
+      throw new ProtocolException(
+          "provider returned an undecodable tx body ("
+              + malformed
+              + ") "
+              + describeTx(standaloneTx, era),
+          malformed);
     }
+  }
+
+  /** The most bytes of an offending tx a violation line carries. */
+  static final int VIOLATION_TX_PREFIX_BYTES = 64;
+
+  /**
+   * The era arm, length and a bounded hex prefix of a tx the peer served, for the violation line:
+   * 12-16 a relay link's tx feed died on an undecodable tx nobody could identify afterwards, because
+   * the line named neither the cause nor the bytes.
+   */
+  static String describeTx(byte[] tx, int era) {
+    int n = Math.min(tx.length, VIOLATION_TX_PREFIX_BYTES);
+    return "[arm="
+        + era
+        + " len="
+        + tx.length
+        + " prefix="
+        + java.util.HexFormat.of().formatHex(tx, 0, n)
+        + (tx.length > n ? "…" : "")
+        + "]";
   }
 
   /**

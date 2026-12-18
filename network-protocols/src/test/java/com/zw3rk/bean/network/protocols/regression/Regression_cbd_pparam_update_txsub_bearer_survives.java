@@ -19,6 +19,7 @@ package com.zw3rk.bean.network.protocols.regression;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborReader;
@@ -55,8 +56,8 @@ import org.junit.jupiter.api.Timeout;
  * A transaction whose parameter-change proposal holds a {@code protocol_param_update} the Haskell
  * decoder refuses ({@code DecCBOR (PParamsUpdate era)}, {@code Core/PParams.hs:262-298} at {@code
  * a8202cd7f3}) is refused by the TxSubmission2 responder's envelope read, which now types the
- * update. The refusal ends only the tx-submission mini-protocol, never the bearer that carries
- * block diffusion, and nothing reaches the consumer. The well-formed twin, advertised the same way,
+ * update. Nothing reaches the consumer, and the refusal is a protocol violation that closes the
+ * connection, as upstream (OWNER 2026-12-18); the well-formed offer keeps it. The well-formed twin, advertised the same way,
  * is pulled. Hand-built; mirrors {@code
  * conway:protocol_param_update/invalid-zap-2/00079-3451817f7fff6d82} (a word past {@code Word16}).
  */
@@ -162,10 +163,24 @@ final class Regression_cbd_pparam_update_txsub_bearer_survives {
         if (got) {
           assertArrayEquals(tx, received.get(0));
         }
-        // The bearer that carries block diffusion lives either way.
-        assertEquals(
-            keepAliveCookie,
-            new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE)).probe(keepAliveCookie));
+        if (got) {
+          // A pulled tx keeps the connection that carries block diffusion.
+          assertEquals(
+              keepAliveCookie,
+              new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE)).probe(keepAliveCookie));
+        } else {
+          // A refused body is a violation: the connection closes.
+          long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+          while (!mux.isClosed() && System.nanoTime() < deadline) {
+            Thread.sleep(20);
+          }
+          assertTrue(mux.isClosed(), "the violation closes the connection");
+          assertThrows(
+              RuntimeException.class,
+              () ->
+                  new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE))
+                      .probe(keepAliveCookie));
+        }
         return got;
       }
     }
@@ -179,7 +194,7 @@ final class Regression_cbd_pparam_update_txsub_bearer_survives {
 
   @Test
   @Timeout(30)
-  void aMalformedUpdateIsRefusedAndOnlyTxSubmission2EndsNotTheBearer() throws Exception {
+  void aMalformedUpdateIsRefusedAndClosesTheConnection() throws Exception {
     assertTrue(!offer(tx(hex("a1 04 1a00010000")), 0x22), "a word past Word16 never reaches us");
     assertTrue(!offer(tx(hex("a1 09 820102")), 0x23), "a ratio without tag 30 never reaches us");
   }
