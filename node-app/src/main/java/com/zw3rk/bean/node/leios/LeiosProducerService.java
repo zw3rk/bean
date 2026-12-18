@@ -41,6 +41,7 @@ import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoPoint;
 import com.zw3rk.bean.network.protocols.leios.demo.EbPhaseTimers;
+import com.zw3rk.bean.network.protocols.leios.demo.LeiosLateVoteGate;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import com.zw3rk.bean.network.protocols.leios.demo.VotePathTimers;
 import com.zw3rk.bean.node.forge.ForgeBodyPrebuild;
@@ -4569,6 +4570,67 @@ public final class LeiosProducerService {
                 n, shortHex(vote.rbHash()), ctx.announceSlot));
       }
     }
+  }
+
+  /**
+   * BF-4 ({@link LeiosLateVoteGate.Deadlines}): upstream's receive deadline {@code voteUntil} for a
+   * peer vote on announcing RB {@code rbHash}, in epoch milliseconds — the announcing slot's onset
+   * plus {@code 3·key40 + key41 + key42} ({@link LeiosParams#voteUntilOffsetMs}), never earlier
+   * than this node's own (possibly overridden) cast deadline plus {@code key42}, so an override
+   * cannot make an honest vote late. {@link LeiosLateVoteGate#UNKNOWN_DEADLINE} without a context
+   * for the RB or without the wall clock: such a vote takes the pre-BF-4 path. Cheap: a map lookup
+   * and the parameters of one epoch; no lock.
+   */
+  public long peerVoteDeadlineMillis(byte[] rbHash) {
+    java.util.function.LongUnaryOperator start = slotStartMillis;
+    if (rbHash == null || start == null || voteWallClock == null) {
+      return LeiosLateVoteGate.UNKNOWN_DEADLINE;
+    }
+    RbContext ctx = byRbHash.get(HashKey.wrap(rbHash));
+    if (ctx == null) {
+      return LeiosLateVoteGate.UNKNOWN_DEADLINE;
+    }
+    try {
+      long onset = start.applyAsLong(ctx.announceSlot);
+      if (onset <= 0) {
+        return LeiosLateVoteGate.UNKNOWN_DEADLINE;
+      }
+      LeiosParams p = paramsAt(ctx.announceSlot);
+      long offset =
+          Math.max(
+              p.voteUntilOffsetMs(),
+              Math.addExact(voteTimingFor(ctx).deadlineOffsetMs(), p.diffusionPeriodMs()));
+      return Math.addExact(onset, offset);
+    } catch (RuntimeException unplaceable) {
+      return LeiosLateVoteGate.UNKNOWN_DEADLINE;
+    }
+  }
+
+  /**
+   * BF-4 ({@link LeiosLateVoteGate.Signatures}): check a LATE peer vote's signature under its
+   * claimed seat's key only — upstream's {@code validateLeiosVote}: one pairing, no recovery scan,
+   * no tally, no committee lock (the committee in force is a volatile snapshot). {@code
+   * UNVERIFIABLE} (no pairing) when the RB has no context, the committee in force is not valid for
+   * the RB's epoch (an epoch boundary: the seat table may have moved), or the seat is out of range
+   * or keyless — a vote this node cannot judge is dropped, never penalized.
+   */
+  public LeiosLateVoteGate.Verdict verifyLatePeerVote(DemoLeiosNotify.Vote vote) {
+    CommitteeState inForce = committeeState;
+    RbContext ctx = vote == null ? null : byRbHash.get(HashKey.wrap(vote.rbHash()));
+    if (ctx == null
+        || inForce == null
+        || !inForce.validForEpoch(slotToEpoch.applyAsLong(ctx.announceSlot))) {
+      return LeiosLateVoteGate.Verdict.UNVERIFIABLE;
+    }
+    List<byte[]> keys = inForce.committeeKeys();
+    int seat = vote.voterId();
+    if (seat < 0 || seat >= keys.size() || LeiosVoteTally.isKeylessSeatKey(keys.get(seat))) {
+      return LeiosLateVoteGate.Verdict.UNVERIFIABLE;
+    }
+    return BlsVote.verifyDemoVote(
+            keys.get(seat), LeiosVoteTally.signableMessage(vote.rbHash()), vote.signature())
+        ? LeiosLateVoteGate.Verdict.VALID
+        : LeiosLateVoteGate.Verdict.INVALID;
   }
 
   /**

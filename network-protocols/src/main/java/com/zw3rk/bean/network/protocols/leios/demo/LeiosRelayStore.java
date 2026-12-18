@@ -1071,6 +1071,27 @@ public final class LeiosRelayStore implements LeiosServable {
   }
 
   /**
+   * BF-4 late-vote gate ({@link LeiosLateVoteGate}); {@code null} (the default) takes every peer
+   * vote as before it existed. Volatile: set once at wiring, read by every publisher.
+   */
+  private volatile LeiosLateVoteGate lateVoteGate;
+
+  /**
+   * Screen every PEER vote batch through {@code gate} before anything else in {@link #putVotes}
+   * sees it: a late vote is never relayed and never reaches the vote observer (the tally), and a
+   * penalized one ends the peer's session ({@link LeiosVoteLateException}). This node's own votes
+   * are never screened. {@code null} removes the gate.
+   */
+  public void setLateVoteGate(LeiosLateVoteGate gate) {
+    this.lateVoteGate = gate;
+  }
+
+  /** The installed late-vote gate, or {@code null} (tests/ops). */
+  public LeiosLateVoteGate lateVoteGate() {
+    return lateVoteGate;
+  }
+
+  /**
    * The ordered local handling of a vote batch by the node that PUBLISHED it — everything the
    * originator must do at the batch's publication position rather than at cast time.
    *
@@ -1139,7 +1160,17 @@ public final class LeiosRelayStore implements LeiosServable {
    * this method may drain the WHOLE log on the calling thread, which is unbounded work and must
    * never sit inside anyone's critical section.
    */
-  public void putVotes(List<DemoLeiosNotify.Vote> votes, OwnVoteDelivery own) {
+  public void putVotes(List<DemoLeiosNotify.Vote> wire, OwnVoteDelivery own) {
+    // BF-4: a peer's late vote is screened out first, on this (the receiving) thread, before the
+    // relay decision, the log and the tally. A penalized vote ends the session below, after the
+    // on-time votes before it in the message were taken.
+    LeiosLateVoteGate late = own == null ? lateVoteGate : null;
+    LeiosLateVoteGate.Screen screen = late == null ? null : late.screen(wire);
+    List<DemoLeiosNotify.Vote> votes = screen == null ? wire : screen.kept();
+    if (screen != null && votes != wire && votes.isEmpty()) {
+      throwIfPenalized(wire, screen); // every vote was late: nothing to relay or deliver
+      return;
+    }
     // rc-2026w47: a peer's vote goes downstream only while its point is votable, one per seat.
     // Decided here, before any lock: the predicate may take the ChainDb monitor on a tip change.
     LeiosVoteRelayFilter relay = own == null ? voteRelay : null;
@@ -1175,6 +1206,34 @@ public final class LeiosRelayStore implements LeiosServable {
               + ") — ending the session, as rc-2026w47 disconnects on MalformedSignature");
       throw new LeiosVoteMalformedException(bad);
     }
+    if (screen != null) {
+      throwIfPenalized(wire, screen);
+    }
+  }
+
+  /** Penalized late votes logged so far: the 1st, 2nd, 4th, 8th … are logged, never a flood. */
+  private final java.util.concurrent.atomic.AtomicLong lateVotePenalties =
+      new java.util.concurrent.atomic.AtomicLong();
+
+  /** End the session when the screen penalized a vote of {@code wire} (BF-4). */
+  private void throwIfPenalized(List<DemoLeiosNotify.Vote> wire, LeiosLateVoteGate.Screen screen) {
+    if (screen.penaltyAt() == LeiosLateVoteGate.NONE) {
+      return;
+    }
+    DemoLeiosNotify.Vote bad = wire.get(screen.penaltyAt());
+    long n = lateVotePenalties.incrementAndGet();
+    if (Long.bitCount(n) == 1) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "🌿 LeiosNotify: a peer sent a late vote ("
+              + screen.reason().label()
+              + ", seat "
+              + bad.voterId()
+              + ", penalty #"
+              + n
+              + ") — ending the session (BF-4)");
+    }
+    throw new LeiosVoteLateException(bad, screen.reason());
   }
 
   /**
@@ -1598,7 +1657,8 @@ public final class LeiosRelayStore implements LeiosServable {
             : " "
                 + relay.status()
                 + " decode-refused="
-                + DemoLeiosNotify.uncompressedSignaturesRefused());
+                + DemoLeiosNotify.uncompressedSignaturesRefused())
+        + (lateVoteGate == null ? "" : " " + lateVoteGate.status());
   }
 
   /** Votes actually delivered to a downstream subscriber (tests/ops). */
