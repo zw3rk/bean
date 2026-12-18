@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.crypto.pq.PqProfile;
 import com.zw3rk.bean.ledger.conway.AdmissionMode;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import com.zw3rk.bean.node.mithril.MithrilMode;
@@ -196,7 +197,15 @@ public record NodeConfig(
     Path nodeConfigFile,
     // w44 --txsub-logic <v1|v2|TxSubmissionLogicV1|TxSubmissionLogicV2>: override of the config's
     // TxSubmissionLogicVersion (-Dcardano.bean.txsub.logic likewise). null ⇒ not given.
-    String txSubmissionLogic) {
+    String txSubmissionLogic,
+    // --pq-profile <iog|dingo> (default dingo): which post-quantum network profile this node
+    // speaks. dingo (or omitted) keeps the exact Shelley-genesis "pqCrypto" gate; an explicit
+    // iog enables PQ in the IOG profile even when the genesis carries no pqCrypto block (the
+    // IOG pq-cardano-devnet uses standard Shelley genesis files). See BootConfigStage.
+    PqProfile pqProfile,
+    // --pq-vrf-padding <bytes> (default 0): PaddedVRF zero padding appended to every classical
+    // Praos VRF proof (IOG profile; IOG Run D carries 6000).
+    int pqVrfPaddingBytes) {
 
   /**
    * The Leios wire bean opens on a follow link. {@code NONE} = open no Leios mini-protocols (forge
@@ -725,6 +734,10 @@ public record NodeConfig(
             .DEFAULT_MIN_OFFER_LEAD;
     Path nodeConfigFile = null;
     String txSubmissionLogic = null;
+    // --pq-profile/--pq-vrf-padding: the PQ profile defaults to dingo (the pq-prototype gate
+    // then decides from the genesis, exactly as before); padding defaults to 0.
+    PqProfile pqProfile = PqProfile.DINGO;
+    int pqVrfPaddingBytes = 0;
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--network" -> network = args[++i];
@@ -850,6 +863,8 @@ public record NodeConfig(
           com.zw3rk.bean.network.protocols.txsubmission2.TxSubmissionLogicVersion.parse(
               txSubmissionLogic);
         }
+        case "--pq-profile" -> pqProfile = PqProfile.parse(args[++i]);
+        case "--pq-vrf-padding" -> pqVrfPaddingBytes = Integer.parseInt(args[++i]);
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
@@ -858,6 +873,7 @@ public record NodeConfig(
     // selecting a degenerate branch (surface off / a follow that requests nothing) far from the
     // flag that set it. 0 stays legal where it is the documented "off" value of an *env* default;
     // parsePortFlag above rejects it for an explicitly written port flag.
+    requireRange("--pq-vrf-padding", pqVrfPaddingBytes, 0, 1_000_000);
     requireRange("--metrics-port/BEAN_METRICS_PORT", metricsPort, 0, 65_535);
     requireRange("--listen", listenPort, 0, 65_535);
     requireRange(
@@ -986,7 +1002,9 @@ public record NodeConfig(
         mempoolCapacityBytes,
         leiosMinOfferLead,
         nodeConfigFile,
-        txSubmissionLogic);
+        txSubmissionLogic,
+        pqProfile,
+        pqVrfPaddingBytes);
   }
 
   /**

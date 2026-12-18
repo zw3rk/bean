@@ -766,6 +766,17 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
       if (!h.isParsed()) {
         continue; // skip only unparsed (pre-Conway) eras; Conway AND Dijkstra fold into η/σ state
       }
+      // DB-resume seed (PQ profiles): replaying already-trusted headers must also restore the
+      // OpCert-reuse ancestor knowledge, or the peer's next reuse header is refused with
+      // PQ_OPCERT_REUSE_NO_ANCESTOR after a restart on an existing ChainDb. Only the PQ crypto
+      // chain carries a tracker; a classical validator's crypto is untouched.
+      if (crypto instanceof com.zw3rk.bean.node.pq.PqHeaderPipeline.PqHeaderCrypto pqCrypto
+          && pqCrypto.tracker() != null) {
+        pqCrypto
+            .tracker()
+            .noteHeaderBytes(
+                h.rawHeader(), com.zw3rk.bean.node.pq.PqNodeGate.config().profile());
+      }
       tickTo(epochs.epochOf(h.slot()));
       opcertCounters.put(HEX.formatHex(h.issuerVkeyHash()), h.opcertCounter());
       if (h.slot() > lastFoldedSlot) {

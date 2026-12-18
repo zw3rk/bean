@@ -19,8 +19,11 @@ package com.zw3rk.bean.node.pq;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.crypto.Vrf;
+import com.zw3rk.bean.crypto.pq.IogMlDsaSum6Kes;
 import com.zw3rk.bean.crypto.pq.PqAlgId;
 import com.zw3rk.bean.crypto.pq.PqConfig;
+import com.zw3rk.bean.crypto.pq.PqSignatures;
 import com.zw3rk.bean.crypto.pq.PqSum6Kes;
 import com.zw3rk.bean.node.wallet.PqWalletKeys;
 import java.io.IOException;
@@ -52,6 +55,13 @@ import java.util.Set;
  * <p>{@link #evolveKesTo(long)} advances the KES key and atomically persists it ({@link
  * PqKesStore}); {@link #reload()} re-reads the directory (the {@code SIGHUP} path), so an
  * externally advanced {@code kes.skey} is picked up cleanly.
+ *
+ * <p>IOG profile ({@code config.isIog()}): the same directory layout with raw ML-DSA-44
+ * material — {@code kes.skey} is a {@code HashedCompactSum6KES(ML-DSA-44)} {@code [period,
+ * data]} envelope ({@link PqWalletKeys#IOG_KES_SIGNING_TYPE}), {@code vrf.skey} holds the
+ * classical Praos VRF secret key (64 bytes, or a 32-byte seed), and {@code opcert.cert} is
+ * {@code [[hot32, counter, period, rawSig2420], rawCold1312]} verified as a raw ML-DSA-44
+ * signature. LaV material is not read on this profile.
  */
 public final class PqPoolKeys {
 
@@ -82,15 +92,21 @@ public final class PqPoolKeys {
   private final long ocertCounter;
   private final long ocertKesPeriod;
   private final PqWalletKeys.SigSkey voteKey; // nullable
-  private PqSum6Kes kes; // guarded by this; replaced (never mutated) on evolve/reload
+  private PqSum6Kes kes; // guarded by this; replaced (never mutated) on evolve/reload; null on IOG
+  private IogMlDsaSum6Kes iogKes; // non-null exactly on the IOG profile
+  private final byte[] classicalVrfSecret; // nullable; IOG profile only (64-byte Praos secret)
+  private final byte[] classicalVrfVkey; // nullable; IOG profile only (32-byte Praos vkey)
 
   private PqPoolKeys(
       Path dir,
       Path kesSkeyFile,
       String kesEnvelopeType,
       PqSum6Kes kes,
+      IogMlDsaSum6Kes iogKes,
       byte[] lavSigningSeed,
       byte[] lavVkeyObject,
+      byte[] classicalVrfSecret,
+      byte[] classicalVrfVkey,
       byte[] coldVkeyObject,
       byte[] ocertSignatureObject,
       long ocertCounter,
@@ -100,8 +116,12 @@ public final class PqPoolKeys {
     this.kesSkeyFile = kesSkeyFile;
     this.kesEnvelopeType = kesEnvelopeType;
     this.kes = kes;
-    this.lavSigningSeed = lavSigningSeed.clone();
-    this.lavVkeyObject = lavVkeyObject.clone();
+    this.iogKes = iogKes;
+    this.lavSigningSeed = lavSigningSeed == null ? null : lavSigningSeed.clone();
+    this.lavVkeyObject = lavVkeyObject == null ? null : lavVkeyObject.clone();
+    this.classicalVrfSecret =
+        classicalVrfSecret == null ? null : classicalVrfSecret.clone();
+    this.classicalVrfVkey = classicalVrfVkey == null ? null : classicalVrfVkey.clone();
     this.coldVkeyObject = coldVkeyObject.clone();
     this.ocertSignatureObject = ocertSignatureObject.clone();
     this.ocertCounter = ocertCounter;
@@ -113,6 +133,9 @@ public final class PqPoolKeys {
   public static PqPoolKeys loadFrom(Path dir, PqConfig config) throws IOException {
     if (!PqConfig.active(config)) {
       throw new IOException("PQ pool keys require an enabled PqConfig");
+    }
+    if (config.isIog()) {
+      return loadIog(dir, config);
     }
     // --- KES signing key ---
     Path kesFile = dir.resolve(KES_SKEY);
@@ -227,13 +250,149 @@ public final class PqPoolKeys {
         kesFile,
         kesEnv.type(),
         kes,
+        null,
         lavSeed,
         lavVkey,
+        null,
+        null,
         opcert.coldVkey(),
         opcert.signature(),
         opcert.counter(),
         opcert.kesPeriod(),
         voteKey);
+  }
+
+  /** The IOG-profile loader: raw ML-DSA-44 KES + classical Praos VRF + raw OpCert. */
+  private static PqPoolKeys loadIog(Path dir, PqConfig config) throws IOException {
+    Path kesFile = dir.resolve(KES_SKEY);
+    PqWalletKeys.Envelope kesEnv = PqWalletKeys.readEnvelope(kesFile);
+    if (!kesEnv.type().equals(PqWalletKeys.IOG_KES_SIGNING_TYPE)
+        && !kesEnv.type().equals("KesSigningKeyPQ_mldsa44_hashed_compact_EXPERIMENTAL")) {
+      throw new IOException(
+          kesFile
+              + " has type \""
+              + kesEnv.type()
+              + "\", not the IOG-profile HashedCompactSum6KES(ML-DSA-44) signing key type");
+    }
+    long[] periodOut = {0};
+    byte[][] dataOut = {null};
+    PqKesStore.readKesPayload(kesFile, periodOut, dataOut);
+    if (dataOut[0].length != IogMlDsaSum6Kes.SECRET_KEY_SIZE) {
+      throw new IOException(
+          kesFile
+              + ": IOG KES secret data is "
+              + dataOut[0].length
+              + " bytes, want "
+              + IogMlDsaSum6Kes.SECRET_KEY_SIZE);
+    }
+    IogMlDsaSum6Kes kes;
+    try {
+      kes = IogMlDsaSum6Kes.fromStoredBytes(periodOut[0], dataOut[0]);
+    } catch (RuntimeException malformed) {
+      throw new IOException(kesFile + ": malformed IOG KES secret: " + malformed.getMessage(), malformed);
+    }
+    Path kesVkeyFile = dir.resolve(KES_VKEY);
+    if (Files.exists(kesVkeyFile)) {
+      byte[] vk = PqWalletKeys.parseIogKesVkeyFile(kesVkeyFile);
+      if (!Arrays.equals(vk, kes.publicKey())) {
+        throw new IOException(
+            KES_VKEY
+                + " does not match the IOG KES key derived from "
+                + KES_SKEY
+                + " ("
+                + kesVkeyFile
+                + ")");
+      }
+    }
+    // --- Classical Praos VRF key (64-byte secret, or a 32-byte seed) ---
+    byte[] vrfPayload = PqWalletKeys.readEnvelope(dir.resolve(VRF_SKEY)).payload();
+    byte[] vrfSecret;
+    byte[] vrfVkey;
+    if (vrfPayload.length == Vrf.SECRET_KEY_SIZE) {
+      vrfSecret = vrfPayload;
+      vrfVkey = Arrays.copyOfRange(vrfPayload, 32, 64);
+      byte[] derived = Vrf.keypairFromSeed(Arrays.copyOf(vrfPayload, 32)).verificationKey();
+      if (!Arrays.equals(derived, vrfVkey)) {
+        throw new IOException(
+            VRF_SKEY + ": classical VRF secret key's verification half does not match its seed");
+      }
+    } else if (vrfPayload.length == Vrf.SEED_SIZE) {
+      Vrf.KeyPair kp = Vrf.keypairFromSeed(vrfPayload);
+      vrfSecret = kp.secretKey();
+      vrfVkey = kp.verificationKey();
+    } else {
+      throw new IOException(
+          VRF_SKEY
+              + ": IOG-profile VRF key must be a 64-byte classical secret or a 32-byte seed, got "
+              + vrfPayload.length
+              + " bytes");
+    }
+    Path vrfVkeyFile = dir.resolve(VRF_VKEY);
+    if (Files.exists(vrfVkeyFile)) {
+      byte[] loaded = PqWalletKeys.readEnvelope(vrfVkeyFile).payload();
+      if (!Arrays.equals(loaded, vrfVkey)) {
+        throw new IOException(
+            VRF_VKEY
+                + " does not match the classical VRF key derived from "
+                + VRF_SKEY
+                + " ("
+                + vrfVkeyFile
+                + ")");
+      }
+    }
+    // --- OpCert over raw ML-DSA-44 ---
+    OpcertFields opcert = readOpcert(dir.resolve(OPCERT));
+    if (!Arrays.equals(opcert.hotVkey(), kes.publicKey())) {
+      throw new IOException(
+          OPCERT
+              + " authorizes hot IOG KES key "
+              + HexFormat.of().formatHex(opcert.hotVkey())
+              + " but "
+              + KES_SKEY
+              + " is "
+              + HexFormat.of().formatHex(kes.publicKey())
+              + " — every block forged with this pair would fail");
+    }
+    if (opcert.coldVkey().length != 1312 || opcert.signature().length != 2420) {
+      throw new IOException(
+          OPCERT
+              + ": IOG-profile certificate must carry a raw 1312-byte ML-DSA-44 cold key and a"
+              + " 2420-byte signature, got cold="
+              + opcert.coldVkey().length
+              + " sig="
+              + opcert.signature().length);
+    }
+    if (!PqSignatures.verify(
+        PqAlgId.ML_DSA_44,
+        opcert.coldVkey(),
+        PqWalletKeys.opCertSignable(opcert.hotVkey(), opcert.counter(), opcert.kesPeriod()),
+        opcert.signature())) {
+      throw new IOException(
+          OPCERT + " in " + dir + ": the raw cold signature does not verify under the pool's cold key");
+    }
+    Path coldVkeyFile = dir.resolve(COLD_VKEY);
+    if (Files.exists(coldVkeyFile)) {
+      byte[] loaded = PqWalletKeys.readEnvelope(coldVkeyFile).payload();
+      if (!Arrays.equals(loaded, opcert.coldVkey())) {
+        throw new IOException(
+            COLD_VKEY + " does not match the cold key in " + OPCERT + " (" + coldVkeyFile + ")");
+      }
+    }
+    return new PqPoolKeys(
+        dir,
+        kesFile,
+        kesEnv.type(),
+        null,
+        kes,
+        null,
+        null,
+        vrfSecret,
+        vrfVkey,
+        opcert.coldVkey(),
+        opcert.signature(),
+        opcert.counter(),
+        opcert.kesPeriod(),
+        null);
   }
 
   private record OpcertFields(
@@ -319,22 +478,59 @@ public final class PqPoolKeys {
     return kesEnvelopeType;
   }
 
-  /** The current KES key (at its current stored period). */
+  /** Whether these keys are IOG-profile keys (raw ML-DSA-44 KES + classical VRF). */
+  public boolean isIog() {
+    return iogKes != null;
+  }
+
+  /** The current Dingo-profile KES key (at its current stored period). */
   public synchronized PqSum6Kes kes() {
+    if (kes == null) {
+      throw new IllegalStateException(
+          "IOG-profile pool keys carry an IogMlDsaSum6Kes; use iogKes()");
+    }
     return kes;
+  }
+
+  /** The current IOG-profile KES key (at its current stored period). */
+  public synchronized IogMlDsaSum6Kes iogKes() {
+    if (iogKes == null) {
+      throw new IllegalStateException(
+          "Dingo-profile pool keys carry a PqSum6Kes; use kes()");
+    }
+    return iogKes;
   }
 
   /** The KES root verification key (raw 32 bytes, period-invariant) the OpCert authorizes. */
   public byte[] hotVkey() {
-    return kes().publicKey();
+    return isIog() ? iogKes().publicKey() : kes().publicKey();
   }
 
   public byte[] lavSigningSeed() {
+    if (lavSigningSeed == null) {
+      throw new IllegalStateException("IOG-profile pool keys carry a classical VRF secret; use classicalVrfSecret()");
+    }
     return lavSigningSeed.clone();
   }
 
   public byte[] lavVkeyObject() {
+    if (lavVkeyObject == null) {
+      throw new IllegalStateException("IOG-profile pool keys carry a raw classical VRF key; use vrfVkeyBytes()");
+    }
     return lavVkeyObject.clone();
+  }
+
+  /** The pool's VRF verification key bytes: the LaV object (Dingo) or the raw 32-byte key (IOG). */
+  public byte[] vrfVkeyBytes() {
+    return isIog() ? classicalVrfVkey.clone() : lavVkeyObject.clone();
+  }
+
+  /** The classical Praos VRF secret key (IOG profile only). */
+  public byte[] classicalVrfSecret() {
+    if (classicalVrfSecret == null) {
+      throw new IllegalStateException("Dingo-profile pool keys carry a LaV seed; use lavSigningSeed()");
+    }
+    return classicalVrfSecret.clone();
   }
 
   public byte[] coldVkeyObject() {
@@ -390,8 +586,21 @@ public final class PqPoolKeys {
    * signing key at that period. Evolving erases each prior period.
    */
   public synchronized PqSum6Kes evolveKesTo(long targetStoredPeriod) throws IOException {
+    if (isIog()) {
+      throw new IllegalStateException("IOG-profile pool keys evolve via evolveIogKesTo()");
+    }
     kes = PqKesStore.evolveAndPersist(kesSkeyFile, kesEnvelopeType, kes, targetStoredPeriod);
     return kes;
+  }
+
+  /** IOG-profile form of {@link #evolveKesTo(long)} for the {@link IogMlDsaSum6Kes}. */
+  public synchronized IogMlDsaSum6Kes evolveIogKesTo(long targetStoredPeriod) throws IOException {
+    if (!isIog()) {
+      throw new IllegalStateException("Dingo-profile pool keys evolve via evolveKesTo()");
+    }
+    iogKes =
+        PqKesStore.evolveAndPersist(kesSkeyFile, kesEnvelopeType, iogKes, targetStoredPeriod);
+    return iogKes;
   }
 
   /** Re-read the key directory (the SIGHUP reload path) under the same network config. */
@@ -404,7 +613,7 @@ public final class PqPoolKeys {
     return "PqPoolKeys[dir="
         + dir
         + ", kesPeriod="
-        + kes().period()
+        + (isIog() ? iogKes().period() : kes().period())
         + ", ocertCounter="
         + ocertCounter
         + ", ocertKesPeriod="

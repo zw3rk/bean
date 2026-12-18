@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.crypto.pq.PqAlgId;
 import com.zw3rk.bean.crypto.pq.PqConfig;
 import com.zw3rk.bean.crypto.pq.PqObject;
 import com.zw3rk.bean.crypto.pq.PqSignatures;
@@ -47,6 +48,32 @@ import com.zw3rk.bean.crypto.pq.PqSignatures;
  * Witnessing#presentKeyHashes} needs no PQ arm.
  */
 public final class PqWitnessValidator {
+
+  /** Raw ML-DSA-44 public key size (IOG profile witnesses; FIPS 204). */
+  public static final int IOG_VKEY_SIZE = 1312;
+
+  /** Raw ML-DSA-44 signature size (IOG profile witnesses; FIPS 204). */
+  public static final int IOG_SIG_SIZE = 2420;
+
+  /**
+   * Whether the context-free transaction decoder accepts raw ML-DSA-44 witness sizes. Armed
+   * once by the node's boot when the IOG profile is selected (next to the PQ header dispatch
+   * arming); off in every other process, where {@code ConwayTx} decode keeps its classical +
+   * CIP-0206 shape exactly. Decoding stays context-free in the reference's sense — the arm
+   * only widens the accepted field sizes on an IOG-profile network; acceptance (signature
+   * verification) remains {@link #validate}'s gate.
+   */
+  private static volatile boolean iogDecodeArmed;
+
+  /** Arm/disarm raw ML-DSA-44 witness sizes in {@code ConwayTx} decode; set once by boot. */
+  public static void armIogDecode(boolean armed) {
+    iogDecodeArmed = armed;
+  }
+
+  /** Whether {@code ConwayTx} decode currently accepts raw ML-DSA-44 witness sizes. */
+  public static boolean iogDecodeArmed() {
+    return iogDecodeArmed;
+  }
 
   private PqWitnessValidator() {}
 
@@ -96,6 +123,10 @@ public final class PqWitnessValidator {
       rejectPqObjects(witnessSet);
       return;
     }
+    if (config.isIog()) {
+      validateIog(txId, witnessSet);
+      return;
+    }
     if (witnessSet.bootstrapWitnessesPresent() && !witnessSet.bootstrapWitnesses().isEmpty()) {
       throw new ValidationException(
           "bootstrap witness rejected: post-quantum cryptography is enabled: "
@@ -114,6 +145,38 @@ public final class PqWitnessValidator {
       } catch (PqObject.MalformedObjectException malformed) {
         throw new ValidationException("invalid post-quantum vkey witness: " + malformed.getMessage());
       }
+      if (!ok) {
+        throw new ValidationException("invalid vkey signature: post-quantum signature verification failed");
+      }
+    }
+  }
+
+  /**
+   * The IOG-profile witness gate: every vkey witness must be a raw ML-DSA-44 pair (1,312-byte
+   * public key, 2,420-byte signature, no CIP-0206 framing) verifying over the transaction id.
+   * The key hash a witness provides stays {@code Blake2b-224(rawVkey)} — {@link #keyHash} over
+   * the bytes as carried — so {@code Witnessing.presentKeyHashes} needs no IOG arm. Classical
+   * 32/64-byte Ed25519 witnesses and CIP-0206 objects are both refused as legacy on this
+   * profile, and a bootstrap witness is refused likewise.
+   */
+  private static void validateIog(byte[] txId, WitnessSet witnessSet) {
+    if (witnessSet.bootstrapWitnessesPresent() && !witnessSet.bootstrapWitnesses().isEmpty()) {
+      throw new ValidationException(
+          "bootstrap witness rejected: post-quantum cryptography is enabled: "
+              + PqConfig.ERR_LEGACY_REJECTED.getMessage());
+    }
+    for (WitnessSet.VkeyWitness witness : witnessSet.vkeyWitnesses()) {
+      if (PqObject.isObject(witness.vkey()) || PqObject.isObject(witness.signature())) {
+        throw new ValidationException(
+            "vkey witness is a CIP-0206 object; the IOG profile carries raw ML-DSA-44 "
+                + "witnesses: " + PqConfig.ERR_LEGACY_REJECTED.getMessage());
+      }
+      if (witness.vkey().length != IOG_VKEY_SIZE || witness.signature().length != IOG_SIG_SIZE) {
+        throw new ValidationException(
+            "vkey witness is not a raw ML-DSA-44 witness (1312-byte key, 2420-byte signature): "
+                + PqConfig.ERR_LEGACY_REJECTED.getMessage());
+      }
+      boolean ok = PqSignatures.verify(PqAlgId.ML_DSA_44, witness.vkey(), txId, witness.signature());
       if (!ok) {
         throw new ValidationException("invalid vkey signature: post-quantum signature verification failed");
       }

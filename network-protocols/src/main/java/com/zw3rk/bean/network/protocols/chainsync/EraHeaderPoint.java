@@ -98,6 +98,10 @@ public record EraHeaderPoint(
    * whole-header identity.
    */
   private static byte[] headerHashForArm(int eraArm, byte[] headerCbor) {
+    if (PqHeaderCodec.iogHeaders()) {
+      // IOG-profile identity (see BlockHeader.headerHash): whole-header Blake2b-256.
+      return Blake2b.hash256(headerCbor);
+    }
     if (eraArm == Era.DIJKSTRA.blockArm() && PqHeaderCodec.pqHeaders()) {
       // The PQ identity of BlockHeader.headerHash: 12-field body‖signature, 10-field full
       // header (gouroboros' rule) — the classical W49 re-read below refuses PQ-form bytes.

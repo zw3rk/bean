@@ -41,6 +41,12 @@ public enum PqAlgId {
     /** Hashed compact Sum6KES over an FN-DSA-512 leaf. Local identifier. */
     HASHED_COMPACT_SUM6_KES_FN_DSA_512(0xF102, "HashedCompactSum6KES-FN-DSA-512"),
     /**
+     * HashedCompactSum6KES over an ML-DSA-44 leaf (IOG pq-kes {@code
+     * HashedCompactSum6KES MLDSA44DSIGN Blake2b_256}): 32-byte root key, 3,924-byte signature.
+     * Local identifier; the IOG profile carries both raw on the wire, never as an object.
+     */
+    HASHED_COMPACT_SUM6_KES_ML_DSA_44(0xF103, "HashedCompactSum6KES-ML-DSA-44"),
+    /**
      * LaV lattice VRF at its 128-bit parameter set with transcript-derived
      * inner challenges (Lav128FS v1). Local identifier.
      */

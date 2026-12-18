@@ -110,6 +110,10 @@ public final class PqObject {
                 if (kind == Kind.PUBLIC_KEY) return exact(32);
                 if (kind == Kind.SIGNATURE) return exact(1755);
                 return null;
+            case HASHED_COMPACT_SUM6_KES_ML_DSA_44:
+                if (kind == Kind.PUBLIC_KEY) return exact(32);
+                if (kind == Kind.SIGNATURE) return exact(3924);
+                return null;
             case FN_DSA_512_VOTE_LIST:
                 if (kind == Kind.SIGNATURE) return new BodySize(1, 2 << 20);
                 return null;

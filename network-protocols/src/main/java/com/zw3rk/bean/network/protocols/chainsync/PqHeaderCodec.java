@@ -59,14 +59,42 @@ public final class PqHeaderCodec {
    */
   private static volatile boolean pqHeaders;
 
+  /**
+   * Which PQ profile's headers this process reads (the boot's {@code --pq-profile}, default
+   * {@link com.zw3rk.bean.crypto.pq.PqProfile#DINGO}). Armed together with {@link #pqHeaders} by
+   * {@link #usePqHeaders(boolean, com.zw3rk.bean.crypto.pq.PqProfile)}; the {@code DINGO} reading
+   * keeps every existing reader on {@link PqHeaderCodec} exactly as before.
+   */
+  private static volatile com.zw3rk.bean.crypto.pq.PqProfile pqProfile =
+      com.zw3rk.bean.crypto.pq.PqProfile.DINGO;
+
   /** Arm/disarm PQ header dispatch for this process; set once by the node's boot. */
   public static void usePqHeaders(boolean pqHeaders) {
     PqHeaderCodec.pqHeaders = pqHeaders;
+    PqHeaderCodec.pqProfile = com.zw3rk.bean.crypto.pq.PqProfile.DINGO;
+  }
+
+  /** Arm PQ header dispatch for {@code profile}; set once by the node's boot. */
+  public static void usePqHeaders(
+      boolean pqHeaders, com.zw3rk.bean.crypto.pq.PqProfile profile) {
+    PqHeaderCodec.pqHeaders = pqHeaders;
+    PqHeaderCodec.pqProfile =
+        profile == null ? com.zw3rk.bean.crypto.pq.PqProfile.DINGO : profile;
   }
 
   /** Whether PQ header dispatch is armed in this process (see {@link #usePqHeaders}). */
   public static boolean pqHeaders() {
     return pqHeaders;
+  }
+
+  /** The PQ profile this process's header readers dispatch to (DINGO unless armed IOG). */
+  public static com.zw3rk.bean.crypto.pq.PqProfile pqProfile() {
+    return pqProfile;
+  }
+
+  /** Whether the armed dispatch reads IOG-profile headers ({@link IogPqHeaderCodec}). */
+  public static boolean iogHeaders() {
+    return pqHeaders && pqProfile == com.zw3rk.bean.crypto.pq.PqProfile.IOG;
   }
 
   /**

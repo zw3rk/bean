@@ -281,6 +281,12 @@ public record BlockHeader(
               + eraIndex
               + ")");
     }
+    if (PqHeaderCodec.iogHeaders()) {
+      // IOG-profile identity: the Haskell MemoBytes hash over HeaderRaw — Blake2b-256 of the
+      // whole header CBOR, for either era arm (the IOG header is a 10-field Praos body; there
+      // is no 12-field Leios form in the profile).
+      return Blake2b.hash256(rawHeader);
+    }
     if (isDijkstra() && PqHeaderCodec.pqHeaders()) {
       // PQ identity, mirroring gouroboros' DijkstraBlockHeader.Hash(): a 12-field header hashes
       // as body‖signature; a 10-field header retains the full-header Blake2b-256 identity. The
@@ -336,6 +342,13 @@ public record BlockHeader(
     // the gate is armed only from an enabled pqCrypto genesis, whose headers are all PQ-form, so
     // there is no classical fallback to preserve (and CborReader has no rewind with which to
     // speculatively try one reader then the other on the same cursor).
+    if (PqHeaderCodec.iogHeaders()) {
+      IogPqHeaderCodec.Header pq = IogPqHeaderCodec.read(source);
+      if (source.hasRemaining()) {
+        throw new CborException("trailing bytes after block header");
+      }
+      return of(pq, eraIndex);
+    }
     if (PqHeaderCodec.pqHeaders()) {
       PqHeaderCodec.Header pq = PqHeaderCodec.read(source);
       if (source.hasRemaining()) {
@@ -356,6 +369,27 @@ public record BlockHeader(
    * PqHeaderCodec.Header#poolKeyHash()} (the carried 28-byte hash in the reuse form, Blake2b-224 of
    * the cold key object in the classic form).
    */
+  /**
+   * The header record for an IOG-profile header read through {@link IogPqHeaderCodec}: the same
+   * summary fields the classical summary carries, with the issuer identity as the carried 28-byte
+   * issuer hash.
+   */
+  public static BlockHeader of(IogPqHeaderCodec.Header h, int eraIndex) {
+    return new BlockHeader(
+        eraIndex,
+        h.blockNo(),
+        h.slot(),
+        h.prevHash(),
+        h.poolKeyHash(),
+        h.vrfOutput(),
+        h.bodySize(),
+        h.bodyHash(),
+        h.counter(),
+        h.protocolMajor(),
+        h.protocolMinor(),
+        h.headerBytes());
+  }
+
   public static BlockHeader of(PqHeaderCodec.Header h, int eraIndex) {
     return new BlockHeader(
         eraIndex,

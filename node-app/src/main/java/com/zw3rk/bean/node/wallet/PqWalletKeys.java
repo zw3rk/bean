@@ -20,8 +20,10 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.crypto.pq.IogMlDsaSum6Kes;
 import com.zw3rk.bean.crypto.pq.LavVrf;
 import com.zw3rk.bean.crypto.pq.PqAlgId;
+import com.zw3rk.bean.crypto.pq.PqProfile;
 import com.zw3rk.bean.crypto.pq.PqObject;
 import com.zw3rk.bean.crypto.pq.PqSignatures;
 import com.zw3rk.bean.crypto.pq.PqSum6Kes;
@@ -84,6 +86,7 @@ public final class PqWalletKeys {
       case "sum6-kes", "sum6-kes-fn-dsa-512" -> PqAlgId.SUM6_KES_FN_DSA_512;
       case "hashed-compact-sum6-kes", "hashed-compact-sum6-kes-fn-dsa-512" ->
           PqAlgId.HASHED_COMPACT_SUM6_KES_FN_DSA_512;
+      case "hashed-compact-sum6-kes-ml-dsa-44" -> PqAlgId.HASHED_COMPACT_SUM6_KES_ML_DSA_44;
       default ->
           throw new IllegalArgumentException(
               "unknown post-quantum algorithm: "
@@ -104,6 +107,7 @@ public final class PqWalletKeys {
       case LAV_128_FS -> "lav";
       case SUM6_KES_FN_DSA_512 -> "sum6-kes-fn-dsa-512";
       case HASHED_COMPACT_SUM6_KES_FN_DSA_512 -> "hashed-compact-sum6-kes-fn-dsa-512";
+      case HASHED_COMPACT_SUM6_KES_ML_DSA_44 -> "hashed-compact-sum6-kes-ml-dsa-44";
       case FN_DSA_512_VOTE_LIST -> "fn-dsa-512-vote-list";
     };
   }
@@ -125,7 +129,9 @@ public final class PqWalletKeys {
     if (isSignatureAlg(alg)) {
       return PqSignatures.seedSize(alg);
     }
-    if (alg == PqAlgId.LAV_128_FS || isKesAlg(alg)) {
+    if (alg == PqAlgId.LAV_128_FS
+        || alg == PqAlgId.HASHED_COMPACT_SUM6_KES_ML_DSA_44
+        || isKesAlg(alg)) {
       return 32;
     }
     throw new IllegalArgumentException(alg.displayName() + " takes no seed");
@@ -365,30 +371,64 @@ public final class PqWalletKeys {
 
   /** Base address bytes {@code [0x00|net, paymentHash, stakeHash]} (57 bytes). */
   static byte[] baseAddressBytes(byte[] paymentObject, byte[] stakeObject, int networkId) {
-    checkedNetwork(networkId);
-    byte[] out = new byte[57];
-    out[0] = (byte) networkId;
-    System.arraycopy(checkedHash(credentialHash(paymentObject), "payment hash"), 0, out, 1, 28);
-    System.arraycopy(checkedHash(credentialHash(stakeObject), "stake hash"), 0, out, 29, 28);
-    return out;
+    return baseAddressBytesFromHashes(
+        credentialHash(paymentObject), credentialHash(stakeObject), networkId);
   }
 
   /** Enterprise address bytes {@code [0x60|net, paymentHash]} (29 bytes). */
   static byte[] enterpriseAddressBytes(byte[] paymentObject, int networkId) {
-    checkedNetwork(networkId);
-    byte[] out = new byte[29];
-    out[0] = (byte) (0x60 | networkId);
-    System.arraycopy(checkedHash(credentialHash(paymentObject), "payment hash"), 0, out, 1, 28);
-    return out;
+    return enterpriseAddressBytesFromHashes(credentialHash(paymentObject), networkId);
   }
 
   /** Reward address bytes {@code [0xE0|net, stakeHash]} (29 bytes). */
   static byte[] rewardAddressBytes(byte[] stakeObject, int networkId) {
+    return rewardAddressBytesFromHashes(credentialHash(stakeObject), networkId);
+  }
+
+  /** Base address bytes from 28-byte credential hashes (the IOG profile's raw-key hashes). */
+  static byte[] baseAddressBytesFromHashes(byte[] paymentHash, byte[] stakeHash, int networkId) {
+    checkedNetwork(networkId);
+    byte[] out = new byte[57];
+    out[0] = (byte) networkId;
+    System.arraycopy(checkedHash(paymentHash, "payment hash"), 0, out, 1, 28);
+    System.arraycopy(checkedHash(stakeHash, "stake hash"), 0, out, 29, 28);
+    return out;
+  }
+
+  /** Enterprise address bytes from a 28-byte credential hash. */
+  static byte[] enterpriseAddressBytesFromHashes(byte[] paymentHash, int networkId) {
+    checkedNetwork(networkId);
+    byte[] out = new byte[29];
+    out[0] = (byte) (0x60 | networkId);
+    System.arraycopy(checkedHash(paymentHash, "payment hash"), 0, out, 1, 28);
+    return out;
+  }
+
+  /** Reward address bytes from a 28-byte credential hash. */
+  static byte[] rewardAddressBytesFromHashes(byte[] stakeHash, int networkId) {
     checkedNetwork(networkId);
     byte[] out = new byte[29];
     out[0] = (byte) (0xE0 | networkId);
-    System.arraycopy(checkedHash(credentialHash(stakeObject), "stake hash"), 0, out, 1, 28);
+    System.arraycopy(checkedHash(stakeHash, "stake hash"), 0, out, 1, 28);
     return out;
+  }
+
+  static String baseAddressFromHashes(byte[] paymentHash, byte[] stakeHash, int networkId) {
+    return bech32(
+        networkId == 1 ? "addr" : "addr_test",
+        baseAddressBytesFromHashes(paymentHash, stakeHash, networkId));
+  }
+
+  static String enterpriseAddressFromHashes(byte[] paymentHash, int networkId) {
+    return bech32(
+        networkId == 1 ? "addr" : "addr_test",
+        enterpriseAddressBytesFromHashes(paymentHash, networkId));
+  }
+
+  static String rewardAddressFromHashes(byte[] stakeHash, int networkId) {
+    return bech32(
+        networkId == 1 ? "stake" : "stake_test",
+        rewardAddressBytesFromHashes(stakeHash, networkId));
   }
 
   static String baseAddress(byte[] paymentObject, byte[] stakeObject, int networkId) {
@@ -497,6 +537,157 @@ public final class PqWalletKeys {
   public static final String LAV_VERIFICATION_TYPE = "VrfVerificationKeyPQ_lav128_EXPERIMENTAL";
   public static final String KES_SIGNING_TYPE = "KesSigningKeyPQ_sum6kes_fndsa512_EXPERIMENTAL";
   public static final String KES_VERIFICATION_TYPE = "KesVerificationKeyPQ_sum6kes_fndsa512_EXPERIMENTAL";
+
+  // ---- IOG profile (raw ML-DSA-44; no CIP-0206 framing) -----------------------------
+  //
+  // Envelope types for IOG-profile key files. Payloads are raw: signing files hold the
+  // 32-byte ML-DSA-44 seed, verification files the raw 1,312-byte public key, KES files the
+  // [period, data] array of HashedCompactSum6KES(ML-DSA-44) and its raw 32-byte root key.
+  // The credential hash is Blake2b-224 of the raw public key, matching the ledger's
+  // IOG-profile keyHash.
+
+  /** IOG KES signing envelope type ({@code HashedCompactSum6KES(ML-DSA-44)}). */
+  public static final String IOG_KES_SIGNING_TYPE =
+      "KesSigningKeyPQ_hashed_compact_sum6kes_mldsa44_EXPERIMENTAL";
+
+  /** IOG KES verification envelope type (raw 32-byte root key). */
+  public static final String IOG_KES_VERIFICATION_TYPE =
+      "KesVerificationKeyPQ_hashed_compact_sum6kes_mldsa44_EXPERIMENTAL";
+
+  static String iogSigSigningType(String kind) {
+    return kindPrefix(kind) + "SigningKeyMLDSA44";
+  }
+
+  static String iogSigVerificationType(String kind) {
+    return kindPrefix(kind) + "VerificationKeyMLDSA44";
+  }
+
+  private static String iogKindFromType(String type, String marker) {
+    if (!type.endsWith("MLDSA44")) {
+      throw new IllegalArgumentException("\"" + type + "\" is not an IOG-profile key type");
+    }
+    String prefix = type.substring(0, type.indexOf(marker));
+    return kindFromPrefix(prefix, type);
+  }
+
+  /** The raw ML-DSA-44 public key for {@code key} (profile IOG form: no object framing). */
+  public static byte[] rawPublicKey(SigSkey key) {
+    return PqSignatures.publicKey(key.alg(), key.seed());
+  }
+
+  /** The IOG credential hash: Blake2b-224 of the raw public key. */
+  public static byte[] rawCredentialHash(byte[] rawPublicKey) {
+    return Blake2b.hash224(rawPublicKey);
+  }
+
+  /** Parse a CLI {@code --profile} value (default {@code dingo}); invalid values refuse. */
+  static PqProfile parseProfileFlag(String value, String flag) {
+    try {
+      return PqProfile.parse(value);
+    } catch (IllegalArgumentException badProfile) {
+      throw new Refusal(flag + " must be iog|dingo, got: " + value);
+    }
+  }
+
+  /** Write signing + verification envelopes for an IOG-profile ML-DSA-44 key (raw payloads). */
+  public static void writeSigKeyFilesIog(Path skeyOut, Path vkeyOut, SigSkey key)
+      throws IOException {
+    if (key.alg() != PqAlgId.ML_DSA_44) {
+      throw new IllegalArgumentException(
+          "IOG-profile signature keys are ML-DSA-44, not " + key.alg().displayName());
+    }
+    writeKeyEnvelope(
+        skeyOut,
+        iogSigSigningType(key.kind()),
+        kindDisplay(key.kind()) + " Signing Key (ML-DSA-44, IOG profile)",
+        key.seed());
+    writeKeyEnvelope(
+        vkeyOut,
+        iogSigVerificationType(key.kind()),
+        kindDisplay(key.kind()) + " Verification Key (ML-DSA-44, IOG profile)",
+        rawPublicKey(key));
+  }
+
+  /** Write signing + verification envelopes for an IOG {@code HashedCompactSum6KES} key. */
+  public static void writeIogKesKeyFiles(Path skeyOut, Path vkeyOut, IogMlDsaSum6Kes key)
+      throws IOException {
+    byte[] secret =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(key.period())
+            .writeBytes(key.storedBytes())
+            .toByteArray();
+    writeEnvelope(
+        skeyOut, IOG_KES_SIGNING_TYPE, "KES Signing Key (ML-DSA-44, IOG profile)", secret);
+    writeKeyEnvelope(
+        vkeyOut,
+        IOG_KES_VERIFICATION_TYPE,
+        "KES Verification Key (ML-DSA-44, IOG profile)",
+        key.publicKey());
+  }
+
+  /** Parse an IOG-profile signature signing key file (raw 32-byte ML-DSA-44 seed). */
+  public static SigSkey parseSigSkeyFileIog(Path file) throws IOException {
+    Envelope env = readEnvelope(file);
+    String kind = iogKindFromType(env.type(), "SigningKeyMLDSA44");
+    try {
+      return new SigSkey(PqAlgId.ML_DSA_44, kind, env.payload());
+    } catch (IllegalArgumentException badSeed) {
+      throw new IOException(file + " (" + env.type() + "): " + badSeed.getMessage(), badSeed);
+    }
+  }
+
+  /** Parse an IOG-profile signature verification key file; returns the raw 1,312-byte key. */
+  public static byte[] parseSigVkeyFileIog(Path file, PqAlgId[] algOut, String[] kindOut)
+      throws IOException {
+    Envelope env = readEnvelope(file);
+    String kind = iogKindFromType(env.type(), "VerificationKeyMLDSA44");
+    byte[] raw = env.payload();
+    if (raw.length != 1312) {
+      throw new IOException(
+          file + ": IOG-profile verification key must be 1312 raw bytes, got " + raw.length);
+    }
+    algOut[0] = PqAlgId.ML_DSA_44;
+    kindOut[0] = kind;
+    return raw;
+  }
+
+  /** Parse an IOG KES verification key file and return the raw 32-byte root key. */
+  public static byte[] parseIogKesVkeyFile(Path file) throws IOException {
+    Envelope env = readEnvelope(file);
+    if (!env.type().equals(IOG_KES_VERIFICATION_TYPE)) {
+      throw new IOException(
+          file
+              + " has type \""
+              + env.type()
+              + "\", not the IOG-profile KES verification key type");
+    }
+    byte[] vk = env.payload();
+    if (vk.length != 32) {
+      throw new IOException(file + ": IOG KES verification key must be 32 bytes, got " + vk.length);
+    }
+    return vk;
+  }
+
+  /**
+   * One raw IOG-profile vkey witness over a 32-byte transaction hash: {@code [rawVkey1312,
+   * rawSig2420]}, self-verified before return.
+   */
+  public static byte[][] witnessIog(SigSkey key, byte[] txHash) {
+    if (txHash.length != 32) {
+      throw new IllegalArgumentException("transaction hash must be 32 bytes, got " + txHash.length);
+    }
+    if (key.alg() != PqAlgId.ML_DSA_44) {
+      throw new IllegalArgumentException(
+          "IOG-profile witnesses are ML-DSA-44, not " + key.alg().displayName());
+    }
+    byte[] vkey = rawPublicKey(key);
+    byte[] signature = PqSignatures.sign(PqAlgId.ML_DSA_44, key.seed(), txHash);
+    if (!PqSignatures.verify(PqAlgId.ML_DSA_44, vkey, txHash, signature)) {
+      throw new IllegalStateException("self-check: the new witness does not verify");
+    }
+    return new byte[][] {vkey, signature};
+  }
 
   /** One parsed TextEnvelope: its {@code type} and the CBOR bytes its {@code cborHex} holds. */
   public record Envelope(String type, byte[] cbor) {
@@ -850,6 +1041,47 @@ public final class PqWalletKeys {
     return new OpCertIssued(cert, coldVkey, signature);
   }
 
+  /**
+   * Issue an IOG-profile operational certificate: the raw ML-DSA-44 cold key signs {@link
+   * #opCertSignable}, and the certificate is {@code [[hotKesVk, issueCounter, kesPeriod,
+   * rawSig2420], rawColdVk1312]}. The returned {@link OpCertIssued} components carry the raw
+   * cold key and signature (no CIP-0206 framing on this profile).
+   */
+  public static OpCertIssued issueOpCertIog(
+      SigSkey cold, byte[] hotKesVk, long issueCounter, long kesPeriod) {
+    if (cold.alg() != PqAlgId.ML_DSA_44) {
+      throw new IllegalArgumentException(
+          "IOG-profile cold keys are ML-DSA-44, not " + cold.alg().displayName());
+    }
+    byte[] signable = opCertSignable(hotKesVk, issueCounter, kesPeriod);
+    byte[] coldVkey = rawPublicKey(cold);
+    byte[] signature = PqSignatures.sign(PqAlgId.ML_DSA_44, cold.seed(), signable);
+    if (!verifyOpCertIog(coldVkey, hotKesVk, issueCounter, kesPeriod, signature)) {
+      throw new IllegalStateException("self-check: the new operational certificate does not verify");
+    }
+    byte[] cert =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeArrayHeader(4)
+            .writeBytes(hotKesVk)
+            .writeUInt(issueCounter)
+            .writeUInt(kesPeriod)
+            .writeBytes(signature)
+            .writeBytes(coldVkey)
+            .toByteArray();
+    return new OpCertIssued(cert, coldVkey, signature);
+  }
+
+  /** Verify an IOG-profile operational certificate signature over the OCertSignable bytes. */
+  public static boolean verifyOpCertIog(
+      byte[] coldVkeyRaw, byte[] hotKesVk, long issueCounter, long kesPeriod, byte[] signatureRaw) {
+    return PqSignatures.verify(
+        PqAlgId.ML_DSA_44,
+        coldVkeyRaw,
+        opCertSignable(hotKesVk, issueCounter, kesPeriod),
+        signatureRaw);
+  }
+
   /** Verify a PQ operational certificate signature over the OCertSignable bytes. */
   public static boolean verifyOpCert(
       byte[] coldVkeyObject,
@@ -913,6 +1145,7 @@ public final class PqWalletKeys {
   static int keygen(List<String> args, PrintStream out, PrintStream err) throws IOException {
     try {
       String algName = null;
+      PqProfile profile = PqProfile.DINGO;
       String kind = null;
       String seedHex = null;
       String entropyHex = null;
@@ -930,6 +1163,7 @@ public final class PqWalletKeys {
         String flag = args.get(i);
         switch (flag) {
           case "--alg" -> algName = value(args, ++i, flag);
+          case "--profile" -> profile = parseProfileFlag(value(args, ++i, flag), flag);
           case "--kind" -> kind = value(args, ++i, flag);
           case "--seed-hex" -> seedHex = value(args, ++i, flag);
           case "--entropy-hex" -> entropyHex = value(args, ++i, flag);
@@ -981,6 +1215,20 @@ public final class PqWalletKeys {
       }
       if (alg != PqAlgId.LAV_128_FS && vrfSeedHex != null) {
         throw new Refusal("--vrf-seed-hex is only for --alg lav");
+      }
+      // Profile/algorithm pairing: iog is raw ML-DSA-44 (signature keys and its KES) with a
+      // classical VRF (no lav keygen); the ML-DSA-44 KES exists only under --profile iog.
+      if (profile == PqProfile.IOG && alg == PqAlgId.LAV_128_FS) {
+        throw new Refusal("--profile iog has no lav key: its VRF is the classical Praos VRF");
+      }
+      if (profile == PqProfile.IOG && isSignatureAlg(alg) && alg != PqAlgId.ML_DSA_44) {
+        throw new Refusal(
+            "--profile iog signature keys are ml-dsa-44, not " + algCliName(alg));
+      }
+      if (profile == PqProfile.DINGO && alg == PqAlgId.HASHED_COMPACT_SUM6_KES_ML_DSA_44) {
+        throw new Refusal(
+            "--alg hashed-compact-sum6-kes-ml-dsa-44 needs --profile iog (the dingo profile's"
+                + " KES schemes are the FN-DSA-512 Sum6KES variants)");
       }
       byte[] vrfSeed = vrfSeedHex == null ? null : hexBytes(vrfSeedHex, "--vrf-seed-hex");
       if (vrfSeed != null && vrfSeed.length != 32) {
@@ -1040,15 +1288,30 @@ public final class PqWalletKeys {
       try {
         if (isSignatureAlg(alg)) {
           SigSkey key = new SigSkey(alg, kind, seed);
-          writeSigKeyFiles(skeyOut, vkeyOut, key);
-          out.println("alg       " + algCliName(alg));
-          out.println("kind      " + kind);
-          out.println("key_hash  " + HEX.formatHex(key.keyHash()));
+          if (profile == PqProfile.IOG) {
+            writeSigKeyFilesIog(skeyOut, vkeyOut, key);
+            out.println("alg       " + algCliName(alg));
+            out.println("profile   iog");
+            out.println("kind      " + kind);
+            out.println("key_hash  " + HEX.formatHex(rawCredentialHash(rawPublicKey(key))));
+          } else {
+            writeSigKeyFiles(skeyOut, vkeyOut, key);
+            out.println("alg       " + algCliName(alg));
+            out.println("kind      " + kind);
+            out.println("key_hash  " + HEX.formatHex(key.keyHash()));
+          }
         } else if (alg == PqAlgId.LAV_128_FS) {
           writeLavKeyFiles(skeyOut, vkeyOut, seed, vrfSeed);
           out.println("alg       lav");
           out.println(
               "vrf_key_hash " + HEX.formatHex(vrfKeyHash(lavVerificationKeyObject(vrfSeed, seed))));
+        } else if (alg == PqAlgId.HASHED_COMPACT_SUM6_KES_ML_DSA_44) {
+          IogMlDsaSum6Kes key = IogMlDsaSum6Kes.keyGen(seed);
+          writeIogKesKeyFiles(skeyOut, vkeyOut, key);
+          out.println("alg       " + algCliName(alg));
+          out.println("profile   iog");
+          out.println("kes_vk    " + HEX.formatHex(key.publicKey()));
+          out.println("period    " + key.period());
         } else {
           PqSum6Kes key = kesKey(alg, seed);
           writeKesKeyFiles(skeyOut, vkeyOut, key);
@@ -1074,12 +1337,14 @@ public final class PqWalletKeys {
   static int address(List<String> args, PrintStream out, PrintStream err) throws IOException {
     try {
       String type = "base";
+      PqProfile profile = PqProfile.DINGO;
       Path paymentFile = null;
       Path stakeFile = null;
       int networkId = 0;
       for (int i = 0; i < args.size(); i++) {
         String flag = args.get(i);
         switch (flag) {
+          case "--profile" -> profile = parseProfileFlag(value(args, ++i, flag), flag);
           case "--type" -> type = value(args, ++i, flag);
           case "--payment-vkey-file" -> paymentFile = Path.of(value(args, ++i, flag));
           case "--stake-vkey-file" -> stakeFile = Path.of(value(args, ++i, flag));
@@ -1100,17 +1365,43 @@ public final class PqWalletKeys {
       String[] kindOut = new String[1];
       byte[] paymentObject = null;
       byte[] stakeObject = null;
+      boolean iog = profile == PqProfile.IOG;
       if (!type.equals("reward")) {
         if (paymentFile == null) {
           throw new Refusal("--payment-vkey-file is required for a " + type + " address");
         }
-        paymentObject = parseSigVkeyFile(paymentFile, algOut, kindOut);
+        paymentObject =
+            iog
+                ? parseSigVkeyFileIog(paymentFile, algOut, kindOut)
+                : parseSigVkeyFile(paymentFile, algOut, kindOut);
       }
       if (!type.equals("enterprise")) {
         if (stakeFile == null) {
           throw new Refusal("--stake-vkey-file is required for a " + type + " address");
         }
-        stakeObject = parseSigVkeyFile(stakeFile, algOut, kindOut);
+        stakeObject =
+            iog
+                ? parseSigVkeyFileIog(stakeFile, algOut, kindOut)
+                : parseSigVkeyFile(stakeFile, algOut, kindOut);
+      }
+      if (iog) {
+        // IOG credentials hash the raw key bytes, never a CIP-0206 object.
+        String iogAddress;
+        if (type.equals("base")) {
+          iogAddress =
+              baseAddressFromHashes(
+                  rawCredentialHash(paymentObject), rawCredentialHash(stakeObject), networkId);
+          out.println("payment_hash " + HEX.formatHex(rawCredentialHash(paymentObject)));
+          out.println("stake_hash   " + HEX.formatHex(rawCredentialHash(stakeObject)));
+        } else if (type.equals("enterprise")) {
+          iogAddress = enterpriseAddressFromHashes(rawCredentialHash(paymentObject), networkId);
+          out.println("payment_hash " + HEX.formatHex(rawCredentialHash(paymentObject)));
+        } else {
+          iogAddress = rewardAddressFromHashes(rawCredentialHash(stakeObject), networkId);
+          out.println("stake_hash   " + HEX.formatHex(rawCredentialHash(stakeObject)));
+        }
+        out.println("address " + iogAddress);
+        return 0;
       }
       String address;
       if (type.equals("base")) {
@@ -1139,11 +1430,13 @@ public final class PqWalletKeys {
   static int sign(List<String> args, PrintStream out, PrintStream err) throws IOException {
     try {
       String txHashHex = null;
+      PqProfile profile = PqProfile.DINGO;
       List<Path> skeys = new ArrayList<>();
       Path outFile = null;
       for (int i = 0; i < args.size(); i++) {
         String flag = args.get(i);
         switch (flag) {
+          case "--profile" -> profile = parseProfileFlag(value(args, ++i, flag), flag);
           case "--tx-hash" -> txHashHex = value(args, ++i, flag);
           case "--skey" -> skeys.add(Path.of(value(args, ++i, flag)));
           case "--out-file" -> outFile = Path.of(value(args, ++i, flag));
@@ -1168,13 +1461,23 @@ public final class PqWalletKeys {
       for (Path skeyFile : skeys) {
         SigSkey key;
         try {
-          key = parseSigSkeyFile(skeyFile);
+          key =
+              profile == PqProfile.IOG ? parseSigSkeyFileIog(skeyFile) : parseSigSkeyFile(skeyFile);
         } catch (IllegalArgumentException notSig) {
           throw new Refusal(
               skeyFile + " is not a post-quantum signature signing key: " + notSig.getMessage());
         }
-        witnesses.add(witness(key, txHash));
-        lines.add("witness " + HEX.formatHex(key.keyHash()) + " " + algCliName(key.alg()));
+        if (profile == PqProfile.IOG) {
+          witnesses.add(witnessIog(key, txHash));
+          lines.add(
+              "witness "
+                  + HEX.formatHex(rawCredentialHash(rawPublicKey(key)))
+                  + " "
+                  + algCliName(key.alg()));
+        } else {
+          witnesses.add(witness(key, txHash));
+          lines.add("witness " + HEX.formatHex(key.keyHash()) + " " + algCliName(key.alg()));
+        }
       }
       try {
         Files.writeString(
@@ -1205,6 +1508,7 @@ public final class PqWalletKeys {
   static int opcert(List<String> args, PrintStream out, PrintStream err) throws IOException {
     try {
       Path coldSkey = null;
+      PqProfile profile = PqProfile.DINGO;
       String kesVkHex = null;
       Path kesVkFile = null;
       Long issueCounter = null;
@@ -1213,6 +1517,7 @@ public final class PqWalletKeys {
       for (int i = 0; i < args.size(); i++) {
         String flag = args.get(i);
         switch (flag) {
+          case "--profile" -> profile = parseProfileFlag(value(args, ++i, flag), flag);
           case "--cold-skey" -> coldSkey = Path.of(value(args, ++i, flag));
           case "--kes-vkey-hex" -> kesVkHex = value(args, ++i, flag);
           case "--kes-vkey-file" -> kesVkFile = Path.of(value(args, ++i, flag));
@@ -1239,7 +1544,8 @@ public final class PqWalletKeys {
       }
       SigSkey cold;
       try {
-        cold = parseSigSkeyFile(coldSkey);
+        cold =
+            profile == PqProfile.IOG ? parseSigSkeyFileIog(coldSkey) : parseSigSkeyFile(coldSkey);
       } catch (IllegalArgumentException notSig) {
         throw new Refusal(
             coldSkey + " is not a post-quantum signature signing key: " + notSig.getMessage());
@@ -1251,9 +1557,13 @@ public final class PqWalletKeys {
           throw new Refusal("--kes-vkey-hex must be 32 bytes");
         }
       } else {
-        hotVk = parseKesVkeyFile(kesVkFile);
+        hotVk =
+            profile == PqProfile.IOG ? parseIogKesVkeyFile(kesVkFile) : parseKesVkeyFile(kesVkFile);
       }
-      OpCertIssued issued = issueOpCert(cold, hotVk, issueCounter, kesPeriod);
+      OpCertIssued issued =
+          profile == PqProfile.IOG
+              ? issueOpCertIog(cold, hotVk, issueCounter, kesPeriod)
+              : issueOpCert(cold, hotVk, issueCounter, kesPeriod);
       try {
         writeEnvelope(
             outFile,
@@ -1263,7 +1573,12 @@ public final class PqWalletKeys {
       } catch (java.nio.file.FileAlreadyExistsException exists) {
         throw new Refusal("refusing to replace an existing certificate file: " + outFile);
       }
-      out.println("pool          " + HEX.formatHex(credentialHash(issued.coldVkeyObject())));
+      out.println(
+          "pool          "
+              + HEX.formatHex(
+                  profile == PqProfile.IOG
+                      ? rawCredentialHash(issued.coldVkeyObject())
+                      : credentialHash(issued.coldVkeyObject())));
       out.println("cold_alg      " + algCliName(cold.alg()));
       out.println("issue_counter " + issueCounter);
       out.println("kes_period    " + kesPeriod);

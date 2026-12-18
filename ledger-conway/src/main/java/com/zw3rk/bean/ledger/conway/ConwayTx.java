@@ -2651,14 +2651,26 @@ public final class ConwayTx {
                     // well-formed CIP-0206 object; whether the network accepts the object
                     // is PqWitnessValidator's decision at validation, not the decoder's.
                     byte[] vkey = bytes(r.readByteString());
-                    if (vkey.length != 32 && !PqSignatures.isSignaturePublicKeyObject(vkey)) {
+                    // IOG profile (armed at boot only on an IOG network): a raw ML-DSA-44 key
+                    // is the field's shape there; acceptance is PqWitnessValidator's gate.
+                    boolean iogVkey =
+                        PqWitnessValidator.iogDecodeArmed()
+                            && vkey.length == PqWitnessValidator.IOG_VKEY_SIZE;
+                    if (vkey.length != 32
+                        && !iogVkey
+                        && !PqSignatures.isSignaturePublicKeyObject(vkey)) {
                       throw new TxFieldRefused(
                           "vkey witness vkey must be 32 bytes or a post-quantum key object, got "
                               + vkey.length
                               + " bytes");
                     }
                     byte[] signature = bytes(r.readByteString());
-                    if (signature.length != 64 && !PqSignatures.isSignatureObject(signature)) {
+                    boolean iogSig =
+                        PqWitnessValidator.iogDecodeArmed()
+                            && signature.length == PqWitnessValidator.IOG_SIG_SIZE;
+                    if (signature.length != 64
+                        && !iogSig
+                        && !PqSignatures.isSignatureObject(signature)) {
                       throw new TxFieldRefused(
                           "vkey witness signature must be 64 bytes or a post-quantum signature"
                               + " object, got "

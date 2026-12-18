@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.pq;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.crypto.pq.IogMlDsaSum6Kes;
 import com.zw3rk.bean.crypto.pq.PqSum6Kes;
 import java.io.IOException;
 import java.lang.foreign.MemorySegment;
@@ -62,6 +63,21 @@ public final class PqKesStore {
     } catch (IOException e) {
       return fallback;
     }
+  }
+
+  /** The envelope JSON for an IOG-profile key under {@code type} (same {@code [period, data]}). */
+  public static String envelopeJson(String type, IogMlDsaSum6Kes key) {
+    byte[] secret =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(key.period())
+            .writeBytes(key.storedBytes())
+            .toByteArray();
+    return "{\n    \"type\": \""
+        + type
+        + "\",\n    \"description\": \"KES Signing Key (ML-DSA-44, IOG profile)\",\n    \"cborHex\": \""
+        + HexFormat.of().formatHex(secret)
+        + "\"\n}\n";
   }
 
   /** The envelope JSON for {@code key} under {@code type}, in {@code PqWalletKeys} layout. */
@@ -126,8 +142,39 @@ public final class PqKesStore {
     return evolved;
   }
 
+  /**
+   * IOG-profile form of {@link #evolveAndPersist(Path, String, PqSum6Kes, long)}: evolve an
+   * {@link IogMlDsaSum6Kes} forward and persist it atomically under {@code type}.
+   */
+  public static synchronized IogMlDsaSum6Kes evolveAndPersist(
+      Path kesSkeyFile, String type, IogMlDsaSum6Kes current, long targetPeriod)
+      throws IOException {
+    if (targetPeriod < current.period()) {
+      throw new IllegalArgumentException(
+          "cannot evolve KES backwards from period " + current.period() + " to " + targetPeriod);
+    }
+    if (targetPeriod == current.period()) {
+      return current;
+    }
+    IogMlDsaSum6Kes evolved = current;
+    while (evolved.period() < targetPeriod) {
+      evolved = evolved.evolve();
+    }
+    persist(kesSkeyFile, type, evolved);
+    return evolved;
+  }
+
+  /** Atomically replace {@code file} with the IOG envelope of {@code key}. */
+  public static void persist(Path file, String type, IogMlDsaSum6Kes key) throws IOException {
+    persistEnvelope(file, envelopeJson(type, key));
+  }
+
   /** Atomically replace {@code file} with the envelope of {@code key} (temp + fsync + move). */
   public static void persist(Path file, String type, PqSum6Kes key) throws IOException {
+    persistEnvelope(file, envelopeJson(type, key));
+  }
+
+  private static void persistEnvelope(Path file, String jsonText) throws IOException {
     Path dir = file.toAbsolutePath().getParent();
     if (dir == null) {
       throw new IOException("KES key file has no parent directory: " + file);
@@ -136,7 +183,7 @@ public final class PqKesStore {
         Files.createTempFile(dir, "." + file.getFileName().toString() + ".kes-", ".tmp");
     boolean moved = false;
     try {
-      byte[] json = envelopeJson(type, key).getBytes(StandardCharsets.UTF_8);
+      byte[] json = jsonText.getBytes(StandardCharsets.UTF_8);
       try (FileChannel ch =
           FileChannel.open(tmp, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
         ch.write(ByteBuffer.wrap(json));

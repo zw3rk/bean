@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.pq;
 
 import com.zw3rk.bean.crypto.pq.PqAlgId;
 import com.zw3rk.bean.crypto.pq.PqConfig;
+import com.zw3rk.bean.crypto.pq.PqProfile;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.PqGenesis;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraLedgerValidator;
@@ -72,6 +73,49 @@ public final class PqNodeGate {
   /** Parse the Shelley genesis JSON text at boot; {@code null} text reads as disabled. */
   public static PqGenesis parseShelleyGenesis(String shelleyGenesisJson) {
     return PqGenesis.parse(shelleyGenesisJson);
+  }
+
+  /** The installed gate's network profile (DINGO unless the gate selected IOG). */
+  public static PqProfile profile() {
+    return config().profile();
+  }
+
+  /** Whether the installed gate speaks the IOG pq-kes profile. */
+  public static boolean iogProfile() {
+    return profile() == PqProfile.IOG;
+  }
+
+  /**
+   * Resolve the effective boot gate from the Shelley genesis and the CLI {@code --pq-profile} /
+   * {@code --pq-vrf-padding} values:
+   *
+   * <ul>
+   *   <li>{@code cliProfile == IOG}: PQ is enabled in the IOG profile even when the genesis
+   *       carries no {@code pqCrypto} block (the IOG pq-cardano-devnet uses standard Shelley
+   *       genesis files); a genesis seed, when present, is carried (the IOG profile's VRF is
+   *       classical, so the seed is unused) and a genesis padding is kept unless the CLI gave
+   *       one.
+   *   <li>a genesis {@code pqCrypto.profile} of {@code iog}: that IOG config, with a non-zero
+   *       CLI padding overriding the genesis padding.
+   *   <li>otherwise (DINGO profile, the default): the exact genesis {@code pqCrypto} gate as
+   *       before — a CLI {@code --pq-profile dingo} (or omission) changes nothing; a non-zero
+   *       CLI padding rides along on an enabled config (the Dingo profile ignores it).
+   * </ul>
+   */
+  public static PqGenesis resolve(
+      String shelleyGenesisJson, PqProfile cliProfile, int cliVrfPaddingBytes) {
+    PqGenesis genesis = parseShelleyGenesis(shelleyGenesisJson);
+    PqConfig base = genesis.config();
+    int padding =
+        cliVrfPaddingBytes != 0 ? cliVrfPaddingBytes : base.vrfPaddingBytes();
+    if (cliProfile == PqProfile.IOG) {
+      return new PqGenesis(PqConfig.iogEnabled(base.vrfSeed, padding), genesis.leiosVoteAlg());
+    }
+    if (base.isIog()) {
+      return new PqGenesis(base.withVrfPaddingBytes(padding), genesis.leiosVoteAlg());
+    }
+    PqConfig dingo = base.enabled ? base.withVrfPaddingBytes(padding) : base;
+    return new PqGenesis(dingo, genesis.leiosVoteAlg());
   }
 
   /**

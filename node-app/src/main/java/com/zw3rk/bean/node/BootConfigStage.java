@@ -238,19 +238,30 @@ final class BootConfigStage {
     // Stage 3 (PQ prototype): the genesis "pqCrypto" gate, read once here and installed
     // process-wide (PqNodeGate) before any validator/mux/header path is built. Absent or
     // disabled (every classical network) installs the disabled reading — a no-op everywhere.
-    final PqGenesis pqGenesis = PqNodeGate.parseShelleyGenesis(shelleyGenesisJson);
+    // --pq-profile iog additionally enables the IOG profile without any genesis pqCrypto block
+    // (PqNodeGate.resolve); --pq-profile dingo (the default) keeps the genesis gate exactly.
+    final PqGenesis pqGenesis =
+        PqNodeGate.resolve(shelleyGenesisJson, cfg.pqProfile(), cfg.pqVrfPaddingBytes());
     PqNodeGate.install(pqGenesis);
     // Arm the PQ header dispatch for the shared summary readers (BlockHeader/BlockView):
     // without it a PQ header dies in the classical fixed-size reader before fork choice can
     // even name it (the Bean+Dingo devnet adoption loop). Off on every classical network.
-    PqHeaderCodec.usePqHeaders(pqGenesis.config().enabled);
+    PqHeaderCodec.usePqHeaders(pqGenesis.config().enabled, pqGenesis.config().profile());
+    // Arm raw ML-DSA-44 witness sizes in the context-free tx decoder on an IOG-profile network
+    // only; every other process keeps the classical + CIP-0206 decode shape exactly.
+    com.zw3rk.bean.ledger.conway.PqWitnessValidator.armIogDecode(
+        pqGenesis.config().enabled && pqGenesis.config().isIog());
     if (pqGenesis.config().enabled) {
       LOG.log(
           System.Logger.Level.INFO,
-          "post-quantum gate enabled from shelley genesis pqCrypto: kes="
+          "post-quantum gate enabled from shelley genesis pqCrypto: profile="
+              + pqGenesis.config().profile().cliName()
+              + " kes="
               + pqGenesis.config().kesAlgorithm()
               + " opcertReuse="
               + pqGenesis.config().opCertReuse
+              + " vrfPaddingBytes="
+              + pqGenesis.config().vrfPaddingBytes()
               + " leiosVotes="
               + pqGenesis.leiosVoteAlg());
     }

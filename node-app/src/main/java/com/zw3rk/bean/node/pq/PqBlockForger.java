@@ -17,7 +17,12 @@
 package com.zw3rk.bean.node.pq;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.consensus.LeaderElection;
+import com.zw3rk.bean.crypto.pq.IogMlDsaSum6Kes;
+import com.zw3rk.bean.crypto.pq.PaddedVrf;
 import com.zw3rk.bean.crypto.pq.PqConfig;
+import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.network.protocols.chainsync.IogPqHeaderCodec;
 import com.zw3rk.bean.network.protocols.chainsync.PqHeaderCodec;
 import java.io.IOException;
 
@@ -36,7 +41,11 @@ import java.io.IOException;
  */
 public final class PqBlockForger {
 
-  /** A forged header: wire bytes, the signed body, and the form choices made. */
+  /**
+   * A forged header: wire bytes, the signed body, and the form choices made. {@code vrfOutput}
+   * is the leader-schedule VRF output (the LaV output on Dingo, the classical Praos output on
+   * IOG) the self-adoption path carries.
+   */
   public record Forged(
       byte[] headerBytes,
       byte[] bodyBytes,
@@ -44,7 +53,8 @@ public final class PqBlockForger {
       long slot,
       long kesPeriod,
       boolean compact,
-      boolean reuseIntroduced) {}
+      boolean reuseIntroduced,
+      byte[] vrfOutput) {}
 
   private final PqConfig config;
   private final PqPoolKeys keys;
@@ -60,6 +70,11 @@ public final class PqBlockForger {
       long slotsPerKesPeriod) {
     if (!PqConfig.active(config)) {
       throw new IllegalArgumentException("PQ forging needs an enabled PqConfig");
+    }
+    if (schedule == null && !config.isIog()) {
+      throw new IllegalArgumentException(
+          "Dingo-profile forging needs a leader schedule (IOG forging proves its classical VRF"
+              + " inline and takes a null schedule)");
     }
     if (slotsPerKesPeriod <= 0) {
       throw new IllegalArgumentException("slotsPerKesPeriod must be positive");
@@ -94,6 +109,9 @@ public final class PqBlockForger {
       long protocolMinor,
       byte[] epochNonce)
       throws IOException {
+    if (config.isIog()) {
+      return forgeIog(slot, blockNo, prevHash, bodySize, bodyHash, protocolMajor, protocolMinor, epochNonce);
+    }
     PqLeaderSchedule.Proven proof =
         schedule
             .proofFor(slot, epochNonce)
@@ -167,7 +185,102 @@ public final class PqBlockForger {
       tracker.noteIntroduced(
           poolHash, keys.hotVkey(), keys.ocertCounter(), keys.ocertKesPeriod(), slot);
     }
-    return new Forged(headerBytes, body, kesSig, slot, blockKesPeriod, reuse, introduced);
+    return new Forged(
+        headerBytes, body, kesSig, slot, blockKesPeriod, reuse, introduced, proof.output());
+  }
+
+  /**
+   * Whether this pool leads {@code slot} under the IOG profile's classical Praos VRF (the
+   * schedule-free counterpart of {@link PqLeaderSchedule#leads}): proves the slot and judges
+   * leadership on the output. The forge loop asks this before forging; {@link #forge} itself
+   * proves unconditionally, exactly as the Dingo path trusts its schedule.
+   */
+  public boolean leadsIog(long slot, byte[] epochNonce, Ratio sigma, Ratio activeSlotCoeff) {
+    if (!config.isIog()) {
+      throw new IllegalStateException("leadsIog is only for IOG-profile forging");
+    }
+    PaddedVrf.Result result =
+        PaddedVrf.prove(
+            keys.classicalVrfSecret(),
+            LeaderElection.vrfInput(slot, epochNonce),
+            config.vrfPaddingBytes());
+    return LeaderElection.isLeader(
+        LeaderElection.leaderValue(result.output()), sigma, activeSlotCoeff);
+  }
+
+  /**
+   * Forge one IOG-profile header: classical Praos VRF proof padded per the config, the
+   * issuer-hash + optional-cold-auth {@code HeaderOCert} form (introduction when the tracker
+   * has not seen this certificate on the branch, reuse afterwards), and a raw {@code
+   * HashedCompactSum6KES(ML-DSA-44)} signature over the canonical body.
+   */
+  public Forged forgeIog(
+      long slot,
+      long blockNo,
+      byte[] prevHash,
+      long bodySize,
+      byte[] bodyHash,
+      long protocolMajor,
+      long protocolMinor,
+      byte[] epochNonce)
+      throws IOException {
+    long blockKesPeriod = Math.floorDiv(slot, slotsPerKesPeriod);
+    long relativePeriod = blockKesPeriod - keys.ocertKesPeriod();
+    if (relativePeriod < 0) {
+      throw new IllegalStateException(
+          "slot " + slot + " is before the OpCert KES start period " + keys.ocertKesPeriod());
+    }
+    IogMlDsaSum6Kes kes = keys.evolveIogKesTo(relativePeriod);
+
+    PaddedVrf.Result vrf =
+        PaddedVrf.prove(
+            keys.classicalVrfSecret(),
+            LeaderElection.vrfInput(slot, epochNonce),
+            config.vrfPaddingBytes());
+
+    byte[] poolHash = keys.poolId();
+    boolean alreadyIntroduced =
+        tracker.introduced(poolHash, keys.hotVkey(), keys.ocertCounter(), keys.ocertKesPeriod());
+    byte[] coldVkey = null;
+    byte[] ocertSigma = null;
+    boolean introduced = false;
+    if (!alreadyIntroduced) {
+      coldVkey = keys.coldVkeyObject();
+      ocertSigma = keys.ocertSignatureObject();
+      introduced = true;
+    }
+
+    IogPqHeaderCodec.Header header =
+        new IogPqHeaderCodec.Header(
+            new byte[0],
+            new byte[0],
+            blockNo,
+            slot,
+            prevHash == null ? new byte[0] : prevHash.clone(),
+            poolHash,
+            keys.vrfVkeyBytes(),
+            vrf.output(),
+            vrf.proof(),
+            bodySize,
+            bodyHash.clone(),
+            keys.hotVkey(),
+            keys.ocertCounter(),
+            keys.ocertKesPeriod(),
+            ocertSigma,
+            coldVkey,
+            protocolMajor,
+            protocolMinor,
+            new byte[0]);
+    byte[] body = header.canonicalBody();
+    byte[] kesSig = kes.sign(relativePeriod, body);
+    byte[] headerBytes =
+        new CborWriter().writeArrayHeader(2).writeEncoded(body).writeBytes(kesSig).toByteArray();
+    if (introduced) {
+      tracker.noteIntroduced(
+          poolHash, keys.hotVkey(), keys.ocertCounter(), keys.ocertKesPeriod(), slot);
+    }
+    return new Forged(
+        headerBytes, body, kesSig, slot, blockKesPeriod, true, introduced, vrf.output());
   }
 
 }

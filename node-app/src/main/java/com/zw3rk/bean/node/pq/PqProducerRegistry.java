@@ -28,7 +28,10 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class PqProducerRegistry {
 
-  /** One PQ pool's producer material. */
+  /**
+   * One PQ pool's producer material. {@code schedule} is null on the IOG profile (its forger
+   * proves the classical VRF inline; see {@link PqBlockForger#leadsIog}).
+   */
   public record PqPool(
       PqPoolKeys keys, PqLeaderSchedule schedule, PqBlockForger forger, PqOpCertTracker tracker) {}
 
@@ -40,8 +43,10 @@ public final class PqProducerRegistry {
   public static PqPool register(PqPoolKeys keys, long slotsPerKesPeriod) {
     PqOpCertTracker tracker = new PqOpCertTracker();
     PqLeaderSchedule schedule =
-        new PqLeaderSchedule(
-            PqNodeGate.config(), keys.lavSigningSeed(), keys.lavVkeyObject());
+        PqNodeGate.iogProfile()
+            ? null
+            : new PqLeaderSchedule(
+                PqNodeGate.config(), keys.lavSigningSeed(), keys.lavVkeyObject());
     PqBlockForger forger =
         new PqBlockForger(PqNodeGate.config(), keys, schedule, tracker, slotsPerKesPeriod);
     PqPool pool = new PqPool(keys, schedule, forger, tracker);

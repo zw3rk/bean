@@ -268,7 +268,12 @@ public record BlockView(
     }
     byte[] sliceHeaderBytes;
     byte[] sliceBodyHash;
-    if (PqHeaderCodec.pqHeaders()) {
+    if (PqHeaderCodec.iogHeaders()) {
+      com.zw3rk.bean.network.protocols.chainsync.IogPqHeaderCodec.Header pq =
+          com.zw3rk.bean.network.protocols.chainsync.IogPqHeaderCodec.read(r);
+      sliceHeaderBytes = pq.headerBytes();
+      sliceBodyHash = pq.bodyHash();
+    } else if (PqHeaderCodec.pqHeaders()) {
       PqHeaderCodec.Header pq = PqHeaderCodec.read(r);
       sliceHeaderBytes = pq.headerBytes();
       sliceBodyHash = pq.bodyHash();
@@ -369,7 +374,12 @@ public record BlockView(
     // fixed-size reader refuses it, so dispatch on the same boot-armed gate BlockHeader uses.
     BlockHeader header;
     byte[] headerCbor;
-    if (PqHeaderCodec.pqHeaders()) {
+    if (PqHeaderCodec.iogHeaders()) {
+      com.zw3rk.bean.network.protocols.chainsync.IogPqHeaderCodec.Header pq =
+          com.zw3rk.bean.network.protocols.chainsync.IogPqHeaderCodec.read(r);
+      headerCbor = pq.headerBytes();
+      header = BlockHeader.of(pq, headerEra);
+    } else if (PqHeaderCodec.pqHeaders()) {
       PqHeaderCodec.Header pq = PqHeaderCodec.read(r);
       headerCbor = pq.headerBytes();
       header = BlockHeader.of(pq, headerEra);

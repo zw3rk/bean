@@ -69,6 +69,11 @@ import java.util.Optional;
  *       --issue-counter N --kes-period N --out-file FILE
  * </pre>
  *
+ * <p>The {@code pq-*} verbs accept {@code --profile iog|dingo} (default {@code dingo}): the
+ * Dingo profile writes bursa CIP-0206 objects; the IOG profile writes raw ML-DSA-44 keys,
+ * witnesses and certificates (and keys for {@code HashedCompactSum6KES(ML-DSA-44)} via {@code
+ * pq-keygen --alg hashed-compact-sum6-kes-ml-dsa-44}).
+ *
  * <p>Global flags, accepted anywhere: {@code --dijkstra-genesis FILE} or {@code --prototype
  * w49|w42} arm the Leios generation (the stock {@code main} otherwise runs as a NONE network).
  *

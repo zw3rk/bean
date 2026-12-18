@@ -19,6 +19,7 @@ package com.zw3rk.bean.ledger.conway;
 import com.zw3rk.bean.crypto.pq.LavVrf;
 import com.zw3rk.bean.crypto.pq.PqAlgId;
 import com.zw3rk.bean.crypto.pq.PqConfig;
+import com.zw3rk.bean.crypto.pq.PqProfile;
 import java.util.HexFormat;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -57,6 +58,9 @@ public record PqGenesis(PqConfig config, PqAlgId leiosVoteAlg) {
   private static final Pattern KES = Pattern.compile("\"kes\"\\s*:\\s*\"([^\"]*)\"");
   private static final Pattern OPCERT_REUSE =
       Pattern.compile("\"opcertReuse\"\\s*:\\s*(true|false)");
+  private static final Pattern PROFILE = Pattern.compile("\"profile\"\\s*:\\s*\"([^\"]*)\"");
+  private static final Pattern VRF_PADDING =
+      Pattern.compile("\"vrfPaddingBytes\"\\s*:\\s*(-?[0-9]+)");
 
   public PqGenesis {
     if (config == null) {
@@ -101,11 +105,43 @@ public record PqGenesis(PqConfig config, PqAlgId leiosVoteAlg) {
       throw new IllegalArgumentException(
           "pqCrypto vrfParamsSeed must be " + LavVrf.SEED_SIZE + " hex-encoded bytes");
     }
-    PqAlgId kesAlg = parseKes(match(KES, body, ""));
+    // Optional IOG-profile selection inside the pqCrypto object ("profile": "iog",
+    // "vrfPaddingBytes": N). Absent fields read as the Dingo profile with no padding — the
+    // exact pre-profile reading of every existing pqCrypto genesis.
+    PqProfile profile = PqProfile.DINGO;
+    String profileName = match(PROFILE, body, null);
+    if (profileName != null) {
+      try {
+        profile = PqProfile.parse(profileName);
+      } catch (IllegalArgumentException badProfile) {
+        throw new IllegalArgumentException(
+            "pqCrypto profile \"" + profileName + "\" is not supported, want \"iog\" or \"dingo\"");
+      }
+    }
+    int vrfPaddingBytes = 0;
+    String paddingText = match(VRF_PADDING, body, null);
+    if (paddingText != null) {
+      try {
+        vrfPaddingBytes = Integer.parseInt(paddingText);
+      } catch (NumberFormatException badPadding) {
+        throw new IllegalArgumentException(
+            "pqCrypto vrfPaddingBytes must be a non-negative integer, got " + paddingText);
+      }
+      if (vrfPaddingBytes < 0) {
+        throw new IllegalArgumentException(
+            "pqCrypto vrfPaddingBytes must be a non-negative integer, got " + paddingText);
+      }
+    }
     PqAlgId leiosVoteAlg = parseLeiosVotes(match(LEIOS_VOTES, body, ""));
+    if (profile == PqProfile.IOG) {
+      // The IOG profile's KES/VRF are compile-time selections in the reference (no genesis
+      // "kes" name): HashedCompactSum6KES(ML-DSA-44) + PaddedVRF over classical Praos.
+      return new PqGenesis(PqConfig.iogEnabled(seed, vrfPaddingBytes), leiosVoteAlg);
+    }
+    PqAlgId kesAlg = parseKes(match(KES, body, ""));
     boolean opCertReuse = Boolean.parseBoolean(match(OPCERT_REUSE, body, "false"));
     return new PqGenesis(
-        new PqConfig(true, seed, kesAlg, opCertReuse), leiosVoteAlg);
+        new PqConfig(true, seed, kesAlg, opCertReuse, profile, vrfPaddingBytes), leiosVoteAlg);
   }
 
   private static PqAlgId parseKes(String name) {

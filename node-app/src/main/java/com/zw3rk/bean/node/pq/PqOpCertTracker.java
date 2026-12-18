@@ -16,8 +16,12 @@
  */
 package com.zw3rk.bean.node.pq;
 
+import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.consensus.PqHeaderValidator;
+import com.zw3rk.bean.crypto.pq.PqProfile;
+import com.zw3rk.bean.network.protocols.chainsync.IogPqHeaderCodec;
 import com.zw3rk.bean.network.protocols.chainsync.PqHeaderCodec;
+import java.lang.foreign.MemorySegment;
 import java.util.HexFormat;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -60,6 +64,62 @@ public final class PqOpCertTracker implements PqHeaderValidator.IntroducedOpCert
       noteIntroduced(
           header.poolKeyHash(), header.hotVkey(), header.counter(), header.kesPeriod(), header.slot());
     }
+  }
+
+  /** Note a decoded IOG-profile header's introduction, when it carries one. */
+  public void noteHeader(IogPqHeaderCodec.Header header) {
+    if (header.introduced()) {
+      noteIntroduced(
+          header.poolKeyHash(), header.hotVkey(), header.counter(), header.kesPeriod(), header.slot());
+    }
+  }
+
+  /**
+   * Note the introduction carried by one raw stored header under {@code profile} (DINGO reads
+   * {@link PqHeaderCodec}, IOG reads {@link IogPqHeaderCodec}). This is the DB-resume seed: a
+   * tracker rebuilt after a restart knows nothing until the stored headers that introduced each
+   * certificate are replayed through here, and without it the next reuse header is refused for
+   * want of an ancestor. A header that does not decode under the profile (a pre-PQ block in a
+   * resumed store, a foreign era's bytes) is skipped, never fatal.
+   *
+   * @return whether the header carried an introduction that is now recorded
+   */
+  public boolean noteHeaderBytes(byte[] rawHeader, PqProfile profile) {
+    if (rawHeader == null || rawHeader.length == 0) {
+      return false;
+    }
+    try {
+      if (profile == PqProfile.IOG) {
+        IogPqHeaderCodec.Header header =
+            IogPqHeaderCodec.read(new CborReader(MemorySegment.ofArray(rawHeader)));
+        boolean introduced = header.introduced();
+        noteHeader(header);
+        return introduced;
+      }
+      PqHeaderCodec.Header header =
+          PqHeaderCodec.read(new CborReader(MemorySegment.ofArray(rawHeader)));
+      boolean introduced = header.compact() && header.coldVkey() != null;
+      noteHeader(header);
+      return introduced;
+    } catch (RuntimeException undecodable) {
+      return false;
+    }
+  }
+
+  /**
+   * Seed this tracker from raw stored headers (the DB-resume replay): every introduction among
+   * them becomes known, so reuse headers validate immediately after a restart.
+   *
+   * @return how many headers carried an introduction
+   */
+  public int seedFromRawHeaders(Iterable<byte[]> rawHeaders, PqProfile profile) {
+    int seeded = 0;
+    for (byte[] raw : rawHeaders) {
+      if (noteHeaderBytes(raw, profile)) {
+        seeded++;
+      }
+    }
+    return seeded;
   }
 
   /** {@link PqHeaderValidator.IntroducedOpCertLookup}: has an ancestor introduced exactly this cert? */

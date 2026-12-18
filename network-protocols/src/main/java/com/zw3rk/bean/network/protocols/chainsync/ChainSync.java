@@ -64,7 +64,10 @@ public final class ChainSync {
    * produces (never a false reject), not a consensus-validity rule. The bound must also admit
    * post-quantum headers: a LaV proof plus a Sum6KES signature put a PQ header at ~25 kB on the
    * wire (the PQ devnet genesis declares {@code maxBlockHeaderSize} 32768), so 16 kB false-rejected
-   * every PQ block a Dingo producer forged. 64 kB stays far below the ingress cap.
+   * every PQ block a Dingo producer forged. 64 kB stays far below the ingress cap. An
+   * IOG-profile header (3,924-byte KES signature, optional 1,312+2,420-byte cold-key
+   * introduction, and a PaddedVRF proof of up to 80 + 6,000 bytes) is ~14 kB worst-case, so
+   * the same bound admits it with the required headroom (>= 20,000 B) unchanged.
    */
   static final int MAX_HEADER_BYTES = 64 * 1024;
 

@@ -145,6 +145,14 @@ final class PqForgeLoop implements Runnable {
         if (sigma == null || sigma.compareTo(Ratio.ZERO) <= 0) {
           continue;
         }
+        if (pool.schedule() == null) {
+          // IOG profile: no LaV schedule — prove the classical VRF inline for this slot.
+          if (!pool.forger().leadsIog(slot, eta, sigma, activeSlotCoeff)) {
+            continue;
+          }
+          forgeAndAppendIog(pool, slot, eta);
+          continue;
+        }
         List<PqLeaderSchedule.Proven> leaders =
             pool.schedule().compute(slot, slot + 1, eta, sigma, activeSlotCoeff);
         if (leaders.isEmpty()) {
@@ -164,13 +172,10 @@ final class PqForgeLoop implements Runnable {
     }
   }
 
-  private void forgeAndAppend(
-      PqProducerRegistry.PqPool pool, long slot, PqLeaderSchedule.Proven proof, byte[] eta)
-      throws java.io.IOException {
-    Optional<ImmutableDb.StoredBlock> tip = chainDb.tip();
-    long blockNo = tip.map(b -> b.blockNo() + 1).orElse(0L);
-    byte[] prevHash = tip.map(ImmutableDb.StoredBlock::hash).orElse(new byte[0]);
+  /** The assembled block body and its carried transactions for one forge at {@code slot}. */
+  private record AssembledBody(byte[] nonSegBody, List<byte[]> wholeTxs, List<byte[]> carriedTxIds) {}
 
+  private AssembledBody assembleBody() {
     List<byte[]> wholeTxs = new ArrayList<>();
     List<byte[]> carriedTxIds = new ArrayList<>();
     if (mempool != null) {
@@ -187,12 +192,69 @@ final class PqForgeLoop implements Runnable {
     }
     byte[] nonSegBody =
         NonSegregatedBlockBody.assembleW36(wholeTxs, Optional.empty(), Optional.empty());
-    byte[] bodyHash = Blake2b.hash256(nonSegBody);
+    return new AssembledBody(nonSegBody, wholeTxs, carriedTxIds);
+  }
+
+  private void forgeAndAppend(
+      PqProducerRegistry.PqPool pool, long slot, PqLeaderSchedule.Proven proof, byte[] eta)
+      throws java.io.IOException {
+    AssembledBody assembled = assembleBody();
+    Optional<ImmutableDb.StoredBlock> tip = chainDb.tip();
+    long blockNo = tip.map(b -> b.blockNo() + 1).orElse(0L);
+    byte[] prevHash = tip.map(ImmutableDb.StoredBlock::hash).orElse(new byte[0]);
+    byte[] bodyHash = Blake2b.hash256(assembled.nonSegBody());
 
     com.zw3rk.bean.node.pq.PqBlockForger.Forged forged =
         pool
             .forger()
-            .forge(slot, blockNo, prevHash, nonSegBody.length, bodyHash, protocolMajor, protocolMinor, eta);
+            .forge(
+                slot,
+                blockNo,
+                prevHash,
+                assembled.nonSegBody().length,
+                bodyHash,
+                protocolMajor,
+                protocolMinor,
+                eta);
+    appendForged(pool, slot, forged, proof.output(), prevHash, blockNo, assembled);
+  }
+
+  /** IOG-profile forge: the forger proves the (padded) classical VRF and signs the IOG header. */
+  private void forgeAndAppendIog(PqProducerRegistry.PqPool pool, long slot, byte[] eta)
+      throws java.io.IOException {
+    AssembledBody assembled = assembleBody();
+    Optional<ImmutableDb.StoredBlock> tip = chainDb.tip();
+    long blockNo = tip.map(b -> b.blockNo() + 1).orElse(0L);
+    byte[] prevHash = tip.map(ImmutableDb.StoredBlock::hash).orElse(new byte[0]);
+    byte[] bodyHash = Blake2b.hash256(assembled.nonSegBody());
+
+    com.zw3rk.bean.node.pq.PqBlockForger.Forged forged =
+        pool
+            .forger()
+            .forge(
+                slot,
+                blockNo,
+                prevHash,
+                assembled.nonSegBody().length,
+                bodyHash,
+                protocolMajor,
+                protocolMinor,
+                eta);
+    appendForged(pool, slot, forged, forged.vrfOutput(), prevHash, blockNo, assembled);
+  }
+
+  private void appendForged(
+      PqProducerRegistry.PqPool pool,
+      long slot,
+      com.zw3rk.bean.node.pq.PqBlockForger.Forged forged,
+      byte[] vrfOutput,
+      byte[] prevHash,
+      long blockNo,
+      AssembledBody assembled)
+      throws java.io.IOException {
+    byte[] nonSegBody = assembled.nonSegBody();
+    List<byte[]> wholeTxs = assembled.wholeTxs();
+    List<byte[]> carriedTxIds = assembled.carriedTxIds();
     byte[] headerBytes = forged.headerBytes();
     byte[] hash = Blake2b.hash256(headerBytes);
     byte[] chainDbPrev = prevHash.length == 0 ? new byte[32] : prevHash.clone();
@@ -233,7 +295,7 @@ final class PqForgeLoop implements Runnable {
     }
     ForgeLoop.Forged self =
         new ForgeLoop.Forged(
-            blockNo, slot, hash, headerBytes, cardanoBlock, cardanoBlock, proof.output(), prevHash, nonSegBody.length, wholeTxs.size());
+            blockNo, slot, hash, headerBytes, cardanoBlock, cardanoBlock, vrfOutput, prevHash, nonSegBody.length, wholeTxs.size());
     boolean adopted =
         ProducerWiring.selfAdoptForged(
             localAdoptionSink,
