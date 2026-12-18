@@ -89,6 +89,15 @@ public enum ClosureFetchOutcome {
   EB_MISMATCH("EB body served but its hash does not match the announced point"),
   /** The peer served the EB body but the tx closure could not be completed from it. */
   CLOSURE_INCOMPLETE("EB body served but the tx closure could not be completed"),
+  /**
+   * The peer served a closure tx body that does not hash to the reference its EB commits to
+   * (upstream {@code ExnLeiosBlockTxsJobMismatch … JobCommitmentMismatch}). The reply was rejected
+   * whole, nothing was deposited, and the connection ended; the EB stays unacquired (never voted
+   * on, never applied) and the next source is tried, as upstream releases the jobs for another
+   * peer. See {@code ClosureCommitment} for the policy and its upstream lines.
+   */
+  COMMITMENT_MISMATCH(
+      "closure tx body does not hash to its EB reference: reply rejected, connection ended"),
   /** The connection or protocol failed mid-fetch (after the handshake), or the fetcher threw. */
   FETCH_FAILED("connection/protocol failure mid-fetch"),
   /**

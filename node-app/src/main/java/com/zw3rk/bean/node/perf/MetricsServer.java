@@ -722,6 +722,20 @@ public final class MetricsServer implements AutoCloseable {
         leiosInvalidArm);
     counter(
         b,
+        "bean_leios_closure_commitment_mismatch_total",
+        "Leios closure replies rejected whole because a tx body did not hash to its EB reference"
+            + " (upstream JobCommitmentMismatch); each ended that peer's connection, the EB stays"
+            + " fetchable from other sources (BF-3; cumulative)",
+        com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower.closureCommitmentMismatches());
+    counter(
+        b,
+        "bean_leios_eb_tx_store_rehash_mismatch_total",
+        "Stored Leios EB closures whose bytes did not re-hash to the EB hash they are keyed under"
+            + " (local corruption; refused and re-acquired unless"
+            + " -Dcardano.bean.leios.ebTxStore.rehash=monitor; BF-3; cumulative)",
+        com.zw3rk.bean.node.leios.EbTxClosureCheck.mismatches());
+    counter(
+        b,
         "bean_phase2_eb_refusals_total",
         "EB closure transactions refused by Dijkstra phase 2 (cumulative)",
         LedgerHandleTxApplier.phase2RefusalCount());

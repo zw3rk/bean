@@ -398,9 +398,9 @@ final class LeiosBootWiring {
           announceClosureDeferMillis(
               System.getProperty(ANNOUNCE_CLOSURE_DEFER_PROPERTY), offerIntakeArmed);
       if (offerBook != null) {
-        // Every journalled dial is stamped policy=OFFERED|BLIND, so the blind fallback's yield
-        // is read off the record instead of assumed (acceptance predicate: EB_ABSENT collapses
-        // on OFFERED dials and survives on BLIND ones).
+        // Every journalled dial is stamped dial=OFFERED|UNOFFERED (its provenance, not a failure
+        // policy), so the un-offered fallback's yield is read off the record instead of assumed
+        // (acceptance predicate: EB_ABSENT collapses on OFFERED dials, survives on UNOFFERED).
         closureFetchJournal.setOfferProvenance(offerBook::hasOffered);
       }
       if (leiosProducer != null) {

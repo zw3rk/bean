@@ -84,29 +84,38 @@ public final class LeiosClosureFetchJournal implements LeiosClosureSources.Attem
   }
 
   /**
-   * Whether the dialled source had OFFERED this point when the dial was made.
+   * Whether the dialled source had OFFERED this point when the dial was made — the {@code dial=}
+   * stamp on every attempt line: {@code dial=OFFERED} (the source announced it holds this point) or
+   * {@code dial=UNOFFERED} (the ladder dialled it without such an announcement).
    *
-   * <p>This is what makes the blind fallback measurable instead of assumed. The offer graph keeps
-   * blind dials deliberately — absence of an offer is evidence about OUR subscription set, not
-   * about the network — so the two policies have to be separable in the record: the expected
-   * signature of a working offer graph is {@code EB_ABSENT} collapsing on {@code policy=OFFERED}
-   * dials and surviving on {@code policy=BLIND} ones. Pooled, they say nothing.
+   * <p>This stamp is the <b>dial provenance</b>, not a failure policy: it says why this source was
+   * asked, never what happens when it fails. (It was rendered {@code policy=BLIND} before BF-3,
+   * which read as an unnamed degradation policy. What a failed dial leads to is the outcome on the
+   * same line — {@link ClosureFetchOutcome} — and an EB whose closure is not held is never voted on
+   * and never applied, whatever the provenance.)
    *
-   * <p>{@link #BLIND} is the default and is honest when the offer graph is off: every dial then IS
-   * blind.
+   * <p>It is what makes the un-offered fallback measurable instead of assumed. The offer graph
+   * keeps un-offered dials deliberately — absence of an offer is evidence about OUR subscription
+   * set, not about the network — so the two have to be separable in the record: the expected
+   * signature of a working offer graph is {@code EB_ABSENT} collapsing on {@code dial=OFFERED}
+   * dials and surviving on {@code dial=UNOFFERED} ones. Pooled, they say nothing.
+   *
+   * <p>{@link #NO_OFFER_GRAPH} is the default and is honest when the offer graph is off: every dial
+   * then IS un-offered.
    */
   @FunctionalInterface
   public interface OfferProvenance {
     boolean offered(DemoPoint point, LeiosClosureSource source);
 
-    OfferProvenance BLIND = (point, source) -> false;
+    /** No offer graph attached: no dial is known to be offered. */
+    OfferProvenance NO_OFFER_GRAPH = (point, source) -> false;
   }
 
-  private volatile OfferProvenance provenance = OfferProvenance.BLIND;
+  private volatile OfferProvenance provenance = OfferProvenance.NO_OFFER_GRAPH;
 
-  /** Attach the offer-provenance predicate ({@code null} restores "every dial is blind"). */
+  /** Attach the offer-provenance predicate ({@code null} restores "no dial is offered"). */
   public void setOfferProvenance(OfferProvenance provenance) {
-    this.provenance = provenance == null ? OfferProvenance.BLIND : provenance;
+    this.provenance = provenance == null ? OfferProvenance.NO_OFFER_GRAPH : provenance;
   }
 
   private final LineSink sink;
@@ -150,7 +159,7 @@ public final class LeiosClosureFetchJournal implements LeiosClosureSources.Attem
             outcome.held() ? System.Logger.Level.INFO : System.Logger.Level.WARNING,
             String.format(
                 "🌿 Leios closure fetch attempt #%d: EB %s (announce slot %d) source %s → %s (%s)"
-                    + " in %d ms policy=%s",
+                    + " in %d ms dial=%s",
                 attemptNo,
                 shortHex(point.ebHash()),
                 point.slot(),
@@ -158,7 +167,7 @@ public final class LeiosClosureFetchJournal implements LeiosClosureSources.Attem
                 outcome.name(),
                 outcome.detail(),
                 elapsedMillis,
-                policyOf(point, source)));
+                dialProvenance(point, source)));
       } else if (attemptNo == MAX_LOGGED_ATTEMPTS_PER_EB + 1) {
         sink.line(
             System.Logger.Level.WARNING,
@@ -213,12 +222,12 @@ public final class LeiosClosureFetchJournal implements LeiosClosureSources.Attem
     return sb.toString();
   }
 
-  /** {@code OFFERED} iff this source had offered this point; {@code BLIND} otherwise. */
-  private String policyOf(DemoPoint point, LeiosClosureSource source) {
+  /** {@code OFFERED} iff this source had offered this point; {@code UNOFFERED} otherwise. */
+  private String dialProvenance(DemoPoint point, LeiosClosureSource source) {
     try {
-      return provenance.offered(point, source) ? "OFFERED" : "BLIND";
+      return provenance.offered(point, source) ? "OFFERED" : "UNOFFERED";
     } catch (RuntimeException provenanceBug) {
-      return "BLIND"; // observability must never cost the fold
+      return "UNOFFERED"; // observability must never cost the fold
     }
   }
 

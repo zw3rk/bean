@@ -19,6 +19,7 @@ package com.zw3rk.bean.network.protocols.leios.demo;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.crypto.Blake2b;
@@ -159,7 +160,9 @@ final class LeiosClosurePullW49Test {
 
   @Test
   @Timeout(30)
-  @DisplayName("(-) W49: a body that does not hash to its reference is not accepted")
+  @DisplayName(
+      "(-) W49: a body that does not hash to its reference rejects the reply"
+          + " (JobCommitmentMismatch, BF-3)")
   void w49CorruptBodyIsRefused() throws Exception {
     MuxChannel fetch =
         serve(
@@ -170,17 +173,22 @@ final class LeiosClosurePullW49Test {
             });
     LeiosRelayStore store = new LeiosRelayStore();
 
-    int pulled =
-        LeiosEbFollower.pullClosure(
-            fetch,
-            POINT,
-            eb(),
-            store,
-            REPLY_TIMEOUT_NANOS,
-            Long.MAX_VALUE, // no total budget (NO_PULL_BUDGET_NANOS)
-            WireGeneration.W49);
+    // BF-3: upstream (e77b540d0 Replies.hs:1232-1241) fails the whole reply with
+    // JobCommitmentMismatch and ends the connection; the pull now throws instead of returning 0.
+    ClosureCommitment.Mismatch rejected =
+        assertThrows(
+            ClosureCommitment.Mismatch.class,
+            () ->
+                LeiosEbFollower.pullClosure(
+                    fetch,
+                    POINT,
+                    eb(),
+                    store,
+                    REPLY_TIMEOUT_NANOS,
+                    Long.MAX_VALUE, // no total budget (NO_PULL_BUDGET_NANOS)
+                    WireGeneration.W49));
 
-    assertEquals(0, pulled);
+    assertEquals(0, rejected.refIndex(), "the first mismatching reference is named");
     assertFalse(store.hasTxs(POINT), "a corrupt closure is never deposited");
   }
 }

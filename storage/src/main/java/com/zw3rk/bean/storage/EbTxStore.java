@@ -301,6 +301,53 @@ public final class EbTxStore implements AutoCloseable {
   private final AtomicLong corruptSkipped = new AtomicLong();
 
   /**
+   * Whether a stored closure still commits to the EB hash it is keyed under: {@code ebHash} must be
+   * the hash of the EB whose references are {@code (Blake2b-256(tx), tx.length)} of {@code txs}, in
+   * order. The storage module cannot hash (it is a leaf with no crypto dependency, ADR-0010), so
+   * the node supplies the check ({@link #setClosureCheck}). A check that throws is a mismatch.
+   */
+  @FunctionalInterface
+  public interface ClosureCheck {
+    boolean matches(byte[] ebHash, List<byte[]> txs);
+  }
+
+  /**
+   * BF-3: the re-hash run on every keyed read, or {@code null} (none attached: every read is
+   * trusted).
+   */
+  private volatile ClosureCheck closureCheck;
+
+  /** BF-3: refuse a stored closure that fails {@link #closureCheck} (else count and serve it). */
+  private volatile boolean closureCheckEnforce = true;
+
+  /** Keyed reads whose bytes failed {@link #closureCheck}, since this store object was created. */
+  private final AtomicLong closureCheckMismatches = new AtomicLong();
+
+  /**
+   * BF-3: re-hash every stored closure on read against the EB hash it is keyed under.
+   *
+   * <p>The CRC only catches bytes that changed after they were written; it cannot tell a record
+   * whose bytes were wrong when written, nor rot that kept a valid CRC. A keyed read that fails
+   * {@code check} is local corruption: with {@code enforce} it is refused — read as "not held", its
+   * index entry dropped so a re-acquired closure is persisted afresh — and counted; without, it is
+   * counted and served as before. Legacy slot-only records carry no hash and are not judged.
+   *
+   * <p>Upstream does not re-hash its LeiosDb on use ({@code applyEndorserBlockNoValidation}); this
+   * is a local-integrity guard, never a judgement of any peer.
+   */
+  public void setClosureCheck(ClosureCheck check, boolean enforce) {
+    this.closureCheck = check;
+    this.closureCheckEnforce = enforce;
+  }
+
+  /**
+   * Keyed reads whose stored bytes did not re-hash to their EB hash (see {@link #setClosureCheck}).
+   */
+  public long closureCheckMismatches() {
+    return closureCheckMismatches.get();
+  }
+
+  /**
    * The index key: an EB's announce slot plus its hash (binary; empty for a legacy v1 record).
    * Equality matches the old hex-key equality exactly; hex is formatted lazily only for error
    * messages.
@@ -848,7 +895,14 @@ public final class EbTxStore implements AutoCloseable {
           }
           return Optional.empty();
         }
-        return Optional.of(decode(buf, key.ebHash(), slot));
+        List<byte[]> txs = decode(buf, key.ebHash(), slot);
+        if (!commitsToItsKey(key, txs) && closureCheckEnforce) {
+          // BF-3: local corruption. Drop exactly this entry (a concurrent rewrite that moved it
+          // keeps its own), so contains() turns false and a re-acquired closure is persisted again.
+          current.index().remove(key, loc);
+          return Optional.empty();
+        }
+        return Optional.of(txs);
       } catch (java.nio.channels.ClosedChannelException replaced) {
         // WS96 (b): a dead channel does not always mean a concurrent pruneBelow already published
         // a fresh snapshot to retry against. Before reads moved onto the store's reader threads,
@@ -1506,6 +1560,43 @@ public final class EbTxStore implements AutoCloseable {
       at += n;
     }
     return at;
+  }
+
+  /**
+   * BF-3: whether a keyed record's bytes re-hash to the EB hash it is stored under. True when no
+   * check is attached or the record is a legacy slot-only one; a mismatch is counted and logged
+   * (rate-limited like {@link #skipCorrupt}).
+   */
+  private boolean commitsToItsKey(EbKey key, List<byte[]> txs) {
+    ClosureCheck check = closureCheck;
+    if (check == null || key.ebHash().length == 0) {
+      return true;
+    }
+    boolean matches;
+    try {
+      matches = check.matches(key.ebHash(), txs);
+    } catch (RuntimeException failed) {
+      matches = false; // a closure the check cannot even hash commits to nothing
+    }
+    if (matches) {
+      return true;
+    }
+    long n = closureCheckMismatches.incrementAndGet();
+    if (n <= CORRUPT_LOG_FIRST || n % 100 == 0) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "⚠️ eb-txs: stored closure for slot %d, EB %s (%d txs) does not re-hash to its EB"
+                  + " hash — local corruption; %s (%d so far).",
+              key.slot(),
+              HexFormat.of().formatHex(key.ebHash()),
+              txs.size(),
+              closureCheckEnforce
+                  ? "refused and dropped from the index, re-acquired on demand"
+                  : "SERVED anyway (monitor mode)",
+              n));
+    }
+    return false;
   }
 
   /**
