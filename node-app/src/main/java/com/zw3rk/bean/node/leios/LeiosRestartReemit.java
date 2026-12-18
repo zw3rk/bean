@@ -93,6 +93,7 @@ public final class LeiosRestartReemit {
   private final AtomicLong alreadyHeld = new AtomicLong();
   private final AtomicLong windowClosed = new AtomicLong();
   private final AtomicLong rehashRefused = new AtomicLong();
+  private final AtomicLong failed = new AtomicLong();
 
   LeiosRestartReemit(LeiosProducerService svc, Source source) {
     this.svc = Objects.requireNonNull(svc, "svc");
@@ -119,6 +120,11 @@ public final class LeiosRestartReemit {
     return rehashRefused.get();
   }
 
+  /** Stored acquisitions whose re-emission threw; the rest of the pass still ran. */
+  public long failed() {
+    return failed.get();
+  }
+
   /** Whether the one re-emission pass has run. */
   public boolean ran() {
     return ran.get();
@@ -127,8 +133,9 @@ public final class LeiosRestartReemit {
   /** The counters, for the log and tests. */
   public String status() {
     return String.format(
-        "restart-reemit: reemitted=%d already-held=%d window-closed=%d rehash-refused=%d",
-        reemitted.get(), alreadyHeld.get(), windowClosed.get(), rehashRefused.get());
+        "restart-reemit: reemitted=%d already-held=%d window-closed=%d rehash-refused=%d"
+            + " failed=%d",
+        reemitted.get(), alreadyHeld.get(), windowClosed.get(), rehashRefused.get(), failed.get());
   }
 
   /**
@@ -150,7 +157,17 @@ public final class LeiosRestartReemit {
       return;
     }
     for (StoredAcquisition a : found) {
-      reemit(a, now);
+      // One failing acquisition must not skip the rest: the pass never runs again.
+      try {
+        reemit(a, now);
+      } catch (RuntimeException e) {
+        failed.incrementAndGet();
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "🗳 BF-6 restart re-emit of rb %s (announce slot %d) failed, skipped: %s",
+                shortHex(a.rbHash()), a.announceSlot(), e));
+      }
     }
     LOG.log(
         System.Logger.Level.INFO,
