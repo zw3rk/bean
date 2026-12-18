@@ -1755,6 +1755,23 @@ public final class Mux implements AutoCloseable {
     }
   }
 
+  /**
+   * Close because the peer broke a mini-protocol (a codec or protocol-state violation), as upstream
+   * does. The flag lets a dialler that redials this link back off on repeated violations instead
+   * of cycling at its base delay (RelayUpstreamClient).
+   */
+  public void closeOnViolation() {
+    closedOnViolation = true;
+    close();
+  }
+
+  /** Whether {@link #closeOnViolation} closed this mux. */
+  public boolean closedOnViolation() {
+    return closedOnViolation;
+  }
+
+  private volatile boolean closedOnViolation;
+
   @Override
   public void close() {
     running = false;

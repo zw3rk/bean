@@ -525,6 +525,13 @@ final class BootConfigStage {
     // base, the LSM overlay + its point file, the derived N2C socket, dumps.
     Path dbDir = cfg.dbDir() != null ? cfg.dbDir() : Path.of("db", network);
     Files.createDirectories(dbDir);
+    installQuarantine(dbDir);
+    // OWNER 2026-12-18 (B): txids whose bodies broke a tx-submission2 session are not fetched again
+    // for a while, so a peer re-offering them cannot cycle the link after the violation closes it.
+    if (Boolean.parseBoolean(System.getProperty("cardano.bean.txsub.poison.enabled", "true"))) {
+      com.zw3rk.bean.network.protocols.txsubmission2.PoisonTxIds.install(
+          com.zw3rk.bean.network.protocols.txsubmission2.PoisonTxIds.fromSystemProperties());
+    }
     if (socket == null) {
       socket = dbDir.resolve("node.socket");
     }
@@ -630,5 +637,41 @@ final class BootConfigStage {
         throw new IllegalArgumentException("refusing to boot: " + birth.refusal());
       }
     }
+  }
+
+  /**
+   * OWNER 2026-12-18: the raw bytes of every peer message that breaks a mini-protocol are kept for
+   * analysis in {@code <db-dir>/quarantine} ({@link com.zw3rk.bean.network.mux.Quarantine}).
+   * {@code -Dcardano.bean.quarantine.enabled=false} turns it off, {@code .dir} moves it; the caps
+   * are {@code .maxItemBytes}, {@code .maxFiles}, {@code .maxTotalBytes} and {@code .queue}.
+   */
+  static void installQuarantine(Path dbDir) {
+    String prefix = com.zw3rk.bean.network.mux.Quarantine.PROPERTY_PREFIX;
+    if (!Boolean.parseBoolean(System.getProperty(prefix + "enabled", "true"))) {
+      com.zw3rk.bean.network.mux.Quarantine.install(null);
+      LOG.log(System.Logger.Level.INFO, "quarantine: disabled");
+      return;
+    }
+    String override = System.getProperty(prefix + "dir");
+    Path dir =
+        (override == null || override.isBlank() ? dbDir.resolve("quarantine") : Path.of(override))
+            .toAbsolutePath();
+    com.zw3rk.bean.network.mux.Quarantine.Config config =
+        com.zw3rk.bean.network.mux.Quarantine.Config.fromSystemProperties();
+    com.zw3rk.bean.network.mux.Quarantine.install(
+        com.zw3rk.bean.network.mux.Quarantine.onDisk(dir, config, BuildVersion.gitShort()));
+    LOG.log(
+        System.Logger.Level.INFO,
+        "quarantine: "
+            + dir
+            + " (maxItemBytes="
+            + config.maxItemBytes()
+            + " maxFiles="
+            + config.maxFiles()
+            + " maxTotalBytes="
+            + config.maxTotalBytes()
+            + " queue="
+            + config.queueCapacity()
+            + ")");
   }
 }

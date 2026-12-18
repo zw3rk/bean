@@ -18,6 +18,7 @@ package com.zw3rk.bean.network.protocols.leios.demo;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.network.mux.Quarantine;
 import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits;
 import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration;
 import java.util.ArrayList;
@@ -703,12 +704,20 @@ public sealed interface DemoLeiosFetch {
 
   /** Decode on the {@link WireGeneration#W36} table. */
   static DemoLeiosFetch decode(byte[] bytes) {
-    return decode(new DemoCbor(bytes));
+    try {
+      return decode(new DemoCbor(bytes));
+    } catch (RuntimeException refused) {
+      throw Quarantine.attach(refused, bytes, null, null); // OWNER 2026-12-18: keep the bytes
+    }
   }
 
   /** Decode on {@code wire}'s table, with {@code wire}'s limits. */
   static DemoLeiosFetch decode(byte[] bytes, WireGeneration wire) {
-    return decode(new DemoCbor(bytes), wire);
+    try {
+      return decode(new DemoCbor(bytes), wire);
+    } catch (RuntimeException refused) {
+      throw Quarantine.attach(refused, bytes, null, null); // OWNER 2026-12-18: keep the bytes
+    }
   }
 
   /** Decode on the {@link WireGeneration#W36} table. */

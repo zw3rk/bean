@@ -166,6 +166,33 @@ public final class MetricsServer implements AutoCloseable {
   }
 
   /**
+   * OWNER 2026-12-18: quarantined peer bytes by protocol: written, deduped (the same bytes
+   * again) and dropped (queue full or a failed write). HELP/TYPE always; a series once a
+   * protocol counted.
+   */
+  static void quarantineCounters(StringBuilder b, com.zw3rk.bean.network.mux.Quarantine q) {
+    quarantineCounter(b, "bean_quarantine_written_total", "Quarantined items written", q.written());
+    quarantineCounter(
+        b, "bean_quarantine_deduped_total", "Quarantine repeats of stored bytes", q.deduped());
+    quarantineCounter(
+        b, "bean_quarantine_dropped_total", "Quarantine items dropped", q.dropped());
+  }
+
+  private static void quarantineCounter(
+      StringBuilder b, String name, String help, Map<String, Long> byProtocol) {
+    b.append("# HELP ").append(name).append(' ').append(help).append(", by protocol\n");
+    b.append("# TYPE ").append(name).append(" counter\n");
+    for (Map.Entry<String, Long> e : byProtocol.entrySet()) {
+      b.append(name)
+          .append("{protocol=\"")
+          .append(escapeLabel(e.getKey()))
+          .append("\"} ")
+          .append(e.getValue())
+          .append('\n');
+    }
+  }
+
+  /**
    * ZD222: ChainSync sessions evicted by a reply timeout, by the state they timed out in. HELP/TYPE
    * is emitted with no series, as {@link #peerThreadFailures} does.
    */
@@ -764,6 +791,7 @@ public final class MetricsServer implements AutoCloseable {
         BlockValidator.dijkstraPhase2RefusalCount());
     peerThreadFailures(b, PeerThreadFailures.shared().counts());
     txDiffuseFailures(b, TxDiffuseFailures.shared().counts());
+    quarantineCounters(b, com.zw3rk.bean.network.mux.Quarantine.installed());
     chainSyncTimeoutEvictions(
         b,
         com.zw3rk.bean.network.protocols.chainsync.ChainSyncTimeoutEvictions.shared()

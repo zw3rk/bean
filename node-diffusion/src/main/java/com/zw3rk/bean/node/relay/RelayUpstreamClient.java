@@ -366,6 +366,7 @@ public final class RelayUpstreamClient {
     ChainReader served = egressReader(chainToServe, relayHost, relayPort, diffusion);
     long lastBeatNanos = System.nanoTime();
     int failedDials = 0;
+    int violationCloses = 0;
     while (running.getAsBoolean()) {
       Mux mux = null;
       AutoCloseable leios = null;
@@ -520,7 +521,25 @@ public final class RelayUpstreamClient {
       markSessionEnded(status, reasonRecorded);
       lastBeatNanos = maybeHeartbeat(status, lastBeatNanos);
       failedDials = wasUp ? 0 : failedDials + 1;
-      if (!sleep(running, backoffMillis(reconnectBackoffMillis, failedDials, jitter()))) {
+      boolean violation = mux != null && mux.closedOnViolation();
+      violationCloses =
+          nextViolationCloses(
+              violationCloses, violation, (System.nanoTime() - sessionStartNanos) / 1_000_000L);
+      long waitMillis;
+      if (violationCloses > 0) {
+        waitMillis = violationBackoffMillis(reconnectBackoffMillis, violationCloses, jitter());
+        if (violation) {
+          LOG.log(
+              System.Logger.Level.WARNING,
+              String.format(
+                  "producer: relay %s:%d link closed on a protocol violation (%d in a row);"
+                      + " redialling in %d ms",
+                  relayHost, relayPort, violationCloses, waitMillis));
+        }
+      } else {
+        waitMillis = backoffMillis(reconnectBackoffMillis, failedDials, jitter());
+      }
+      if (!sleep(running, waitMillis)) {
         return; // interrupted during backoff
       }
     }
@@ -549,6 +568,45 @@ public final class RelayUpstreamClient {
 
   private static double jitter() {
     return ThreadLocalRandom.current().nextDouble();
+  }
+
+  /** Property: the longest wait after repeated violation closes, in ms (default 300000). */
+  public static final String VIOLATION_BACKOFF_MAX_PROPERTY =
+      "cardano.bean.relay.violationBackoffMaxMillis";
+
+  /**
+   * Property: how long a session must run without a violation before the violation count resets,
+   * in ms (default 600000).
+   */
+  public static final String VIOLATION_CLEAN_RESET_PROPERTY =
+      "cardano.bean.relay.violationCleanResetMillis";
+
+  /**
+   * The consecutive violation closes after a session: one more on a violation close; zero after a
+   * session that ran clean for {@link #VIOLATION_CLEAN_RESET_PROPERTY}; otherwise unchanged, so a
+   * short clean session between two violations does not reset the backoff.
+   */
+  static int nextViolationCloses(int closes, boolean violation, long sessionMillis) {
+    if (violation) {
+      return closes + 1;
+    }
+    return sessionMillis >= Long.getLong(VIOLATION_CLEAN_RESET_PROPERTY, 600_000L) ? 0 : closes;
+  }
+
+  /**
+   * The wait after {@code closes} consecutive violation closes: {@code base} doubled per close,
+   * capped at {@link #VIOLATION_BACKOFF_MAX_PROPERTY}, plus up to 50% jitter. A peer whose fault
+   * repeats on every session (a poison the txid set does not catch) cannot cycle the link at the
+   * base delay: OWNER 2026-12-18, after a violation began closing the connection.
+   */
+  static long violationBackoffMillis(long base, int closes, double unit) {
+    long cap = Math.max(base, Long.getLong(VIOLATION_BACKOFF_MAX_PROPERTY, 300_000L));
+    long grown = Math.max(1, base);
+    for (int i = 0; i < closes && grown < cap; i++) {
+      grown *= 2;
+    }
+    grown = Math.min(grown, cap);
+    return grown + (long) (grown * 0.5 * unit);
   }
 
   /**

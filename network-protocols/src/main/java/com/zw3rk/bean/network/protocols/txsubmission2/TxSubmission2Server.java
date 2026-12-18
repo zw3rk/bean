@@ -22,6 +22,7 @@ import com.zw3rk.bean.cbor.TxEnvelope;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
+import com.zw3rk.bean.network.mux.Quarantine;
 import com.zw3rk.bean.network.protocols.OwnerCallbackFailure;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
@@ -473,7 +474,7 @@ public final class TxSubmission2Server implements Responders.Restartable {
                 + (violation.getMessage() != null ? violation.getMessage() : violation.toString())
                 + "); closing the connection so the peer side redials and tx-submission2"
                 + " restarts");
-        channel.mux().close();
+        channel.mux().closeOnViolation();
       }
     }
   }
@@ -775,7 +776,9 @@ public final class TxSubmission2Server implements Responders.Restartable {
     List<TxSubmission2Message.TxIdAndSize> toRequest = new ArrayList<>();
     Set<ByteBuffer> seen = new HashSet<>();
     for (TxSubmission2Message.TxIdAndSize e : announced) {
-      if (seen.add(ByteBuffer.wrap(e.txId())) && !owner(() -> consumer.hasTx(e.txId()))) {
+      if (seen.add(ByteBuffer.wrap(e.txId()))
+          && !PoisonTxIds.contains(e.txId())
+          && !owner(() -> consumer.hasTx(e.txId()))) {
         toRequest.add(e);
       }
     }
@@ -804,6 +807,30 @@ public final class TxSubmission2Server implements Responders.Restartable {
     // re-announce it later. MORE bodies than requested is still a fault: the peer owes us a
     // subset, never a superset.
     boolean enforceBinding = owner(consumer::enforceReturnedTxBinding);
+    List<Integer> answered;
+    try {
+      answered = verifyReply(toRequest, txs, enforceBinding);
+    } catch (RuntimeException fault) {
+      // A broken reply closes the connection (run); keep the peer's redial from fetching the same
+      // bodies again and cycling the link (OWNER 2026-12-18).
+      if (Responders.isPeerFault(fault)) {
+        PoisonTxIds.onBadReply(toRequest, txs, peer);
+      }
+      throw fault;
+    }
+    for (int t : answered) {
+      byte[] tx = txs.txs().get(t);
+      int arm = txs.eraOf(t);
+      // issue#1: hand over the tx's arm, so the mempool can match a historical-era tx to its tip.
+      owner(() -> consumer.receive(tx, arm));
+    }
+  }
+
+  /** Check a {@code MsgReplyTxs} against {@code toRequest}; the indices of bodies to deliver. */
+  private List<Integer> verifyReply(
+      List<TxSubmission2Message.TxIdAndSize> toRequest,
+      TxSubmission2Message.ReplyTxs txs,
+      boolean enforceBinding) {
     // RV4: upstream keys the reply by txid first, txsMap = Map.fromList [(txId tx, tx) | tx <- txs]
     // (ouroboros-network 34831d6 Inbound/V1.hs:325-339), and checks only that the keys are a
     // subset of the request: a txid sent twice is one entry, the LAST body, and no violation.
@@ -846,17 +873,18 @@ public final class TxSubmission2Server implements Responders.Restartable {
           }
         }
         if (match == null) {
-          throw new TxNotRequestedException("provider returned a tx body we did not request");
+          throw Quarantine.attach(
+              new TxNotRequestedException(
+                  "provider returned a tx body we did not request "
+                      + describeTx(tx, txs.eraOf(t))),
+              tx,
+              "a tx of MsgReplyTxs whose id was not requested",
+              txs.eraOf(t));
         }
         verifyReturnedTx(match, returnedId);
       }
     }
-    for (int t : answered) {
-      byte[] tx = txs.txs().get(t);
-      int arm = txs.eraOf(t);
-      // issue#1: hand over the tx's arm, so the mempool can match a historical-era tx to its tip.
-      owner(() -> consumer.receive(tx, arm));
-    }
+    return answered;
   }
 
   /**
@@ -1065,21 +1093,33 @@ public final class TxSubmission2Server implements Responders.Restartable {
       // its era's version; an unknown arm (-1, which only a bean-built reply carries) at 12.
       return Blake2b.hash256(TxEnvelope.readBody(standaloneTx, decoderVersionOfArm(era)));
     } catch (TxEnvelope.Malformed malformed) {
-      throw new ProtocolException(
-          "provider returned a malformed tx envelope: "
-              + malformed.getMessage()
-              + " "
-              + describeTx(standaloneTx, era),
-          malformed);
+      throw Quarantine.attach(
+          new ProtocolException(
+              "provider returned a malformed tx envelope: "
+                  + malformed.getMessage()
+                  + " "
+                  + describeTx(standaloneTx, era),
+              malformed),
+          standaloneTx,
+          SUB_ITEM_NOTE,
+          era);
     } catch (RuntimeException malformed) {
-      throw new ProtocolException(
-          "provider returned an undecodable tx body ("
-              + malformed
-              + ") "
-              + describeTx(standaloneTx, era),
-          malformed);
+      throw Quarantine.attach(
+          new ProtocolException(
+              "provider returned an undecodable tx body ("
+                  + malformed
+                  + ") "
+                  + describeTx(standaloneTx, era),
+              malformed),
+          standaloneTx,
+          SUB_ITEM_NOTE,
+          era);
     }
   }
+
+  /** The quarantine note for a tx: the message decoded, this tx inside it did not. */
+  static final String SUB_ITEM_NOTE =
+      "one tx of MsgReplyTxs: the message decoded, this tx did not; the bytes are the tx alone";
 
   /** The most bytes of an offending tx a violation line carries. */
   static final int VIOLATION_TX_PREFIX_BYTES = 64;
