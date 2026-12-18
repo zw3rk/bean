@@ -46,8 +46,10 @@ import org.junit.jupiter.api.io.TempDir;
  * eb-txs} sidecar ({@link LeiosSidecarClosures#live}). Before the fix nothing re-hashed those bytes
  * against the EB: the record's CRC-32 is the only check, so a record whose bytes changed under a
  * still-valid CRC (rot plus a CRC collision, or bytes that were wrong when written) was folded as
- * the certified closure. Now a stored closure that does not re-hash to its EB hash is local
- * corruption: refused, dropped from the index, re-fetched, and persisted again.
+ * the certified closure. Now every keyed read re-hashes. By default (MONITOR, owner rule: count
+ * first) a mismatch is counted and logged and the record still served; with {@code
+ * -Dcardano.bean.leios.ebTxStore.rehash=enforce} it is refused, dropped from the index, re-fetched,
+ * and persisted again.
  */
 final class Regression_bf3_stored_closure_rehash_on_restart {
 
@@ -147,6 +149,21 @@ final class Regression_bf3_stored_closure_rehash_on_restart {
     return store;
   }
 
+  /** {@link #open} with {@code -Dcardano.bean.leios.ebTxStore.rehash=enforce} set at boot. */
+  private static EbTxStore openEnforcing(Path dir) {
+    String prior = System.getProperty(EbTxClosureCheck.PROPERTY);
+    System.setProperty(EbTxClosureCheck.PROPERTY, "enforce");
+    try {
+      return open(dir);
+    } finally {
+      if (prior == null) {
+        System.clearProperty(EbTxClosureCheck.PROPERTY);
+      } else {
+        System.setProperty(EbTxClosureCheck.PROPERTY, prior);
+      }
+    }
+  }
+
   /**
    * Flip one byte of the first stored transaction on disk and recompute the record CRC, so the
    * store's own CRC check passes: corruption only a re-hash can see. The file holds one record.
@@ -165,7 +182,28 @@ final class Regression_bf3_stored_closure_rehash_on_restart {
   }
 
   @Test
-  void aCorruptedStoredClosureIsRefusedRefetchedAndPersistedAgain(@TempDir Path dir)
+  void byDefaultACorruptedStoredClosureIsCountedAndStillServed(@TempDir Path dir) throws Exception {
+    assertEquals(null, System.getProperty(EbTxClosureCheck.PROPERTY), "the default is under test");
+    try (EbTxStore first = open(dir)) {
+      first.put(ANNOUNCE_SLOT, EB_HASH, CLOSURE);
+    }
+    corruptUnderAValidCrc(dir);
+    long before = EbTxClosureCheck.mismatches();
+
+    try (EbTxStore restarted = open(dir)) {
+      Run run = foldAfterRestart(restarted);
+
+      assertEquals(0, run.fetches.get(), "MONITOR: the stored record is still served");
+      assertEquals(1, run.rec.folded);
+      assertEquals(CLOSURE.get(0)[0] ^ 0x01, run.rec.ebSeen.get(0)[0], "as before the fix");
+      assertTrue(restarted.closureCheckMismatches() >= 1, "but the corruption is counted");
+      assertTrue(EbTxClosureCheck.mismatches() > before, "in the node-wide metric too");
+      assertTrue(restarted.contains(ANNOUNCE_SLOT, EB_HASH), "and the entry is kept");
+    }
+  }
+
+  @Test
+  void withEnforceACorruptedStoredClosureIsRefusedRefetchedAndPersistedAgain(@TempDir Path dir)
       throws Exception {
     try (EbTxStore first = open(dir)) {
       first.put(ANNOUNCE_SLOT, EB_HASH, CLOSURE); // durable from an earlier run
@@ -173,7 +211,7 @@ final class Regression_bf3_stored_closure_rehash_on_restart {
     corruptUnderAValidCrc(dir);
     long before = EbTxClosureCheck.mismatches();
 
-    try (EbTxStore restarted = open(dir)) {
+    try (EbTxStore restarted = openEnforcing(dir)) {
       assertTrue(restarted.contains(ANNOUNCE_SLOT, EB_HASH), "the CRC alone still admits it");
 
       Run run = foldAfterRestart(restarted);
@@ -188,7 +226,7 @@ final class Regression_bf3_stored_closure_rehash_on_restart {
           "the write-through persisted the honest closure again (the bad entry was dropped)");
     }
 
-    try (EbTxStore healed = open(dir)) {
+    try (EbTxStore healed = openEnforcing(dir)) {
       Run run = foldAfterRestart(healed);
       assertEquals(0, run.fetches.get(), "after the heal the durable closure is held again");
       assertArrayEquals(CLOSURE.get(0), run.rec.ebSeen.get(0));
@@ -197,13 +235,13 @@ final class Regression_bf3_stored_closure_rehash_on_restart {
   }
 
   @Test
-  void anIntactStoredClosureIsHeldWithoutAFetch(@TempDir Path dir) {
+  void anIntactStoredClosureIsHeldWithoutAFetchEvenWithEnforce(@TempDir Path dir) {
     try (EbTxStore first = open(dir)) {
       first.put(ANNOUNCE_SLOT, EB_HASH, CLOSURE);
     }
     long before = EbTxClosureCheck.mismatches();
 
-    try (EbTxStore restarted = open(dir)) {
+    try (EbTxStore restarted = openEnforcing(dir)) {
       Run run = foldAfterRestart(restarted);
 
       assertEquals(0, run.fetches.get(), "an intact closure re-hashes to its key: held");
@@ -214,18 +252,22 @@ final class Regression_bf3_stored_closure_rehash_on_restart {
   }
 
   @Test
-  void monitorModeCountsButStillServesTheStoredClosure(@TempDir Path dir) {
+  void onlyAnExplicitEnforceRefusesWrongContentUnderAValidCrc(@TempDir Path dir) {
+    assertFalse(EbTxClosureCheck.enforce(null), "unset is MONITOR");
+    assertFalse(EbTxClosureCheck.enforce("monitor"));
+    assertFalse(EbTxClosureCheck.enforce("yes"), "anything but enforce is MONITOR");
+    assertTrue(EbTxClosureCheck.enforce(" ENFORCE "));
     List<byte[]> wrong = List.of(new byte[] {7, 7, 7});
-    try (EbTxStore store = new EbTxStore(dir)) {
-      store.setClosureCheck(EbTxClosureCheck::commits, EbTxClosureCheck.enforce("monitor"));
+    try (EbTxStore store = open(dir)) {
       store.put(ANNOUNCE_SLOT, EB_HASH, wrong); // valid CRC, wrong content
 
-      assertTrue(store.get(ANNOUNCE_SLOT, EB_HASH).isPresent(), "monitor serves it");
+      assertTrue(store.get(ANNOUNCE_SLOT, EB_HASH).isPresent(), "MONITOR (default) serves it");
       assertEquals(1, store.closureCheckMismatches(), "and counts it");
       assertTrue(store.contains(ANNOUNCE_SLOT, EB_HASH));
 
-      store.setClosureCheck(EbTxClosureCheck::commits, EbTxClosureCheck.enforce(null));
-      assertFalse(store.get(ANNOUNCE_SLOT, EB_HASH).isPresent(), "enforce (default) refuses it");
+      store.setClosureCheck(EbTxClosureCheck::ebHashOf, EbTxClosureCheck.enforce("enforce"));
+      assertFalse(store.get(ANNOUNCE_SLOT, EB_HASH).isPresent(), "enforce refuses it");
+      assertEquals(2, store.closureCheckMismatches());
       assertFalse(store.contains(ANNOUNCE_SLOT, EB_HASH), "and drops it from the index");
     }
   }

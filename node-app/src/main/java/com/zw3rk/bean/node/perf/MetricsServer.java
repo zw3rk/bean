@@ -731,8 +731,8 @@ public final class MetricsServer implements AutoCloseable {
         b,
         "bean_leios_eb_tx_store_rehash_mismatch_total",
         "Stored Leios EB closures whose bytes did not re-hash to the EB hash they are keyed under"
-            + " (local corruption; refused and re-acquired unless"
-            + " -Dcardano.bean.leios.ebTxStore.rehash=monitor; BF-3; cumulative)",
+            + " (local corruption; counted and still served by default, refused and re-acquired"
+            + " with -Dcardano.bean.leios.ebTxStore.rehash=enforce; BF-3; cumulative)",
         com.zw3rk.bean.node.leios.EbTxClosureCheck.mismatches());
     counter(
         b,

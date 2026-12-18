@@ -26,21 +26,26 @@ import java.util.concurrent.atomic.LongAdder;
 
 /**
  * BF-3: the commitment re-hash of a stored Endorser Block closure, attached to the durable {@link
- * EbTxStore} so no stored closure reaches the fold, the boot refold, the settled checkpointer or
- * N2C serving unless its bytes still commit to the EB hash it is keyed under.
+ * EbTxStore}: every keyed read of a stored closure — the fold, the boot refold, the settled
+ * checkpointer, N2C serving — re-hashes its bytes against the EB hash it is keyed under.
  *
  * <p>An EB is the CBOR map {@code {Blake2b-256(tx) => size(tx)}} in reference order and its hash is
  * Blake2b-256 of that map ({@link EndorserBlock#id}); every closure was deposited only after each
  * body hashed to its reference, so the stored bodies alone determine the EB hash. A record that no
- * longer does is local corruption: the store refuses it (reads it as not held, drops its index
- * entry) and the ordinary fetch path re-acquires authenticated bytes.
+ * longer does is local corruption.
  *
- * <p>{@code -Dcardano.bean.leios.ebTxStore.rehash=monitor} keeps serving such a record and only
- * counts it ({@link EbTxStore#closureCheckMismatches}); the default is {@code enforce}.
+ * <p><b>Default MONITOR (owner rule: count first).</b> A mismatch is counted ({@link #mismatches},
+ * {@code bean_leios_eb_tx_store_rehash_mismatch_total}) and logged with the EB key, the record's
+ * offset and the committed vs re-hashed EB hash, and the record is still served as before. {@code
+ * -Dcardano.bean.leios.ebTxStore.rehash=enforce} refuses it instead: read as not held, its index
+ * entry dropped, re-acquired by the ordinary fetch path and persisted again. Stricter than
+ * upstream, which does not re-hash its LeiosDb on use; records keyed under an EB hash from bean's
+ * retired fixed-width EB encoder would be refused, and a refused certified closure holds the CertRB
+ * fold. The default flips to enforce only after a zero-mismatch monitor run on darwin-2's store.
  */
 public final class EbTxClosureCheck {
 
-  /** The mode property: {@code enforce} (default) or {@code monitor}. */
+  /** The mode property: {@code monitor} (default) or {@code enforce}. */
   public static final String PROPERTY = "cardano.bean.leios.ebTxStore.rehash";
 
   private EbTxClosureCheck() {}
@@ -54,32 +59,33 @@ public final class EbTxClosureCheck {
 
   /** Whether {@code ebHash} is the hash of the EB whose closure is {@code txs}. */
   public static boolean commits(byte[] ebHash, List<byte[]> txs) {
+    return Arrays.equals(ebHashOf(txs), ebHash);
+  }
+
+  /**
+   * The EB hash {@code txs} commits to: {@link EndorserBlock#id} over {@code (Blake2b-256(tx),
+   * tx.length)}; {@code null} when no EB can reference them (e.g. over the reference ceiling).
+   */
+  public static byte[] ebHashOf(List<byte[]> txs) {
     try {
       List<EndorserBlock.TxRef> refs = new ArrayList<>(txs.size());
       for (byte[] tx : txs) {
         refs.add(new EndorserBlock.TxRef(Blake2b.hash256(tx), tx.length));
       }
-      return Arrays.equals(new EndorserBlock(refs).id(), ebHash);
+      return new EndorserBlock(refs).id();
     } catch (RuntimeException notAnEb) {
-      return false; // e.g. over the reference ceiling: no EB commits to it
+      return null;
     }
   }
 
   /** Attach the re-hash to {@code store} in the mode {@link #PROPERTY} selects. */
   public static void attach(EbTxStore store) {
     store.setClosureCheck(
-        (ebHash, txs) -> {
-          boolean commits = commits(ebHash, txs);
-          if (!commits) {
-            MISMATCHES.increment();
-          }
-          return commits;
-        },
-        enforce(System.getProperty(PROPERTY)));
+        EbTxClosureCheck::ebHashOf, enforce(System.getProperty(PROPERTY)), MISMATCHES::increment);
   }
 
-  /** {@code monitor} (any case) counts only; anything else, including unset, enforces. */
+  /** Only {@code enforce} (any case) refuses; anything else, including unset, is MONITOR. */
   static boolean enforce(String mode) {
-    return !"monitor".equalsIgnoreCase(mode == null ? "" : mode.trim());
+    return "enforce".equalsIgnoreCase(mode == null ? "" : mode.trim());
   }
 }
