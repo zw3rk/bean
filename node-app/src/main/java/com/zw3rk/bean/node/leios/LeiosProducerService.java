@@ -2483,25 +2483,9 @@ public final class LeiosProducerService {
     if (inForce.committeeSize() == capturedSize) {
       return inForce;
     }
-    return new LeiosParams(
-        inForce.lHdr(),
-        inForce.lVote(),
-        inForce.lDiff(),
-        inForce.sizeRb(),
-        inForce.sizeEb(),
-        inForce.sizeEbTx(),
-        inForce.sigmaCNum(),
-        inForce.sigmaCDen(),
-        inForce.tauNum(),
-        inForce.tauDen(),
-        capturedSize,
-        inForce.minCertificationGap(),
-        inForce.slotLengthMs(),
-        inForce.enactedSizeEb(),
-        // The governed keys 40/41 as enacted, not rebuilt from the rounded slot counts (key 41 =
-        // 3800 ms would come back as 4000).
-        inForce.announcementPeriodMs(),
-        inForce.votePeriodMs());
+    // Every value as in force, the governed periods 40/41/42 exact (rebuilding from the rounded
+    // slot counts would turn key 41 = 3800 ms into 4000).
+    return inForce.withCommitteeSize(capturedSize);
   }
 
   /**
