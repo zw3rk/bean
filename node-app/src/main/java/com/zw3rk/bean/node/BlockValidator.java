@@ -65,8 +65,10 @@ import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.blockfetch.FetchedBlockVerifier;
 import com.zw3rk.bean.network.protocols.era.Era;
+import com.zw3rk.bean.plutus.uplc.ExBudget;
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.EnumMap;
@@ -2755,6 +2757,13 @@ public final class BlockValidator {
     // WB-11: the era floor travels with the major: a Conway-born chain at ledger major 8 still
     // enforces the era-indexed rules (per-block ref-script cap). 0 on paths with no birth era.
     validator.setEraFloorMajor(eraFloorMajor);
+    // A decoded transaction that can run a PlutusV4 reference script is judged by the Dijkstra
+    // phase 2 in phase 1's inline evaluation too (see runsOnDijkstraPhase2).
+    if (generation.atLeast(LeiosPrototype.W42)) {
+      validator.setEraPhase2(
+          (bt, utxo, params, st, major) ->
+              dijkstraPhase2Verdict(bt, utxo, params, st, major, generation));
+    }
     // L-PRET: the POOL retirement-epoch bound resolves the current epoch from the block's own slot.
     // N20: a fork has no epochOfSlot and uses the map of the validator it was forked from.
     validator.setEpochOfSlot(epochOfSlot != null ? epochOfSlot : retirementEpochOfSlot);
@@ -4396,6 +4405,23 @@ public final class BlockValidator {
                   .resolve(input -> Optional.ofNullable(working.get(input)))
               : null;
       boolean missingInputs = resolved != null && !resolved.missing().isEmpty();
+      if (!missingInputs && runsOnDijkstraPhase2(bt, working, generation)) {
+        // A decoded transaction that can run a PlutusV4 reference script: the Conway evaluator
+        // has no PlutusV4 context, so the Dijkstra rules judge it, as they judge a V4 witness
+        // script (tx 6d9361fd, block 90becbee, slot 1310571: a V4 MINT the network adopted).
+        PreDecodedHierarchy pre = PreDecodedHierarchy.decode(bt, generation);
+        dijkstraPhase2(
+            bt,
+            pre.decoded(),
+            pre.decodeError(),
+            btRedeemers,
+            rules,
+            blockSlot,
+            working,
+            perTx.get(txIndex),
+            blockExUnitsExceeded);
+        continue;
+      }
       if (missingInputs) {
         // P1-PAR: recorded for pass 3 so refusal lines and messages keep transaction order.
         phase2JobForTx[txIndex] =
@@ -4803,6 +4829,80 @@ public final class BlockValidator {
       }
     }
     produceLevels(decoded, bt.valid(), working);
+  }
+
+  /**
+   * Whether a transaction the Conway decoder read is judged by {@link DijkstraPhase2} all the same:
+   * from {@link LeiosPrototype#W42}, one with redeemers that can run a PlutusV4 reference script
+   * resolved in {@code utxo} ({@link Phase2Validator#hasPlutusV4ReferenceScript}). Upstream runs
+   * every script of a Dijkstra transaction under the Dijkstra context, whether the script is a
+   * witness or a reference script, for every purpose ({@code 7e72138b4b} {@code
+   * Dijkstra/TxInfo.hs:292-324, :567-620, :955-990}); bean's Conway evaluator has no PlutusV4
+   * context. Below W42 no PlutusV4 script runs on the chain this node judges.
+   */
+  static boolean runsOnDijkstraPhase2(
+      ConwayBlockBody.BlockTransaction bt,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      LeiosPrototype generation) {
+    return bt.decoded()
+        && generation.atLeast(LeiosPrototype.W42)
+        && !bt.witnessSet().redeemers().isEmpty()
+        && Phase2Validator.hasPlutusV4ReferenceScript(bt.tx(), utxo);
+  }
+
+  /**
+   * The leg validator's era phase 2 ({@link LedgerValidator#setEraPhase2}): the {@link
+   * DijkstraPhase2} verdict on a decoded transaction that can run a PlutusV4 reference script, in
+   * the {@link Phase2Validator.Result} form that phase 1's is_valid binding reads. A transaction
+   * the Dijkstra decoder refuses, or whose evaluation throws, is a collection failure (never
+   * valid), so is_valid = true is refused, as {@link #dijkstraPhase2} reports it.
+   */
+  static Phase2Validator.Result dijkstraPhase2Verdict(
+      ConwayBlockBody.BlockTransaction bt,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      ProtocolParams params,
+      SlotTime slotTime,
+      int protocolMajor,
+      LeiosPrototype generation) {
+    DijkstraPhase2.Result r;
+    try {
+      r =
+          DijkstraPhase2.evaluate(
+              BlockHierarchyJudge.decode(bt, generation), utxo, params, slotTime, protocolMajor);
+    } catch (RuntimeException e) {
+      return Phase2Validator.Result.planInvalid("Dijkstra phase 2 not judged: " + e, e);
+    }
+    if (!r.collected()) {
+      List<String> errors = new ArrayList<>();
+      BitSet failed = new BitSet();
+      for (DijkstraPhase2.CollectError e : r.collectErrors()) {
+        errors.add(e.failure() + " " + e.tag() + "#" + e.index() + ": " + e.detail());
+      }
+      failed.set(0);
+      return Phase2Validator.Result.planInvalid(errors, failed);
+    }
+    List<String> errors = new ArrayList<>();
+    BitSet failed = new BitSet();
+    long cpu = 0;
+    long mem = 0;
+    List<DijkstraPhase2.ScriptRun> runs = r.runs();
+    for (int i = 0; i < runs.size(); i++) {
+      DijkstraPhase2.ScriptRun run = runs.get(i);
+      if (run.budget() != null) {
+        cpu = saturatingAdd(cpu, run.budget().cpu());
+        mem = saturatingAdd(mem, run.budget().memory());
+      }
+      if (!run.passed()) {
+        failed.set(i);
+        errors.add(run.tag() + "#" + run.index() + " Plutus" + run.language() + ": " + run.error());
+      }
+    }
+    return new Phase2Validator.Result(r.valid(), true, errors, new ExBudget(cpu, mem), failed);
+  }
+
+  private static long saturatingAdd(long a, long b) {
+    long sum = a + b;
+    return ((a ^ sum) & (b ^ sum)) < 0 ? Long.MAX_VALUE : sum;
   }
 
   private static void monitorDijkstraHorizon(

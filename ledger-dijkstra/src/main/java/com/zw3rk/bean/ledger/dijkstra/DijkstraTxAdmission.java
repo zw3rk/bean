@@ -25,6 +25,7 @@ import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.Phase2Validator;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.SlotTime;
@@ -312,6 +313,26 @@ public final class DijkstraTxAdmission implements TxAdmissionSeam {
     }
     DijkstraTx.DecodedTransaction decoded = decodeFromTx(tx, generation());
     return DijkstraPhase2.hasPlutus(decoded, working, CACHED_DECODE.get().witnessCache());
+  }
+
+  /**
+   * Every claimed transaction, and from {@link #EARLIEST_ADMISSION_GENERATION} a Conway-shaped one
+   * with redeemers that can run a PlutusV4 reference script ({@link
+   * Phase2Validator#hasPlutusV4ReferenceScript}): its scripts run under the Dijkstra context, which
+   * only {@link DijkstraPhase2} builds. Its phase 1 stays the mempool's Conway path.
+   */
+  @Override
+  public boolean judgesPhase2(Mempool.Tx tx, Map<Transaction.Input, UtxoEntry> working) {
+    if (claims(tx)) {
+      return true;
+    }
+    return tx != null
+        && admitsIn(generation())
+        && tx.rawBody() != null
+        && tx.transaction() != null
+        && tx.witnessSet() != null
+        && !tx.witnessSet().redeemers().isEmpty()
+        && Phase2Validator.hasPlutusV4ReferenceScript(tx.transaction(), working);
   }
 
   @Override

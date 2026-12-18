@@ -1107,6 +1107,56 @@ public final class LedgerValidator implements AdmissionRules {
   /** See {@link #setPlutusV4WitnessScripts}. */
   private List<WitnessSet.PlutusScript> plutusV4WitnessScripts = List.of();
 
+  /**
+   * The era's phase 2 for a block transaction this validator's {@link Phase2Validator} cannot
+   * judge: one that can run a PlutusV4 reference script ({@link
+   * Phase2Validator#hasPlutusV4ReferenceScript}). Implemented in {@code node-app} over {@code
+   * ledger-dijkstra}'s {@code DijkstraPhase2}, which {@code ledger-conway} cannot depend on.
+   */
+  @FunctionalInterface
+  public interface EraPhase2 {
+    /**
+     * The era's phase-2 verdict on {@code blockTx}.
+     *
+     * @param utxo the state the transaction's inputs and reference inputs resolve in
+     * @param slotTime the slot-to-time map phase 2 judges the validity interval with
+     */
+    Phase2Validator.Result evaluate(
+        ConwayBlockBody.BlockTransaction blockTx,
+        Map<Transaction.Input, UtxoEntry> utxo,
+        ProtocolParams pparams,
+        SlotTime slotTime,
+        int protocolMajor);
+  }
+
+  /** See {@link #setEraPhase2}; null judges every transaction with {@link Phase2Validator}. */
+  private EraPhase2 eraPhase2;
+
+  /**
+   * Install the era's phase 2 (see {@link EraPhase2}). {@link #applyBlockTransaction} hands it
+   * every transaction that can run a PlutusV4 reference script, instead of {@link
+   * Phase2Validator}, and binds is_valid to its verdict exactly as to the Conway one. Unset (every
+   * pre-Dijkstra and non-Leios path), a transaction never holds a PlutusV4 reference script.
+   */
+  public void setEraPhase2(EraPhase2 eraPhase2) {
+    this.eraPhase2 = eraPhase2;
+  }
+
+  /**
+   * The era's phase-2 verdict on {@code blockTx} when it can run a PlutusV4 reference script and an
+   * era phase 2 is installed; null otherwise.
+   */
+  private Phase2Validator.Result eraPhase2(
+      ConwayBlockBody.BlockTransaction blockTx, OptionalLong slot) {
+    if (eraPhase2 == null
+        || blockTx.witnessSet().redeemers().isEmpty()
+        || !Phase2Validator.hasPlutusV4ReferenceScript(blockTx.tx(), utxo)) {
+      return null;
+    }
+    phase2Evaluations++;
+    return eraPhase2.evaluate(blockTx, utxo, pparams, phase2SlotTime(slot), protocolMajor);
+  }
+
   /** See {@link #setOrderedGuards}. */
   private List<Credential> orderedGuards = List.of();
 
@@ -2503,8 +2553,13 @@ public final class LedgerValidator implements AdmissionRules {
     requireScriptIntegrity(blockTx, scriptPlan);
     // M5: evaluate Plutus phase-2 scripts. Deferred-authorized for now — all scripts
     // pass until full ScriptContext construction and per-redeemer evaluation is wired.
-    Phase2Validator.Result phase2;
-    if (reuse) {
+    // A transaction that can run a PlutusV4 reference script is judged by the era's phase 2
+    // (#setEraPhase2): this evaluator has no PlutusV4 context, and failing that script here would
+    // contradict the network (tx 6d9361fd, block 90becbee, slot 1310571, magic 164).
+    Phase2Validator.Result phase2 = eraPhase2(blockTx, slot);
+    if (phase2 != null) {
+      // judged by the era's rules; a prevalidated Conway verdict is never used for it
+    } else if (reuse) {
       phase2Reuses++;
       monitorPhase2Horizon(tx, blockTx.witnessSet(), slot);
       phase2 = prevalidated.result();
@@ -3196,7 +3251,8 @@ public final class LedgerValidator implements AdmissionRules {
       Transaction tx, WitnessSet witnesses, OptionalLong slot) {
     if (getClass() != LedgerValidator.class
         || !orderedGuards.isEmpty()
-        || !plutusV4WitnessScripts.isEmpty()) return null;
+        || !plutusV4WitnessScripts.isEmpty()
+        || Phase2Validator.hasPlutusV4ReferenceScript(tx, utxo)) return null;
     Map<Transaction.Input, List<Object>> inputs = new HashMap<>();
     for (Transaction.Input input : tx.readInputs()) {
       UtxoEntry entry = utxo.get(input);
@@ -3271,6 +3327,9 @@ public final class LedgerValidator implements AdmissionRules {
     }
     if (TxLevelProjection.active().isHierarchy(blockTx.bodyBytes())) {
       return null;
+    }
+    if (Phase2Validator.hasPlutusV4ReferenceScript(tx, utxo)) {
+      return null; // the era's phase 2 judges it (#setEraPhase2), never a Conway verdict
     }
     Map<Transaction.Input, List<Object>> inputs = new HashMap<>();
     for (Transaction.Input input : tx.readInputs()) {

@@ -9492,7 +9492,11 @@ public final class Mempool {
       boolean scriptPlanEnforce,
       TxAdmissionSeam seam,
       Phase2ReuseCache reuse) {
-    if (seam != null && protocolMajor >= DIJKSTRA_PROTOCOL_MAJOR && seam.claims(tx)) {
+    // A Conway-shaped transaction that can run a PlutusV4 reference script is the era seam's too:
+    // this evaluator has no PlutusV4 context (tx 6d9361fd, magic 164, a V4 MINT).
+    if (seam != null
+        && protocolMajor >= DIJKSTRA_PROTOCOL_MAJOR
+        && seam.judgesPhase2(tx, working)) {
       try {
         TxAdmissionSeam.Phase2Outcome out =
             seam.evaluatePhase2(tx, pparams, working, slotTime, protocolMajor);
