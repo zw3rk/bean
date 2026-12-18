@@ -262,7 +262,9 @@ public final class LeiosLateVoteGate {
         return Outcome.DROP;
       }
       default -> {
-        cache.record(vote, LeiosInvalidVoteCache.Kind.LATE, now);
+        // Not cached: no pairing was spent, so a cache entry saves nothing, and free entries
+        // would let a peer roll the bounded cache and evict INVALID verdicts. The clock alone
+        // drops the replay again.
         lateDroppedUnverifiable.incrementAndGet();
         return Outcome.DROP;
       }
