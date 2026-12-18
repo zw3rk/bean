@@ -525,23 +525,27 @@ public final class RelayUpstreamClient {
       violationCloses =
           nextViolationCloses(
               violationCloses, violation, (System.nanoTime() - sessionStartNanos) / 1_000_000L);
-      long waitMillis;
-      if (violationCloses > 0) {
-        waitMillis = violationBackoffMillis(reconnectBackoffMillis, violationCloses, jitter());
-        if (violation) {
-          LOG.log(
-              System.Logger.Level.WARNING,
-              String.format(
-                  "producer: relay %s:%d link closed on a protocol violation (%d in a row);"
-                      + " redialling in %d ms",
-                  relayHost, relayPort, violationCloses, waitMillis));
-        }
-      } else {
-        waitMillis = backoffMillis(reconnectBackoffMillis, failedDials, jitter());
+      long waitMillis =
+          redialWaitMillis(
+              violation, violationCloses, reconnectBackoffMillis, failedDials, jitter());
+      if (violation) {
+        VIOLATION_CLOSES.increment();
       }
+      VIOLATION_BACKOFF_MS.put(relayHost + ":" + relayPort, violation ? waitMillis : 0L);
+      LOG.log(
+          violation ? System.Logger.Level.WARNING : System.Logger.Level.INFO,
+          String.format(
+              "producer: relay %s:%d redialling in %d ms (%s)",
+              relayHost,
+              relayPort,
+              waitMillis,
+              violation
+                  ? "the link closed on a protocol violation, " + violationCloses + " in a row"
+                  : "ordinary backoff, " + failedDials + " failed dial(s)"));
       if (!sleep(running, waitMillis)) {
         return; // interrupted during backoff
       }
+      VIOLATION_BACKOFF_MS.put(relayHost + ":" + relayPort, 0L);
     }
   }
 
@@ -582,15 +586,48 @@ public final class RelayUpstreamClient {
       "cardano.bean.relay.violationCleanResetMillis";
 
   /**
-   * The consecutive violation closes after a session: one more on a violation close; zero after a
-   * session that ran clean for {@link #VIOLATION_CLEAN_RESET_PROPERTY}; otherwise unchanged, so a
-   * short clean session between two violations does not reset the backoff.
+   * The consecutive violation closes after a session. A session that ran clean for {@link
+   * #VIOLATION_CLEAN_RESET_PROPERTY} starts the count afresh: a violation after it is the first in
+   * a row, an ordinary close resets to zero. A shorter session keeps the count, and a violation
+   * adds one, so a short clean session between two violations does not reset the backoff and a
+   * bad tx every few hours never builds the count up.
    */
   static int nextViolationCloses(int closes, boolean violation, long sessionMillis) {
+    boolean clean = sessionMillis >= Long.getLong(VIOLATION_CLEAN_RESET_PROPERTY, 600_000L);
     if (violation) {
-      return closes + 1;
+      return clean ? 1 : closes + 1;
     }
-    return sessionMillis >= Long.getLong(VIOLATION_CLEAN_RESET_PROPERTY, 600_000L) ? 0 : closes;
+    return clean ? 0 : closes;
+  }
+
+  /**
+   * The wait before the next dial: the violation backoff only when THIS close was a violation
+   * close; any other end (a relay redeploy, a prober reap, a failed dial) waits the ordinary {@link
+   * #backoffMillis}, whatever the violation count.
+   */
+  static long redialWaitMillis(
+      boolean violation, int violationCloses, long base, int failedDials, double unit) {
+    return violation
+        ? violationBackoffMillis(base, violationCloses, unit)
+        : backoffMillis(base, failedDials, unit);
+  }
+
+  /** Backhaul links closed on a protocol violation, node-wide ({@code /metrics}). */
+  private static final java.util.concurrent.atomic.LongAdder VIOLATION_CLOSES =
+      new java.util.concurrent.atomic.LongAdder();
+
+  /** Per relay {@code host:port}: the violation backoff now running, ms; 0 when none. */
+  private static final java.util.Map<String, Long> VIOLATION_BACKOFF_MS =
+      new java.util.concurrent.ConcurrentHashMap<>();
+
+  /** Backhaul links closed on a protocol violation since boot. */
+  public static long violationCloses() {
+    return VIOLATION_CLOSES.sum();
+  }
+
+  /** Per relay, the violation backoff of its current redial wait in ms (0 when ordinary). */
+  public static java.util.Map<String, Long> violationBackoffMs() {
+    return new java.util.TreeMap<>(VIOLATION_BACKOFF_MS);
   }
 
   /**

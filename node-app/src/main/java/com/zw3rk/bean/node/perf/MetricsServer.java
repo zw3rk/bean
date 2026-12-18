@@ -178,6 +178,40 @@ public final class MetricsServer implements AutoCloseable {
         b, "bean_quarantine_dropped_total", "Quarantine items dropped", q.dropped());
   }
 
+  /**
+   * OWNER 2026-12-18 (B): the poison txid set (size, offers skipped) and the producer backhaul's
+   * violation closes and the violation backoff each relay link is waiting now (0 when none).
+   */
+  static void poisonAndViolationMetrics(StringBuilder b) {
+    com.zw3rk.bean.network.protocols.txsubmission2.PoisonTxIds poison =
+        com.zw3rk.bean.network.protocols.txsubmission2.PoisonTxIds.installed();
+    b.append("# HELP bean_txsub_poison_size Txids held as poison (expired ones until touched)\n");
+    b.append("# TYPE bean_txsub_poison_size gauge\n");
+    b.append("bean_txsub_poison_size ").append(poison.size()).append('\n');
+    b.append("# HELP bean_txsub_poison_hits_total Offers of a poison txid not fetched\n");
+    b.append("# TYPE bean_txsub_poison_hits_total counter\n");
+    b.append("bean_txsub_poison_hits_total ").append(poison.hits()).append('\n');
+    b.append(
+        "# HELP bean_relay_violation_closes_total Backhaul links closed on a protocol"
+            + " violation\n");
+    b.append("# TYPE bean_relay_violation_closes_total counter\n");
+    b.append("bean_relay_violation_closes_total ")
+        .append(com.zw3rk.bean.node.relay.RelayUpstreamClient.violationCloses())
+        .append('\n');
+    b.append(
+        "# HELP bean_relay_violation_backoff_ms The violation backoff a relay link is waiting"
+            + " now, 0 when none\n");
+    b.append("# TYPE bean_relay_violation_backoff_ms gauge\n");
+    for (Map.Entry<String, Long> e :
+        com.zw3rk.bean.node.relay.RelayUpstreamClient.violationBackoffMs().entrySet()) {
+      b.append("bean_relay_violation_backoff_ms{relay=\"")
+          .append(escapeLabel(e.getKey()))
+          .append("\"} ")
+          .append(e.getValue())
+          .append('\n');
+    }
+  }
+
   private static void quarantineCounter(
       StringBuilder b, String name, String help, Map<String, Long> byProtocol) {
     b.append("# HELP ").append(name).append(' ').append(help).append(", by protocol\n");
@@ -792,6 +826,7 @@ public final class MetricsServer implements AutoCloseable {
     peerThreadFailures(b, PeerThreadFailures.shared().counts());
     txDiffuseFailures(b, TxDiffuseFailures.shared().counts());
     quarantineCounters(b, com.zw3rk.bean.network.mux.Quarantine.installed());
+    poisonAndViolationMetrics(b);
     chainSyncTimeoutEvictions(
         b,
         com.zw3rk.bean.network.protocols.chainsync.ChainSyncTimeoutEvictions.shared()

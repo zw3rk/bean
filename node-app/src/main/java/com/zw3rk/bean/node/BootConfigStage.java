@@ -526,9 +526,11 @@ final class BootConfigStage {
     Path dbDir = cfg.dbDir() != null ? cfg.dbDir() : Path.of("db", network);
     Files.createDirectories(dbDir);
     installQuarantine(dbDir);
-    // OWNER 2026-12-18 (B): txids whose bodies broke a tx-submission2 session are not fetched again
-    // for a while, so a peer re-offering them cannot cycle the link after the violation closes it.
-    if (Boolean.parseBoolean(System.getProperty("cardano.bean.txsub.poison.enabled", "true"))) {
+    // OWNER 2026-12-18 (B): on a producer, txids whose bodies broke a tx-submission2 session are
+    // not fetched again for a while, so a relay re-offering them cannot cycle the backhaul after
+    // the violation closes it. Other boots run without the set (PoisonTxIds javadoc).
+    if (producerMode
+        && Boolean.parseBoolean(System.getProperty("cardano.bean.txsub.poison.enabled", "true"))) {
       com.zw3rk.bean.network.protocols.txsubmission2.PoisonTxIds.install(
           com.zw3rk.bean.network.protocols.txsubmission2.PoisonTxIds.fromSystemProperties());
     }

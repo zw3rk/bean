@@ -794,7 +794,7 @@ public final class TxSubmission2Server implements Responders.Restartable {
    * (ouroboros-network ProtocolTimeLimits: shortWait). A breach ends the session.
    */
   private void awaitAndDeliverBodies(List<TxSubmission2Message.TxIdAndSize> toRequest) {
-    TxSubmission2Message.ReplyTxs txs = awaitBodies(toRequest.size());
+    TxSubmission2Message.ReplyTxs txs = null;
     // D1: a provider may legitimately return FEWER transactions than requested — a tx can be
     // committed or evicted between announcing its id and the body being asked for. bean's OWN
     // provider does exactly this: TxSubmission2Client.serve skips an entry it no longer holds
@@ -806,15 +806,17 @@ public final class TxSubmission2Server implements Responders.Restartable {
     // magic-164, 2026-08-29). An omitted id is simply not delivered this round; the peer may
     // re-announce it later. MORE bodies than requested is still a fault: the peer owes us a
     // subset, never a superset.
-    boolean enforceBinding = owner(consumer::enforceReturnedTxBinding);
     List<Integer> answered;
     try {
+      txs = awaitBodies(toRequest.size());
+      boolean enforceBinding = owner(consumer::enforceReturnedTxBinding);
       answered = verifyReply(toRequest, txs, enforceBinding);
     } catch (RuntimeException fault) {
       // A broken reply closes the connection (run); keep the peer's redial from fetching the same
-      // bodies again and cycling the link (OWNER 2026-12-18).
-      if (Responders.isPeerFault(fault)) {
-        PoisonTxIds.onBadReply(toRequest, txs, peer);
+      // bodies again and cycling the link (OWNER 2026-12-18). A reply that did not decode at all
+      // (txs still null) poisons the whole request; see PoisonTxIds#onBadReply.
+      if (poisonsOn(fault)) {
+        PoisonTxIds.onBadReply(toRequest, txs, peer, fault);
       }
       throw fault;
     }
@@ -873,15 +875,30 @@ public final class TxSubmission2Server implements Responders.Restartable {
           }
         }
         if (match == null) {
-          throw Quarantine.attach(
-              new TxNotRequestedException(
-                  "provider returned a tx body we did not request "
-                      + describeTx(tx, txs.eraOf(t))),
-              tx,
-              "a tx of MsgReplyTxs whose id was not requested",
-              txs.eraOf(t));
+          // A requested id served under another era arm names that id; an unrequested id names
+          // none (PoisonTxIds poisons nothing for it, the redial backoff covers a repeat).
+          List<byte[]> armMismatch = new ArrayList<>();
+          for (TxSubmission2Message.TxIdAndSize asked : toRequest) {
+            if (Arrays.equals(asked.txId(), returnedId)) {
+              armMismatch.add(returnedId);
+              break;
+            }
+          }
+          throw PoisonTxIds.offending(
+              Quarantine.attach(
+                  new TxNotRequestedException(
+                      "provider returned a tx body we did not request "
+                          + describeTx(tx, txs.eraOf(t))),
+                  tx,
+                  "a tx of MsgReplyTxs whose id was not requested",
+                  txs.eraOf(t)),
+              armMismatch);
         }
-        verifyReturnedTx(match, returnedId);
+        try {
+          verifyReturnedTx(match, returnedId);
+        } catch (RuntimeException wrongBody) {
+          throw PoisonTxIds.offending(wrongBody, List.of(returnedId));
+        }
       }
     }
     return answered;
@@ -948,10 +965,28 @@ public final class TxSubmission2Server implements Responders.Restartable {
               + "s");
     }
     if (!(txsReply instanceof TxSubmission2Message.ReplyTxs txs)) {
-      throw new ProtocolException(
+      throw new UnexpectedReply(
           "expected TxSubmission2 MsgReplyTxs, got " + txsReply.getClass().getSimpleName());
     }
     return txs;
+  }
+
+  /** A well-formed message of the wrong kind where {@code MsgReplyTxs} was owed. */
+  static final class UnexpectedReply extends ProtocolException {
+    UnexpectedReply(String message) {
+      super(message);
+    }
+  }
+
+  /**
+   * Whether a fault on the way to and through a {@code MsgReplyTxs} poisons txids: a peer's codec
+   * or protocol fault in the reply, but not a quiet peer ({@link IngestWedged}) and not a wrong
+   * kind of message, which concern no tx.
+   */
+  static boolean poisonsOn(RuntimeException fault) {
+    return Responders.isPeerFault(fault)
+        && !(fault instanceof IngestWedged)
+        && !(fault instanceof UnexpectedReply);
   }
 
   /**

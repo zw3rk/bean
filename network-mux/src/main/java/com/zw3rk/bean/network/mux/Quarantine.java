@@ -57,7 +57,9 @@ import java.util.concurrent.atomic.LongAdder;
  *
  * <p>{@link #quarantine} never throws into the protocol path. Peer bytes are public chain or
  * mempool data; nothing local is written. One process-wide instance ({@link #installed()}),
- * disabled until the node installs one beside its db; the relays and the tests run disabled.
+ * disabled unless installed: every bean node boot installs one at {@code <db-dir>/quarantine}
+ * (BootConfigStage; {@code -Dcardano.bean.quarantine.enabled=false} skips it). bean-relay, a
+ * separate application, and the tests run disabled unless they install one.
  */
 public final class Quarantine {
 
@@ -72,22 +74,32 @@ public final class Quarantine {
   /** At most this many bytes of an item go to the violation line and the sidecar as hex. */
   public static final int PREFIX_BYTES = 64;
 
-  /** The bounds. */
-  public record Config(int maxItemBytes, int maxFiles, long maxTotalBytes, int queueCapacity) {
+  /**
+   * The bounds. {@code maxQueuedBytes} caps the copies waiting for the writer, so a burst of large
+   * items cannot hold {@code queueCapacity × maxItemBytes} on the heap.
+   */
+  public record Config(
+      int maxItemBytes, int maxFiles, long maxTotalBytes, int queueCapacity, long maxQueuedBytes) {
 
-    /** 4 MiB per item, 2000 items, 512 MiB in all, 256 queued writes. */
-    public static final Config DEFAULTS = new Config(4 << 20, 2000, 512L << 20, 256);
+    /** 4 MiB per item, 2000 items, 512 MiB in all, 256 queued writes holding at most 64 MiB. */
+    public static final Config DEFAULTS = new Config(4 << 20, 2000, 512L << 20, 256, 64L << 20);
+
+    /** As the canonical constructor, with the default queued-bytes budget. */
+    public Config(int maxItemBytes, int maxFiles, long maxTotalBytes, int queueCapacity) {
+      this(maxItemBytes, maxFiles, maxTotalBytes, queueCapacity, 64L << 20);
+    }
 
     /**
      * The defaults, each overridden by {@code -Dcardano.bean.quarantine.maxItemBytes}, {@code
-     * .maxFiles}, {@code .maxTotalBytes} and {@code .queue}.
+     * .maxFiles}, {@code .maxTotalBytes}, {@code .queue} and {@code .maxQueuedBytes}.
      */
     public static Config fromSystemProperties() {
       return new Config(
           (int) longProperty("maxItemBytes", DEFAULTS.maxItemBytes),
           (int) longProperty("maxFiles", DEFAULTS.maxFiles),
           longProperty("maxTotalBytes", DEFAULTS.maxTotalBytes),
-          (int) longProperty("queue", DEFAULTS.queueCapacity));
+          (int) longProperty("queue", DEFAULTS.queueCapacity),
+          longProperty("maxQueuedBytes", DEFAULTS.maxQueuedBytes));
     }
   }
 
@@ -104,13 +116,17 @@ public final class Quarantine {
       Throwable failure,
       String note) {}
 
-  /** Where an item went. {@code file} is null when the write was dropped. */
-  public record Receipt(Path file, String sha256, String prefixHex, int length, boolean duplicate) {
+  /**
+   * Where an item went. {@code file} is null when the write was dropped; {@code pending} while the
+   * writer has not written it yet (it may still be dropped by a failed write).
+   */
+  public record Receipt(
+      Path file, String sha256, String prefixHex, int length, boolean duplicate, boolean pending) {
 
-    /** For a log line: file, sha256, length and the hex prefix. */
+    /** For a log line: file (or pending/dropped), sha256, length and the hex prefix. */
     public String describe() {
       return "quarantine="
-          + (file == null ? "dropped" : file.toString())
+          + (file == null ? "dropped" : file + (pending ? " (pending)" : ""))
           + " sha256="
           + sha256
           + " len="
@@ -245,6 +261,8 @@ public final class Quarantine {
   private final ArrayDeque<Entry> oldestFirst = new ArrayDeque<>(); // guarded by itself
   private long totalBytes; // guarded by oldestFirst
   private final Map<String, LongAdder[]> counters = new ConcurrentHashMap<>();
+  private final java.util.concurrent.atomic.AtomicLong queuedBytes =
+      new java.util.concurrent.atomic.AtomicLong();
   private volatile Thread worker;
 
   /** One stored item: its files and the sidecar fields a repeat rewrites. */
@@ -254,6 +272,7 @@ public final class Quarantine {
     final long bytes;
     final String sidecarBase; // the JSON object without its closing brace
     long repeats;
+    volatile boolean written;
 
     Entry(Path data, Path sidecar, long bytes, String sidecarBase) {
       this.data = data;
@@ -317,7 +336,7 @@ public final class Quarantine {
       if (known != null) {
         count(protocol, 1);
         offer(protocol, () -> repeat(known));
-        return new Receipt(known.data, sha, prefix, len, true);
+        return new Receipt(known.data, sha, prefix, len, true, !known.written);
       }
       Instant now = Instant.now();
       String base =
@@ -333,15 +352,31 @@ public final class Quarantine {
       byte[] copy = java.util.Arrays.copyOfRange(buf, off, off + stored);
       String sidecarBase = sidecarBase(item, now, sha, prefix, len, stored);
       Entry entry = new Entry(data, dir.resolve(base + ".json"), stored, sidecarBase);
-      if (bySha12.putIfAbsent(sha12, entry) != null) {
+      Entry raced = bySha12.putIfAbsent(sha12, entry);
+      if (raced != null) {
         count(protocol, 1);
-        return new Receipt(bySha12.get(sha12).data, sha, prefix, len, true);
+        return new Receipt(raced.data, sha, prefix, len, true, !raced.written);
       }
-      if (!offer(protocol, () -> write(entry, copy, protocol, item, sha, prefix, len))) {
+      if (queuedBytes.addAndGet(stored) > config.maxQueuedBytes()) {
+        queuedBytes.addAndGet(-stored);
+        count(protocol, 2);
         bySha12.remove(sha12, entry);
-        return new Receipt(null, sha, prefix, len, false);
+        return new Receipt(null, sha, prefix, len, false, false);
       }
-      return new Receipt(data, sha, prefix, len, false);
+      Runnable task =
+          () -> {
+            try {
+              write(entry, copy, protocol, item, sha, prefix, len);
+            } finally {
+              queuedBytes.addAndGet(-stored);
+            }
+          };
+      if (!offer(protocol, task)) {
+        queuedBytes.addAndGet(-stored);
+        bySha12.remove(sha12, entry);
+        return new Receipt(null, sha, prefix, len, false, false);
+      }
+      return new Receipt(data, sha, prefix, len, false, true);
     } catch (RuntimeException | Error e) {
       count(protocol, 2);
       return null;
@@ -386,6 +421,7 @@ public final class Quarantine {
         oldestFirst.addLast(entry);
         totalBytes += entry.bytes;
       }
+      entry.written = true;
       count(protocol, 0);
       LOG.log(
           System.Logger.Level.WARNING,
@@ -464,6 +500,13 @@ public final class Quarantine {
     if (!Files.isDirectory(dir)) {
       return;
     }
+    try (DirectoryStream<Path> stale = Files.newDirectoryStream(dir, "*.tmp")) {
+      for (Path p : stale) {
+        Files.deleteIfExists(p); // a write a crash cut short
+      }
+    } catch (IOException | RuntimeException e) {
+      LOG.log(System.Logger.Level.WARNING, "quarantine: cannot sweep " + dir + ": " + e);
+    }
     TreeMap<String, Path> byName = new TreeMap<>();
     try (DirectoryStream<Path> files = Files.newDirectoryStream(dir, "*.cbor")) {
       for (Path p : files) {
@@ -484,6 +527,7 @@ public final class Quarantine {
         continue;
       }
       Entry entry = new Entry(e.getValue(), dir.resolve(stem + ".json"), size, null);
+      entry.written = true;
       if (dash > 0) {
         bySha12.putIfAbsent(stem.substring(dash + 1), entry);
       }
@@ -524,8 +568,17 @@ public final class Quarantine {
 
   private static void atomicWrite(Path target, byte[] content) throws IOException {
     Path tmp = target.resolveSibling(target.getFileName() + ".tmp");
-    Files.write(tmp, content);
-    Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+    try {
+      Files.write(tmp, content);
+      Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+    } catch (IOException | RuntimeException e) {
+      try {
+        Files.deleteIfExists(tmp);
+      } catch (IOException | RuntimeException ignored) {
+        // the boot sweep (indexExisting) removes it
+      }
+      throw e;
+    }
   }
 
   private void count(String protocol, int kind) {

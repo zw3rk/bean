@@ -39,10 +39,11 @@ import java.util.Set;
  *
  * <p>Bounded: at most {@code max} ids (oldest dropped), each for {@code ttl} — a tx that only
  * shared a reply with the poison is fetched again after that. One process-wide instance ({@link
- * #installed()}), disabled until the node installs one ({@link #fromSystemProperties}: {@code
- * -Dcardano.bean.txsub.poison.max}, default 4096, and {@code
- * -Dcardano.bean.txsub.poison.ttlSeconds}, default 1800); the relays and the tests run without one
- * unless they install it.
+ * #installed()}), disabled unless installed. A bean producer boot ({@code --producer}) installs
+ * one ({@link #fromSystemProperties}: {@code -Dcardano.bean.txsub.poison.max}, default 4096, and
+ * {@code -Dcardano.bean.txsub.poison.ttlSeconds}, default 1800; {@code
+ * -Dcardano.bean.txsub.poison.enabled=false} skips it). Other bean boots, bean-relay (a separate
+ * application) and the tests run without one unless they install it.
  */
 public final class PoisonTxIds {
 
@@ -76,6 +77,8 @@ public final class PoisonTxIds {
   }
 
   private final Map<ByteBuffer, Long> expiry = new LinkedHashMap<>(); // guarded by itself
+  private final java.util.concurrent.atomic.LongAdder hits =
+      new java.util.concurrent.atomic.LongAdder();
   private final int max;
   private final long ttlNanos;
 
@@ -90,9 +93,19 @@ public final class PoisonTxIds {
     return ttlNanos;
   }
 
-  /** Whether {@code txId} is poison now in the installed set. */
+  /** Whether {@code txId} is poison now in the installed set; a hit is counted. */
   public static boolean contains(byte[] txId) {
-    return installed.has(txId);
+    PoisonTxIds set = installed;
+    if (set.has(txId)) {
+      set.hits.increment();
+      return true;
+    }
+    return false;
+  }
+
+  /** Offers of a poison id skipped since this set was installed ({@code /metrics}). */
+  public long hits() {
+    return hits.sum();
   }
 
   /** Whether {@code txId} is poison now. */
@@ -139,17 +152,63 @@ public final class PoisonTxIds {
     }
   }
 
+  /** The txids a reply fault names: riding on the fault as a suppressed throwable. */
+  private static final class Offending extends RuntimeException {
+    private final List<byte[]> ids;
+
+    private Offending(List<byte[]> ids) {
+      super("offending txids", null, false, false);
+      this.ids = ids;
+    }
+  }
+
   /**
-   * A {@code MsgReplyTxs} for {@code requested} broke the protocol: poison the ids it concerns and
-   * return them. A body that does not decode is attributed by the hash of its first item when that
-   * is a requested id. When a body cannot be attributed, or a body answers an id we did not ask
-   * for, every requested id without a verified body is poisoned; when that leaves none (a size or
-   * count fault), the whole request is. Never throws.
+   * Name the txids {@code fault} concerns (a body of the wrong size, a txid answered twice, a body
+   * under another era arm than requested), so {@link #onBadReply} poisons exactly those. Returns
+   * {@code fault}.
+   */
+  public static <T extends RuntimeException> T offending(T fault, List<byte[]> ids) {
+    if (fault != null && ids != null && !ids.isEmpty()) {
+      fault.addSuppressed(new Offending(List.copyOf(ids)));
+    }
+    return fault;
+  }
+
+  private static List<byte[]> carriedIds(Throwable fault) {
+    if (fault == null) {
+      return List.of();
+    }
+    for (Throwable s : fault.getSuppressed()) {
+      if (s instanceof Offending o) {
+        return o.ids;
+      }
+    }
+    return List.of();
+  }
+
+  /**
+   * A {@code MsgReplyTxs} for {@code requested} broke the protocol with {@code fault}: poison the
+   * ids whose bodies failed, and return them. Owner intent: poison what failed to decode, leave the
+   * rest to the redial backoff. So:
+   *
+   * <ul>
+   *   <li>{@code reply} null (the whole message did not decode): every requested id, since none
+   *       can be told apart;
+   *   <li>a fault that names its txids ({@link #offending}): exactly those;
+   *   <li>a body that does not decode: its id, by the hash of its first item when that is a
+   *       requested id; an undecodable body that cannot be attributed poisons every requested id
+   *       without a verified body;
+   *   <li>anything else (a body answering an id we did not ask for, more bodies than requested):
+   *       none.
+   * </ul>
+   *
+   * Never throws.
    */
   public static List<byte[]> onBadReply(
       List<TxSubmission2Message.TxIdAndSize> requested,
       TxSubmission2Message.ReplyTxs reply,
-      String peer) {
+      String peer,
+      Throwable fault) {
     PoisonTxIds set = installed;
     if (set.max <= 0) {
       return List.of();
@@ -159,36 +218,42 @@ public final class PoisonTxIds {
       for (TxSubmission2Message.TxIdAndSize id : requested) {
         asked.add(ByteBuffer.wrap(id.txId()));
       }
-      Set<ByteBuffer> verified = new HashSet<>();
       Set<ByteBuffer> poison = new HashSet<>();
-      boolean unattributed = false;
-      for (int t = 0; t < reply.txs().size(); t++) {
-        byte[] tx = reply.txs().get(t);
-        try {
-          ByteBuffer id = ByteBuffer.wrap(TxSubmission2Server.txIdOf(tx, reply.eraOf(t)));
-          if (asked.contains(id)) {
-            verified.add(id);
-          } else {
-            unattributed = true;
-          }
-        } catch (RuntimeException undecodable) {
-          byte[] h = firstItemHash(tx);
-          if (h != null && asked.contains(ByteBuffer.wrap(h))) {
-            poison.add(ByteBuffer.wrap(h));
-          } else {
-            unattributed = true;
+      List<byte[]> named = carriedIds(fault);
+      if (reply == null) {
+        poison.addAll(asked);
+      } else if (!named.isEmpty()) {
+        for (byte[] id : named) {
+          if (asked.contains(ByteBuffer.wrap(id))) {
+            poison.add(ByteBuffer.wrap(id));
           }
         }
-      }
-      if (unattributed || poison.isEmpty()) {
-        for (ByteBuffer id : asked) {
-          if (!verified.contains(id)) {
-            poison.add(id);
+      } else {
+        Set<ByteBuffer> verified = new HashSet<>();
+        boolean unattributed = false;
+        for (int t = 0; t < reply.txs().size(); t++) {
+          byte[] tx = reply.txs().get(t);
+          try {
+            verified.add(ByteBuffer.wrap(TxSubmission2Server.txIdOf(tx, reply.eraOf(t))));
+          } catch (RuntimeException undecodable) {
+            byte[] h = firstItemHash(tx);
+            if (h != null && asked.contains(ByteBuffer.wrap(h))) {
+              poison.add(ByteBuffer.wrap(h));
+            } else {
+              unattributed = true;
+            }
+          }
+        }
+        if (unattributed) {
+          for (ByteBuffer id : asked) {
+            if (!verified.contains(id)) {
+              poison.add(id);
+            }
           }
         }
       }
       if (poison.isEmpty()) {
-        poison.addAll(asked);
+        return List.of();
       }
       List<byte[]> out = new ArrayList<>(poison.size());
       List<String> hex = new ArrayList<>();
