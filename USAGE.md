@@ -602,6 +602,34 @@ stranger lock; a fresh dial never is. The boot log says which mode runs
 - `-Dcardano.bean.leios.closure.reuseLinks=false` restores the old behaviour: no link is
   registered and every closure pull dials fresh.
 
+### Leios fetch admission (BF-5, default on)
+
+Every LeiosFetch request (EB body or closure batch) from every path — standing link, racing and
+rotating rungs, long-lived links, the CertRB sweep, the closure prefetch — passes one node-wide
+admission (`LeiosFetchAdmission`, one per relay store). The boot log prints it
+(`🌿 fetch-admission: on=true maxCopies=2 hedgeMs=500 budget=16777216 ...`).
+
+- **Copies.** At most `maxCopies` attempts hold one datum (an EB body, or an EB's closure) at once,
+  across all peers. The first is admitted at once, so one offering peer sees no added latency.
+- **Hedge gate.** A further copy is admitted only while every current copy has a request
+  outstanding for at least `hedgeMillis` with no reply (the w50 upstream rule). A copy that ends
+  (served, absent, failed, timed out) leaves at once and the next waiter goes.
+- **Byte budget.** Each request reserves its reply bytes (a body: 660,000 B; a closure batch: its
+  referenced tx bytes) and returns them on reply, timeout or failure. A request waits while the
+  node-wide total would pass `maxOutstandingBytes`; one larger than the whole budget still goes when
+  nothing else is outstanding.
+- **Redundant replies.** A body the store already holds is never requested. A reply that arrives
+  after another copy landed its datum is read (the channel stays in step) and dropped undecoded.
+- A waiter stops when the datum lands, when its race is lost, or at its reply deadline. A refused
+  attempt sends nothing and reports `ADMISSION_DEFERRED`; a link pull refused this way does not
+  fall back to a fresh dial.
+- Overrides: `-Dcardano.bean.leios.fetch.maxCopies=N` (default 2),
+  `-Dcardano.bean.leios.fetch.hedgeMillis=MS` (default 500),
+  `-Dcardano.bean.leios.fetch.maxOutstandingBytes=B` (default 16 MiB);
+  `-Dcardano.bean.leios.fetch.admission=false` restores the pre-BF-5 behaviour exactly.
+- Metrics: `bean_leios_fetch_{admitted,hedges,capped_multiplicity,capped_bytes,
+  redundant_discarded,held_while_waiting,deferred}_total` and `bean_leios_fetch_outstanding_bytes`.
+
 ### EB sizing and adaptive endorsements (rc-2026w45)
 
 The upstream controller (ouroboros-consensus `1f2984cc`, `LeiosAdaptiveEndorsements.hs`) scales

@@ -263,6 +263,9 @@ public final class LeiosFetchLinks {
             onLink(
                 link, point, store, replyTimeoutNanos, connection, cancelled, wire, maxEbTxsSizeAt);
         if (outcome.held()
+            // BF-5: admission held the link pull back (another copy is in flight); a fresh dial
+            // for the same datum would wait at the same gate, so it is not a fallback case.
+            || outcome == ClosureFetchOutcome.ADMISSION_DEFERRED
             || cancelled.get()
             || Thread.currentThread().isInterrupted()
             || store.hasTxs(point)) {

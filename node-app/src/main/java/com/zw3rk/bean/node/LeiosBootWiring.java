@@ -394,6 +394,8 @@ final class LeiosBootWiring {
                   : offerIntakeArmed
                       ? " — every closure pull dials fresh (override)"
                       : " — every closure pull dials fresh (needs the offer intake)"));
+      // BF-5: the per-datum copy cap (hedge gate) and the node-wide fetch byte budget in force.
+      LOG.log(System.Logger.Level.INFO, "🌿 " + demoLeiosStore.fetchAdmission().status());
       final long announceClosureDeferMillis =
           announceClosureDeferMillis(
               System.getProperty(ANNOUNCE_CLOSURE_DEFER_PROPERTY), offerIntakeArmed);

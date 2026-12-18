@@ -108,10 +108,36 @@ public final class LeiosRelayStore implements LeiosServable {
 
   /** Test seam: as above, with the per-subscriber backlog bound ({@link #MAX_SUBSCRIBER_LAG}). */
   LeiosRelayStore(LongSupplier clock, long maxRetainedBytes, long maxSubscriberLag) {
+    this(clock, maxRetainedBytes, maxSubscriberLag, LeiosFetchAdmission.fromSystemProperties());
+  }
+
+  /** Test seam: the default bounds with an explicit fetch admission (BF-5). */
+  LeiosRelayStore(LeiosFetchAdmission fetchAdmission) {
+    this(System::currentTimeMillis, MAX_RETAINED_EB_BYTES, MAX_SUBSCRIBER_LAG, fetchAdmission);
+  }
+
+  private LeiosRelayStore(
+      LongSupplier clock,
+      long maxRetainedBytes,
+      long maxSubscriberLag,
+      LeiosFetchAdmission fetchAdmission) {
     this.clock = clock;
     this.maxRetainedBytes = maxRetainedBytes;
     this.maxSubscriberLag = maxSubscriberLag;
+    this.fetchAdmission = java.util.Objects.requireNonNull(fetchAdmission, "fetchAdmission");
   }
+
+  /**
+   * BF-5: the admission every LeiosFetch request into this store passes — the per-datum copy cap
+   * with its hedge gate, and the node-wide outstanding-byte budget. The same instance for the
+   * store's life, so the bounds hold across every fetch path that deposits here (standing link,
+   * ladder, links, sweep, prefetch).
+   */
+  public LeiosFetchAdmission fetchAdmission() {
+    return fetchAdmission;
+  }
+
+  private final LeiosFetchAdmission fetchAdmission;
 
   /** The reply-shape registry for peers of this store. The same instance for the store's life. */
   LeiosFetchReplyShapes replyShapes() {

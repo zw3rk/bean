@@ -1423,10 +1423,44 @@ public final class LeiosEbFollower {
       java.util.function.LongUnaryOperator maxEbTxsSizeAt,
       PullControl control) {
     ClosurePullTimers.Pull pull = ClosurePullTimers.current();
-    DemoLeiosFetch.Block eb =
-        store
-            .block(point)
-            .orElseGet(() -> fetchBlockOrNull(fetch, point, replyTimeoutNanos, wire, control));
+    java.util.Optional<DemoLeiosFetch.Block> stored = store.block(point);
+    // BF-5: a body that came off the wire keeps its copy until it is stored (or this attempt ends).
+    try (BodyReply body =
+        stored.isPresent()
+            ? BodyReply.held(stored.get())
+            : fetchBody(fetch, point, replyTimeoutNanos, wire, control, store)) {
+      if (body.deferred()) {
+        // BF-5: admission sent nothing (another copy of this body is in flight and not stalled,
+        // or the byte budget stayed full). Not the peer's fault, and not a miss to retry on a
+        // fresh dial.
+        return ClosureFetchOutcome.ADMISSION_DEFERRED;
+      }
+      return checkBodyThenPull(
+          fetch,
+          peerLabel,
+          point,
+          body.block(),
+          store,
+          replyTimeoutNanos,
+          wire,
+          maxEbTxsSizeAt,
+          control,
+          pull);
+    }
+  }
+
+  /** {@link #fetchClosureOnChannel} once the body request is answered ({@code eb} null: none). */
+  private static ClosureFetchOutcome checkBodyThenPull(
+      MuxChannel fetch,
+      String peerLabel,
+      DemoPoint point,
+      DemoLeiosFetch.Block eb,
+      LeiosRelayStore store,
+      long replyTimeoutNanos,
+      WireGeneration wire,
+      java.util.function.LongUnaryOperator maxEbTxsSizeAt,
+      PullControl control,
+      ClosurePullTimers.Pull pull) {
     if (eb == null) {
       // #126 skip semantics: a bean peer missing the body sends NOTHING — indistinguishable on the
       // wire from an unresponsive peer, so the outcome says both. (A Haskell peer drops the
@@ -1475,14 +1509,17 @@ public final class LeiosEbFollower {
     if (store.block(point).isEmpty() && !eb.references().isEmpty()) {
       store.putEb(point, eb); // an empty EB is settled by pullClosure, never stored (ZD48)
     }
-    int pulled =
-        pullClosure(
+    ClosurePull closure =
+        pullClosureGated(
             fetch, point, eb, store, replyTimeoutNanos, NO_PULL_BUDGET_NANOS, wire, control);
     if (pull != null) {
-      pull.verified(pulled);
+      pull.verified(closure.verified());
     }
-    return store.hasTxs(point)
-        ? ClosureFetchOutcome.SERVED
+    if (store.hasTxs(point)) {
+      return ClosureFetchOutcome.SERVED;
+    }
+    return closure.deferred()
+        ? ClosureFetchOutcome.ADMISSION_DEFERRED
         : ClosureFetchOutcome.CLOSURE_INCOMPLETE;
   }
 
@@ -1751,46 +1788,154 @@ public final class LeiosEbFollower {
    */
   private static DemoLeiosFetch.Block fetchBlockOrNull(
       MuxChannel fetch, DemoPoint point, long replyTimeoutNanos) {
-    return fetchBlockOrNull(fetch, point, replyTimeoutNanos, WireGeneration.W36);
+    return fetchBody(fetch, point, replyTimeoutNanos, WireGeneration.W36, null, null).block();
   }
 
-  private static DemoLeiosFetch.Block fetchBlockOrNull(
-      MuxChannel fetch, DemoPoint point, long replyTimeoutNanos, WireGeneration wire) {
-    return fetchBlockOrNull(fetch, point, replyTimeoutNanos, wire, null);
+  /**
+   * A body fetch's result: the body, or {@code null}; {@code deferred} when BF-5 admission refused
+   * to send the request (no reply was asked for, so the peer is not at fault).
+   *
+   * <p>{@code copy} is the BF-5 body copy, still held when the body came off the wire: the caller
+   * closes this reply once it has stored (or rejected) the body, so no other attempt is admitted
+   * for the body in the window between the reply and the store holding it.
+   */
+  private record BodyReply(
+      DemoLeiosFetch.Block block, boolean deferred, LeiosFetchAdmission.Copy copy)
+      implements AutoCloseable {
+    static final BodyReply NONE = new BodyReply(null, false, null);
+    static final BodyReply DEFERRED = new BodyReply(null, true, null);
+
+    static BodyReply held(DemoLeiosFetch.Block block) {
+      return new BodyReply(block, false, null);
+    }
+
+    @Override
+    public void close() {
+      if (copy != null) {
+        copy.close();
+      }
+    }
   }
 
-  private static DemoLeiosFetch.Block fetchBlockOrNull(
+  /**
+   * The one EB-body request. With {@code store}'s admission on (BF-5, {@link LeiosFetchAdmission}):
+   * a body the store already holds is used as is and never requested; otherwise the request waits
+   * for a copy of the body (one primary, a hedge only once every other copy has stalled) and for
+   * its reply bytes under the node-wide budget, and stops waiting the moment the body lands from
+   * another copy. A reply that arrives after the body landed elsewhere is dropped undecoded and
+   * counted. {@code store == null} or admission off is exactly the pre-BF-5 request.
+   */
+  private static BodyReply fetchBody(
       MuxChannel fetch,
       DemoPoint point,
       long replyTimeoutNanos,
       WireGeneration wire,
-      PullControl control) {
-    byte[] reply;
+      PullControl control,
+      LeiosRelayStore store) {
+    LeiosFetchAdmission admission = store == null ? null : store.fetchAdmission();
+    boolean gated = admission != null && admission.enabled();
+    if (gated) {
+      java.util.Optional<DemoLeiosFetch.Block> held = store.block(point);
+      if (held.isPresent()) {
+        return BodyReply.held(held.get()); // never re-request a body we hold
+      }
+    }
     if (control != null && control.stop.getAsBoolean()) {
       control.stopped = true; // nothing sent: a kept channel stays in step
-      return null;
+      return BodyReply.NONE;
     }
-    try {
-      fetch.send(new DemoLeiosFetch.BlockRequest(point).encode(wire));
-    } catch (RuntimeException e) {
-      return null;
-    }
-    try {
-      reply = fetch.receiveItem(replyTimeoutNanos);
-    } catch (RuntimeException e) {
-      if (control != null) {
-        control.owedReplies++; // the request went out; its reply may still come
+    java.util.function.BooleanSupplier stop =
+        control != null ? control.stop : LeiosFetchAdmission.interrupted();
+    LeiosFetchAdmission.Copy copy = null;
+    if (gated) {
+      copy =
+          admission.enter(
+              LeiosFetchAdmission.Kind.BODY,
+              point,
+              admission.deadlineAfter(replyTimeoutNanos),
+              () -> store.block(point).isPresent(),
+              stop);
+      if (copy == null) {
+        return heldOrDeferred(store, point, stop, control);
       }
-      return null;
     }
-    ClosurePullTimers.Pull pull = ClosurePullTimers.current();
-    if (pull != null) {
-      pull.received(reply.length);
+    boolean handedOver = false;
+    try {
+      if (copy != null) {
+        if (!copy.request(
+            LeiosFetchAdmission.BODY_RESERVATION_BYTES,
+            admission.deadlineAfter(replyTimeoutNanos),
+            stop)) {
+          return heldOrDeferred(store, point, stop, control);
+        }
+        if (control != null && control.stop.getAsBoolean()) {
+          control.stopped = true; // stopped while admitted, before sending: still in step
+          return BodyReply.NONE;
+        }
+      }
+      byte[] reply;
+      try {
+        fetch.send(new DemoLeiosFetch.BlockRequest(point).encode(wire));
+      } catch (RuntimeException e) {
+        return BodyReply.NONE;
+      }
+      try {
+        reply = fetch.receiveItem(replyTimeoutNanos);
+      } catch (RuntimeException e) {
+        if (control != null) {
+          control.owedReplies++; // the request went out; its reply may still come
+        }
+        return BodyReply.NONE;
+      }
+      if (copy != null) {
+        copy.replied();
+      }
+      ClosurePullTimers.Pull pull = ClosurePullTimers.current();
+      if (pull != null) {
+        pull.received(reply.length);
+      }
+      if (gated) {
+        java.util.Optional<DemoLeiosFetch.Block> held = store.block(point);
+        if (held.isPresent()) {
+          // Another copy landed the body while this reply was in flight: the reply is read (the
+          // channel stays in step) but neither decoded nor hashed.
+          admission.redundantDiscarded();
+          return BodyReply.held(held.get());
+        }
+      }
+      if (checkBody(point, () -> decodeFetchReply(reply, wire))
+          instanceof DemoLeiosFetch.Block block) {
+        handedOver = true; // the caller closes the copy once the body is stored or rejected
+        return new BodyReply(block, false, copy);
+      }
+      return BodyReply.NONE;
+    } finally {
+      if (copy != null && !handedOver) {
+        copy.close();
+      }
     }
-    return checkBody(point, () -> decodeFetchReply(reply, wire))
-            instanceof DemoLeiosFetch.Block block
-        ? block
-        : null;
+  }
+
+  /**
+   * After a refused admission: the stored body if another copy landed it; nothing (as before BF-5)
+   * if the caller stopped the attempt; else deferred.
+   */
+  private static BodyReply heldOrDeferred(
+      LeiosRelayStore store,
+      DemoPoint point,
+      java.util.function.BooleanSupplier stop,
+      PullControl control) {
+    java.util.Optional<DemoLeiosFetch.Block> held = store.block(point);
+    if (held.isPresent()) {
+      return BodyReply.held(held.get());
+    }
+    if (stop.getAsBoolean()) {
+      if (control != null) {
+        control.stopped = true; // nothing sent: a kept channel stays in step
+      }
+      return BodyReply.NONE;
+    }
+    return BodyReply.DEFERRED;
   }
 
   /**
@@ -2396,7 +2541,33 @@ public final class LeiosEbFollower {
       WireGeneration wire,
       java.util.function.LongUnaryOperator maxEbTxsSizeAt,
       OfferTally tally) {
-    DemoLeiosFetch.Block eb = fetchBlockOrNull(fetch, offer.point(), bodyReplyTimeoutNanos, wire);
+    // BF-5: the body copy (if the body came off the wire) is held until it is stored or rejected.
+    try (BodyReply body =
+        fetchBody(fetch, offer.point(), bodyReplyTimeoutNanos, wire, null, store)) {
+      onBlockOfferBody(
+          offer,
+          body.block(),
+          fetch,
+          store,
+          replyTimeoutNanos,
+          puller,
+          wire,
+          maxEbTxsSizeAt,
+          tally);
+    }
+  }
+
+  /** {@link #onBlockOffer} once the body request is answered ({@code eb} null: no usable reply). */
+  private static void onBlockOfferBody(
+      DemoLeiosNotify.BlockOffer offer,
+      DemoLeiosFetch.Block eb,
+      MuxChannel fetch,
+      LeiosRelayStore store,
+      long replyTimeoutNanos,
+      LeiosClosurePuller puller,
+      WireGeneration wire,
+      java.util.function.LongUnaryOperator maxEbTxsSizeAt,
+      OfferTally tally) {
     if (eb == null) {
       LOG.log(
           System.Logger.Level.WARNING,
@@ -2499,10 +2670,41 @@ public final class LeiosEbFollower {
       OfferTally tally) {
     // Reuse a body the store already holds (hash-verified at insert, like the
     // BlockOffer branch): the old path re-fetched it over the network every offer.
-    DemoLeiosFetch.Block eb = store.block(txOffer.point()).orElse(null);
-    boolean fromStore = (eb != null);
+    DemoLeiosFetch.Block stored = store.block(txOffer.point()).orElse(null);
+    // BF-5: a body that came off the wire keeps its copy until it is stored or rejected.
+    try (BodyReply body =
+        stored != null
+            ? BodyReply.held(stored)
+            : fetchBody(fetch, txOffer.point(), bodyReplyTimeoutNanos, wire, null, store)) {
+      onBlockTxsOfferBody(
+          txOffer,
+          body.block(),
+          stored != null,
+          fetch,
+          store,
+          replyTimeoutNanos,
+          puller,
+          activity,
+          wire,
+          maxEbTxsSizeAt,
+          tally);
+    }
+  }
+
+  /** {@link #onBlockTxsOffer} once the body is known ({@code eb} null: no usable reply). */
+  private static void onBlockTxsOfferBody(
+      DemoLeiosNotify.BlockTxsOffer txOffer,
+      DemoLeiosFetch.Block eb,
+      boolean fromStore,
+      MuxChannel fetch,
+      LeiosRelayStore store,
+      long replyTimeoutNanos,
+      LeiosClosurePuller puller,
+      NotifyActivity activity,
+      WireGeneration wire,
+      java.util.function.LongUnaryOperator maxEbTxsSizeAt,
+      OfferTally tally) {
     if (!fromStore) {
-      eb = fetchBlockOrNull(fetch, txOffer.point(), bodyReplyTimeoutNanos, wire);
       if (eb == null) {
         LOG.log(
             System.Logger.Level.WARNING,
@@ -2714,6 +2916,77 @@ public final class LeiosEbFollower {
       long budgetNanos,
       WireGeneration wire,
       PullControl control) {
+    return pullClosureGated(fetch, point, eb, store, replyTimeoutNanos, budgetNanos, wire, control)
+        .verified();
+  }
+
+  /**
+   * A closure pull's result: the newly hash-verified bodies, and whether BF-5 admission stopped it
+   * before a request went out (nothing asked of the peer, so not the peer's miss).
+   */
+  private record ClosurePull(int verified, boolean deferred) {}
+
+  /**
+   * BF-5: the closure pull under {@code store}'s {@link LeiosFetchAdmission}. The pull holds one
+   * copy of the closure for all its rounds and batches; a second attempt for the same closure
+   * waits — until this copy ends, until it stalls past the hedge time (then at most one hedge), or
+   * until the closure lands — instead of pulling the same bytes concurrently. Each batch reserves
+   * its referenced bytes under the node-wide budget. Admission off is the pre-BF-5 pull exactly.
+   */
+  private static ClosurePull pullClosureGated(
+      MuxChannel fetch,
+      DemoPoint point,
+      DemoLeiosFetch.Block eb,
+      LeiosRelayStore store,
+      long replyTimeoutNanos,
+      long budgetNanos,
+      WireGeneration wire,
+      PullControl control) {
+    LeiosFetchAdmission admission = store.fetchAdmission();
+    if (!admission.enabled() || eb.references().isEmpty() || store.hasTxs(point)) {
+      // Off, or nothing will be requested (ZD48 settle / already held): no copy is needed.
+      return pullClosureAdmitted(
+          fetch, point, eb, store, replyTimeoutNanos, budgetNanos, wire, control, null);
+    }
+    java.util.function.BooleanSupplier stop =
+        control != null ? control.stop : LeiosFetchAdmission.interrupted();
+    LeiosFetchAdmission.Copy copy =
+        admission.enter(
+            LeiosFetchAdmission.Kind.CLOSURE,
+            point,
+            admission.deadlineAfter(Math.min(replyTimeoutNanos, budgetNanos)),
+            () -> store.hasTxs(point),
+            stop);
+    if (copy == null) {
+      if (stop.getAsBoolean()) {
+        // The caller stopped this pull (race lost, closure landed, shutdown): as before BF-5,
+        // that is a stopped pull, not a deferral.
+        if (control != null) {
+          control.stopped = true; // nothing sent: a kept channel stays in step
+        }
+        return new ClosurePull(0, false);
+      }
+      return new ClosurePull(0, !store.hasTxs(point));
+    }
+    try (copy) {
+      return pullClosureAdmitted(
+          fetch, point, eb, store, replyTimeoutNanos, budgetNanos, wire, control, copy);
+    }
+  }
+
+  /** The pull itself; {@code copy} is its BF-5 admission, {@code null} when ungated. */
+  private static ClosurePull pullClosureAdmitted(
+      MuxChannel fetch,
+      DemoPoint point,
+      DemoLeiosFetch.Block eb,
+      LeiosRelayStore store,
+      long replyTimeoutNanos,
+      long budgetNanos,
+      WireGeneration wire,
+      PullControl control,
+      LeiosFetchAdmission.Copy copy) {
+    java.util.function.BooleanSupplier stop =
+        control != null ? control.stop : LeiosFetchAdmission.interrupted();
     int n = eb.references().size();
     if (n == 0) {
       // ZD48: a hash-verified zero-reference EB. Upstream never acquires one (W36 sqlInsertEbBody
@@ -2723,10 +2996,10 @@ public final class LeiosEbFollower {
       // done-with-nothing — stop the ladder re-arming — WITHOUT putTxs: it must not become
       // votable, offered, relayed, or reach the EB-tx observer.
       store.settleEmptyEb(point);
-      return 0;
+      return new ClosurePull(0, false);
     }
     if (store.hasTxs(point)) {
-      return 0; // the closure is already complete — never re-request
+      return new ClosurePull(0, false); // the closure is already complete: never re-request
     }
     byte[][] bodies = new byte[n][];
     int missing = n;
@@ -2773,21 +3046,41 @@ public final class LeiosEbFollower {
                   + n
                   + " txs missing — skipping, the ladder salvages it off this thread");
           logPullProfile(point, n, requested, verified, rounds, pullStartNanos, true);
-          return verified; // incomplete — nothing deposited; the vote drain resumes at once
+          // incomplete — nothing deposited; the vote drain resumes at once
+          return new ClosurePull(verified, false);
         }
         if (control != null && control.stop.getAsBoolean()) {
           // The caller no longer needs this closure (another source won, or it landed). No
           // request is outstanding here, so a kept channel stays in step.
           control.stopped = true;
           logPullProfile(point, n, requested, verified, rounds, pullStartNanos, false);
-          return verified;
+          return new ClosurePull(verified, false);
         }
-        requested += batch.length;
-        batchSeq++;
         long batchBytes = 0;
         for (int idx : batch) {
           batchBytes += eb.references().get(idx).txSize();
         }
+        if (copy != null) {
+          // BF-5: reserve this batch's referenced bytes under the node-wide budget.
+          if (!copy.request(
+              batchBytes,
+              store.fetchAdmission().deadlineAfter(Math.min(replyTimeoutNanos, budgetLeftNanos)),
+              stop)) {
+            logPullProfile(point, n, requested, verified, rounds, pullStartNanos, false);
+            boolean stopped = stop.getAsBoolean();
+            if (stopped && control != null) {
+              control.stopped = true; // nothing sent: a kept channel stays in step
+            }
+            return new ClosurePull(verified, !stopped && !store.hasTxs(point));
+          }
+          if (control != null && control.stop.getAsBoolean()) {
+            control.stopped = true; // stopped while waiting for budget: nothing sent, in step
+            logPullProfile(point, n, requested, verified, rounds, pullStartNanos, false);
+            return new ClosurePull(verified, false);
+          }
+        }
+        requested += batch.length;
+        batchSeq++;
         long batchStartNanos = System.nanoTime();
         // R3-S3-012: compute once — reused below to match the reply against this request.
         java.util.List<DemoLeiosFetch.ChunkBitmap> sent = DemoLeiosFetch.selectIndices(batch, wire);
@@ -2823,17 +3116,30 @@ public final class LeiosEbFollower {
                   + ") — this pull ends with nothing deposited (the EB is neither voted on nor"
                   + " applied until its whole closure is held); other sources may still serve it");
           logPullProfile(point, n, requested, verified, rounds, pullStartNanos, true);
-          return verified; // incomplete — nothing deposited; the loop moves on (never a wedge)
+          // incomplete — nothing deposited; the loop moves on (never a wedge)
+          return new ClosurePull(verified, false);
         }
         traceRequest(fetch, point, batch.length, batchBytes, batchStartNanos, true);
         ClosurePullTimers.Pull pull = ClosurePullTimers.current();
         if (pull != null) {
           pull.received(replyItem.length);
         }
+        if (copy != null) {
+          copy.replied();
+          if (store.hasTxs(point)) {
+            // BF-5: a hedge (or another path) completed the closure while this reply was in
+            // flight. The reply is read, so the channel stays in step, but it is neither decoded
+            // nor hashed: the datum is held, and its bytes can only be redundant.
+            store.fetchAdmission().redundantDiscarded();
+            logPullProfile(point, n, requested, verified, rounds, pullStartNanos, false);
+            return new ClosurePull(verified, false);
+          }
+        }
         // WS81: decoding and hashing the reply is the check of the peer's bodies (checkBody).
         if (!(checkBody(point, () -> decodeFetchReply(replyItem, wire))
             instanceof DemoLeiosFetch.BlockTxs reply)) {
-          return verified; // the peer broke the protocol shape — bail out, never wedge
+          // the peer broke the protocol shape — bail out, never wedge
+          return new ClosurePull(verified, false);
         }
         if ((wire == WireGeneration.W42 || wire.atLeast(WireGeneration.W49))
             && reply.shape() == DemoLeiosFetch.BlockTxsShape.TAG_PIN) {
@@ -2876,7 +3182,7 @@ public final class LeiosEbFollower {
                     + " txs; the head outstanding request asked for "
                     + batch.length
                     + ". Not applied");
-            return verified;
+            return new ClosurePull(verified, false);
           }
           verified += accepted;
           missing -= accepted;
@@ -2924,7 +3230,7 @@ public final class LeiosEbFollower {
                     + " echoed "
                     + reply.point()
                     + " and bitmaps that are not the outstanding request. Not applied");
-            return verified;
+            return new ClosurePull(verified, false);
           }
           verified += accepted;
           missing -= accepted;
@@ -2983,7 +3289,7 @@ public final class LeiosEbFollower {
       }
     }
     logPullProfile(point, n, requested, verified, rounds, pullStartNanos, timedOut);
-    return verified;
+    return new ClosurePull(verified, false);
   }
 
   /**
