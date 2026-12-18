@@ -60,6 +60,7 @@ import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetchServer;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotifyServer;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower;
+import com.zw3rk.bean.network.protocols.leios.demo.LeiosVoteLateException;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosVoteMalformedException;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosVoteUncompressedSignatureException;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
@@ -311,11 +312,12 @@ public final class NodeFollower {
    * upstream does (rc-2026w47 {@code throwIO LeiosNotifyMalformedVote}, {@code
    * NodeToNode.hs:745-751} at d91b35575) and as bean's standing follower and offer intake do: an
    * in-window vote whose signature is not a G1 point ({@link LeiosVoteMalformedException}), a vote
-   * signature without the compression flag ({@link LeiosVoteUncompressedSignatureException}), and
-   * a message out of the W41 discipline or an EB body that fails its check ({@link
-   * ProtocolException}). Other decoder failures (a wrong field length or arity, a CBOR error) are
-   * plain {@code IllegalStateException}s that cannot be told from a local fault here; they keep the
-   * old behaviour on this path (upstream would close for them too).
+   * signature without the compression flag ({@link LeiosVoteUncompressedSignatureException}), a
+   * late vote the BF-4 gate penalizes ({@link LeiosVoteLateException}), and a message out of the
+   * W41 discipline or an EB body that fails its check ({@link ProtocolException}). Other decoder
+   * failures (a wrong field length or arity, a CBOR error) are plain {@code IllegalStateException}s
+   * that cannot be told from a local fault here; they keep the old behaviour on this path (upstream
+   * would close for them too).
    *
    * <p>Anything else ends this consumer only, as the catch here always did. Its comment and the
    * commit that added it (785439f9b, B3.4b) name the case it guards: the connection dropping under
@@ -349,6 +351,7 @@ public final class NodeFollower {
   static boolean isLeiosNotifyViolation(Throwable e) {
     return e instanceof LeiosVoteMalformedException
         || e instanceof LeiosVoteUncompressedSignatureException
+        || e instanceof LeiosVoteLateException
         || e instanceof ProtocolException;
   }
 

@@ -36,6 +36,7 @@ import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.network.protocols.PendingHeaderBuffer;
 import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration;
+import com.zw3rk.bean.network.protocols.leios.demo.LeiosLateVoteGate;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosServable;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
@@ -81,6 +82,83 @@ final class ProductionStage {
     store.setVotable(
         com.zw3rk.bean.node.leios.LeiosChainVoteWindow.of(chainDb),
         com.zw3rk.bean.crypto.BlsVote::isSignaturePoint);
+  }
+
+  /** The late-vote gate's {@code /metrics} section; replaced by a later install (tests). */
+  private static com.zw3rk.bean.node.perf.MetricsSections.Registration lateVoteMetrics;
+
+  /**
+   * BF-4 (W51 adversarial review N1, §7 item 3): screen every peer vote batch through a {@link
+   * LeiosLateVoteGate} before the relay filter and the tally see it. A vote past upstream's {@code
+   * voteUntil} is never counted or relayed; past the grace it ends the session; in the grace band
+   * its signature is checked once under the claimed seat's key (the producer's committee) and a bad
+   * one ends the session; every verdict lands in one {@link
+   * com.zw3rk.bean.network.protocols.leios.demo.LeiosInvalidVoteCache} shared by all connections.
+   *
+   * <p>Deadlines come from the producer's announcing-RB contexts, falling back to the newest blocks
+   * of the chain ({@link com.zw3rk.bean.node.leios.LeiosChainVoteDeadlines}); a node with no
+   * producer checks no signature (its late votes are dropped, never relayed). Default ON (owner
+   * directive 2026-12-18); {@code -Dcardano.bean.leios.vote.lateGate=off} installs nothing.
+   * Package-visible for the wiring regression.
+   *
+   * @param chain the chain-window deadlines, or {@code null} when no Leios parameters are known
+   * @param producer the producer service, or {@code null} on a relay
+   * @param mode the {@link LeiosLateVoteGate#PROPERTY} value
+   * @return the installed gate, or {@code null} when it is switched off or nothing can be placed
+   */
+  static LeiosLateVoteGate installLateVoteGate(
+      LeiosRelayStore store,
+      LeiosLateVoteGate.Deadlines chain,
+      LeiosProducerService producer,
+      String mode,
+      java.util.function.LongSupplier clock) {
+    if (!LeiosLateVoteGate.enabled(mode)) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "🌿 leios: late-vote gate OFF ("
+              + LeiosLateVoteGate.PROPERTY
+              + "="
+              + mode
+              + "): late peer votes are taken as before BF-4");
+      return null;
+    }
+    LeiosLateVoteGate.Deadlines deadlines;
+    if (producer == null) {
+      if (chain == null) {
+        return null; // nothing to place a vote in time with
+      }
+      deadlines = chain;
+    } else {
+      deadlines =
+          rb -> {
+            long own = producer.peerVoteDeadlineMillis(rb);
+            return own != LeiosLateVoteGate.UNKNOWN_DEADLINE || chain == null
+                ? own
+                : chain.voteUntilMillis(rb);
+          };
+    }
+    LeiosLateVoteGate gate =
+        new LeiosLateVoteGate(
+            deadlines,
+            producer == null ? LeiosLateVoteGate.Signatures.NONE : producer::verifyLatePeerVote,
+            new com.zw3rk.bean.network.protocols.leios.demo.LeiosInvalidVoteCache(),
+            clock);
+    store.setLateVoteGate(gate);
+    synchronized (ProductionStage.class) {
+      if (lateVoteMetrics != null) {
+        lateVoteMetrics.close();
+      }
+      lateVoteMetrics =
+          com.zw3rk.bean.node.perf.MetricsSections.shared()
+              .register("leios-late-votes", gate::prometheus);
+    }
+    LOG.log(
+        System.Logger.Level.INFO,
+        "🌿 leios: late-vote gate ON (BF-4): votes past voteUntil are dropped, past +"
+            + LeiosLateVoteGate.VOTE_LATE_GRACE_MILLIS / 1000
+            + " s or badly signed end the session"
+            + (producer == null ? " (relay: no signature check)" : ""));
+    return gate;
   }
 
   /**
@@ -411,6 +489,17 @@ final class ProductionStage {
     }
     if (demoLeiosStore != null) {
       relayVotesInWindow(demoLeiosStore, chainDb);
+      installLateVoteGate(
+          demoLeiosStore,
+          leiosParamsForEpoch == null
+              ? null
+              : com.zw3rk.bean.node.leios.LeiosChainVoteDeadlines.of(
+                  chainDb,
+                  FollowSinkStage.egressOnsetMillis(bootConfig),
+                  slot -> leiosParamsForEpoch.apply(leiosEpochs.epochOf(slot))),
+          leiosProducer,
+          System.getProperty(LeiosLateVoteGate.PROPERTY),
+          System::currentTimeMillis);
       // LF4 (rc-2026w41): an rc-2026w41 subscriber is offered an EB only while its slot is at least
       // --leios-min-offer-lead above our immutable tip. The durable immutable tip is a cheap
       // lock-free read and never ahead of the live one, so it errs towards offering. A w36
