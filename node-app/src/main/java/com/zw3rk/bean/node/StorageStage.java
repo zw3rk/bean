@@ -355,6 +355,11 @@ final class StorageStage {
         cfg.leiosWire() != NodeConfig.LeiosWire.NONE
             ? new EbTxStore(dbDir.resolve("eb-txs"))
             : null;
+    if (ebTxStore != null) {
+      // BF-3: every keyed read re-hashes the stored closure against its EB hash. Default MONITOR
+      // counts and logs a mismatch and still serves it; enforce (opt-in) reads it as not held.
+      com.zw3rk.bean.node.leios.EbTxClosureCheck.attach(ebTxStore);
+    }
     // WS44: the durable per-block collateral-fee record. The UTxO sink writes the fee each
     // phase-2-invalid transaction forfeited (its collateral balance resolved in the UTxO); every σ
     // fold reads it, including the σ-only ones that run without a UTxO. Tiny: only blocks with an

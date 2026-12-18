@@ -414,7 +414,10 @@ public final class LeiosFetchLinks {
         // With the owed count this is the peer's own body, never a mis-paired late reply.
         link.fetch.mux().close();
       }
-      outcome = ClosureFetchOutcome.FETCH_FAILED;
+      outcome =
+          failed instanceof ClosureCommitment.Mismatch
+              ? ClosureFetchOutcome.COMMITMENT_MISMATCH
+              : ClosureFetchOutcome.FETCH_FAILED;
     } finally {
       // Publish before releasing: once busy clears, the next borrower reads these.
       if (!countKnown) {

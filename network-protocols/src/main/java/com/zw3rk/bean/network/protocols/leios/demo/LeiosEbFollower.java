@@ -1396,7 +1396,9 @@ public final class LeiosEbFollower {
           null);
     } catch (RuntimeException failed) {
       countRejected(host + ":" + port, failed); // WS81: a body that failed its check, counted
-      return ClosureFetchOutcome.FETCH_FAILED; // protocol failure mid-fetch — never wedge
+      return failed instanceof ClosureCommitment.Mismatch
+          ? ClosureFetchOutcome.COMMITMENT_MISMATCH // BF-3: named, the next source is tried
+          : ClosureFetchOutcome.FETCH_FAILED; // protocol failure mid-fetch — never wedge
     }
   }
 
@@ -1548,8 +1550,13 @@ public final class LeiosEbFollower {
    * :676-681}, {@code :846-855}), which ends that connection. A hash that does not match stays the
    * routine negative it is here (the prototype answers "not held" with an empty body, see {@link
    * ClosureFetchOutcome#EB_ABSENT}); only a check that throws ends the connection.
+   *
+   * <p>A closure tx body that does not hash to its EB reference is NOT a routine negative: at the
+   * pinned ouroboros-consensus {@code e77b540d0} it is {@code JobCommitmentMismatch}, which ends
+   * the connection ({@link ClosureCommitment}, BF-3), so it throws the subclass {@link
+   * ClosureCommitment.Mismatch}.
    */
-  static final class EbBodyRejected extends ProtocolException {
+  static class EbBodyRejected extends ProtocolException {
     EbBodyRejected(String message, Throwable cause) {
       super(message, cause);
     }
@@ -1665,6 +1672,14 @@ public final class LeiosEbFollower {
 
   private static final java.util.concurrent.atomic.LongAdder CLOSURE_COUNT_DISAGREEMENTS =
       new java.util.concurrent.atomic.LongAdder();
+
+  /**
+   * BF-3: closure replies rejected whole because a pending tx body did not hash to its EB reference
+   * (upstream {@code JobCommitmentMismatch}); each also ended its connection.
+   */
+  public static long closureCommitmentMismatches() {
+    return ClosureCommitment.mismatches();
+  }
 
   /** AD109: how many closure replies had a tx count different from the selected-index count. */
   public static long closureCountDisagreements() {
@@ -2805,7 +2820,8 @@ public final class LeiosEbFollower {
                   + point
                   + " ("
                   + timedOutOrClosed.getMessage()
-                  + ") — skipping this EB, follow continues");
+                  + ") — this pull ends with nothing deposited (the EB is neither voted on nor"
+                  + " applied until its whole closure is held); other sources may still serve it");
           logPullProfile(point, n, requested, verified, rounds, pullStartNanos, true);
           return verified; // incomplete — nothing deposited; the loop moves on (never a wedge)
         }
@@ -2827,6 +2843,7 @@ public final class LeiosEbFollower {
           // nothing. W49 fell to the echo branch below before (w49devnet run 20261204-210633):
           // no bitmaps to pair with, so every closure pull came back CLOSURE_INCOMPLETE.
           store.replyShapes().observe(fetch.mux().peerLabel(), reply.shape());
+          int pendingBefore = ClosureCommitment.pending(batch, reply.txs().size(), bodies);
           int accepted =
               checkBody(
                   point,
@@ -2836,6 +2853,17 @@ public final class LeiosEbFollower {
                     }
                     return acceptW42Closure(batch, reply.txs(), eb.references(), bodies);
                   });
+          // BF-3: a pending body that does not hash to its reference rejects the reply whole.
+          ClosureCommitment.judge(
+              fetch.mux().peerLabel(),
+              point,
+              batch,
+              pendingBefore,
+              accepted,
+              reply.txs(),
+              eb.references(),
+              bodies,
+              store);
           if (accepted < 0) {
             LOG.log(
                 System.Logger.Level.WARNING,
@@ -2858,6 +2886,9 @@ public final class LeiosEbFollower {
           store
               .replyShapes()
               .observe(fetch.mux().peerLabel(), DemoLeiosFetch.BlockTxsShape.PUBLISHED);
+          // An accepted reply echoes this request's bitmaps, so it pairs with `batch` (ascending,
+          // like the decoded bitmaps); any other echo returns -1 and is not judged.
+          int pendingBefore = ClosureCommitment.pending(batch, reply.txs().size(), bodies);
           int accepted =
               checkBody(
                   point,
@@ -2875,6 +2906,16 @@ public final class LeiosEbFollower {
                     }
                     return acceptPublishedClosure(point, sent, reply, eb.references(), bodies);
                   });
+          ClosureCommitment.judge(
+              fetch.mux().peerLabel(),
+              point,
+              batch,
+              pendingBefore,
+              accepted,
+              reply.txs(),
+              eb.references(),
+              bodies,
+              store);
           if (accepted < 0) {
             LOG.log(
                 System.Logger.Level.WARNING,
@@ -2890,13 +2931,15 @@ public final class LeiosEbFollower {
         } else {
           // Pair the returned bodies with the indices the reply's bitmaps select, ascending — the
           // upstream server streams them in that order (popLeftmostOffset ascending). Verify each
-          // by hash; anything mispaired/corrupt fails the check and stays missing for the retry.
+          // by hash; a pending body that fails it rejects the reply whole (ClosureCommitment).
           int[] replyIndices =
               checkBody(point, () -> DemoLeiosFetch.selectedIndicesArray(reply.bitmaps()));
           if (wire.atLeast(WireGeneration.W41)) {
             // AD109: no equality guard here; verifyBatchByteSize counts/gates a count mismatch.
             verifyBatchByteSize(point, replyIndices, reply.txs(), eb.references());
           }
+          int pendingBefore = ClosureCommitment.pending(replyIndices, reply.txs().size(), bodies);
+          int accepted = 0;
           int pairs = Math.min(replyIndices.length, reply.txs().size());
           for (int k = 0; k < pairs; k++) {
             int idx = replyIndices[k];
@@ -2908,10 +2951,21 @@ public final class LeiosEbFollower {
                     checkBody(point, () -> Blake2b.hash256(tx)),
                     eb.references().get(idx).txHash())) {
               bodies[idx] = tx;
-              verified++;
-              missing--;
+              accepted++;
             }
           }
+          ClosureCommitment.judge(
+              fetch.mux().peerLabel(),
+              point,
+              replyIndices,
+              pendingBefore,
+              accepted,
+              reply.txs(),
+              eb.references(),
+              bodies,
+              store);
+          verified += accepted;
+          missing -= accepted;
         }
       }
     }

@@ -87,22 +87,23 @@ final class LeiosClosureFetchJournalTest {
   }
 
   @Test
-  @DisplayName("(-) with no offer graph every dial is stamped BLIND — which is the truth")
+  @DisplayName("(-) with no offer graph every dial is stamped UNOFFERED — which is the truth")
   void withoutTheOfferGraphEveryDialIsBlind() {
     Collector out = new Collector();
     LeiosClosureFetchJournal journal = out.journal();
 
     journal.attempted(A, new DemoPoint(1581003, ebHash(1)), ClosureFetchOutcome.EB_ABSENT, 92);
 
-    assertTrue(out.lines.getFirst().text().contains("policy=BLIND"), out.lines.getFirst().text());
+    assertTrue(out.lines.getFirst().text().contains("dial=UNOFFERED"), out.lines.getFirst().text());
   }
 
   @Test
-  @DisplayName("(+) THE SPLIT: an offered dial and a blind dial are distinguishable in the record")
+  @DisplayName(
+      "(+) THE SPLIT: an offered dial and an un-offered dial are distinguishable in the record")
   void offeredAndBlindDialsAreDistinguishable() {
     // Without this the two policies pool into one EB_ABSENT rate and the whole offer graph is
     // unfalsifiable: its acceptance predicate is that EB_ABSENT collapses on OFFERED dials while
-    // surviving on BLIND ones.
+    // surviving on UNOFFERED ones.
     Collector out = new Collector();
     LeiosClosureFetchJournal journal = out.journal();
     DemoPoint point = new DemoPoint(1581003, ebHash(1));
@@ -111,8 +112,8 @@ final class LeiosClosureFetchJournalTest {
     journal.attempted(A, point, ClosureFetchOutcome.SERVED, 120);
     journal.attempted(B, point, ClosureFetchOutcome.EB_ABSENT, 92);
 
-    assertTrue(out.lines.get(0).text().contains("policy=OFFERED"), out.lines.get(0).text());
-    assertTrue(out.lines.get(1).text().contains("policy=BLIND"), out.lines.get(1).text());
+    assertTrue(out.lines.get(0).text().contains("dial=OFFERED"), out.lines.get(0).text());
+    assertTrue(out.lines.get(1).text().contains("dial=UNOFFERED"), out.lines.get(1).text());
   }
 
   @Test
@@ -127,7 +128,7 @@ final class LeiosClosureFetchJournalTest {
 
     journal.attempted(A, new DemoPoint(1, ebHash(1)), ClosureFetchOutcome.EB_ABSENT, 1);
 
-    assertTrue(out.lines.getFirst().text().contains("policy=BLIND"), out.lines.getFirst().text());
+    assertTrue(out.lines.getFirst().text().contains("dial=UNOFFERED"), out.lines.getFirst().text());
   }
 
   @Test
