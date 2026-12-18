@@ -138,6 +138,9 @@ public final class GenesisStakeDistribution {
     ledgerState.seedPoolVrfKeys(staking.poolVrfKeyHash);
     ledgerState.seedPoolParams(poolParams);
     ledgerState.seedCurrentPoolParams(poolParams);
+    // BF-1: the genesis registers these voting keys in epoch 0 (bksRegisteredIn), so they age out
+    // after maxKeyAge epochs like any other registration.
+    ledgerState.seedGenesisLeiosKeyRegistrations(poolParams, 0L);
     // Seed the LIVE delegation map (cred → pool) and register the delegating credentials, so the
     // per-boundary freeze (freezeLiveSnapshot) reproduces the genesis delegation rather than an
     // empty one — and so the σ-watch live views are non-zero. Mirrors the snapshot path's

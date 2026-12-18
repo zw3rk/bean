@@ -124,6 +124,8 @@ final class LedgerAccountingGenesisStaking {
     ledger.seedPoolVrfKeys(vrfKeyHashes);
     ledger.seedPoolParams(poolParams);
     ledger.seedCurrentPoolParams(poolParams);
+    // BF-1: genesis voting keys are registered in epoch 0 (bksRegisteredIn) and age out.
+    ledger.seedGenesisLeiosKeyRegistrations(poolParams, 0L);
     ledger.seedDelegations(delegations);
     fundAddresses.forEach(
         (input, address) ->
