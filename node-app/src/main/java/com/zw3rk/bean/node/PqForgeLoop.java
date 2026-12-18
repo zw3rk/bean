@@ -178,16 +178,19 @@ final class PqForgeLoop implements Runnable {
   private AssembledBody assembleBody() {
     List<byte[]> wholeTxs = new ArrayList<>();
     List<byte[]> carriedTxIds = new ArrayList<>();
+    // Reserve 16 bytes for the outer W36 non-segregated block body CBOR framing.
+    int totalBodyBytes = 16;
     if (mempool != null) {
       for (Mempool.Tx tx : mempool.forgeSnapshot()) {
         byte[] whole =
             NonSegregatedBlockBody.blockTransaction(
                 tx.rawBody(), tx.rawWitnessSet(), tx.rawAuxiliaryData(), tx.valid());
-        if (wholeTxs.size() + whole.length > maxBodyBytes) {
+        if (totalBodyBytes + whole.length > maxBodyBytes) {
           break;
         }
         wholeTxs.add(whole);
         carriedTxIds.add(Blake2b.hash256(tx.rawBody()));
+        totalBodyBytes += whole.length;
       }
     }
     byte[] nonSegBody =
