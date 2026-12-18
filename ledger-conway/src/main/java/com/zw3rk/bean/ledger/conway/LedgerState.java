@@ -1884,6 +1884,42 @@ public final class LedgerState implements RewardAccountView {
   }
 
   /**
+   * BF-1: stamp each genesis pool's voting key with the epoch the genesis registered it in,
+   * upstream's {@code bksRegisteredIn} for an injected pool. cardano-ledger {@code 5c12db1f} (the
+   * cardano-node 11.3.0.164 pin) {@code Shelley/Transition.hs:541-543} ({@code injectStakePools})
+   * and {@code :567-569} ({@code registerInitialStakePools}) build every genesis pool with {@code
+   * mkStakePoolState (nes ^. nesELL)}, so its key is stamped with the genesis epoch and ages out
+   * like any other: {@code State/Leios.hs:116-120} seats it keyless from {@code epochNo >=
+   * bksRegisteredIn + maxKeyAge}.
+   *
+   * <p>Left unstamped, {@link #leiosKeyStampFor} answered "unknown", which the committee key
+   * lookups read as "not expired", so a genesis key stayed honoured forever (LEIOS-W51 N8: seat 0
+   * still keyed in epochs 3 and 4, where the network seats it keyless).
+   *
+   * <p>Only pools whose parameters carry a voting key are stamped ({@code registerBlsKey <$>
+   * mbNewBlsKey}: no key, no {@code BlsKeyState}). Only the historical epoch set is written; the
+   * live W42 pair stays empty, and a same-key adoption copies this floor into it ({@link
+   * #adoptW42BlsKey}). Not journalled — seeding happens before any block is applied.
+   *
+   * @param params the genesis pools' parameters, keyed by lowercase pool-id hex
+   * @param genesisEpoch the epoch the genesis injects its pools in
+   */
+  public void seedGenesisLeiosKeyRegistrations(
+      Map<String, PoolParameters> params, long genesisEpoch) {
+    if (genesisEpoch < 0) {
+      throw new IllegalArgumentException("genesis epoch must be >= 0, got " + genesisEpoch);
+    }
+    params.forEach(
+        (hex, p) -> {
+          if (p.rawLeiosKey().isPresent()) {
+            poolRegistrationEpochs
+                .computeIfAbsent(hex, k -> new java.util.TreeSet<>())
+                .add(genesisEpoch);
+          }
+        });
+  }
+
+  /**
    * Schedule {@code poolIdHex} to retire at {@code epoch} (recording the prior target for undo).
    */
   private void scheduleRetirement(String poolIdHex, long epoch) {
