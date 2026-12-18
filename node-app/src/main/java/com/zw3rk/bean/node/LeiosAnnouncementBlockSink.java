@@ -224,16 +224,40 @@ public final class LeiosAnnouncementBlockSink implements BlockSink {
    */
   private static void register(
       LeiosProducerService svc, long slot, byte[] hash, byte[] headerCbor) {
+    Optional<byte[]> announcedEb = announcedEbOfHeader(headerCbor);
+    if (announcedEb.isEmpty()) {
+      return; // a plain (non-announcing) RB
+    }
+    svc.onRbAnnouncement(hash, slot, announcedEb.get());
+  }
+
+  /**
+   * The EB a {@code [header_body, body_signature]} item announces, or empty for a plain RB. Throws
+   * on a malformed header.
+   */
+  private static Optional<byte[]> announcedEbOfHeader(byte[] headerCbor) {
     PraosHeader header = PraosHeader.decode(headerCbor);
     Optional<byte[]> announcement = header.leiosAnnouncement();
     if (announcement.isEmpty()) {
-      return; // a plain (non-announcing) RB
+      return Optional.empty();
     }
     // leios_announcement = [announced_eb(hash32), announced_eb_size(uint32)].
     CborReader ann = new CborReader(MemorySegment.ofArray(announcement.get()));
     ann.readArrayHeader();
-    byte[] announcedEb = CborSegments.bytes(ann.readByteString());
-    svc.onRbAnnouncement(hash, slot, announcedEb);
+    return Optional.of(CborSegments.bytes(ann.readByteString()));
+  }
+
+  /**
+   * BF-6: the EB a stored whole block ({@code [eraIdx, eraBlock]}, what the adoption path sees)
+   * announces, or empty for a non-Dijkstra or non-announcing block — the same decode the adoption
+   * observation registers from. Throws on a malformed block.
+   */
+  static Optional<byte[]> announcedEb(byte[] rawBlock) {
+    BlockView view = BlockView.decodeHeaderOnly(rawBlock);
+    if (!view.isDijkstra()) {
+      return Optional.empty();
+    }
+    return announcedEbOfHeader(view.headerCbor());
   }
 
   /** An announcement we could not decode is never silently dropped — see {@link #observe}. */
