@@ -727,6 +727,8 @@ public final class MetricsServer implements AutoCloseable {
             + " (upstream JobCommitmentMismatch); each ended that peer's connection, the EB stays"
             + " fetchable from other sources (BF-3; cumulative)",
         com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower.closureCommitmentMismatches());
+    leiosFetchAdmission(
+        b, com.zw3rk.bean.network.protocols.leios.demo.LeiosFetchAdmission.totals());
     counter(
         b,
         "bean_leios_eb_tx_store_rehash_mismatch_total",
@@ -1013,6 +1015,60 @@ public final class MetricsServer implements AutoCloseable {
         s.noticedToAdoptedNs().p99() / 1_000_000.0,
         s.heapUsedBytes() / (1024 * 1024),
         s.lastAdoptedSlot());
+  }
+
+  /**
+   * BF-5: the Leios fetch admission (per-datum copy cap with its hedge gate, node-wide outstanding
+   * byte budget, redundant-reply discard), process-wide.
+   */
+  private static void leiosFetchAdmission(
+      StringBuilder b, com.zw3rk.bean.network.protocols.leios.demo.LeiosFetchAdmission.Counters c) {
+    counter(
+        b,
+        "bean_leios_fetch_admitted_total",
+        "Leios fetch copies (EB body or closure) admitted, primaries and hedges (BF-5; cumulative)",
+        c.admitted());
+    counter(
+        b,
+        "bean_leios_fetch_hedges_total",
+        "Leios fetch copies admitted next to an existing copy because every existing copy had"
+            + " stalled past -Dcardano.bean.leios.fetch.hedgeMillis (BF-5; cumulative)",
+        c.hedges());
+    counter(
+        b,
+        "bean_leios_fetch_capped_multiplicity_total",
+        "Leios fetch copies held back by the hedge gate or the per-datum copy cap"
+            + " -Dcardano.bean.leios.fetch.maxCopies (BF-5; cumulative)",
+        c.cappedMultiplicity());
+    counter(
+        b,
+        "bean_leios_fetch_capped_bytes_total",
+        "Leios fetch requests held back by the node-wide outstanding byte budget"
+            + " -Dcardano.bean.leios.fetch.maxOutstandingBytes (BF-5; cumulative)",
+        c.cappedBytes());
+    counter(
+        b,
+        "bean_leios_fetch_redundant_discarded_total",
+        "Leios fetch replies dropped undecoded because their EB body or closure was already held"
+            + " (BF-5; cumulative)",
+        c.redundantDiscarded());
+    counter(
+        b,
+        "bean_leios_fetch_held_while_waiting_total",
+        "Leios fetch copies that stopped waiting because another copy acquired the datum"
+            + " (BF-5; cumulative)",
+        c.heldWhileWaiting());
+    counter(
+        b,
+        "bean_leios_fetch_deferred_total",
+        "Leios fetch copies or requests refused at their deadline or stopped while waiting;"
+            + " nothing was sent (BF-5; cumulative)",
+        c.deferred());
+    gauge(
+        b,
+        "bean_leios_fetch_outstanding_bytes",
+        "Reply bytes reserved by Leios fetch requests now outstanding (BF-5)",
+        c.outstandingBytes());
   }
 
   private static void counter(StringBuilder b, String name, String help, long v) {

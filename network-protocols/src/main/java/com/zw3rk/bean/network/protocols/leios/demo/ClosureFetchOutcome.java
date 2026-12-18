@@ -107,7 +107,14 @@ public enum ClosureFetchOutcome {
    * we cancelled says nothing about that peer's health, and counting it as a peer failure would
    * poison exactly the forensics this enum exists to provide.
    */
-  RACE_ABANDONED("dial abandoned: another source won the race");
+  RACE_ABANDONED("dial abandoned: another source won the race"),
+  /**
+   * BF-5: nothing was requested — {@link LeiosFetchAdmission} held this attempt back until its
+   * deadline, because another copy of the same EB body or closure was in flight and had not
+   * stalled (or the node-wide fetch byte budget stayed full). Like {@link #RACE_ABANDONED} it says
+   * nothing about the peer, and a fresh dial for the same datum would only wait in the same place.
+   */
+  ADMISSION_DEFERRED("not requested: another copy was in flight, or the fetch budget was full");
 
   private final String detail;
 
