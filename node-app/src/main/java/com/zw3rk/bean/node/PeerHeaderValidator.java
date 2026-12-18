@@ -787,6 +787,32 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     }
   }
 
+  /**
+   * Seed this validator's PQ OpCert tracker from the chain store's retained prefix up to and
+   * including {@code upToHashInclusive} — the DB-resume replay {@link #fastForwardThrough}
+   * cannot do for headers at or below the seed point it folds <em>from</em> (a settled nonce
+   * checkpoint seed, or the volatile-tip fallback seed a from-genesis resume intersects at, so
+   * no header is folded at all). Without it the peer's next reuse header is refused ({@code
+   * PQ_OPCERT_REUSE_NO_ANCESTOR}, surfaced as {@code HEADER_CRYPTO} and counted under CN20
+   * judged-and-refused). A classical validator (no PQ crypto chain, or the PQ gate disabled)
+   * is a no-op returning 0, so classical behaviour is untouched.
+   *
+   * @return how many stored headers at or below the bound carried an introduction
+   */
+  public int seedPqOpCertTrackerFromChainDb(
+      com.zw3rk.bean.storage.ChainDb chainDb, byte[] upToHashInclusive) {
+    if (!(crypto instanceof com.zw3rk.bean.node.pq.PqHeaderPipeline.PqHeaderCrypto pqCrypto)
+        || pqCrypto.tracker() == null
+        || !com.zw3rk.bean.node.pq.PqNodeGate.enabled()) {
+      return 0;
+    }
+    return com.zw3rk.bean.node.pq.PqHeaderPipeline.seedTrackerFromChainDb(
+        pqCrypto.tracker(),
+        chainDb,
+        com.zw3rk.bean.node.pq.PqNodeGate.config().profile(),
+        upToHashInclusive);
+  }
+
   @Override
   public boolean verify(BlockHeader header) {
     if (!header.isParsed()) {
@@ -1391,6 +1417,13 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
       } else {
         opcertCounters.remove(s.issuerHex());
       }
+    }
+    // PQ profiles: forget introductions recorded after the rollback point (seeded from the
+    // store or noted by headers this candidate validated), mirroring the nonce/opcert unwind
+    // above — a rewound branch must re-introduce a certificate whose introduction it unwound.
+    if (crypto instanceof com.zw3rk.bean.node.pq.PqHeaderPipeline.PqHeaderCrypto pqCrypto
+        && pqCrypto.tracker() != null) {
+      pqCrypto.tracker().rollbackPast(pointSlot);
     }
     // BEAN-AR-20260818-15: the loop above stops when the journal runs out, NOT when it reached the
     // target. If it emptied a journal that had already been trimmed, the nonce is still evolved

@@ -29,6 +29,7 @@ import com.zw3rk.bean.node.PeerHeaderValidator;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.lang.foreign.MemorySegment;
+import java.util.Arrays;
 import java.util.Optional;
 
 /**
@@ -138,12 +139,50 @@ public final class PqHeaderPipeline {
    * @return how many stored headers carried an introduction
    */
   public static int seedTrackerFromChainDb(PqOpCertTracker tracker, ChainDb chainDb, PqProfile profile) {
+    return seedTrackerFromChainDb(tracker, chainDb, profile, null);
+  }
+
+  /**
+   * As {@link #seedTrackerFromChainDb(PqOpCertTracker, ChainDb, PqProfile)}, seeding only the
+   * stored prefix up to and including {@code upToHashInclusive} (null/empty seeds the whole
+   * store). The bound keeps a fork candidate honest: seeding past the common ancestor would
+   * credit introductions from blocks that are not its ancestors. An {@code upTo} block that is
+   * not itself stored (an unstored snapshot base) bounds the walk at its stored successor —
+   * its {@code prevHash} — so nothing past the anchor is seeded.
+   *
+   * @return how many stored headers at or below the bound carried an introduction
+   */
+  public static int seedTrackerFromChainDb(
+      PqOpCertTracker tracker, ChainDb chainDb, PqProfile profile, byte[] upToHashInclusive) {
+    boolean bounded = upToHashInclusive != null && upToHashInclusive.length > 0;
+    long upToBlockNo =
+        bounded
+            ? chainDb.get(upToHashInclusive).map(b -> b.blockNo()).orElse(Long.MAX_VALUE)
+            : Long.MAX_VALUE;
     int seeded = 0;
     Optional<ImmutableDb.StoredBlock> current = chainDb.next(null);
     while (current.isPresent()) {
       ImmutableDb.StoredBlock block = current.get();
+      if (bounded
+          && upToBlockNo == Long.MAX_VALUE
+          && !Arrays.equals(block.hash(), upToHashInclusive)) {
+        // The bound is not a stored block: stop before its first stored successor.
+        try {
+          if (Arrays.equals(BlockHeader.decode(block.header()).prevHash(), upToHashInclusive)) {
+            break;
+          }
+        } catch (RuntimeException undecodable) {
+          // Fall through: the hash bound below still stops the walk at the anchor itself.
+        }
+      }
+      if (block.blockNo() > upToBlockNo) {
+        break;
+      }
       if (seedFromStoredHeader(tracker, block.header(), profile)) {
         seeded++;
+      }
+      if (bounded && Arrays.equals(block.hash(), upToHashInclusive)) {
+        break;
       }
       current = chainDb.next(block.hash());
     }

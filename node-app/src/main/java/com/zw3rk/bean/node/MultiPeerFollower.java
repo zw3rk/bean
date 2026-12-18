@@ -5017,6 +5017,13 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
    * <p>{@code fallbackStart} is the seed point: the boot seed, or the live seed of {@link #seedFor}
    * (RT2). The settled catch-up stage seeds its validating validator over a stored chain with this
    * very code (review R7) instead of a copy of it.
+   *
+   * <p>PQ profiles: the OpCert-reuse tracker is seeded from the retained store prefix the nonce
+   * fold does not reach — up to the anchor on the seed-point fast path, up to the checkpoint seed
+   * on the successor fold. The empty (origin) anchor deliberately does not seed: the candidate
+   * chain is validated header-by-header from genesis there, so its introductions are noted as
+   * they validate, and seeding from the local store could credit a fork with an introduction
+   * that is not its ancestor.
    */
   static boolean fastForwardToAnchor(
       PeerHeaderValidator validator, ChainDb chainDb, Point fallbackStart, byte[] anchorHash) {
@@ -5038,7 +5045,14 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
           && (fallbackStart == null || fallbackStart.isOrigin());
     }
     if (fallbackStart != null && Arrays.equals(anchorHash, fallbackStart.hash())) {
-      return true; // bootstrap from the seed-point anchor: the seed state is already right
+      // Bootstrap from the seed-point anchor: the seed nonce/opcert state is already right.
+      // The PQ OpCert tracker is NOT right, though: a fresh validator's tracker is empty, and
+      // no header is folded on this path — on a DB resume the seed is the volatile tip (the
+      // from-genesis fallback) or a settled checkpoint, so the introduction that anchors the
+      // peer's next reuse header sits at or below the seed and was never replayed. Seed it
+      // from the retained store prefix up to the anchor (a no-op for a classical validator).
+      validator.seedPqOpCertTrackerFromChainDb(chainDb, anchorHash);
+      return true;
     }
     Optional<StoredBlock> anchor = chainDb.get(anchorHash);
     if (anchor.isEmpty()) {
@@ -5062,6 +5076,11 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
       if (anchor.get().blockNo() < seedBlock.get().blockNo()) {
         return false;
       }
+      // PQ DB-resume seed: the fold below covers only the seed's successors, so an introduction
+      // at or below the seed (e.g. in the settled prefix a nonce checkpoint was taken at) is
+      // never replayed into the fresh tracker. Seed the retained prefix up to the seed first;
+      // the fold then notes the successors it passes, as before.
+      validator.seedPqOpCertTrackerFromChainDb(chainDb, seedHash);
       validator.fastForwardThrough(trustedHeaderStream(chainDb::next, seedHash, anchorHash));
       return foldReachedAnchor(validator, anchor.get(), seedHash);
     }
