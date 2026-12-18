@@ -27,7 +27,9 @@ import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits;
  *
  * <ul>
  *   <li>{@code lHdr} / {@code lVote} / {@code lDiff} — header-diffusion, voting and post-vote
- *       diffusion periods, in slots.
+ *       diffusion periods as whole SLOT COUNTS, each rounded up. Bean-internal only: upstream has
+ *       no per-period slot count. They feed the EB transaction-reservation TTL ({@link
+ *       #reservationTtl()}) and operator text; no protocol window is read from them.
  *   <li>{@code sizeRb} / {@code sizeEb} / {@code sizeEbTx} — max RB size, max EB-structure size,
  *       and max total size of EB-referenced transactions, in bytes.
  *   <li>{@code sigmaC} (= {@code sigmaCNum/sigmaCDen}) — committee stake coverage; {@code tau} (=
@@ -39,11 +41,21 @@ import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits;
  *   <li>{@code minCertificationGap} — slots from an EB's announcement to the earliest block that
  *       may certify it. A compiled upstream constant under w35; derived from the governed period
  *       lengths under w36 (see {@link #fromDijkstraGenesis}).
- *   <li>{@code announcementPeriodMs} / {@code votePeriodMs} — the governed update keys 40 and 41 as
- *       enacted, in milliseconds. The vote window is read from these ({@link #voteTiming()}), never
- *       from the rounded slot counts, so a period that is not a whole number of slots (key 41 =
- *       3800 ms) keeps its exact deadline.
+ *   <li>{@code announcementPeriodMs} / {@code votePeriodMs} / {@code diffusionPeriodMs} — the
+ *       governed update keys 40, 41 and 42 as enacted, in milliseconds: the values upstream holds
+ *       ({@code Milliseconds32}, {@code llvAnnouncementPeriod}/{@code llvVotePeriod}/{@code
+ *       llvDiffusionPeriod}, ouroboros-consensus {@code e77b540d0} {@code
+ *       Ouroboros/Consensus/Leios/Protocol.hs:134-138}) and applies as wall-clock durations, never
+ *       rounded. The vote window is read from these ({@link #voteTiming()}, {@link
+ *       #voteUntilOffsetMs()}), never from the rounded slot counts, so a period that is not a whole
+ *       number of slots (key 41 = 3800 ms, or 999 ms / 9999 ms) keeps its exact instants.
  * </ul>
+ *
+ * <p>Upstream converts milliseconds to slots in exactly one place, {@code minCertificationSlot}
+ * (one ceiling over the TOTAL, see {@link #fromDijkstraGenesis}); bean's {@link
+ * #minCertificationGap} is that ceiling. The quorum threshold {@code τ} is the exact reduced
+ * rational of the genesis decimal or the enacted {@code UnitInterval} ({@code 0.99 → 99/100}).
+ * Fidelity regression: {@code DijkstraGenesisLeiosFidelityTest} (node-app).
  *
  * <p>The vote window is measured in wall-clock milliseconds from the onset of the slot that
  * announced an EB ({@link LeiosVoteTiming}): voting may not begin until the {@code 3·L_hdr}
@@ -67,7 +79,8 @@ public record LeiosParams(
     long slotLengthMs,
     long enactedSizeEb,
     long announcementPeriodMs,
-    long votePeriodMs) {
+    long votePeriodMs,
+    long diffusionPeriodMs) {
 
   public LeiosParams {
     requirePositive(lHdr, "lHdr");
@@ -84,21 +97,66 @@ public record LeiosParams(
     requirePositive(minCertificationGap, "minCertificationGap");
     requirePositive(slotLengthMs, "slotLengthMs");
     requirePositive(enactedSizeEb, "enactedSizeEb");
-    if (announcementPeriodMs < 0 || votePeriodMs < 0) {
+    if (announcementPeriodMs < 0 || votePeriodMs < 0 || diffusionPeriodMs < 0) {
       throw new IllegalArgumentException(
           "a Leios period must not be negative: announcement="
               + announcementPeriodMs
               + " ms, vote="
               + votePeriodMs
+              + " ms, diffusion="
+              + diffusionPeriodMs
               + " ms");
     }
   }
 
   /**
-   * As the canonical constructor, with the two governed periods in milliseconds taken as the slot
-   * counts times the slot length ({@code lHdr · slotLengthMs}, {@code lVote · slotLengthMs}): the
-   * shape of parameters stated in slots, for which the slot window and the millisecond window are
-   * the same.
+   * As the canonical constructor, with the diffusion period in milliseconds taken as {@code lDiff ·
+   * slotLengthMs}: the shape of callers that state keys 40 and 41 exactly but the diffusion period
+   * in slots. Parameters read from a genesis or an enacted update never take this path ({@link
+   * #fromDijkstraGenesis} keeps key 42 exact).
+   */
+  public LeiosParams(
+      long lHdr,
+      long lVote,
+      long lDiff,
+      long sizeRb,
+      long sizeEb,
+      long sizeEbTx,
+      long sigmaCNum,
+      long sigmaCDen,
+      long tauNum,
+      long tauDen,
+      long committeeSize,
+      long minCertificationGap,
+      long slotLengthMs,
+      long enactedSizeEb,
+      long announcementPeriodMs,
+      long votePeriodMs) {
+    this(
+        lHdr,
+        lVote,
+        lDiff,
+        sizeRb,
+        sizeEb,
+        sizeEbTx,
+        sigmaCNum,
+        sigmaCDen,
+        tauNum,
+        tauDen,
+        committeeSize,
+        minCertificationGap,
+        slotLengthMs,
+        enactedSizeEb,
+        announcementPeriodMs,
+        votePeriodMs,
+        Math.multiplyExact(lDiff, slotLengthMs));
+  }
+
+  /**
+   * As the canonical constructor, with the three governed periods in milliseconds taken as the slot
+   * counts times the slot length ({@code lHdr · slotLengthMs}, {@code lVote · slotLengthMs}, {@code
+   * lDiff · slotLengthMs}): the shape of parameters stated in slots, for which the slot window and
+   * the millisecond window are the same.
    */
   public LeiosParams(
       long lHdr,
@@ -131,7 +189,8 @@ public record LeiosParams(
         slotLengthMs,
         enactedSizeEb,
         Math.multiplyExact(lHdr, slotLengthMs),
-        Math.multiplyExact(lVote, slotLengthMs));
+        Math.multiplyExact(lVote, slotLengthMs),
+        Math.multiplyExact(lDiff, slotLengthMs));
   }
 
   /**
@@ -194,7 +253,34 @@ public record LeiosParams(
         slotLengthMs,
         enactedSizeEb,
         announcementPeriodMs,
-        votePeriodMs);
+        votePeriodMs,
+        diffusionPeriodMs);
+  }
+
+  /**
+   * The same parameters with the committee bound {@code committeeSize}: the seating rule seats
+   * epoch {@code e} by the size captured in {@code e - 1} while every other value is the one in
+   * force. Keeps all three periods exact (rebuilding from the slot counts would round them).
+   */
+  public LeiosParams withCommitteeSize(long committeeSize) {
+    return new LeiosParams(
+        lHdr,
+        lVote,
+        lDiff,
+        sizeRb,
+        sizeEb,
+        sizeEbTx,
+        sigmaCNum,
+        sigmaCDen,
+        tauNum,
+        tauDen,
+        committeeSize,
+        minCertificationGap,
+        slotLengthMs,
+        enactedSizeEb,
+        announcementPeriodMs,
+        votePeriodMs,
+        diffusionPeriodMs);
   }
 
   /** The slot length the Leios nets run at (1 s) when a caller does not state one. */
@@ -269,13 +355,29 @@ public record LeiosParams(
    *
    * <p><b>THE UNIT TRAP.</b> The three period lengths are {@code Milliseconds32} upstream
    * (cardano-ledger {@code 1587f21a7d1306dc590c2749a5c66232ef66aad0}, {@code
-   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/PParams.hs:345-347}) while every field of this
-   * record is a SLOT COUNT. Reading a millisecond figure as a slot count would open the vote window
-   * thousands of slots late and certify nothing, so the conversion happens exactly here, once,
-   * against the network's own slot length.
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/PParams.hs:345-347}; {@code df9c58053}, the pin
+   * of cardano-node {@code 11.3.0.164}, {@code PParams.hs:239-250}) while {@code lHdr}/{@code
+   * lVote}/{@code lDiff} and {@code minCertificationGap} are SLOT COUNTS. Reading a millisecond
+   * figure as a slot count would open the vote window thousands of slots late and certify nothing,
+   * so the conversion happens exactly here, once, against the network's own slot length.
    *
-   * <p>Each period rounds UP: a partially elapsed slot has not elapsed. The certification gap is a
-   * single ceiling over the TOTAL, not the sum of the rounded parts — upstream is
+   * <p>The three periods are kept exactly, in milliseconds ({@link #announcementPeriodMs}, {@link
+   * #votePeriodMs}, {@link #diffusionPeriodMs}); every window is read from those. The slot counts
+   * {@link #lHdr}/{@link #lVote}/{@link #lDiff} each round UP (a partially elapsed slot has not
+   * elapsed) and are bean-internal. The certification gap is a single ceiling over the TOTAL, not
+   * the sum of the rounded parts. At the rev cardano-node {@code 11.3.0.164} pins
+   * (ouroboros-consensus {@code e77b540d075d2876ab73eabf35e51c44f4f221b6}, {@code
+   * ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Leios/Types.hs:593-610}) it is
+   *
+   * <pre>{@code
+   * minCertificationSlot slotLength announcement vote diffusion announcingSlot =
+   *   announcingSlot + SlotNo (fromIntegral ((totalMs + slotMs - 1) `div` slotMs))
+   *  where totalMs = 3 * ms announcement + ms vote + ms diffusion
+   * }</pre>
+   *
+   * and the header check refuses a certifying block before it ({@code TooYoung}, {@code
+   * ouroboros-consensus-protocol/.../Protocol/PolyPraos.hs:923-935}). Genesis {@code 999 / 9999 /
+   * 7000} ms at 1000 ms slots: {@code ⌈19996 / 1000⌉ = 20}. Earlier pins stated the same formula as
    *
    * <pre>{@code
    * minCertificationGap slotLength pp = SlotNo . fromIntegral $ (totalMs + slotMs - 1) `div` slotMs
@@ -349,7 +451,8 @@ public record LeiosParams(
         slotLengthMs,
         maxEndorserBlockReferencesSize,
         announcementPeriodMs,
-        votePeriodMs);
+        votePeriodMs,
+        diffusionPeriodMs);
   }
 
   /**
@@ -444,6 +547,21 @@ public record LeiosParams(
    */
   public LeiosVoteTiming voteTiming() {
     return LeiosVoteTiming.ofPeriods(announcementPeriodMs, votePeriodMs);
+  }
+
+  /**
+   * Upstream's {@code voteUntil} as an offset from the announcing slot's onset, in milliseconds:
+   * {@code 3·key40 + key41 + key42}, exact. The cast window of {@link #voteTiming()} closes at
+   * {@code 3·key40 + key41}; a vote stays worth relaying and counting until this later instant, and
+   * one received after it is {@code ArrivedTooLate} ({@code leiosVoteWindow}, ouroboros-consensus
+   * {@code e77b540d0} {@code Ouroboros/Consensus/MiniProtocol/LeiosNotify/Client/State.hs:438-448};
+   * {@code Leios/VoteState.hs:248}). Its slot ceiling is {@link #minCertificationGap()} for
+   * genesis-derived parameters: the earliest certifying block is the first slot at or after it.
+   */
+  public long voteUntilOffsetMs() {
+    return Math.addExact(
+        Math.addExact(Math.multiplyExact(3L, announcementPeriodMs), votePeriodMs),
+        diffusionPeriodMs);
   }
 
   /**

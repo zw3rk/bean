@@ -118,8 +118,9 @@ public record DijkstraGenesis(
 
   /**
    * The nine Leios protocol parameters, in their genesis units. <b>The three periods are
-   * MILLISECONDS</b> ({@code Milliseconds32} upstream) while every field of {@link LeiosParams} is
-   * a SLOT COUNT — {@link #leiosParams} is the one place that conversion happens.
+   * MILLISECONDS</b> ({@code Milliseconds32} upstream). {@link LeiosParams} keeps them exactly and
+   * adds the slot counts and the certification gap derived from them — {@link #leiosParams} is the
+   * one place that conversion happens.
    */
   public record LeiosGenesisParams(
       long announcementPeriodMs,
@@ -686,12 +687,18 @@ public record DijkstraGenesis(
         slotLengthMs);
   }
 
-  /** A one-line operator banner: which generation, and the values it implies. */
+  /**
+   * A one-line operator banner: which generation, and the values it implies. It states the periods
+   * as the node applies them — exact milliseconds and the vote-window instants they put after the
+   * announcing slot's onset — and the one slot-rounded value, the certification gap {@code
+   * ⌈(3·L_hdr + L_vote + L_diff) / slotLength⌉}, as upstream's {@code minCertificationSlot}. The
+   * per-period slot counts are bean-internal (the EB reservation TTL) and are not shown: printed
+   * first they read as if 999 ms had been applied as one whole slot (LEIOS-W51 S4).
+   */
   public String describe(long slotLengthMs, long sizeRb) {
     if (leios.isEmpty()) {
       return "prototype-2026w35 (dijkstra-genesis declares no Leios parameters)";
     }
-    LeiosGenesisParams p = leios.get();
     LeiosParams params = leiosParams(slotLengthMs, sizeRb);
     return String.format(
         (w41.isPresent()
@@ -699,21 +706,24 @@ public record DijkstraGenesis(
                     ? "rc-2026w49 line (w49)"
                     : "rc-2026w42 line (w42, w43, w44, w45)")
                 : "prototype-2026w36")
-            + " · L_hdr=%d L_vote=%d L_diff=%d slots (%d/%d/%d ms @ %d ms/slot),"
-            + " N_c=%d, τ=%s/%s, S_EB=%d B, S_EB-tx=%d B, cert gap=%d slots",
-        params.lHdr(),
-        params.lVote(),
-        params.lDiff(),
-        p.announcementPeriodMs(),
-        p.votePeriodMs(),
-        p.diffusionPeriodMs(),
-        slotLengthMs,
+            + " · L_hdr=%d L_vote=%d L_diff=%d ms (exact: votes open +%d ms, cast until +%d ms,"
+            + " counted until +%d ms after the announcing slot's onset), N_c=%d, τ=%s/%s,"
+            + " S_EB=%d B, S_EB-tx=%d B, cert gap=⌈%d/%d⌉=%d slots @ %d ms/slot",
+        params.announcementPeriodMs(),
+        params.votePeriodMs(),
+        params.diffusionPeriodMs(),
+        params.voteTiming().voteOpensMs(),
+        params.voteTiming().deadlineOffsetMs(),
+        params.voteUntilOffsetMs(),
         params.committeeSize(),
         params.tauNum(),
         params.tauDen(),
         params.sizeEb(),
         params.sizeEbTx(),
-        params.minCertificationGap());
+        params.voteUntilOffsetMs(),
+        slotLengthMs,
+        params.minCertificationGap(),
+        slotLengthMs);
   }
 
   private static long nonNegative(Map<?, ?> m, String key) {
@@ -828,9 +838,26 @@ public record DijkstraGenesis(
           "dijkstra-genesis: '" + key + "' is zero — no quorum threshold can be met");
     }
     BigDecimal scaled = d.stripTrailingZeros();
+    if (scaled.scale() > MAX_DECIMALS_WORD64) {
+      // Upstream reads a UnitInterval decimal exactly or not at all: past 19 decimals the
+      // denominator would not fit its Word64 term, and the genesis is refused ("Value is too
+      // precise"; cardano-ledger df9c58053 BaseTypes.hs:445-456, maxDecimalsWord64 = 19 at :209).
+      // Accepting it would leave bean to round a threshold no conforming node runs with.
+      throw new IllegalArgumentException(
+          "dijkstra-genesis: '"
+              + key
+              + "' has more than "
+              + MAX_DECIMALS_WORD64
+              + " decimals, which a UnitInterval cannot hold exactly (upstream refuses it as too"
+              + " precise), got "
+              + d.toPlainString());
+    }
     int scale = Math.max(scaled.scale(), 0);
     return new Ratio(scaled.movePointRight(scale).toBigIntegerExact(), BigInteger.TEN.pow(scale));
   }
+
+  /** {@code maxDecimalsWord64}: the most decimals a {@code Word64}-termed ratio holds exactly. */
+  private static final int MAX_DECIMALS_WORD64 = 19;
 
   private static Map<?, ?> object(Map<?, ?> m, String key) {
     Object v = m.get(key);
