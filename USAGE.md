@@ -523,8 +523,11 @@ One line per pull, for example:
 ⏱️ closure-pull path=RACE rung=0 src=host:3001:164 eb=0123456789ab slot=1581003 conn=FRESH age_ms=84 locked=yes setup_ms=84 ms=412 outcome=SERVED bytes=183422 txs=120 fallback=-
 ```
 
-- `path`: `RACE`/`ROTATE` (ladder rungs), `DIRECTED` (the offer-directed dial), `OFFER` (the
-  standing link's on-offer pull), `SWEEP` (the CertRB backstop). `rung` is `-` off the ladder.
+- `path`: `RACE`/`ROTATE` (ladder rungs), `HEDGE` (a source a racing rung added after
+  `closure.hedgeMs` without a winner), `JOIN` (a closure offer that arrived mid-race and joined
+  it), `DIRECTED` (the offer-directed dial), `OFFER` (the standing link's on-offer pull), `SWEEP`
+  (the CertRB backstop). `rung` is `-` off the ladder. An `OFFER` pull that stopped because a
+  hedged race got the closure first reports `outcome=RACE_ABANDONED`.
 - `conn`: `FRESH` (dialled for this pull), `LINK` (a reused long-lived intake link), `STANDING`
   (the standing EB connection), `NONE` (no request went out, for example `CONNECT_FAILED`).
 - `age_ms`: the connection's age at its first request. `locked=yes` means it is under 887,000 ms,
@@ -629,6 +632,29 @@ admission (`LeiosFetchAdmission`, one per relay store). The boot log prints it
   `-Dcardano.bean.leios.fetch.admission=false` restores the pre-BF-5 behaviour exactly.
 - Metrics: `bean_leios_fetch_{admitted,hedges,capped_multiplicity,capped_bytes,
   redundant_discarded,held_while_waiting,deferred}_total` and `bean_leios_fetch_outstanding_bytes`.
+
+### Hedged closure pulls (`-Dcardano.bean.leios.closure.hedgeMs`, default 250)
+
+A stalled closure request no longer holds its EB for the whole in-window reply bound. Measured
+live, one 384-tx request took p50 63 ms but p99 1061 ms, and some sat the full 1500 ms bound. With
+a racing in-window dialer (`closure.raceWidth` > 1):
+
+- A racing rung without a winner adds ONE more source every `hedgeMs` (`path=HEDGE`): the next
+  closure offerer it has not asked, including offers that arrived after the rung started. Under
+  `closure.offerExclusive`, a known closure offer makes nobody else eligible; otherwise
+  body offerers follow, then (unless `closure.offerOnly`) the blind ring. At most one hedge per ring
+  source; the slow request keeps running and the first full closure wins.
+- A closure offer for a point whose race is running joins it at once (`path=JOIN`) instead of a
+  separate offer-directed dial.
+- The standing link's on-offer pull (`path=OFFER`) that has not completed within `hedgeMs` starts
+  the race beside it. The standing pull stops before its next request once the closure landed.
+- Connections are chosen as before: a peer's intake link only when it offered the complete
+  closure, a fresh dial for everyone else.
+- A won hedge or join logs `🌿 closure hedge won ...` / `🌿 closure join won ...` with the counters
+  (`closure-hedge: ms= hedges= won= joins= join-won= standing= standing-won=`).
+- `-Dcardano.bean.leios.closure.hedgeMs=0` restores the old behaviour exactly.
+- `-Dcardano.bean.leios.closure.inWindowReplyMs` (default 1500) is the per-reply bound of the
+  in-window rungs, the offer-directed dial and the standing on-offer pull budget.
 
 ### EB sizing and adaptive endorsements (rc-2026w45)
 

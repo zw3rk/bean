@@ -346,6 +346,7 @@ public final class MuxChannel {
       try {
         framed = advanceFrame(MAX_CBOR_FRAME_DEPTH);
       } catch (MuxException framingError) {
+        quarantine(framingError, readPos, writePos, "unframeable bytes buffered on the channel");
         closed = true;
         discardBuffered(); // HC58: an unframeable stream is never read again
         more.signalAll();
@@ -362,7 +363,7 @@ public final class MuxChannel {
         return message;
       } catch (CborUnderflowException needMoreBytes) {
         if (reader.position() < frameEnd) {
-          throw needMoreBytes;
+          throw quarantine(needMoreBytes, readPos, frameEnd, null);
         }
         // The framer had one complete CBOR item but this decoder wants more than one (or read past
         // the item's extent). Extend the frame by one further item and loop back to advanceFrame so
@@ -370,13 +371,68 @@ public final class MuxChannel {
         try {
           requireOneMoreFramedItem();
         } catch (MuxException framingError) {
+          quarantine(framingError, readPos, writePos, "unframeable bytes buffered on the channel");
           closed = true;
           discardBuffered(); // HC58: an unframeable stream is never read again
           more.signalAll();
           throw framingError;
         }
+      } catch (RuntimeException decodeFailure) {
+        // OWNER 2026-12-18: a message the decoder refuses is kept for analysis, whichever side of
+        // the mini-protocol we are and whoever handles the exception.
+        throw quarantine(decodeFailure, readPos, frameEnd, null);
       }
     }
+  }
+
+  /**
+   * Quarantine {@code buf[from, to)} for {@code failure} and carry the receipt on it (see {@link
+   * Quarantine}); returns {@code failure}. Never throws: the store swallows its own faults.
+   */
+  private <T extends RuntimeException> T quarantine(T failure, int from, int to, String note) {
+    if (to <= from || from < 0 || to > buf.length) {
+      return failure;
+    }
+    Quarantine q = Quarantine.installed();
+    if (q.dir() == null) {
+      return failure;
+    }
+    Quarantine.Receipt r =
+        q.quarantine(
+            new Quarantine.Item(
+                protocolName(protocolId),
+                responder ? "responder" : "initiator",
+                mux.peerLabel(),
+                null,
+                Quarantine.messageTagOf(buf, from, to - from),
+                failure,
+                note),
+            buf,
+            from,
+            to - from);
+    if (r != null) {
+      Quarantine.attachReceipt(failure, r);
+    }
+    return failure;
+  }
+
+  /** The mini-protocol's name for the quarantine: the N2N and N2C numbers are distinct. */
+  static String protocolName(int id) {
+    return switch (id) {
+      case 0 -> "handshake";
+      case 2 -> "chain-sync";
+      case 3 -> "block-fetch";
+      case 4 -> "tx-submission2";
+      case 5 -> "local-chain-sync";
+      case 6 -> "local-tx-submission";
+      case 7 -> "local-state-query";
+      case 8 -> "keep-alive";
+      case 9 -> "local-tx-monitor";
+      case 10 -> "peer-sharing";
+      case 18 -> "leios-notify";
+      case 19 -> "leios-fetch";
+      default -> "protocol-" + id;
+    };
   }
 
   /**
@@ -388,6 +444,7 @@ public final class MuxChannel {
     try {
       framed = advanceFrame(MAX_CBOR_SCAN_DEPTH);
     } catch (MuxException framingError) {
+      quarantine(framingError, readPos, writePos, "unframeable bytes buffered on the channel");
       closed = true;
       discardBuffered(); // HC58: an unframeable stream is never read again
       more.signalAll();

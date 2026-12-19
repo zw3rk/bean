@@ -107,6 +107,16 @@ public interface TxAdmissionSeam {
     return false;
   }
 
+  /**
+   * Whether {@link #evaluatePhase2} judges {@code tx}'s scripts: every transaction this seam
+   * {@link #claims}, and, for an era seam, also a Conway-shaped one that can run a script only the
+   * era evaluates (a PlutusV4 reference script, {@link
+   * Phase2Validator#hasPlutusV4ReferenceScript}). The Conway default judges nothing.
+   */
+  default boolean judgesPhase2(Mempool.Tx tx, Map<Transaction.Input, UtxoEntry> working) {
+    return claims(tx);
+  }
+
   /** Evaluate phase-2 scripts for a claimed transaction against {@code working}. */
   default Phase2Outcome evaluatePhase2(
       Mempool.Tx tx,

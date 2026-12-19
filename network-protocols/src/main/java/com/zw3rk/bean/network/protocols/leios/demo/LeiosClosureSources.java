@@ -276,6 +276,40 @@ public final class LeiosClosureSources {
   }
 
   /**
+   * The sweep for an EB a <b>chain block certifies</b>: the certifying-fetch budget, the closure
+   * repair, the forward judge's held block (CN55) and the boot replay. Under {@link
+   * #OFFER_ONLY_PROPERTY} the offering peers are dialled first, as in {@link #sweep(DemoPoint,
+   * long, OutcomeSourceFetcher, AttemptObserver, LeiosOfferBook)}, and then the rest of the ring
+   * in ring order. With offer-only off this is exactly that sweep.
+   *
+   * <p><b>Why a certified point is not gated.</b> Offer-only waits for a signal, the offer, that
+   * says a peer holds the EB. That wait is right at announce time, when the offer is still on its
+   * way. A certificate is a stronger form of the same signal: a voting quorum held the closure. It
+   * is also the only signal left for an EB announced while this node was down or not following,
+   * whose offers went to a connection that did not exist and will never be sent again. Gating
+   * that point on the book dialled nothing, forever: on 2026-12-12 the darwin-2 Leios producer
+   * came back from a 15-minute outage and stayed HELD (CN55) at the block certifying EB
+   * 5c7b133246fc. Every prefetch was a {@code MISS elapsedMs=0}, and the chain never advanced.
+   * Upstream serves {@code MsgLeiosBlockRequest} by point for every EB it holds, so the ring is
+   * the right place to ask. Fail-closed is unchanged: a miss here still holds the certifying
+   * block; nothing is adopted without its closure.
+   */
+  public boolean sweepCertified(
+      DemoPoint point,
+      long replyTimeoutNanos,
+      OutcomeSourceFetcher fetcher,
+      AttemptObserver observer,
+      LeiosOfferBook offerBook) {
+    if (!Boolean.getBoolean(OFFER_ONLY_PROPERTY)) {
+      return sweepOver(sources, point, replyTimeoutNanos, fetcher, observer);
+    }
+    LinkedHashSet<LeiosClosureSource> order =
+        new LinkedHashSet<>(offerOnlySources(point, offerBook));
+    order.addAll(sources);
+    return sweepOver(new ArrayList<>(order), point, replyTimeoutNanos, fetcher, observer);
+  }
+
+  /**
    * The peers this EB may be asked of under {@link #OFFER_ONLY_PROPERTY}: closure-offerers first
    * (announced completeness), then body-offerers, each in offer order — the same ranking {@link
    * #claimWave} leads its wave with. Restricted to ring members, so a stale book entry can never
@@ -493,7 +527,24 @@ public final class LeiosClosureSources {
       AttemptObserver observer,
       int maxInFlight,
       LeiosOfferBook offerBook) {
+    return racingDialer(fetcher, observer, maxInFlight, offerBook, LeiosClosureHedge.OFF);
+  }
+
+  /**
+   * As above, <b>hedged</b> ({@link LeiosClosureHedge}): while a rung's race has no winner, every
+   * {@code hedge.hedgeMillis()} one more eligible source joins it (see {@link #claimHedge}), and a
+   * closure offer for the point that arrives mid-race joins at once. The slow dials keep running;
+   * the first full closure wins and every other dial is cancelled as before. {@code null} or
+   * {@link LeiosClosureHedge#OFF} is the overload above exactly.
+   */
+  public LeiosClosurePuller.Dialer racingDialer(
+      RacingSourceFetcher fetcher,
+      AttemptObserver observer,
+      int maxInFlight,
+      LeiosOfferBook offerBook,
+      LeiosClosureHedge hedge) {
     Objects.requireNonNull(fetcher, "racing fetcher");
+    LeiosClosureHedge hedging = hedge == null ? LeiosClosureHedge.OFF : hedge;
     // One dial per source at a time, across every rung and every concurrently-racing EB ladder.
     ConcurrentHashMap<LeiosClosureSource, Attempt> inFlight = new ConcurrentHashMap<>();
     int width = Math.max(1, Math.min(maxInFlight, sources.size()));
@@ -511,7 +562,7 @@ public final class LeiosClosureSources {
       public boolean pull(DemoPoint point, long replyTimeoutNanos, int attempt) {
         return race(
             point, replyTimeoutNanos, attempt, fetcher, observer, width, inFlight, absent,
-            offerBook, offerExclusive, offerOnly);
+            offerBook, offerExclusive, offerOnly, hedging);
       }
     };
   }
@@ -575,6 +626,12 @@ public final class LeiosClosureSources {
 
     private final AtomicBoolean claimReleased = new AtomicBoolean();
     private final AtomicInteger state = new AtomicInteger(RUNNING);
+
+    /** The closure-pull timer path: {@code RACE} for the wave, {@code HEDGE}/{@code JOIN} after. */
+    volatile String path = ClosurePullTimers.PATH_RACE;
+
+    /** Whether this attempt reported the closure held; written before its verdict is queued. */
+    volatile boolean held;
     private volatile AutoCloseable connection;
     private volatile Thread thread;
 
@@ -653,10 +710,12 @@ public final class LeiosClosureSources {
       AbsentMemory absent,
       LeiosOfferBook offerBook,
       boolean offerExclusive,
-      boolean offerOnly) {
+      boolean offerOnly,
+      LeiosClosureHedge hedge) {
     if (sources.isEmpty()) {
       return false; // peerless ring: nothing to dial, a miss (claimWave divides by the size)
     }
+    long startNanos = System.nanoTime();
     List<Attempt> wave =
         claimWave(point, rung, width, inFlight, absent, offerBook, offerExclusive, offerOnly);
     if (wave.isEmpty()) {
@@ -665,49 +724,224 @@ public final class LeiosClosureSources {
       // queue below is sized from the wave, and ArrayBlockingQueue(0) throws.
       return false;
     }
-    // One slot per attempt: an attempt can always publish its verdict and exit, even after the
-    // rung stopped listening. Nothing in the wave can ever block on this queue.
-    ArrayBlockingQueue<Boolean> verdicts = new ArrayBlockingQueue<>(wave.size());
+    boolean hedging = hedge.enabled();
+    // HEDGE BOUND: at most one hedge per ring source, so a race never holds more than the wave
+    // plus size() dials, and the queue below (one slot per attempt, plus one for the single
+    // outstanding WAKE) can never fill. Nothing in the race can ever block on it.
+    int maxHedges = hedging ? sources.size() : 0;
+    ArrayBlockingQueue<Object> verdicts =
+        new ArrayBlockingQueue<>(wave.size() + maxHedges + (hedging ? 1 : 0));
+    List<Attempt> all = new ArrayList<>(wave);
+    Set<LeiosClosureSource> tried = new LinkedHashSet<>();
     for (Attempt a : wave) {
-      Thread t =
-          Thread.ofVirtual()
-              .name("leios-closure-race-" + point.slot() + "-" + a.source.host())
-              // WS78: part of the node-wide closure puller: an Error halts the node.
-              .uncaughtExceptionHandler(NodeFatal.HANDLER)
-              .unstarted(
-                  () ->
-                      runAttempt(
-                          a, point, rung, replyTimeoutNanos, fetcher, observer, inFlight,
-                          verdicts, absent));
-      a.thread = t; // assigned BEFORE start, so cancel() can never miss the interrupt
-      t.start();
+      tried.add(a.source);
+      start(a, point, rung, replyTimeoutNanos, fetcher, observer, inFlight, verdicts, absent);
     }
-    boolean held = false;
+    // A closure offer for THIS point now wakes this race instead of waiting for the next rung.
+    LeiosClosureHedge.LiveRace liveRace = hedging ? hedge.open(point, verdicts) : null;
+    long hedgeNanos = hedge.hedgeMillis() * 1_000_000L;
+    long nextHedge = hedging ? startNanos + hedgeNanos : Long.MAX_VALUE;
+    int hedges = 0;
+    int started = wave.size();
+    int seen = 0;
+    Attempt winner = null;
     try {
-      long deadline = System.nanoTime() + Math.max(0, replyTimeoutNanos);
-      for (int seen = 0; seen < wave.size(); seen++) {
-        long remaining = deadline - System.nanoTime();
-        Boolean verdict = remaining <= 0 ? null : verdicts.poll(remaining, TimeUnit.NANOSECONDS);
-        if (verdict == null) {
+      long deadline = startNanos + Math.max(0, replyTimeoutNanos);
+      while (seen < started) {
+        long now = System.nanoTime();
+        if (now - deadline >= 0) {
           break; // the rung's budget is spent; the stragglers are bounded by their own deadlines
         }
-        if (verdict) {
-          held = true;
+        boolean canHedge = hedges < maxHedges;
+        if (canHedge && now - nextHedge >= 0) {
+          // No winner after another hedge interval: ask ONE more source, the slow dials go on.
+          nextHedge = now + hedgeNanos;
+          Attempt h =
+              claimHedge(
+                  point, rung, width, inFlight, absent, offerBook, offerExclusive, offerOnly,
+                  tried, false);
+          if (h != null) {
+            hedges++;
+            started++;
+            hedge.started(false);
+            launchHedge(h, false, all, tried, point, rung, replyTimeoutNanos, fetcher, observer,
+                inFlight, verdicts, absent);
+          }
+          continue;
+        }
+        // nextHedge is in the future here whenever it is read, so the wait is never negative and
+        // the loop never spins; with the hedge bound reached only the deadline is left.
+        long wait = canHedge ? Math.min(deadline - now, nextHedge - now) : deadline - now;
+        Object item = verdicts.poll(wait, TimeUnit.NANOSECONDS);
+        if (item == null) {
+          continue; // the deadline or the next hedge tick; the loop head decides which
+        }
+        if (item == LeiosClosureHedge.WAKE) {
+          // Closure offers that arrived mid-race: each such peer joins now, once per race.
+          for (LeiosClosureSource offerer : liveRace.take()) {
+            if (hedges >= maxHedges || tried.contains(offerer)) {
+              continue;
+            }
+            Attempt j = claimOne(offerer, inFlight);
+            if (j != null) {
+              hedges++;
+              started++;
+              hedge.started(true);
+              launchHedge(j, true, all, tried, point, rung, replyTimeoutNanos, fetcher,
+                  observer, inFlight, verdicts, absent);
+            }
+          }
+          continue;
+        }
+        seen++;
+        Attempt verdict = (Attempt) item;
+        if (verdict.held) {
+          winner = verdict;
           break;
         }
       }
     } catch (InterruptedException stopped) {
       Thread.currentThread().interrupt(); // close()/shutdown — the puller's loop exits next
-      wave.forEach(Attempt::cancel);
+      hedge.close(liveRace, false);
+      all.forEach(Attempt::cancel);
       return false;
     }
-    if (held) {
+    hedge.close(liveRace, winner != null);
+    if (winner != null) {
       // We have the closure. Every other connection is now pure waste — close them at once
       // rather than paying their reply deadline (and, on a dead peer, their connect deadline).
-      wave.forEach(Attempt::cancel);
+      all.forEach(Attempt::cancel);
       absent.forget(point); // this ladder is done; nothing will consult its absent set again
+      if (!ClosurePullTimers.PATH_RACE.equals(winner.path)) {
+        hedge.won(
+            point,
+            winner.source,
+            ClosurePullTimers.PATH_JOIN.equals(winner.path),
+            (System.nanoTime() - startNanos) / 1_000_000L);
+      }
     }
-    return held;
+    return winner != null;
+  }
+
+  /** Start one hedge or join attempt and add it to the race's bookkeeping. */
+  private void launchHedge(
+      Attempt a,
+      boolean joined,
+      List<Attempt> all,
+      Set<LeiosClosureSource> tried,
+      DemoPoint point,
+      int rung,
+      long replyTimeoutNanos,
+      RacingSourceFetcher fetcher,
+      AttemptObserver observer,
+      ConcurrentHashMap<LeiosClosureSource, Attempt> inFlight,
+      ArrayBlockingQueue<Object> verdicts,
+      AbsentMemory absent) {
+    a.path = joined ? ClosurePullTimers.PATH_JOIN : ClosurePullTimers.PATH_HEDGE;
+    all.add(a);
+    tried.add(a.source);
+    start(a, point, rung, replyTimeoutNanos, fetcher, observer, inFlight, verdicts, absent);
+  }
+
+  /** Run {@code a} on its own virtual thread; its verdict lands on {@code verdicts}. */
+  private void start(
+      Attempt a,
+      DemoPoint point,
+      int rung,
+      long replyTimeoutNanos,
+      RacingSourceFetcher fetcher,
+      AttemptObserver observer,
+      ConcurrentHashMap<LeiosClosureSource, Attempt> inFlight,
+      ArrayBlockingQueue<Object> verdicts,
+      AbsentMemory absent) {
+    Thread t =
+        Thread.ofVirtual()
+            .name("leios-closure-race-" + point.slot() + "-" + a.source.host())
+            // WS78: part of the node-wide closure puller: an Error halts the node.
+            .uncaughtExceptionHandler(NodeFatal.HANDLER)
+            .unstarted(
+                () ->
+                    runAttempt(
+                        a, point, rung, replyTimeoutNanos, fetcher, observer, inFlight, verdicts,
+                        absent));
+    a.thread = t; // assigned BEFORE start, so cancel() can never miss the interrupt
+    t.start();
+  }
+
+  /**
+   * The next source a hedge may add to a running race, claimed, or {@code null} when none is
+   * eligible now. Never a source this race already asked ({@code tried}), and never one with a dial
+   * in flight elsewhere (the one-dial-per-source bound holds for hedges too).
+   *
+   * <p>Order and eligibility follow {@link #claimWave}: closure-offerers first, including offers
+   * that arrived after the wave was composed. Under {@link #OFFER_EXCLUSIVE_PROPERTY} a known
+   * closure offer makes everyone else contention, so nothing else is added. Then body-offerers;
+   * under {@link #OFFER_ONLY_PROPERTY} nothing beyond them. Then the blind halves: fresh sources in
+   * the rung's rotation, then those that already said absent. Which CONNECTION carries the dial is
+   * not decided here: the fetcher uses a peer's intake link only when that peer offered the
+   * complete closure ({@link LeiosFetchLinks}), so a hedge to anyone else is a fresh dial.
+   */
+  private Attempt claimHedge(
+      DemoPoint point,
+      int rung,
+      int width,
+      ConcurrentHashMap<LeiosClosureSource, Attempt> inFlight,
+      AbsentMemory absent,
+      LeiosOfferBook offerBook,
+      boolean offerExclusive,
+      boolean offerOnly,
+      Set<LeiosClosureSource> tried,
+      boolean closureOnly) {
+    List<LeiosClosureSource> closureOfferers =
+        offerBook == null ? List.of() : offerBook.closureOfferers(point);
+    Attempt a = claimFirst(closureOfferers, tried, inFlight);
+    if (a != null || closureOnly || (offerExclusive && !closureOfferers.isEmpty())) {
+      return a;
+    }
+    if (offerBook != null) {
+      a = claimFirst(offerBook.bodyOfferers(point), tried, inFlight);
+      if (a != null) {
+        return a;
+      }
+    }
+    if (offerOnly) {
+      return null;
+    }
+    Set<LeiosClosureSource> saidAbsent = absent.forPoint(point);
+    int n = sources.size();
+    int base = (int) Math.floorMod((long) rung * width, n);
+    List<LeiosClosureSource> fresh = new ArrayList<>(n);
+    for (int i = 0; i < n; i++) {
+      LeiosClosureSource source = sources.get((base + i) % n);
+      if (!saidAbsent.contains(source)) {
+        fresh.add(source);
+      }
+    }
+    a = claimFirst(fresh, tried, inFlight);
+    return a != null ? a : claimFirst(new ArrayList<>(saidAbsent), tried, inFlight);
+  }
+
+  /** Claim the first of {@code candidates} this race has not tried and nobody is dialling. */
+  private static Attempt claimFirst(
+      List<LeiosClosureSource> candidates,
+      Set<LeiosClosureSource> tried,
+      ConcurrentHashMap<LeiosClosureSource, Attempt> inFlight) {
+    for (LeiosClosureSource source : candidates) {
+      if (!tried.contains(source)) {
+        Attempt a = claimOne(source, inFlight);
+        if (a != null) {
+          return a;
+        }
+      }
+    }
+    return null;
+  }
+
+  /** Claim {@code source} for one dial; {@code null} if it is dialling already. */
+  private static Attempt claimOne(
+      LeiosClosureSource source, ConcurrentHashMap<LeiosClosureSource, Attempt> inFlight) {
+    Attempt attempt = new Attempt(source, inFlight);
+    return inFlight.putIfAbsent(source, attempt) == null ? attempt : null;
   }
 
   /**
@@ -849,8 +1083,8 @@ public final class LeiosClosureSources {
       LeiosClosureSource source,
       ConcurrentHashMap<LeiosClosureSource, Attempt> inFlight,
       List<Attempt> wave) {
-    Attempt attempt = new Attempt(source, inFlight);
-    if (inFlight.putIfAbsent(source, attempt) != null) {
+    Attempt attempt = claimOne(source, inFlight);
+    if (attempt == null) {
       return false;
     }
     wave.add(attempt);
@@ -865,11 +1099,10 @@ public final class LeiosClosureSources {
       RacingSourceFetcher fetcher,
       AttemptObserver observer,
       ConcurrentHashMap<LeiosClosureSource, Attempt> inFlight,
-      ArrayBlockingQueue<Boolean> verdicts,
+      ArrayBlockingQueue<Object> verdicts,
       AbsentMemory absent) {
     long startNanos = System.nanoTime();
-    ClosurePullTimers.Pull pull =
-        ClosurePullTimers.begin(ClosurePullTimers.PATH_RACE, rung, a.source, point);
+    ClosurePullTimers.Pull pull = ClosurePullTimers.begin(a.path, rung, a.source, point);
     ClosureFetchOutcome outcome;
     try {
       outcome =
@@ -902,7 +1135,8 @@ public final class LeiosClosureSources {
     } catch (RuntimeException observerBug) {
       // Observability must never cost the race its verdict.
     }
-    verdicts.offer(outcome.held());
+    a.held = outcome.held();
+    verdicts.offer(a); // read by the race for its verdict, and for which attempt won
   }
 
   private boolean attempt(

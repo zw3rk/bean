@@ -19,6 +19,7 @@ package com.zw3rk.bean.network.protocols;
 import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
+import com.zw3rk.bean.network.mux.Quarantine;
 import java.util.function.Supplier;
 
 /** Shared helpers for the N2N responder ({@code *Server}) loops. */
@@ -103,7 +104,26 @@ public final class Responders {
   public static void endOnViolation(
       ProtocolViolationLog log, String peer, String protocol, RuntimeException violation) {
     String reason = violation.getMessage() != null ? violation.getMessage() : violation.toString();
-    log.record(new ProtocolViolation(peer, classify(violation), protocol + ": " + reason));
+    log.record(
+        new ProtocolViolation(
+            peer,
+            classify(violation),
+            protocol + ": " + reason + quarantined(violation, protocol, peer)));
+  }
+
+  /**
+   * OWNER 2026-12-18: the offending bytes a violation carries ({@link Quarantine#attach}, or the
+   * channel's own capture of a message its decoder refused) are quarantined, and the violation line
+   * names the file, the sha256 and a hex prefix. Empty when nothing is carried. Never throws.
+   */
+  static String quarantined(RuntimeException violation, String protocol, String peer) {
+    try {
+      return Quarantine.quarantineCarried(violation, protocol, "responder", peer)
+          .map(r -> " [" + r.describe() + "]")
+          .orElse("");
+    } catch (RuntimeException e) {
+      return "";
+    }
   }
 
   /**

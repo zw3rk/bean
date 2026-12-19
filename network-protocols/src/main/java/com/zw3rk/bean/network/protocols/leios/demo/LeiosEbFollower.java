@@ -606,6 +606,10 @@ public final class LeiosEbFollower {
     // exactly where it was previously ruled out. raceWidth=1 keeps the rotating dialer here too —
     // the documented, rebuild-free rollback.
     int raceWidth = resolveRaceWidth();
+    // Hedging (LeiosClosureHedge): a racing rung without a winner adds one source per hedge
+    // interval, a closure offer arriving mid-race joins it, and a standing on-offer pull that has
+    // not finished within the interval starts the race beside it. hedgeMs=0 is the rollback.
+    LeiosClosureHedge hedge = LeiosClosureHedge.fromProperties();
     LeiosClosurePuller.Dialer inWindowDialer =
         raceWidth > 1 && sources.size() > 1
             ? sources.racingDialer(
@@ -613,7 +617,8 @@ public final class LeiosEbFollower {
                 attemptObserver,
                 raceWidth,
                 // Offer terms lead the wave when the book is armed; null/empty = today's wave.
-                offerGraph.book())
+                offerGraph.book(),
+                hedge)
             : salvageDialer;
     LOG.log(
         System.Logger.Level.INFO,
@@ -634,8 +639,20 @@ public final class LeiosEbFollower {
             resolveDeferMillis(),
             resolveRungOffsetsMillis(),
             LeiosClosurePuller.MAX_CONCURRENT_PULLS,
-            inWindowDialer)) {
+            inWindowDialer,
+            LeiosClosureHedge.inWindowReplyNanos())) {
       puller.setListener(listener);
+      if (inWindowDialer != salvageDialer && hedge.enabled()) {
+        // Only a racing in-window dialer hedges; the one-per-rung rollback stays exactly as it was.
+        puller.armHedge(hedge);
+        LOG.log(
+            System.Logger.Level.INFO,
+            "🌿 Leios closure hedge armed: +1 source per "
+                + hedge.hedgeMillis()
+                + " ms without a winner, mid-race closure offers join, in-window reply bound "
+                + puller.inWindowReplyNanos() / 1_000_000L
+                + " ms");
+      }
       if (offerGraph.book() != null) {
         // The offer graph's two live edges, both owned by the puller so there is still exactly ONE
         // component deciding when a closure is dialled:
@@ -648,7 +665,8 @@ public final class LeiosEbFollower {
         // A closure offer becomes an immediate dial at the peer that volunteered it. The listener
         // is set HERE, on the one thread that owns a puller, so an intake link that starts earlier
         // simply records offers until the follow loop is up.
-        offerGraph.book().setListener(puller::offerDirected);
+        // With hedging armed, an offer for a point whose race is live joins that race instead.
+        offerGraph.book().setListener(hedge.offerListener(puller::offerDirected));
         LOG.log(
             System.Logger.Level.INFO,
             "🌿 Leios offer graph armed: waves lead with offerers, a closure offer dials that peer"
@@ -1563,6 +1581,10 @@ public final class LeiosEbFollower {
    * the same number the ladder already gives an attempt that can still make the vote window, rather
    * than a second, independently-drifting notion of "in time". Anything the budget does not finish
    * is escalated to the throwaway ladder, off this thread, exactly as a short reply always was.
+   *
+   * <p>This constant is the default; the live budget is the puller's {@link
+   * LeiosClosurePuller#inWindowReplyNanos()}, so {@link
+   * LeiosClosureHedge#IN_WINDOW_REPLY_MS_PROPERTY} moves the ladder and this budget together.
    */
   public static final long STANDING_OFFER_PULL_BUDGET_NANOS =
       LeiosClosurePuller.IN_WINDOW_REPLY_TIMEOUT_NANOS;
@@ -2331,7 +2353,7 @@ public final class LeiosEbFollower {
     long bodyReplyTimeoutNanos =
         puller == null
             ? replyTimeoutNanos
-            : Math.min(replyTimeoutNanos, STANDING_OFFER_PULL_BUDGET_NANOS);
+            : Math.min(replyTimeoutNanos, puller.inWindowReplyNanos());
     for (int i = 0; i < maxNotifications; i++) {
       byte[] item = window.receive(notify, wire);
       if (activity != null) {
@@ -2753,16 +2775,27 @@ public final class LeiosEbFollower {
       }
       return;
     }
+    // HEDGE: with hedging armed, a pull still running after the hedge interval starts the race
+    // beside it, and the pull stops before its next request once the closure landed elsewhere —
+    // between requests no reply is owed, so the standing channel stays in step. Unarmed, no
+    // control and no hedge: exactly the old pull.
+    PullControl standingControl = null;
     if (puller != null) {
       // The offer is the peer's completeness signal — a deferred ladder stands down and
       // the pull happens HERE on the standing link (it cannot hit the error-kill).
       puller.closureOffered(txOffer.point());
+      if (puller.hedge().enabled()) {
+        DemoPoint offered = txOffer.point();
+        standingControl = new PullControl(() -> store.hasTxs(offered));
+        puller.hedgeStandingPull(offered);
+      }
     }
+    final PullControl control = standingControl;
     // WP4: the same complete-closure pull as the BlockOffer path (the old path fetched at
     // most the first 64 txs and stored a possibly-PARTIAL list — a silent truncation for
     // bigger EBs).
     //
-    // N-TXS: capped at STANDING_OFFER_PULL_BUDGET_NANOS whenever there IS a ladder to hand
+    // N-TXS: capped at the in-window reply bound whenever there IS a ladder to hand
     // the remainder to. This thread also drains the Votes items, and a vote is worth
     // nothing outside its ~4s window, so the standing link gets ONE window-sized attempt
     // and everything past it belongs to the throwaway ladder below. A puller-less caller
@@ -2792,20 +2825,27 @@ public final class LeiosEbFollower {
                     offeredEb,
                     store,
                     replyTimeoutNanos,
-                    puller != null ? STANDING_OFFER_PULL_BUDGET_NANOS : NO_PULL_BUDGET_NANOS,
-                    wire));
+                    puller != null ? puller.inWindowReplyNanos() : NO_PULL_BUDGET_NANOS,
+                    wire,
+                    control));
+    boolean stoppedForRace = control != null && control.stopped;
     if (offerPull != null) {
       offerPull.verified(pulled);
       ClosurePullTimers.finish(
           offerPull,
           heldBeforePull
               ? ClosureFetchOutcome.ALREADY_HELD
-              : store.hasTxs(txOffer.point())
-                  ? ClosureFetchOutcome.SERVED
-                  : ClosureFetchOutcome.CLOSURE_INCOMPLETE);
+              : stoppedForRace
+                  ? ClosureFetchOutcome.RACE_ABANDONED
+                  : store.hasTxs(txOffer.point())
+                      ? ClosureFetchOutcome.SERVED
+                      : ClosureFetchOutcome.CLOSURE_INCOMPLETE);
     }
     tally.verifiedTxs += pulled;
-    if (pulled > 0 && store.hasTxs(txOffer.point())) {
+    if (puller != null && store.hasTxs(txOffer.point())) {
+      puller.standingPullHeld(txOffer.point()); // a waiting hedge stands down
+    }
+    if (pulled > 0 && !stoppedForRace && store.hasTxs(txOffer.point())) {
       tally.txBatches++;
       if (puller != null) {
         // Vote-ledger accounting: THIS standing on-offer pull completed the closure —

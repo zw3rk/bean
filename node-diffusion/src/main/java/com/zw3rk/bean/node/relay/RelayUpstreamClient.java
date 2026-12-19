@@ -366,6 +366,7 @@ public final class RelayUpstreamClient {
     ChainReader served = egressReader(chainToServe, relayHost, relayPort, diffusion);
     long lastBeatNanos = System.nanoTime();
     int failedDials = 0;
+    int violationCloses = 0;
     while (running.getAsBoolean()) {
       Mux mux = null;
       AutoCloseable leios = null;
@@ -520,9 +521,31 @@ public final class RelayUpstreamClient {
       markSessionEnded(status, reasonRecorded);
       lastBeatNanos = maybeHeartbeat(status, lastBeatNanos);
       failedDials = wasUp ? 0 : failedDials + 1;
-      if (!sleep(running, backoffMillis(reconnectBackoffMillis, failedDials, jitter()))) {
+      boolean violation = mux != null && mux.closedOnViolation();
+      violationCloses =
+          nextViolationCloses(
+              violationCloses, violation, (System.nanoTime() - sessionStartNanos) / 1_000_000L);
+      long waitMillis =
+          redialWaitMillis(
+              violation, violationCloses, reconnectBackoffMillis, failedDials, jitter());
+      if (violation) {
+        VIOLATION_CLOSES.increment();
+      }
+      VIOLATION_BACKOFF_MS.put(relayHost + ":" + relayPort, violation ? waitMillis : 0L);
+      LOG.log(
+          violation ? System.Logger.Level.WARNING : System.Logger.Level.INFO,
+          String.format(
+              "producer: relay %s:%d redialling in %d ms (%s)",
+              relayHost,
+              relayPort,
+              waitMillis,
+              violation
+                  ? "the link closed on a protocol violation, " + violationCloses + " in a row"
+                  : "ordinary backoff, " + failedDials + " failed dial(s)"));
+      if (!sleep(running, waitMillis)) {
         return; // interrupted during backoff
       }
+      VIOLATION_BACKOFF_MS.put(relayHost + ":" + relayPort, 0L);
     }
   }
 
@@ -549,6 +572,78 @@ public final class RelayUpstreamClient {
 
   private static double jitter() {
     return ThreadLocalRandom.current().nextDouble();
+  }
+
+  /** Property: the longest wait after repeated violation closes, in ms (default 300000). */
+  public static final String VIOLATION_BACKOFF_MAX_PROPERTY =
+      "cardano.bean.relay.violationBackoffMaxMillis";
+
+  /**
+   * Property: how long a session must run without a violation before the violation count resets,
+   * in ms (default 600000).
+   */
+  public static final String VIOLATION_CLEAN_RESET_PROPERTY =
+      "cardano.bean.relay.violationCleanResetMillis";
+
+  /**
+   * The consecutive violation closes after a session. A session that ran clean for {@link
+   * #VIOLATION_CLEAN_RESET_PROPERTY} starts the count afresh: a violation after it is the first in
+   * a row, an ordinary close resets to zero. A shorter session keeps the count, and a violation
+   * adds one, so a short clean session between two violations does not reset the backoff and a
+   * bad tx every few hours never builds the count up.
+   */
+  static int nextViolationCloses(int closes, boolean violation, long sessionMillis) {
+    boolean clean = sessionMillis >= Long.getLong(VIOLATION_CLEAN_RESET_PROPERTY, 600_000L);
+    if (violation) {
+      return clean ? 1 : closes + 1;
+    }
+    return clean ? 0 : closes;
+  }
+
+  /**
+   * The wait before the next dial: the violation backoff only when THIS close was a violation
+   * close; any other end (a relay redeploy, a prober reap, a failed dial) waits the ordinary {@link
+   * #backoffMillis}, whatever the violation count.
+   */
+  static long redialWaitMillis(
+      boolean violation, int violationCloses, long base, int failedDials, double unit) {
+    return violation
+        ? violationBackoffMillis(base, violationCloses, unit)
+        : backoffMillis(base, failedDials, unit);
+  }
+
+  /** Backhaul links closed on a protocol violation, node-wide ({@code /metrics}). */
+  private static final java.util.concurrent.atomic.LongAdder VIOLATION_CLOSES =
+      new java.util.concurrent.atomic.LongAdder();
+
+  /** Per relay {@code host:port}: the violation backoff now running, ms; 0 when none. */
+  private static final java.util.Map<String, Long> VIOLATION_BACKOFF_MS =
+      new java.util.concurrent.ConcurrentHashMap<>();
+
+  /** Backhaul links closed on a protocol violation since boot. */
+  public static long violationCloses() {
+    return VIOLATION_CLOSES.sum();
+  }
+
+  /** Per relay, the violation backoff of its current redial wait in ms (0 when ordinary). */
+  public static java.util.Map<String, Long> violationBackoffMs() {
+    return new java.util.TreeMap<>(VIOLATION_BACKOFF_MS);
+  }
+
+  /**
+   * The wait after {@code closes} consecutive violation closes: {@code base} doubled per close,
+   * capped at {@link #VIOLATION_BACKOFF_MAX_PROPERTY}, plus up to 50% jitter. A peer whose fault
+   * repeats on every session (a poison the txid set does not catch) cannot cycle the link at the
+   * base delay: OWNER 2026-12-18, after a violation began closing the connection.
+   */
+  static long violationBackoffMillis(long base, int closes, double unit) {
+    long cap = Math.max(base, Long.getLong(VIOLATION_BACKOFF_MAX_PROPERTY, 300_000L));
+    long grown = Math.max(1, base);
+    for (int i = 0; i < closes && grown < cap; i++) {
+      grown *= 2;
+    }
+    grown = Math.min(grown, cap);
+    return grown + (long) (grown * 0.5 * unit);
   }
 
   /**

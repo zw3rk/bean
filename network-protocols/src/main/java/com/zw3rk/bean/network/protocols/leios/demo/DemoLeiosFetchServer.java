@@ -38,7 +38,7 @@ import java.util.function.BooleanSupplier;
  * DemoLeiosFetch.Block#computeEbHash}). Mocked/throwaway demo wire; see {@code
  * lode/research/leios/testnet-wire.md}.
  */
-public final class DemoLeiosFetchServer {
+public final class DemoLeiosFetchServer implements Responders.Restartable {
 
   private static final System.Logger LOG = System.getLogger(DemoLeiosFetchServer.class.getName());
 
@@ -85,6 +85,9 @@ public final class DemoLeiosFetchServer {
   private final String peer;
   private final ProtocolViolationLog violations;
   private final WireGeneration wire;
+
+  /** Whether the last serve ended on the consumer's {@code Done}; see {@link #endedCleanly}. */
+  private volatile boolean endedCleanly;
 
   /**
    * Used only when {@code store} is not the node's {@link LeiosRelayStore}. A connection-local
@@ -164,11 +167,28 @@ public final class DemoLeiosFetchServer {
     return eb;
   }
 
+  /** {@link #serve} until the protocol ends; the {@link Responders.Restartable} form. */
+  @Override
+  public void run() {
+    serve(() -> true);
+  }
+
+  /**
+   * Whether the last {@link #serve} ended on the consumer's {@code Done}: the one end after which a
+   * new instance may start on the same channel (upstream restarts a responder only after a clean
+   * termination, ouroboros-network {@code 7732e7ec} {@code InboundGovernor.hs:456-470}).
+   */
+  @Override
+  public boolean endedCleanly() {
+    return endedCleanly;
+  }
+
   /**
    * Serve requests until the peer sends {@code Done} or {@code running} goes false / the link
    * drops.
    */
   public void serve(BooleanSupplier running) {
+    endedCleanly = false;
     try {
       while (running.getAsBoolean()) {
         switch (DemoLeiosFetch.decode(channel.receiveItem(), wire)) {
@@ -229,6 +249,7 @@ public final class DemoLeiosFetchServer {
             }
           }
           case DemoLeiosFetch.Done ignored -> {
+            endedCleanly = true;
             return;
           }
           default ->

@@ -24,6 +24,7 @@ import com.zw3rk.bean.network.mux.PeerThreadFailures;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxIngestActivity;
 import com.zw3rk.bean.node.BlockValidator;
 import com.zw3rk.bean.node.MultiPeerBranchLedgerGate;
+import com.zw3rk.bean.node.OcertBaselineGate;
 import com.zw3rk.bean.node.localclient.LedgerHandleTxApplier;
 import com.zw3rk.bean.node.perf.LiveMetrics.Snapshot;
 import com.zw3rk.bean.node.relay.TxDiffuseFailures;
@@ -157,6 +158,67 @@ public final class MetricsServer implements AutoCloseable {
     for (Map.Entry<String, Long> e : byCause.entrySet()) {
       b.append(name)
           .append("{cause=\"")
+          .append(escapeLabel(e.getKey()))
+          .append("\"} ")
+          .append(e.getValue())
+          .append('\n');
+    }
+  }
+
+  /**
+   * OWNER 2026-12-18: quarantined peer bytes by protocol: written, deduped (the same bytes
+   * again) and dropped (queue full or a failed write). HELP/TYPE always; a series once a
+   * protocol counted.
+   */
+  static void quarantineCounters(StringBuilder b, com.zw3rk.bean.network.mux.Quarantine q) {
+    quarantineCounter(b, "bean_quarantine_written_total", "Quarantined items written", q.written());
+    quarantineCounter(
+        b, "bean_quarantine_deduped_total", "Quarantine repeats of stored bytes", q.deduped());
+    quarantineCounter(
+        b, "bean_quarantine_dropped_total", "Quarantine items dropped", q.dropped());
+  }
+
+  /**
+   * OWNER 2026-12-18 (B): the poison txid set (size, offers skipped) and the producer backhaul's
+   * violation closes and the violation backoff each relay link is waiting now (0 when none).
+   */
+  static void poisonAndViolationMetrics(StringBuilder b) {
+    com.zw3rk.bean.network.protocols.txsubmission2.PoisonTxIds poison =
+        com.zw3rk.bean.network.protocols.txsubmission2.PoisonTxIds.installed();
+    b.append("# HELP bean_txsub_poison_size Txids held as poison (expired ones until touched)\n");
+    b.append("# TYPE bean_txsub_poison_size gauge\n");
+    b.append("bean_txsub_poison_size ").append(poison.size()).append('\n');
+    b.append("# HELP bean_txsub_poison_hits_total Offers of a poison txid not fetched\n");
+    b.append("# TYPE bean_txsub_poison_hits_total counter\n");
+    b.append("bean_txsub_poison_hits_total ").append(poison.hits()).append('\n');
+    b.append(
+        "# HELP bean_relay_violation_closes_total Backhaul links closed on a protocol"
+            + " violation\n");
+    b.append("# TYPE bean_relay_violation_closes_total counter\n");
+    b.append("bean_relay_violation_closes_total ")
+        .append(com.zw3rk.bean.node.relay.RelayUpstreamClient.violationCloses())
+        .append('\n');
+    b.append(
+        "# HELP bean_relay_violation_backoff_ms The violation backoff a relay link is waiting"
+            + " now, 0 when none\n");
+    b.append("# TYPE bean_relay_violation_backoff_ms gauge\n");
+    for (Map.Entry<String, Long> e :
+        com.zw3rk.bean.node.relay.RelayUpstreamClient.violationBackoffMs().entrySet()) {
+      b.append("bean_relay_violation_backoff_ms{relay=\"")
+          .append(escapeLabel(e.getKey()))
+          .append("\"} ")
+          .append(e.getValue())
+          .append('\n');
+    }
+  }
+
+  private static void quarantineCounter(
+      StringBuilder b, String name, String help, Map<String, Long> byProtocol) {
+    b.append("# HELP ").append(name).append(' ').append(help).append(", by protocol\n");
+    b.append("# TYPE ").append(name).append(" counter\n");
+    for (Map.Entry<String, Long> e : byProtocol.entrySet()) {
+      b.append(name)
+          .append("{protocol=\"")
           .append(escapeLabel(e.getKey()))
           .append("\"} ")
           .append(e.getValue())
@@ -738,6 +800,26 @@ public final class MetricsServer implements AutoCloseable {
         com.zw3rk.bean.node.leios.EbTxClosureCheck.mismatches());
     counter(
         b,
+        "bean_opcert_baseline_would_reject_total",
+        "Headers from an issuer with no recorded op-cert counter (seed map not complete) whose"
+            + " first counter upstream refuses (CounterOverIncrementedOCERT 0 n or"
+            + " NoCounterForKeyHashOCERT); admitted unless -Dcardano.bean.opcert.baseline.enforce"
+            + "=true (OCERT-BASELINE; every PeerHeaderValidator; cumulative)",
+        OcertBaselineGate.wouldRejectCount());
+    counter(
+        b,
+        "bean_opcert_baseline_undecidable_total",
+        "Headers from an issuer with no recorded op-cert counter admitted because no settled stake"
+            + " distribution chooses upstream's staked/unstaked arm (OCERT-BASELINE; cumulative)",
+        OcertBaselineGate.undecidableCount());
+    counter(
+        b,
+        "bean_opcert_baseline_fastforward_would_reject_total",
+        "Stored headers fast-forwarded without the op-cert check whose first-seen counter"
+            + " upstream refuses; recorded anyway (OCERT-BASELINE; cumulative)",
+        OcertBaselineGate.fastForwardWouldRejectCount());
+    counter(
+        b,
         "bean_phase2_eb_refusals_total",
         "EB closure transactions refused by Dijkstra phase 2 (cumulative)",
         LedgerHandleTxApplier.phase2RefusalCount());
@@ -759,6 +841,8 @@ public final class MetricsServer implements AutoCloseable {
         BlockValidator.dijkstraPhase2RefusalCount());
     peerThreadFailures(b, PeerThreadFailures.shared().counts());
     txDiffuseFailures(b, TxDiffuseFailures.shared().counts());
+    quarantineCounters(b, com.zw3rk.bean.network.mux.Quarantine.installed());
+    poisonAndViolationMetrics(b);
     chainSyncTimeoutEvictions(
         b,
         com.zw3rk.bean.network.protocols.chainsync.ChainSyncTimeoutEvictions.shared()

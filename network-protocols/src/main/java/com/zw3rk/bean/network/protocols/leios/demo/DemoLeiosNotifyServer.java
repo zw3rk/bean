@@ -43,8 +43,15 @@ import java.util.function.Consumer;
  * served) the loop above is all there is, and the consumer's {@code Done [5]} ends it. Under {@link
  * WireGeneration#W41} (rc-2026w41) the consumer ends the protocol with {@code MsgQuit}, possibly
  * while requests are still outstanding and the source has nothing to say; see {@link #serveW41}.
+ *
+ * <p><b>Restart.</b> {@link #endedCleanly} says whether the last serve ended the protocol cleanly:
+ * the consumer's {@code Done} under W36, or {@code MsgDone} sent after the consumer's {@code
+ * MsgQuit} under W41. Only then is the protocol back in its initial state on both sides with no
+ * request outstanding and the W41 reader finished, so only then may a caller start a new instance
+ * on the same channel (upstream restarts a responder only after a clean termination,
+ * ouroboros-network {@code 7732e7ec} {@code InboundGovernor.hs:456-470}).
  */
-public final class DemoLeiosNotifyServer {
+public final class DemoLeiosNotifyServer implements Responders.Restartable {
 
   private static final System.Logger LOG = System.getLogger(DemoLeiosNotifyServer.class.getName());
 
@@ -86,6 +93,9 @@ public final class DemoLeiosNotifyServer {
 
   /** The tag table and termination this server speaks; {@link WireGeneration#W36} by default. */
   private final WireGeneration wire;
+
+  /** Whether the last serve ended the protocol cleanly; see the class doc. */
+  private volatile boolean endedCleanly;
 
   public DemoLeiosNotifyServer(MuxChannel channel, Source source) {
     this(channel, source, "?", ProtocolViolationLog.shared());
@@ -172,11 +182,24 @@ public final class DemoLeiosNotifyServer {
     }
   }
 
+  /** {@link #serve} until the protocol ends; the {@link Responders.Restartable} form. */
+  @Override
+  public void run() {
+    serve(() -> true);
+  }
+
+  /** Whether the last {@link #serve} ended the protocol cleanly; see the class doc. */
+  @Override
+  public boolean endedCleanly() {
+    return endedCleanly;
+  }
+
   /**
    * Serve notifications until the peer ends the protocol ({@code Done} under W36, {@code MsgQuit}
    * answered with {@code MsgDone} under W41) or {@code running} goes false / link drops.
    */
   public void serve(BooleanSupplier running) {
+    endedCleanly = false;
     try {
       switch (wire) {
         case W36 -> serveW36(running);
@@ -221,6 +244,7 @@ public final class DemoLeiosNotifyServer {
           traceServed(served);
         }
         case DemoLeiosNotify.Done ignored -> {
+          endedCleanly = true;
           return;
         }
         default ->
@@ -262,6 +286,7 @@ public final class DemoLeiosNotifyServer {
       while (running.getAsBoolean()) {
         if (!requests.awaitRequest()) {
           channel.send(new DemoLeiosNotify.Done().encode(wire));
+          endedCleanly = true; // the reader stopped at the quit: nothing is left to read
           return;
         }
         DemoLeiosNotify served = requests.answer(source);

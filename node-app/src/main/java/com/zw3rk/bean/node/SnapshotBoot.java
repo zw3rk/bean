@@ -675,20 +675,13 @@ final class SnapshotBoot {
                 // MULTI-SOURCE (2026-08-26): the boot replay sweeps every closure source too.
                 // This is the path that re-folds a diverged ledger, so it is the LAST place
                 // that should be able to miss a closure one other peer would have served.
-                // Explicitly NOT offer-only gated (the no-book sweep overload): the replay runs
-                // before any offer intake exists, so no book could tell it who offered what —
-                // gating it would wedge the boot under offerOnly instead of protecting a relay.
-                // The live paths (CertRB backstop, prefetch, ladder) enforce offer-only once
-                // the book exists.
-                // consensus#2513: the no-book overload is still offer-only gated (a null book
-                // dials nothing under offerOnly), so this certified fetch presents the ring as
-                // offerers via LeiosBootWiring.certifiedOfferBook — the replay only ever asks
-                // for EBs a certificate in the chain already proves exist.
-                var bootPoint =
+                // NOT offer-only gated: the replay re-folds blocks the chain already certifies,
+                // and it runs before any offer intake exists, so no book could tell it who
+                // offered what. The no-book sweep overload WAS gated under offerOnly (a null
+                // book dials nothing) and would wedge the boot; sweepCertified dials the ring.
+                return bootClosureSources.sweepCertified(
                     new com.zw3rk.bean.network.protocols.leios.demo.DemoPoint(
-                        announceSlot, ebHash);
-                return bootClosureSources.sweep(
-                    bootPoint,
+                        announceSlot, ebHash),
                     com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower
                         .TARGETED_REPLY_TIMEOUT_NANOS,
                     (source, point, replyTimeoutNanos) ->
@@ -701,7 +694,7 @@ final class SnapshotBoot {
                             leiosEpochs),
                     com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSources.AttemptObserver
                         .NONE,
-                    LeiosBootWiring.certifiedOfferBook(bootPoint, bootClosureSources));
+                    null);
               } catch (RuntimeException never) {
                 // ClosureFetcher contract: NEVER throws. fetchClosure already swallows
                 // connection/protocol

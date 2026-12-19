@@ -81,8 +81,10 @@ final class LeiosRelayStoreW49VoteDisciplineTest {
     store.putVotes(List.of(vote(rb, 0, 9), vote(rb, 2, 7))); // a new seat, and the echo again
 
     assertEquals(a, sub.next(), "the announcement first");
-    assertEquals(batch(vote(rb, 2, 7)), sub.next(), "seat 2 once");
-    assertEquals(batch(vote(rb, 0, 9)), sub.next(), "seat 0; the repeat of seat 2 is cut out");
+    assertEquals(
+        batch(vote(rb, 2, 7), vote(rb, 0, 9)),
+        sub.next(),
+        "seat 2 once, then seat 0, in one W49 message; both repeats of seat 2 are cut out");
     assertEquals(2, store.votesWithheldRepeated());
     assertEquals(0, store.votesWithheldUnannounced());
   }

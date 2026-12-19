@@ -122,6 +122,7 @@ public final class PeerThreadFailures {
       String role, String peer, Throwable cause, AutoCloseable connection) {
     NodeFatal.failIfNodeWide(role + " on " + peer, cause);
     count(role);
+    quarantined(role, peer, cause);
     try {
       connection.close();
     } catch (Throwable closeFailed) {
@@ -156,6 +157,7 @@ public final class PeerThreadFailures {
               + peer
               + " died: "
               + NodeFatal.describe(cause)
+              + quarantined(role, peer, cause)
               + " — "
               + closeOutcome
               + "; the node keeps running (bean_peer_thread_failures_total{thread=\""
@@ -180,12 +182,27 @@ public final class PeerThreadFailures {
               + peer
               + " ended: "
               + NodeFatal.describe(cause)
+              + quarantined(role, peer, cause)
               + " — this mini-protocol only; the bearer keeps serving (non-essential responder)"
               + " (bean_peer_thread_failures_total{thread=\""
               + role
               + "\"})");
     } catch (Throwable logFailed) {
       // counted; nothing else to do
+    }
+  }
+
+  /**
+   * OWNER 2026-12-18: bytes a failure carries ({@link Quarantine#attach}) are quarantined; the
+   * suffix names the file for the log line. Empty when nothing is carried. Never throws.
+   */
+  private static String quarantined(String role, String peer, Throwable cause) {
+    try {
+      return Quarantine.quarantineCarried(cause, role, "peer-thread", peer)
+          .map(r -> " [" + r.describe() + "]")
+          .orElse("");
+    } catch (RuntimeException e) {
+      return "";
     }
   }
 

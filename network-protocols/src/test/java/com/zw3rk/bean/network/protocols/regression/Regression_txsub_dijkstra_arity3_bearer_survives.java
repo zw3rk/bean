@@ -19,6 +19,7 @@ package com.zw3rk.bean.network.protocols.regression;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborReader;
@@ -71,19 +72,18 @@ import org.junit.jupiter.api.Timeout;
  *       fatal {@code ProtocolException} ("provider returned tx with arity 3, expected 4"), so a
  *       valid Dijkstra tx was mis-treated as a protocol violation. It must accept arity 3
  *       (Dijkstra) <em>and</em> 4 (Conway) and compute the same txid over the first element.
- *   <li><b>Error isolation (the more important half).</b> The TxSubmission2 responder is an
- *       <em>additive</em> mempool-pull multiplexed onto the same bearer that carries bean's block
- *       diffusion (ChainSync + BlockFetch). A bad tx from a peer ended the tx-sub responder, and
- *       {@code RelayServer}'s MUX-W2 supervisor then closed the <em>whole</em> mux — killing block
- *       diffusion on that connection. On a live Leios-testnet producer this destroyed the very
- *       egress path that had delivered bean's one leios block to the network. A tx-submission2
- *       error must drop only the tx-submission2 mini-protocol, never the bearer.
+ *   <li><b>Valid is not a violation.</b> A valid Dijkstra tx must never end the connection: it
+ *       is pulled, and block diffusion on the same bearer keeps serving.
  * </ol>
+ *
+ * <p>A <em>genuine</em> violation closes the whole connection (OWNER 2026-12-18, as upstream):
+ * ending only the tx-submission2 responder left nothing that restarted it, and on 2026-12-16 it
+ * silenced darwin-2's relay tx feed for 31 h. The peer side redials and tx-submission2 restarts.
  *
  * <p>RED against the pre-fix code: {@code txIdOf}'s {@code arity != 4} throw makes {@link
  * #arity3DijkstraTxOverRelayBearerKeepsBlockDiffusionAlive} tear the bearer down (the KeepAlive
- * round-trip throws), and {@link #genuinelyMalformedTxDropsOnlyTxSubmission2NotTheWholeBearer}
- * shows even a lying tx killed diffusion.
+ * round-trip throws), and {@link #genuinelyMalformedTxClosesTheConnection} pins the
+ * upstream close for a lying tx.
  */
 final class Regression_txsub_dijkstra_arity3_bearer_survives {
 
@@ -279,13 +279,13 @@ final class Regression_txsub_dijkstra_arity3_bearer_survives {
   }
 
   /**
-   * The isolation property proper: a <em>genuinely</em> malformed tx (a well-formed body advertised
-   * under the wrong txid — a lie no arity fix rescues) ends the tx-submission2 mini-protocol but
-   * must NOT tear the bearer down. Block diffusion keeps serving.
+   * A <em>genuinely</em> malformed tx (a well-formed body advertised under the wrong txid — a lie
+   * no arity fix rescues) is a protocol violation: it is never admitted, and the connection closes
+   * so the peer redials (OWNER 2026-12-18, as upstream).
    */
   @Test
   @Timeout(20)
-  void genuinelyMalformedTxDropsOnlyTxSubmission2NotTheWholeBearer() throws Exception {
+  void genuinelyMalformedTxClosesTheConnection() throws Exception {
     byte[] realTx = conwayTx(9); // a well-formed tx...
     byte[] lyingTxId = bodyHash(conwayTx(999)); // ...advertised under a DIFFERENT txid (a lie)
     List<byte[]> received = new CopyOnWriteArrayList<>();
@@ -322,14 +322,14 @@ final class Regression_txsub_dijkstra_arity3_bearer_survives {
         // The body hashes to a different id than advertised: a genuine tx-submission2 violation.
         prov.send(TxSubmission2.encode(new TxSubmission2Message.ReplyTxs(List.of(realTx))));
 
-        // Let the relay process the bad tx (and, on the buggy path, tear the bearer down).
+        // Let the relay process the bad tx and close the connection.
         Thread.sleep(500);
         assertTrue(received.isEmpty(), "the lying tx is never admitted");
-        // The KEY property: only tx-submission2 is dropped — block diffusion survives.
-        assertEquals(
-            0x33,
-            new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE)).probe(0x33),
-            "a genuinely malformed tx must NOT kill the block-diffusion bearer");
+        // The violation closes the whole connection: a KeepAlive round-trip no longer completes.
+        assertThrows(
+            RuntimeException.class,
+            () -> new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE)).probe(0x33),
+            "a genuinely malformed tx closes the connection");
       }
     }
   }

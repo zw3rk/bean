@@ -456,7 +456,7 @@ final class BranchClosures {
 
   private void startFetch(EbFoldingBlockSink.Announced eb) {
     try {
-      fetch.schedule(eb.announceSlot(), eb.ebHash());
+      fetch.scheduleCertified(eb.announceSlot(), eb.ebHash());
     } catch (RuntimeException fetchBug) {
       // The contract is never-throw. A violation costs this attempt, not the judgement.
       LOG.log(

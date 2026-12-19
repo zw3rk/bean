@@ -399,7 +399,11 @@ final class TxSubmission2InboundV2 {
       return false;
     }
     lastTxIdReplyWasEmpty = ids.txIds().isEmpty();
-    registry.advertise(peer, ids.txIds(), txId -> owner(() -> consumer.hasTx(txId)));
+    // A poison id (its body broke a session before) counts as known: never fetched again.
+    registry.advertise(
+        peer,
+        ids.txIds(),
+        txId -> PoisonTxIds.contains(txId) || owner(() -> consumer.hasTx(txId)));
     long now = System.nanoTime();
     for (TxSubmission2Message.TxIdAndSize id : ids.txIds()) {
       TxInboundV2Registry.Key k = new TxInboundV2Registry.Key(id.txId());
@@ -412,7 +416,30 @@ final class TxSubmission2InboundV2 {
   /** Check a {@code MsgReplyTxs} as upstream does, and buffer what answers. */
   private void receiveBodies(
       TxInboundV2Registry.Peer peer, List<TxSubmission2Message.TxIdAndSize> claimed) {
-    TxSubmission2Message.ReplyTxs reply = server.awaitBodies(claimed.size());
+    TxSubmission2Message.ReplyTxs reply = null;
+    Map<TxInboundV2Registry.Key, byte[]> received = new LinkedHashMap<>();
+    Map<TxInboundV2Registry.Key, Integer> receivedArms = new HashMap<>();
+    Map<TxInboundV2Registry.Key, TxSubmission2Message.TxIdAndSize> requested;
+    try {
+      reply = server.awaitBodies(claimed.size());
+      requested = checkReply(claimed, reply, received, receivedArms);
+    } catch (RuntimeException fault) {
+      // The violation closes the connection; keep the redial from fetching these bodies again. A
+      // reply that did not decode at all (reply still null) poisons the whole claim.
+      if (TxSubmission2Server.poisonsOn(fault)) {
+        PoisonTxIds.onBadReply(claimed, reply, server.peer(), fault);
+      }
+      throw fault;
+    }
+    deliverChecked(peer, requested, received, receivedArms);
+  }
+
+  /** Upstream's checks of a {@code MsgReplyTxs}; fills {@code received} with what answers. */
+  private Map<TxInboundV2Registry.Key, TxSubmission2Message.TxIdAndSize> checkReply(
+      List<TxSubmission2Message.TxIdAndSize> claimed,
+      TxSubmission2Message.ReplyTxs reply,
+      Map<TxInboundV2Registry.Key, byte[]> received,
+      Map<TxInboundV2Registry.Key, Integer> receivedArms) {
     Map<TxInboundV2Registry.Key, TxSubmission2Message.TxIdAndSize> requested =
         new LinkedHashMap<>();
     for (TxSubmission2Message.TxIdAndSize id : claimed) {
@@ -423,8 +450,6 @@ final class TxSubmission2InboundV2 {
     // (ProtocolErrorTxNotRequested ...)). The subset check alone cannot see it — Map.fromList
     // would collapse the pair — so a repeated txid is rejected before the subset check. (RV4
     // documented the older rule, Map.fromList last-wins with no violation; #5458 reverses it.)
-    Map<TxInboundV2Registry.Key, byte[]> received = new LinkedHashMap<>();
-    Map<TxInboundV2Registry.Key, Integer> receivedArms = new HashMap<>();
     for (int t = 0; t < reply.txs().size(); t++) {
       byte[] tx = reply.txs().get(t);
       TxInboundV2Registry.Key k =
@@ -432,30 +457,52 @@ final class TxSubmission2InboundV2 {
       // issue#1 review N2: the era-tagged id — the same hash under another arm was not requested.
       if (!requested.containsKey(k)
           || !TxSubmission2Server.armsAgree(requested.get(k).era(), reply.eraOf(t))) {
-        throw new TxSubmissionV2ProtocolError(
-            TxSubmissionV2ProtocolError.Kind.TX_NOT_REQUESTED,
-            "MsgReplyTxs body " + t + " answers a txid not requested");
+        // A requested id under another arm names that id; an unrequested one names none.
+        throw PoisonTxIds.offending(
+            com.zw3rk.bean.network.mux.Quarantine.attach(
+                new TxSubmissionV2ProtocolError(
+                    TxSubmissionV2ProtocolError.Kind.TX_NOT_REQUESTED,
+                    "MsgReplyTxs body " + t + " answers a txid not requested"),
+                tx,
+                "a tx of MsgReplyTxs whose id was not requested",
+                reply.eraOf(t)),
+            requested.containsKey(k) ? List.of(k.id()) : List.of());
       }
       if (received.containsKey(k)) {
-        throw new TxSubmissionV2ProtocolError(
-            TxSubmissionV2ProtocolError.Kind.TX_NOT_REQUESTED,
-            "MsgReplyTxs body " + t + " repeats a txid already answered in this reply");
+        throw PoisonTxIds.offending(
+            new TxSubmissionV2ProtocolError(
+                TxSubmissionV2ProtocolError.Kind.TX_NOT_REQUESTED,
+                "MsgReplyTxs body " + t + " repeats a txid already answered in this reply"),
+            List.of(k.id()));
       }
       received.put(k, tx);
       receivedArms.put(k, reply.eraOf(t));
     }
     List<String> wrongSized = new ArrayList<>();
+    List<byte[]> wrongSizedIds = new ArrayList<>();
     for (Map.Entry<TxInboundV2Registry.Key, byte[]> r : received.entrySet()) {
       long receivedSize = TxSubmission2.advertisedTxSize(r.getValue().length);
       long advertisedSize = requested.get(r.getKey()).size();
       if (Math.abs(receivedSize - advertisedSize) > MAX_TX_SIZE_DISCREPANCY) {
         wrongSized.add("received " + receivedSize + " advertised " + advertisedSize);
+        wrongSizedIds.add(r.getKey().id());
       }
     }
     if (!wrongSized.isEmpty()) {
-      throw new TxSubmissionV2ProtocolError(
-          TxSubmissionV2ProtocolError.Kind.TX_SIZE_ERROR, String.join(", ", wrongSized));
+      throw PoisonTxIds.offending(
+          new TxSubmissionV2ProtocolError(
+              TxSubmissionV2ProtocolError.Kind.TX_SIZE_ERROR, String.join(", ", wrongSized)),
+          wrongSizedIds);
     }
+    return requested;
+  }
+
+  /** Buffer or release each checked body, as upstream does. */
+  private void deliverChecked(
+      TxInboundV2Registry.Peer peer,
+      Map<TxInboundV2Registry.Key, TxSubmission2Message.TxIdAndSize> requested,
+      Map<TxInboundV2Registry.Key, byte[]> received,
+      Map<TxInboundV2Registry.Key, Integer> receivedArms) {
     int penalty = 0;
     for (TxInboundV2Registry.Key k : requested.keySet()) {
       requestedHere.remove(k);

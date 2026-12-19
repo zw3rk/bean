@@ -119,6 +119,7 @@ final class LeiosVoteRelayFilter {
   private final AtomicLong duplicates = new AtomicLong();
   private final AtomicLong seatTaken = new AtomicLong();
   private final AtomicLong reopened = new AtomicLong();
+  private final AtomicLong relayedThenDisproven = new AtomicLong();
   private final AtomicLong acceptedRelays = new AtomicLong();
   private final AtomicLong full = new AtomicLong();
   private final AtomicLong pointsEvicted = new AtomicLong();
@@ -290,7 +291,9 @@ final class LeiosVoteRelayFilter {
   /**
    * The tally proved this vote's signature invalid for its seat. If it is the vote relayed for
    * that seat, the seat may take ONE more vote (within {@link #MAX_RELAYS_PER_SEAT}); any other
-   * vote is ignored, so a peer cannot free a seat by sending junk the tally rejects.
+   * vote is ignored, so a peer cannot free a seat by sending junk the tally rejects. A relayed
+   * vote disproven here is counted once ({@link #relayedThenDisproven()}): it went downstream, and
+   * an rc-2026w49 receiver disconnects on it.
    */
   synchronized void provenInvalid(byte[] rbHash, int voterId, byte[] signature) {
     provenInvalidLocked(rbHash, voterId, signature);
@@ -335,6 +338,9 @@ final class LeiosVoteRelayFilter {
     Map<Integer, Seat> seats = relayed.get(ByteBuffer.wrap(rbHash));
     Seat seat = seats == null ? null : seats.get(voterId);
     if (seat != null && !seat.acceptedRelayed && Arrays.equals(seat.signature, signature)) {
+      if (!seat.disproven) {
+        relayedThenDisproven.incrementAndGet(); // once per relayed signature, not per verdict
+      }
       seat.disproven = true; // an accepted vote is never disproven: the tally counted it
     }
   }
@@ -403,6 +409,17 @@ final class LeiosVoteRelayFilter {
     return reopened.get();
   }
 
+  /**
+   * Votes this filter relayed whose signature the tally later proved invalid ({@link
+   * #provenInvalid} naming the seat's relayed signature), counted once per relayed vote. Unlike
+   * {@link #reopened()}, which counts only the seats a second vote then took, every such vote is
+   * counted: each went downstream, and rc-2026w49 ends the session of a peer that sends one ({@code
+   * VoteInvalid} → {@code ExnLeiosInvalidVote}). Counting only; nothing is dropped.
+   */
+  long relayedThenDisproven() {
+    return relayedThenDisproven.get();
+  }
+
   /** Tally-accepted votes relayed for a seat a forgery had taken ({@link #provenValid}). */
   long acceptedRelays() {
     return acceptedRelays.get();
@@ -437,6 +454,8 @@ final class LeiosVoteRelayFilter {
         + seatTaken.get()
         + " reopened="
         + reopened.get()
+        + " relayed-disproven="
+        + relayedThenDisproven.get()
         + " accepted-relayed="
         + acceptedRelays.get()
         + " full="

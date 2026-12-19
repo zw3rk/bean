@@ -383,6 +383,14 @@ public final class LeiosRelayStore implements LeiosServable {
   /** Most announcements one reconnect replays; each costs up to three wire round trips. */
   static final int MAX_REPLAY_ANNOUNCEMENTS = 16;
 
+  /**
+   * W49: merge deferred vote batches into one message, own votes first (see {@code
+   * Subscription.pollDeferredVote}). On by default; {@code -Dbean.leios.notify.mergeVotes=false}
+   * restores one batch per message.
+   */
+  static final boolean MERGE_VOTE_BATCHES =
+      Boolean.parseBoolean(System.getProperty("bean.leios.notify.mergeVotes", "true"));
+
   /** Most announcement-header bytes one reconnect replays. */
   static final int MAX_REPLAY_ANNOUNCEMENT_BYTES = 64 * 1024;
 
@@ -457,7 +465,8 @@ public final class LeiosRelayStore implements LeiosServable {
       // irrelevant — a subscriber takes both snapshots under this same monitor, so it can observe
       // neither half separately — which is exactly the property the two split critical sections
       // this replaces did not have.
-      NotificationNode node = append(votes, delivery);
+      NotificationNode node =
+          own ? appendNode(NotificationNode.ownVotes(votes, delivery)) : append(votes, delivery);
       SeededVotes seeded = new SeededVotes(clock.getAsLong(), votes, own);
       recentVotes.addLast(seeded);
       while (recentVotes.size() > SEED_VOTE_BATCHES) {
@@ -612,6 +621,12 @@ public final class LeiosRelayStore implements LeiosServable {
     /** When the node was appended, for the default-off {@link #EB_LAG_TRACE} measurement. */
     private final long appendedNanos = EB_LAG_TRACE ? System.nanoTime() : 0L;
 
+    /**
+     * A vote batch this node cast itself ({@link #publishOwnVotes}); a W49 subscription sends it
+     * ahead of forwarded votes (see {@link Subscription#pollDeferredVote}).
+     */
+    private final boolean own;
+
     private NotificationNode(DemoLeiosNotify notification, Runnable delivery) {
       this(notification, delivery, null);
     }
@@ -626,10 +641,25 @@ public final class LeiosRelayStore implements LeiosServable {
 
     private NotificationNode(
         DemoLeiosNotify notification, Runnable delivery, DemoPoint announced, long weight) {
+      this(notification, delivery, announced, weight, false);
+    }
+
+    private NotificationNode(
+        DemoLeiosNotify notification,
+        Runnable delivery,
+        DemoPoint announced,
+        long weight,
+        boolean own) {
       this.notification = notification;
       this.delivery = delivery;
       this.announced = announced;
       this.weight = weight;
+      this.own = own;
+    }
+
+    /** A vote batch this node cast itself; weighs one per vote, like any vote batch. */
+    static NotificationNode ownVotes(DemoLeiosNotify.Votes votes, Runnable delivery) {
+      return new NotificationNode(votes, delivery, null, Math.max(1, votes.votes().size()), true);
     }
 
     /** A node the local observer delivers and no subscriber is served; weighs {@code votes}. */
@@ -1024,6 +1054,9 @@ public final class LeiosRelayStore implements LeiosServable {
    */
   private volatile LeiosVoteRelayFilter voteRelay;
 
+  /** W49 receive-window counts of relayed peer votes (count only; see the class). */
+  private final LeiosVoteRelayTiming relayTiming = new LeiosVoteRelayTiming();
+
   /**
    * Relay a PEER's vote downstream only while {@code votable} calls its point votable, and only
    * once while it is (rc-2026w47, ouroboros-consensus #2534). {@code null} restores pass-through.
@@ -1214,6 +1247,9 @@ public final class LeiosRelayStore implements LeiosServable {
     Runnable notifyObserver = () -> voteObserver.accept(taken);
     Runnable delivery = own == null ? notifyObserver : () -> own.deliver(notifyObserver);
     List<DemoLeiosNotify.Vote> relayed = decision.relay();
+    if (own == null && !relayed.isEmpty()) {
+      relayTiming.count(relayed, clock.getAsLong()); // count only: no vote is held back
+    }
     if (relayed == votes || !relayed.isEmpty()) {
       publishVotes(new DemoLeiosNotify.Votes(relayed), delivery, false);
     } else if (!taken.isEmpty() || malformedAt == LeiosVoteRelayFilter.NONE) {
@@ -1286,8 +1322,51 @@ public final class LeiosRelayStore implements LeiosServable {
   public void voteProvenValid(DemoLeiosNotify.Vote vote) {
     LeiosVoteRelayFilter f = voteRelay;
     if (f != null && f.provenValid(vote)) {
+      relayTiming.count(List.of(vote), clock.getAsLong());
       publishVotes(new DemoLeiosNotify.Votes(List.of(vote)), null, false);
     }
+  }
+
+  /**
+   * The rc-2026w49 receive window of votes naming announcing RB {@code rbHash} ({@code voteFrom =
+   * onset + 3·L_hdr}, {@code voteUntil = voteFrom + L_vote + L_diff}, wall-clock epoch ms), so a
+   * relayed peer vote outside it is counted ({@link #votesRelayTooEarly}, {@link
+   * #votesRelayTooLate}). Count only: no vote is dropped, delayed or reordered. Called from the
+   * announcement intake, never from the forward path; takes only a leaf lock of its own.
+   */
+  public void noteVoteReceiveWindow(byte[] rbHash, long voteFromMillis, long voteUntilMillis) {
+    relayTiming.note(rbHash, voteFromMillis, voteUntilMillis);
+  }
+
+  /**
+   * Peer votes relayed more than upstream's 2 s clock skew before their RB's {@code voteFrom}: an
+   * rc-2026w49 receiver disconnects on each ({@code ExnLeiosVoteTooEarly}) (tests/ops).
+   */
+  public long votesRelayTooEarly() {
+    return relayTiming.tooEarly();
+  }
+
+  /**
+   * Peer votes relayed more than 60 s after their RB's {@code voteUntil}: an rc-2026w49 receiver
+   * disconnects on each ({@code ExnLeiosVoteTooLate}) (tests/ops).
+   */
+  public long votesRelayTooLate() {
+    return relayTiming.tooLate();
+  }
+
+  /** Peer votes relayed while their RB had no noted receive window, timing unjudged (ops). */
+  public long votesRelayTimingUnknown() {
+    return relayTiming.unknown();
+  }
+
+  /**
+   * Relayed peer votes the tally later proved invalid (see {@link
+   * LeiosVoteRelayFilter#relayedThenDisproven}); an rc-2026w49 receiver disconnects on each
+   * ({@code ExnLeiosInvalidVote}) (tests/ops).
+   */
+  public long votesRelayDisproven() {
+    LeiosVoteRelayFilter f = voteRelay;
+    return f == null ? 0L : f.relayedThenDisproven();
   }
 
   /** Tally-accepted votes relayed for a seat a forgery had taken (tests/ops). */
@@ -2175,6 +2254,9 @@ public final class LeiosRelayStore implements LeiosServable {
     /** W41+: vote batches passed over by {@link #nextEbClassOrDeferredVotes}, oldest first. */
     private final ArrayDeque<NotificationNode> deferredVotes = new ArrayDeque<>();
 
+    /** Own batches in {@link #deferredVotes}; the own-first pass is skipped when there are none. */
+    private int ownDeferred;
+
     /**
      * W49: the vote discipline of this connection's receiver. Serving thread only. See {@link
      * #disciplineW49}.
@@ -2436,6 +2518,7 @@ public final class LeiosRelayStore implements LeiosServable {
       while (true) {
         if (dropped) {
           deferredVotes.clear();
+          ownDeferred = 0;
           throw new DemoLeiosNotifyServer.SubscriptionDroppedException();
         }
         NotificationNode current = cursor;
@@ -2450,10 +2533,14 @@ public final class LeiosRelayStore implements LeiosServable {
         if (dropped) {
           cursor = null; // an appender dropped us while we were scanning
           deferredVotes.clear();
+          ownDeferred = 0;
           throw new DemoLeiosNotifyServer.SubscriptionDroppedException();
         }
         if (node.notification instanceof DemoLeiosNotify.Votes) {
           deferredVotes.add(node);
+          if (node.own) {
+            ownDeferred++;
+          }
           DemoLeiosNotify starved = starvedVote();
           if (starved != null) {
             return starved;
@@ -2467,7 +2554,7 @@ public final class LeiosRelayStore implements LeiosServable {
           return presented;
         }
       }
-      return takeDeferredVote ? pollDeferredVote() : null;
+      return takeDeferredVote ? pollMergedVotes() : null;
     }
 
     /**
@@ -2486,10 +2573,83 @@ public final class LeiosRelayStore implements LeiosServable {
         return null;
       }
       ebRun = 0;
+      if (votes.own) {
+        ownDeferred--;
+      }
       consumed += votes.weight;
       DemoLeiosNotify.Votes batch = (DemoLeiosNotify.Votes) votes.notification;
       votesServed.addAndGet(batch.votes().size());
       return batch;
+    }
+
+    /**
+     * The vote message sent once every linked EB-class message has gone out ({@link #scanLog}), or
+     * {@code null}; resets the EB-class run.
+     *
+     * <p>Before W49 this is {@link #pollDeferredVote}, unchanged. Under W49 it is one message
+     * of up to {@link DemoLeiosNotify#MAX_VOTES_W49} votes: this node's own batches first, then the
+     * forwarded ones oldest first, each batch whole and each class in its own order. Measured on
+     * magic-164 (2026-12-09, darwin-2): the consumer keeps ~8 requests outstanding and every batch
+     * here holds one vote, so a link moved ~8 votes per round trip. At the vote deadline ~50 other
+     * pools' votes are queued, and our 20, cast a few ms later, reached the relays 52-104 ms (p50)
+     * after the cast, about when quorum forms; over the LAN to darwin-5 the same queue cost 3 ms.
+     * Upstream aggregates a certificate once, at its first quorum crossing, so a vote that arrives
+     * later is never in that certificate. Merging up to the frozen cap moves 16 votes per request
+     * instead of one, and own-first puts ours on the wire, and into each receiver's serial
+     * verification, ahead of the forwarded burst.
+     *
+     * <p>Only this path merges: here every announcement linked before the deferred votes has been
+     * sent, so {@link #disciplineW49} withholds nothing it would not have withheld before. The
+     * starvation and replay paths ({@link #starvedVote}, {@link #nextReplaying}) may still have an
+     * announcement to send, and keep one batch per message. Merging changes no vote: the
+     * discipline still checks each one, and the backlog weight is counted as before.
+     */
+    private DemoLeiosNotify pollMergedVotes() {
+      if (!MERGE_VOTE_BATCHES || !wire.atLeast(WireGeneration.W49)) {
+        return pollDeferredVote();
+      }
+      if (deferredVotes.isEmpty()) {
+        return null;
+      }
+      ebRun = 0;
+      List<DemoLeiosNotify.Vote> merged = new ArrayList<>(DemoLeiosNotify.MAX_VOTES_W49);
+      if (ownDeferred == 0 || mergeDeferred(merged, true)) {
+        mergeDeferred(merged, false); // forwarded votes only behind every own vote
+      }
+      votesServed.addAndGet(merged.size());
+      return new DemoLeiosNotify.Votes(merged);
+    }
+
+    /**
+     * Move whole deferred batches of one class ({@code own} or forwarded), oldest first, into
+     * {@code merged} until the next would exceed the W49 cap. The first batch always goes, so a
+     * message is never empty; a batch never splits, so each keeps its order and its weight. The
+     * forwarded pass runs only once no own batch is left, so it stops within the first 16 nodes;
+     * the own pass walks the deque only while own batches are deferred.
+     *
+     * @return whether every deferred batch of that class was taken
+     */
+    private boolean mergeDeferred(List<DemoLeiosNotify.Vote> merged, boolean own) {
+      for (java.util.Iterator<NotificationNode> it = deferredVotes.iterator(); it.hasNext(); ) {
+        NotificationNode node = it.next();
+        if (node.own != own) {
+          continue;
+        }
+        List<DemoLeiosNotify.Vote> votes = ((DemoLeiosNotify.Votes) node.notification).votes();
+        if (!merged.isEmpty() && merged.size() + votes.size() > DemoLeiosNotify.MAX_VOTES_W49) {
+          return false;
+        }
+        it.remove();
+        if (own) {
+          ownDeferred--;
+        }
+        consumed += node.weight;
+        merged.addAll(votes);
+        if (own && ownDeferred == 0) {
+          return true;
+        }
+      }
+      return true;
     }
 
     /** {@code message}, after reporting an EB-class message that goes out (default off). */

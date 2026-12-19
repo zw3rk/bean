@@ -1394,6 +1394,53 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
     return () -> Responders.runRestartingOnCleanExit(channel, peer, protocol, factory);
   }
 
+  /**
+   * One LeiosNotify protocol instance's subscription, opened on the instance's first {@code next()}
+   * (the peer's first {@code RequestNext} of a hot period) and closed when the instance ends
+   * ({@code DemoLeiosNotifyServer.serve} closes an {@link AutoCloseable} source in its {@code
+   * finally}).
+   *
+   * <p>Upstream starts the responder on demand, when the first message of the new period arrives
+   * (ouroboros-network {@code 7732e7ec}, {@code StartOnDemand}, {@code InboundGovernor.hs:884}),
+   * and each start builds a new server with its own state (ouroboros-consensus {@code d6856cd1},
+   * {@code NodeToNode.hs:1489-1500}; {@code NodeToNode/LeiosNotify.hs:197-199}). Its client keeps
+   * per-instance state too and refuses a repeated announcement, offer or vote within one instance
+   * ({@code NodeToNode.hs:1474}, {@code LeiosNotify/Client/State.hs:479}). Opening on the first
+   * request keeps the store's per-subscriber state (vote discipline, announced set, its log
+   * position, ring and offer-book slots) to the hot period: a subscription opened when the previous
+   * period ended would collect the whole warm period and serve it on promotion, votes past their
+   * deadline and announcements past the client's age bound included, and it would hold its slots
+   * while the peer is only warm.
+   */
+  private static final class PerInstanceNotifySource
+      implements DemoLeiosNotifyServer.Source, AutoCloseable {
+    private final java.util.function.Supplier<DemoLeiosNotifyServer.Source> subscribe;
+    private DemoLeiosNotifyServer.Source current; // null until the first next()
+
+    PerInstanceNotifySource(java.util.function.Supplier<DemoLeiosNotifyServer.Source> subscribe) {
+      this.subscribe = subscribe;
+    }
+
+    @Override
+    public DemoLeiosNotify next() throws InterruptedException {
+      if (current == null) {
+        current = subscribe.get();
+      }
+      return current.next();
+    }
+
+    @Override
+    public void close() {
+      if (current instanceof AutoCloseable closeable) {
+        try {
+          closeable.close();
+        } catch (Exception ignored) {
+          // best-effort, as DemoLeiosNotifyServer.serve's own release
+        }
+      }
+    }
+  }
+
   private static Thread startResponder(Mux mux, String role, Runnable body) {
     return Thread.ofVirtual()
         // WS78: the finally below already collapses the bearer; the handler also counts and logs a
@@ -1873,41 +1920,61 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
           // (Responders.endOnViolation) and return, so the drop is logged + counted, not silent.
           // The
           // bearer still collapses as a unit when an ESSENTIAL responder or the peer ends it.
-          LeiosServable relayStore = b.leiosStore();
-          DemoLeiosFetchServer leiosFetchSrv =
-              relayStore == null
-                  ? null
-                  : new DemoLeiosFetchServer(
-                      liveMux.responderChannel(DemoLeiosFetch.MINI_PROTOCOL_ID),
-                      relayStore,
-                      peer,
-                      vlog,
-                      leiosWire);
-          DemoLeiosNotifyServer leiosNotifySrv =
-              relayStore == null
-                  ? null
-                  : new DemoLeiosNotifyServer(
-                      liveMux.responderChannel(DemoLeiosNotify.MINI_PROTOCOL_ID),
-                      relayStore.notificationSource(leiosWire),
-                      peer,
-                      vlog,
-                      leiosWire);
+          // Both restart after a CLEAN end, like the hot responders above (restarting): the
+          // consumer's Done (fetch; notify under W36), or MsgDone sent after its MsgQuit (notify
+          // under W41+). Each instance is a new server, and each LeiosNotify instance opens its
+          // own subscription on its first request (PerInstanceNotifySource).
+          //
+          // Any other end does NOT restart, and startNonFatalResponder retires the channel, as
+          // before the restart existed. After a violation, a lag drop or our own fault the peer may
+          // still have requests outstanding, and under W41+ the instance's reader may still be
+          // parked on the channel: a new instance could take the peer's next message from a
+          // protocol state the peer is not in (a Done without its Canceled, a repeat), or race
+          // the old reader for it. Retiring wakes that reader (the channel closes) and answers
+          // nothing more, so the peer cannot be desynchronised. Upstream never restarts after an
+          // unclean end either: a mini-protocol error ends the connection
+          // (ouroboros-network 7732e7ec InboundGovernor.hs:446-455). Bean keeps the bearer up
+          // instead (BEAN-ADR-20260817-01), so an upstream peer will drop the connection itself
+          // when its next MsgQuit goes unanswered (deactivateTimeout, 300 s).
+          final LeiosServable relayStore = b.leiosStore();
+          final WireGeneration servedWire = leiosWire; // fixed for this connection
+          final MuxChannel leiosFetchChannel =
+              liveMux.responderChannel(DemoLeiosFetch.MINI_PROTOCOL_ID);
+          final MuxChannel leiosNotifyChannel =
+              liveMux.responderChannel(DemoLeiosNotify.MINI_PROTOCOL_ID);
           Thread leiosFetch =
-              leiosFetchSrv == null
+              relayStore == null
                   ? null
                   : startNonFatalResponder(
                       liveMux,
                       "leios-fetch-server",
-                      liveMux.responderChannel(DemoLeiosFetch.MINI_PROTOCOL_ID),
-                      () -> leiosFetchSrv.serve(() -> true));
+                      leiosFetchChannel,
+                      restarting(
+                          leiosFetchChannel,
+                          servedPeer,
+                          "leios-fetch",
+                          () ->
+                              new DemoLeiosFetchServer(
+                                  leiosFetchChannel, relayStore, servedPeer, vlog, servedWire)));
           Thread leiosNotify =
-              leiosNotifySrv == null
+              relayStore == null
                   ? null
                   : startNonFatalResponder(
                       liveMux,
                       "leios-notify-server",
-                      liveMux.responderChannel(DemoLeiosNotify.MINI_PROTOCOL_ID),
-                      () -> leiosNotifySrv.serve(() -> true));
+                      leiosNotifyChannel,
+                      restarting(
+                          leiosNotifyChannel,
+                          servedPeer,
+                          "leios-notify",
+                          () ->
+                              new DemoLeiosNotifyServer(
+                                  leiosNotifyChannel,
+                                  new PerInstanceNotifySource(
+                                      () -> relayStore.notificationSource(servedWire)),
+                                  servedPeer,
+                                  vlog,
+                                  servedWire)));
           chainSync.join(); // all return once any responder closes the mux (MUX-W2)
           blockFetch.join();
           keepAlive.join();

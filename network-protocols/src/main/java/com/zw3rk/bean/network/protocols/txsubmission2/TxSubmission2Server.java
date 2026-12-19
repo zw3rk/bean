@@ -22,6 +22,7 @@ import com.zw3rk.bean.cbor.TxEnvelope;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
+import com.zw3rk.bean.network.mux.Quarantine;
 import com.zw3rk.bean.network.protocols.OwnerCallbackFailure;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
@@ -452,14 +453,29 @@ public final class TxSubmission2Server implements Responders.Restartable {
       // virtual thread with no uncaught-exception handler. Attribute the violation to the peer so
       // it
       // is logged + counted (peer de-peerable).
-      //
-      // This responder does NOT tear the bearer down, and neither does either production call site:
-      // RelayServer runs it under startNonFatalResponder (which deliberately contains no
-      // mux.close()) and N2nResponders starts a plain virtual thread that closes nothing. The
-      // comment here used to claim "the supervisor closes the mux on our exit (MUX-W2)", which is
-      // the opposite of the design — a bad tx from an untrusted peer must cost at most this
-      // mini-protocol, never the block diffusion multiplexed on the same bearer.
       Responders.endOnViolation(violations, peer, "tx-submission2", violation);
+      // OWNER 2026-12-18: a peer's tx-submission2 protocol violation (an undecodable or malformed
+      // body, a reply out of protocol) closes the whole connection, as upstream does: the codec or
+      // protocol error ends the mini-protocol thread and that ends the mux (ouroboros-network
+      // TxSubmission2/Codec.hs, Network/Mux.hs, RethrowPolicy.hs). The peer side redials and
+      // tx-submission2 starts afresh. Ending only this responder (BEAN-ADR-20260817-01's
+      // isolation) left nothing that restarts it: 2026-12-16 one bad tx on each relay backhaul
+      // link silenced the producer's only tx feed for 31 h while the links kept serving blocks.
+      // The producer's backhaul loop (RelayUpstreamClient) and the follower redial a closed link.
+      // Not on this path: a well-formed tx the mempool refuses (a consumer verdict, no exception),
+      // our own fault (OwnerCallbackFailure, or a non-peer RuntimeException here), and a quiet
+      // session (IngestWedged, which onDead owns).
+      if (Responders.isPeerFault(violation)) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "tx-submission2: protocol violation by "
+                + peer
+                + " ("
+                + (violation.getMessage() != null ? violation.getMessage() : violation.toString())
+                + "); closing the connection so the peer side redials and tx-submission2"
+                + " restarts");
+        channel.mux().closeOnViolation();
+      }
     }
   }
 
@@ -760,7 +776,9 @@ public final class TxSubmission2Server implements Responders.Restartable {
     List<TxSubmission2Message.TxIdAndSize> toRequest = new ArrayList<>();
     Set<ByteBuffer> seen = new HashSet<>();
     for (TxSubmission2Message.TxIdAndSize e : announced) {
-      if (seen.add(ByteBuffer.wrap(e.txId())) && !owner(() -> consumer.hasTx(e.txId()))) {
+      if (seen.add(ByteBuffer.wrap(e.txId()))
+          && !PoisonTxIds.contains(e.txId())
+          && !owner(() -> consumer.hasTx(e.txId()))) {
         toRequest.add(e);
       }
     }
@@ -776,7 +794,7 @@ public final class TxSubmission2Server implements Responders.Restartable {
    * (ouroboros-network ProtocolTimeLimits: shortWait). A breach ends the session.
    */
   private void awaitAndDeliverBodies(List<TxSubmission2Message.TxIdAndSize> toRequest) {
-    TxSubmission2Message.ReplyTxs txs = awaitBodies(toRequest.size());
+    TxSubmission2Message.ReplyTxs txs = null;
     // D1: a provider may legitimately return FEWER transactions than requested — a tx can be
     // committed or evicted between announcing its id and the body being asked for. bean's OWN
     // provider does exactly this: TxSubmission2Client.serve skips an entry it no longer holds
@@ -788,7 +806,33 @@ public final class TxSubmission2Server implements Responders.Restartable {
     // magic-164, 2026-08-29). An omitted id is simply not delivered this round; the peer may
     // re-announce it later. MORE bodies than requested is still a fault: the peer owes us a
     // subset, never a superset.
-    boolean enforceBinding = owner(consumer::enforceReturnedTxBinding);
+    List<Integer> answered;
+    try {
+      txs = awaitBodies(toRequest.size());
+      boolean enforceBinding = owner(consumer::enforceReturnedTxBinding);
+      answered = verifyReply(toRequest, txs, enforceBinding);
+    } catch (RuntimeException fault) {
+      // A broken reply closes the connection (run); keep the peer's redial from fetching the same
+      // bodies again and cycling the link (OWNER 2026-12-18). A reply that did not decode at all
+      // (txs still null) poisons the whole request; see PoisonTxIds#onBadReply.
+      if (poisonsOn(fault)) {
+        PoisonTxIds.onBadReply(toRequest, txs, peer, fault);
+      }
+      throw fault;
+    }
+    for (int t : answered) {
+      byte[] tx = txs.txs().get(t);
+      int arm = txs.eraOf(t);
+      // issue#1: hand over the tx's arm, so the mempool can match a historical-era tx to its tip.
+      owner(() -> consumer.receive(tx, arm));
+    }
+  }
+
+  /** Check a {@code MsgReplyTxs} against {@code toRequest}; the indices of bodies to deliver. */
+  private List<Integer> verifyReply(
+      List<TxSubmission2Message.TxIdAndSize> toRequest,
+      TxSubmission2Message.ReplyTxs txs,
+      boolean enforceBinding) {
     // RV4: upstream keys the reply by txid first, txsMap = Map.fromList [(txId tx, tx) | tx <- txs]
     // (ouroboros-network 34831d6 Inbound/V1.hs:325-339), and checks only that the keys are a
     // subset of the request: a txid sent twice is one entry, the LAST body, and no violation.
@@ -831,17 +875,33 @@ public final class TxSubmission2Server implements Responders.Restartable {
           }
         }
         if (match == null) {
-          throw new TxNotRequestedException("provider returned a tx body we did not request");
+          // A requested id served under another era arm names that id; an unrequested id names
+          // none (PoisonTxIds poisons nothing for it, the redial backoff covers a repeat).
+          List<byte[]> armMismatch = new ArrayList<>();
+          for (TxSubmission2Message.TxIdAndSize asked : toRequest) {
+            if (Arrays.equals(asked.txId(), returnedId)) {
+              armMismatch.add(returnedId);
+              break;
+            }
+          }
+          throw PoisonTxIds.offending(
+              Quarantine.attach(
+                  new TxNotRequestedException(
+                      "provider returned a tx body we did not request "
+                          + describeTx(tx, txs.eraOf(t))),
+                  tx,
+                  "a tx of MsgReplyTxs whose id was not requested",
+                  txs.eraOf(t)),
+              armMismatch);
         }
-        verifyReturnedTx(match, returnedId);
+        try {
+          verifyReturnedTx(match, returnedId);
+        } catch (RuntimeException wrongBody) {
+          throw PoisonTxIds.offending(wrongBody, List.of(returnedId));
+        }
       }
     }
-    for (int t : answered) {
-      byte[] tx = txs.txs().get(t);
-      int arm = txs.eraOf(t);
-      // issue#1: hand over the tx's arm, so the mempool can match a historical-era tx to its tip.
-      owner(() -> consumer.receive(tx, arm));
-    }
+    return answered;
   }
 
   /**
@@ -905,10 +965,28 @@ public final class TxSubmission2Server implements Responders.Restartable {
               + "s");
     }
     if (!(txsReply instanceof TxSubmission2Message.ReplyTxs txs)) {
-      throw new ProtocolException(
+      throw new UnexpectedReply(
           "expected TxSubmission2 MsgReplyTxs, got " + txsReply.getClass().getSimpleName());
     }
     return txs;
+  }
+
+  /** A well-formed message of the wrong kind where {@code MsgReplyTxs} was owed. */
+  static final class UnexpectedReply extends ProtocolException {
+    UnexpectedReply(String message) {
+      super(message);
+    }
+  }
+
+  /**
+   * Whether a fault on the way to and through a {@code MsgReplyTxs} poisons txids: a peer's codec
+   * or protocol fault in the reply, but not a quiet peer ({@link IngestWedged}) and not a wrong
+   * kind of message, which concern no tx.
+   */
+  static boolean poisonsOn(RuntimeException fault) {
+    return Responders.isPeerFault(fault)
+        && !(fault instanceof IngestWedged)
+        && !(fault instanceof UnexpectedReply);
   }
 
   /**
@@ -1024,7 +1102,8 @@ public final class TxSubmission2Server implements Responders.Restartable {
    * MsgReplyTxs}, and a failure ends the mini-protocol with {@code DecoderFailure}, which fails the
    * whole mux and shuts the connection down (ouroboros-network {@code 1.2.0.0}: {@code
    * TxSubmission2/Codec.hs:432-436}, {@code Driver/Limits.hs:139}, {@code Network/Mux.hs:458-463},
-   * {@code RethrowPolicy.hs:99-103}). Bean ends only this responder and keeps the bearer.
+   * {@code RethrowPolicy.hs:99-103}). Bean does the same since 2026-12-18 ({@link #run} closes the
+   * mux on a peer's violation); the violation names the arm, length and a hex prefix of the tx.
    *
    * <p>WS75: the node decodes each tx with the decoder of the era its HardFork arm names, at that
    * era's version (Conway 9, Dijkstra 12), and the two versions frame a {@code RecD} record
@@ -1049,11 +1128,52 @@ public final class TxSubmission2Server implements Responders.Restartable {
       // its era's version; an unknown arm (-1, which only a bean-built reply carries) at 12.
       return Blake2b.hash256(TxEnvelope.readBody(standaloneTx, decoderVersionOfArm(era)));
     } catch (TxEnvelope.Malformed malformed) {
-      throw new ProtocolException(
-          "provider returned a malformed tx envelope: " + malformed.getMessage(), malformed);
+      throw Quarantine.attach(
+          new ProtocolException(
+              "provider returned a malformed tx envelope: "
+                  + malformed.getMessage()
+                  + " "
+                  + describeTx(standaloneTx, era),
+              malformed),
+          standaloneTx,
+          SUB_ITEM_NOTE,
+          era);
     } catch (RuntimeException malformed) {
-      throw new ProtocolException("provider returned an undecodable tx body", malformed);
+      throw Quarantine.attach(
+          new ProtocolException(
+              "provider returned an undecodable tx body ("
+                  + malformed
+                  + ") "
+                  + describeTx(standaloneTx, era),
+              malformed),
+          standaloneTx,
+          SUB_ITEM_NOTE,
+          era);
     }
+  }
+
+  /** The quarantine note for a tx: the message decoded, this tx inside it did not. */
+  static final String SUB_ITEM_NOTE =
+      "one tx of MsgReplyTxs: the message decoded, this tx did not; the bytes are the tx alone";
+
+  /** The most bytes of an offending tx a violation line carries. */
+  static final int VIOLATION_TX_PREFIX_BYTES = 64;
+
+  /**
+   * The era arm, length and a bounded hex prefix of a tx the peer served, for the violation line:
+   * 12-16 a relay link's tx feed died on an undecodable tx nobody could identify afterwards, because
+   * the line named neither the cause nor the bytes.
+   */
+  static String describeTx(byte[] tx, int era) {
+    int n = Math.min(tx.length, VIOLATION_TX_PREFIX_BYTES);
+    return "[arm="
+        + era
+        + " len="
+        + tx.length
+        + " prefix="
+        + java.util.HexFormat.of().formatHex(tx, 0, n)
+        + (tx.length > n ? "…" : "")
+        + "]";
   }
 
   /**

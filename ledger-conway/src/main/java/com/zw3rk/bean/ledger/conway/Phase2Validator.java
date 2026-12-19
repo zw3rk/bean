@@ -1149,6 +1149,34 @@ public final class Phase2Validator {
     }
   }
 
+  /**
+   * Whether a PlutusV4 script is among the scripts {@code tx} can run from the UTxO: a reference
+   * script on one of its spending or reference inputs, resolved in {@code utxo}. Upstream's {@code
+   * txscripts} is the witness scripts and exactly these reference scripts (cardano-ledger {@code
+   * 7e72138b4b} {@code eras/babbage/impl/src/Cardano/Ledger/Babbage/UTxO.hs:123,165}), and a
+   * PlutusV4 one runs under the Dijkstra context ({@code Dijkstra/TxInfo.hs:292-324, :567-620}) for
+   * every purpose. This evaluator has no PlutusV4 context ({@link ScriptContextBuilder}), so a
+   * transaction for which this holds is the Dijkstra phase 2's to judge. A V4 <em>witness</em>
+   * script (key 8) never reaches here: the Dijkstra projection keeps that transaction as raw parts.
+   *
+   * <p>An input {@code utxo} does not hold is skipped: input resolution reports it.
+   */
+  public static boolean hasPlutusV4ReferenceScript(
+      Transaction tx, Map<Transaction.Input, UtxoEntry> utxo) {
+    if (tx == null || utxo == null) {
+      return false;
+    }
+    for (Transaction.Input input : tx.readInputs()) {
+      UtxoEntry entry = utxo.get(input);
+      if (entry != null
+          && entry.referenceScript() != null
+          && entry.referenceScript().language() == WitnessSet.PlutusScript.Language.V4) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /** Whether {@code pparams} deploy a cost-model vector for {@code language}'s cost model id. */
   public static boolean hasCostModel(
       WitnessSet.PlutusScript.Language language, ProtocolParams pparams) {

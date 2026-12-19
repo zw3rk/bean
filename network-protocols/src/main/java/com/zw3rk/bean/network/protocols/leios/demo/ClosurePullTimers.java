@@ -48,9 +48,10 @@ import java.util.function.Supplier;
  * <p><b>Per-pull line fields:</b>
  *
  * <ul>
- *   <li>{@code path}: who asked. {@code RACE} and {@code ROTATE} are ladder rungs, {@code DIRECTED}
- *       is the offer-directed dial, {@code OFFER} the standing link's on-offer pull, {@code SWEEP}
- *       the CertRB backstop, {@code UNTAGGED} anything else;
+ *   <li>{@code path}: who asked. {@code RACE} and {@code ROTATE} are ladder rungs, {@code HEDGE}
+ *       and {@code JOIN} sources a racing rung added later ({@link LeiosClosureHedge}), {@code
+ *       DIRECTED} is the offer-directed dial, {@code OFFER} the standing link's on-offer pull,
+ *       {@code SWEEP} the CertRB backstop, {@code UNTAGGED} anything else;
  *   <li>{@code rung}: the ladder rung, {@code -} off the ladder;
  *   <li>{@code src}: the peer;
  *   <li>{@code conn}: the connection that carried the requests: {@code FRESH} (dialled for this
@@ -88,6 +89,12 @@ public final class ClosurePullTimers {
 
   /** Path label: the offer-directed dial. */
   public static final String PATH_DIRECTED = "DIRECTED";
+
+  /** Path label: a source a racing rung added after a hedge interval without a winner. */
+  public static final String PATH_HEDGE = "HEDGE";
+
+  /** Path label: a closure-offerer whose offer arrived mid-race and joined it at once. */
+  public static final String PATH_JOIN = "JOIN";
 
   /** Path label: the standing link's on-offer pull. */
   public static final String PATH_OFFER = "OFFER";

@@ -174,8 +174,13 @@ public final class LeiosClosurePuller implements AutoCloseable {
   /** Rungs starting before this offset use the tight in-window per-reply bound. */
   static final long IN_WINDOW_HORIZON_MILLIS = 3_000;
 
-  /** Per-reply bound for in-window rungs — keeps a hung dial from eating the next rung's slot. */
-  static final long IN_WINDOW_REPLY_TIMEOUT_NANOS = 1_500_000_000L;
+  /**
+   * Default per-reply bound for in-window rungs — keeps a hung dial from eating the next rung's
+   * slot. Operator-tunable through {@link LeiosClosureHedge#IN_WINDOW_REPLY_MS_PROPERTY}, which
+   * {@code LeiosEbFollower} reads for the production puller ({@link #inWindowReplyNanos()}).
+   */
+  static final long IN_WINDOW_REPLY_TIMEOUT_NANOS =
+      LeiosClosureHedge.DEFAULT_IN_WINDOW_REPLY_MILLIS * 1_000_000L;
 
   /** Per-reply bound for salvage rungs (matches the WP9 targeted-fetch deadline). */
   static final long SALVAGE_REPLY_TIMEOUT_NANOS = 10_000_000_000L;
@@ -210,6 +215,16 @@ public final class LeiosClosurePuller implements AutoCloseable {
   private final long deferMillis;
   private final long[] rungOffsetsMillis;
   private final Semaphore permits;
+
+  /** The per-reply bound of in-window rungs and directed dials ({@link #inWindowReplyNanos()}). */
+  private final long inWindowReplyNanos;
+
+  /**
+   * The hedge, when armed: the standing link's on-offer pull that has not finished within {@code
+   * hedge.hedgeMillis()} starts the racing ladder beside it ({@link #hedgeStandingPull}). {@link
+   * LeiosClosureHedge#OFF} (the default) never does.
+   */
+  private volatile LeiosClosureHedge hedge = LeiosClosureHedge.OFF;
 
   /**
    * Points with a live defer/ladder — one virtual thread each (cheap; EBs arrive at ~RB rate).
@@ -252,7 +267,21 @@ public final class LeiosClosurePuller implements AutoCloseable {
   /** One scheduled defer/ladder: its stand-down latch + the virtual thread driving it. */
   private static final class Entry {
     final CountDownLatch standingTookOver = new CountDownLatch(1);
+
+    /**
+     * A hedge behind a running standing on-offer pull ({@link #hedgeStandingPull}): its wait is the
+     * hedge interval, and the pull ending early either stands it down (held) or engages it now.
+     */
+    final boolean hedge;
+
+    /** Set before the latch opens when the latch means "start the ladder now", not "stand down". */
+    volatile boolean engageNow;
+
     volatile Thread thread;
+
+    Entry(boolean hedge) {
+      this.hedge = hedge;
+    }
   }
 
   /** Production configuration — see the schedule constants above. */
@@ -285,6 +314,31 @@ public final class LeiosClosurePuller implements AutoCloseable {
       long[] rungOffsetsMillis,
       int maxConcurrent,
       Dialer inWindowDialer) {
+    this(
+        dialer,
+        store,
+        running,
+        deferMillis,
+        rungOffsetsMillis,
+        maxConcurrent,
+        inWindowDialer,
+        IN_WINDOW_REPLY_TIMEOUT_NANOS);
+  }
+
+  /**
+   * As above with an explicit in-window per-reply bound ({@code inWindowReplyNanos}, from {@link
+   * LeiosClosureHedge#IN_WINDOW_REPLY_MS_PROPERTY} in production); a non-positive value keeps
+   * {@link #IN_WINDOW_REPLY_TIMEOUT_NANOS}.
+   */
+  public LeiosClosurePuller(
+      Dialer dialer,
+      LeiosRelayStore store,
+      BooleanSupplier running,
+      long deferMillis,
+      long[] rungOffsetsMillis,
+      int maxConcurrent,
+      Dialer inWindowDialer,
+      long inWindowReplyNanos) {
     this.dialer = dialer;
     this.inWindowDialer = inWindowDialer == null ? dialer : inWindowDialer;
     this.store = store;
@@ -292,6 +346,57 @@ public final class LeiosClosurePuller implements AutoCloseable {
     this.deferMillis = deferMillis;
     this.rungOffsetsMillis = rungOffsetsMillis.clone();
     this.permits = new Semaphore(maxConcurrent);
+    this.inWindowReplyNanos =
+        inWindowReplyNanos > 0 ? inWindowReplyNanos : IN_WINDOW_REPLY_TIMEOUT_NANOS;
+  }
+
+  /**
+   * The per-reply bound in-window work uses: the racing rungs, the offer-directed dial, and (read
+   * by {@code LeiosEbFollower}) the standing link's on-offer pull budget, so all three share one
+   * notion of "in time".
+   */
+  public long inWindowReplyNanos() {
+    return inWindowReplyNanos;
+  }
+
+  /** Arm the standing-pull hedge ({@code null} or {@link LeiosClosureHedge#OFF} disarms it). */
+  public void armHedge(LeiosClosureHedge hedge) {
+    this.hedge = hedge == null ? LeiosClosureHedge.OFF : hedge;
+  }
+
+  /**
+   * The standing link is about to pull {@code point}'s closure after the peer's closure offer.
+   * When hedging is armed, start the in-window race beside it if the pull has not completed the
+   * closure within the hedge interval, instead of waiting for the pull's own reply bound.
+   *
+   * <p><b>Why.</b> The standing pull asks ONE peer and holds its request for up to {@link
+   * #inWindowReplyNanos()}; traced live, such a pull sat on its first request for the full 1500
+   * ms while another offerer could have served the whole closure in 437 ms. The race this starts
+   * leads with every closure-offerer (each over its own intake link, which is safe: they offered
+   * the complete closure) and hedges onward from there. The standing pull itself keeps running.
+   *
+   * <p>Call {@link #standingPullHeld} when the pull completed the closure and {@link #escalate}
+   * when it did not: the first stands the hedge down, the second starts the race at once. Bounded
+   * like every ladder: one entry, one virtual thread per point. A no-op when hedging is off, when
+   * the closure is already held, or while a defer/ladder for the point is already live.
+   */
+  public void hedgeStandingPull(DemoPoint point) {
+    LeiosClosureHedge armed = this.hedge;
+    if (armed.enabled()) {
+      schedule(point, armed.hedgeMillis(), true);
+    }
+  }
+
+  /**
+   * The standing on-offer pull completed the closure: a waiting hedge stands down. A hedge whose
+   * race already started is not interrupted; its ladder sees the closure held and dials no further
+   * rung (a later {@link #escalate} cannot re-arm it either: the closure is held).
+   */
+  public void standingPullHeld(DemoPoint point) {
+    Entry e = pending.get(point);
+    if (e != null && e.hedge && pending.remove(point, e)) {
+      e.standingTookOver.countDown();
+    }
   }
 
   /**
@@ -301,7 +406,7 @@ public final class LeiosClosurePuller implements AutoCloseable {
    */
   public void ebOffered(DemoPoint point) {
     ClosureDeferProbe.noteOffer(point, deferMillis);
-    schedule(point, deferMillis);
+    schedule(point, deferMillis, false);
   }
 
   /**
@@ -323,6 +428,14 @@ public final class LeiosClosurePuller implements AutoCloseable {
    * ladder immediately (no defer — the offer signal was already consumed).
    */
   public void escalate(DemoPoint point) {
+    Entry e = pending.get(point);
+    if (e != null && e.hedge) {
+      // A hedge is waiting behind the standing pull that just fell short: start its race now
+      // rather than at the end of the hedge interval.
+      e.engageNow = true;
+      e.standingTookOver.countDown();
+      return;
+    }
     schedule(point, 0);
   }
 
@@ -343,6 +456,11 @@ public final class LeiosClosurePuller implements AutoCloseable {
    */
   public void escalateAfter(DemoPoint point, long deferMillis) {
     schedule(point, deferMillis);
+  }
+
+  /** The hedge, when armed (tests/ops). */
+  LeiosClosureHedge hedge() {
+    return hedge;
   }
 
   /** Attach the acquisition-accounting listener ({@code null} restores the no-op). */
@@ -424,7 +542,7 @@ public final class LeiosClosurePuller implements AutoCloseable {
                 ClosurePullTimers.PATH_DIRECTED, ClosurePullTimers.NO_RUNG, source, point);
         boolean held =
             ClosurePullTimers.within(
-                pull, () -> dialer.pull(point, source, IN_WINDOW_REPLY_TIMEOUT_NANOS));
+                pull, () -> dialer.pull(point, source, inWindowReplyNanos));
         ClosurePullTimers.finish(pull, pull == null ? null : pull.reportedOr(held));
         if (held) {
           ClosureDeferProbe.noteAcquired(point, PATH_OFFER_DIRECTED);
@@ -470,10 +588,14 @@ public final class LeiosClosurePuller implements AutoCloseable {
   }
 
   private void schedule(DemoPoint point, long deferMillisForThis) {
+    schedule(point, deferMillisForThis, false);
+  }
+
+  private void schedule(DemoPoint point, long deferMillisForThis, boolean hedgeEntry) {
     if (closed || !running.getAsBoolean() || store.hasTxs(point) || store.isSettledEmpty(point)) {
       return; // already complete (or settled empty) / shutting down — nothing to acquire
     }
-    Entry e = new Entry();
+    Entry e = new Entry(hedgeEntry);
     if (pending.putIfAbsent(point, e) != null) {
       return; // a defer/ladder is already live for this point
     }
@@ -500,10 +622,20 @@ public final class LeiosClosurePuller implements AutoCloseable {
   private void runDeferThenLadder(DemoPoint point, Entry e, long deferMillisForThis) {
     try {
       if (deferMillisForThis > 0
-          && e.standingTookOver.await(deferMillisForThis, TimeUnit.MILLISECONDS)) {
+          && e.standingTookOver.await(deferMillisForThis, TimeUnit.MILLISECONDS)
+          && !e.engageNow) {
         // The peer offered the closure within the defer: the standing link pulls it (an on-offer
         // pull cannot hit the error-kill). A failed standing pull re-enters via escalate().
         return;
+      }
+      // A hedge whose interval ran out while the standing pull was still going: the race starts
+      // beside it. (engageNow means the pull already fell short — the old escalate, not a hedge.)
+      boolean standingHedge = e.hedge && !e.engageNow;
+      if (standingHedge) {
+        if (closed || !running.getAsBoolean() || store.hasTxs(point)) {
+          return;
+        }
+        hedge.standingHedged();
       }
       long t0 = System.nanoTime();
       for (int rung = 0; rung < rungOffsetsMillis.length; rung++) {
@@ -528,8 +660,7 @@ public final class LeiosClosurePuller implements AutoCloseable {
         }
         try {
           boolean inWindow = offsetMillis < IN_WINDOW_HORIZON_MILLIS;
-          long replyTimeoutNanos =
-              inWindow ? IN_WINDOW_REPLY_TIMEOUT_NANOS : SALVAGE_REPLY_TIMEOUT_NANOS;
+          long replyTimeoutNanos = inWindow ? inWindowReplyNanos : SALVAGE_REPLY_TIMEOUT_NANOS;
           // Read the book BEFORE the dial: that is the state claimWave composed this rung's wave
           // from, so the label describes the policy that actually ran. Unarmed ⇒ always LADDER_.
           LeiosOfferBook book = this.offerBook;
@@ -543,6 +674,9 @@ public final class LeiosClosurePuller implements AutoCloseable {
             // than assumed (see PATH_OFFERED_PREFIX).
             ClosureDeferProbe.noteAcquired(point, pathPrefix + rung);
             listener.closureAcquired(point, pathPrefix + rung);
+            if (standingHedge) {
+              hedge.standingHedgeWon();
+            }
             return;
           }
         } finally {
