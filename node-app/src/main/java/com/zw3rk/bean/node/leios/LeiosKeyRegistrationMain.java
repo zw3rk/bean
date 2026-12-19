@@ -363,11 +363,13 @@ public final class LeiosKeyRegistrationMain {
       }
     }
     if (fromGenesis != null) {
+      // The W51 date rule reads the shelley-genesis. This tool only ever used --shelley-genesis to
+      // find the dijkstra-genesis beside it, and W49 and W51 register under the same PoP tag
+      // (LeiosPopDst), so a shelley-genesis that does not parse keeps the key-set reading.
       try {
         fromGenesis = DijkstraGenesis.generationOnNetwork(dijkstraGenesis, shelleyGenesis);
-      } catch (IOException | RuntimeException unreadable) {
-        throw new IllegalArgumentException(
-            "refusing " + dijkstraGenesis + ": " + unreadable.getMessage(), unreadable);
+      } catch (IOException | RuntimeException noNetworkReading) {
+        // keep the key-set reading
       }
     }
     if (explicitPrototype == LeiosPrototype.W51 && fromGenesis == LeiosPrototype.W49) {

@@ -307,7 +307,13 @@ final class BootConfigStage {
           shelleyGenesis
               .map(
                   g -> LeiosPrototype.forGenesis(keyLine, g.networkMagic(), g.systemStartInstant()))
-              .orElse(keyLine);
+              // Without a shelley-genesis the date rule cannot run: refuse rather than arm the
+              // key-set reading (W49) on what may be the respun chain (fail closed).
+              .orElseThrow(
+                  () ->
+                      new IllegalArgumentException(
+                          "--leios needs the shelley-genesis (networkMagic, systemStart) to"
+                              + " decide the Leios generation; none was resolved"));
       leiosPrototype = LeiosPrototype.reconcile(detected);
       LOG.log(
           System.Logger.Level.INFO,
