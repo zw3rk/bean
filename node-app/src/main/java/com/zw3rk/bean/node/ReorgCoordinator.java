@@ -261,6 +261,17 @@ public final class ReorgCoordinator {
   }
 
   /**
+   * BF7: the store tip was not a judged block's parent when it was to be linked, so something else
+   * appended in between. Not a finding against the block: the caller keeps its chain and retries.
+   * Defensive: the reorg batch withholds the forge's readiness for the whole judged switch.
+   */
+  public static final class JudgedSwitchRaced extends RuntimeException {
+    public JudgedSwitchRaced(String detail) {
+      super(detail, null, false, false);
+    }
+  }
+
+  /**
    * BF7: as {@link #reorgReportingGuarded}, but no block of {@code newBranch} reaches the chain
    * store or a sink before {@code admission} has judged it on the live state at its parent.
    *
@@ -280,8 +291,12 @@ public final class ReorgCoordinator {
    * new epoch and undoes it), link it into the store, apply it to the sinks. A refused block stops
    * the switch exactly like a block whose sink apply throws: the store and the sinks are left at
    * its parent and it is reported as {@link SwitchResult#rejected}, so the caller puts our own
-   * chain back. The batch keeps the forge's readiness withdrawn throughout, so nothing is forged on
-   * the intermediate tips. A block is never linked into the store before it is judged.
+   * chain back (the executor keeps the judged valid prefix instead when it is at least as long as
+   * our displaced chain, as for any rejected block, see {@code
+   * ChainDbReorgExecutor.restoreGuardAllows}; upstream keeps its own chain on equal length). The
+   * batch is opened before the sinks roll back and keeps the forge's readiness withdrawn
+   * throughout, so nothing is forged on the intermediate tips. A block is never linked into the
+   * store before it is judged.
    *
    * <p>The intermediate tips (the ancestor, then each judged block) are published to readers of the
    * store one at a time, unlike an ordinary switch, which publishes the branch at once; a
@@ -335,13 +350,21 @@ public final class ReorgCoordinator {
                     .map(tip -> java.util.Arrays.equals(tip.hash(), parentHash))
                     .orElse(parentHash.length == 0), // Origin: nothing above it yet
             List::of);
-    if (linked.guardAborted() || !linked.switched()) {
-      throw new IllegalStateException(
-          "the judged block at slot "
-              + block.point().slot()
-              + " could not be linked onto its parent at slot "
+    if (linked.guardAborted()) {
+      throw new JudgedSwitchRaced(
+          "the store tip moved off the parent (slot "
               + (parent != null ? parent.slot() : -1L)
-              + (linked.guardAborted() ? " (the store tip moved)" : " (the store refused it)"));
+              + ") of the judged block at slot "
+              + block.point().slot());
+    }
+    if (!linked.switched()) {
+      // The store's own linkage rule (exact succession, CON-7) refused the block: a structural
+      // fault of the block, which the ordinary switch would have refused before mutating.
+      throw new IllegalStateException(
+          "the store refused to link the judged block at slot "
+              + block.point().slot()
+              + " onto its parent at slot "
+              + (parent != null ? parent.slot() : -1L));
     }
   }
 
@@ -572,6 +595,16 @@ public final class ReorgCoordinator {
       // already in place and NEITHER rollback run, leaving the store leading the sinks (the silent
       // gap-skip). Restore both to the common ancestor, loudly, then rethrow.
       boolean sinkRollbackAttempted = false;
+      // BF7: a judged switch leaves the store at the bare ancestor until its first block is judged.
+      // The sink rollback below re-arms the forge's exact-tip readiness at the rollback point when
+      // no batch is open, and that point IS the store tip here (in an ordinary switch the tip is
+      // already the branch tip, so it never matches). Open the batch first so readiness stays
+      // withdrawn until the switch ends; an in-batch rollback only records the point.
+      boolean batchOpen = false;
+      if (admission != null) {
+        sink.beginReorgBatch();
+        batchOpen = true;
+      }
       try {
         if (t != null) {
           t.begin(AdoptionPhaseTimers.Phase.HEAL);
@@ -601,6 +634,13 @@ public final class ReorgCoordinator {
                 healOrRollbackFailed),
             healOrRollbackFailed);
         rollChainBackOrFail(commonAncestorHash, commonAncestorPoint, healOrRollbackFailed);
+        if (batchOpen) {
+          try {
+            sink.endReorgBatch(); // BF7: never leave the forge's readiness withdrawn
+          } catch (RuntimeException closeFailed) {
+            healOrRollbackFailed.addSuppressed(closeFailed);
+          }
+        }
         if (sinkRollbackAttempted || healOrRollbackFailed.getSuppressed().length > 0) {
           // Failed heal compensation is just as unsafe as an initial rollback failure.
           // A partial composite rollback leaves derived state inconsistent even after the chain
@@ -621,7 +661,9 @@ public final class ReorgCoordinator {
       if (t != null) {
         t.begin(AdoptionPhaseTimers.Phase.BEGIN_BATCH);
       }
-      sink.beginReorgBatch();
+      if (!batchOpen) {
+        sink.beginReorgBatch();
+      }
       if (t != null) {
         t.end(AdoptionPhaseTimers.Phase.BEGIN_BATCH);
         t.begin(AdoptionPhaseTimers.Phase.APPLY);
@@ -677,7 +719,8 @@ public final class ReorgCoordinator {
               }
             }
             byte[] backHash = i == 0 ? commonAncestorHash : newBranch.get(i - 1).stored().hash();
-            if (applyFailed instanceof BlockNotAdmitted refused) {
+            if (applyFailed instanceof BlockNotAdmitted
+                || applyFailed instanceof JudgedSwitchRaced) {
               // BF7: judged and refused before the store or any sink saw it; nothing to unwind.
               LOG.log(
                   System.Logger.Level.WARNING,
@@ -687,8 +730,10 @@ public final class ReorgCoordinator {
                       fb.point().slot(),
                       i + 1,
                       newBranch.size(),
-                      refused.unjudged() ? "not judgeable" : "refused",
-                      refused.getMessage()));
+                      applyFailed instanceof BlockNotAdmitted refused
+                          ? (refused.unjudged() ? "not judgeable" : "refused")
+                          : "raced",
+                      applyFailed.getMessage()));
             } else {
               LOG.log(
                   System.Logger.Level.WARNING,

@@ -24,12 +24,14 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.utxo.MultiForkUtxoSink;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.TickedLedgerView;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
@@ -100,6 +102,11 @@ final class Regression_bf7_fork_past_the_epoch_boundary_is_judged_on_the_live_st
   /** Every block the chain store linked, in order (the adoption seam). */
   private final List<String> linked = new CopyOnWriteArrayList<>();
 
+  /** What the switch did to the derived state, in order: begin, end, rollback@slot, apply@slot. */
+  private final List<String> sinkCalls = new CopyOnWriteArrayList<>();
+
+  private BlockValidator validator;
+
   private final Map<String, ReorgCoordinator.ForkBlock> bodies = new HashMap<>();
 
   private ReorgCoordinator.ForkBlock ancestor;
@@ -127,7 +134,7 @@ final class Regression_bf7_fork_past_the_epoch_boundary_is_judged_on_the_live_st
     }
     db.adoptionObserver((blockNo, slot, hash) -> linked.add(HEX.formatHex(hash)));
 
-    BlockValidator validator = new BlockValidator(new LiveView(), new ProtocolParams(0, 0), 0);
+    validator = new BlockValidator(new LiveView(), new ProtocolParams(0, 0), 0);
     validator.setEpochOfSlot(slot -> slot / 100);
     gate =
         MultiPeerBranchLedgerGate.configure(
@@ -138,7 +145,7 @@ final class Regression_bf7_fork_past_the_epoch_boundary_is_judged_on_the_live_st
     executor =
         new ChainDbReorgExecutor(
             db,
-            new ReorgCoordinator(db, sink),
+            new ReorgCoordinator(db, new RecordingSink()),
             headers -> {
               List<ReorgCoordinator.ForkBlock> out = new ArrayList<>();
               for (BlockHeader h : headers) {
@@ -270,22 +277,7 @@ final class Regression_bf7_fork_past_the_epoch_boundary_is_judged_on_the_live_st
     var f1 = block(1, 110, ancestor.point().hash(), false);
     var f2 = block(2, 140, f1.point().hash(), false);
     var f3 = block(3, 150, f2.point().hash(), false);
-    executor.setBranchLedgerValidator(
-        new ChainDbReorgExecutor.BranchLedgerValidator() {
-          @Override
-          public Verdict validate(boolean forwardExtend, List<ReorgCoordinator.ForkBlock> branch) {
-            return validate(null, forwardExtend, branch);
-          }
-
-          @Override
-          public Verdict validate(
-              LedgerPoint at, boolean forwardExtend, List<ReorgCoordinator.ForkBlock> branch) {
-            if (forwardExtend && branch.equals(List.of(f2))) {
-              return new Verdict(Decision.STATE_UNAVAILABLE, true, "fixture: not judgeable");
-            }
-            return gate.validate(at, forwardExtend, branch);
-          }
-        });
+    executor.setBranchLedgerValidator(holdingAt(f2));
 
     var report = execute(f1, f2, f3);
 
@@ -294,6 +286,122 @@ final class Regression_bf7_fork_past_the_epoch_boundary_is_judged_on_the_live_st
     assertTip(own2);
     assertFalse(linked.contains(hex(f2)));
     assertFalse(linked.contains(hex(f3)));
+  }
+
+  /**
+   * Fable review finding 1: the forge's exact-tip readiness must stay withdrawn while the store
+   * stands at the bare ancestor. The reorg batch opens before the derived state rolls back (an
+   * out-of-batch rollback re-arms readiness at the rollback point, which is the store tip here).
+   */
+  @Test
+  void theReorgBatchOpensBeforeTheDerivedStateRollsBack() {
+    var f1 = block(1, 110, ancestor.point().hash(), false);
+    var f2 = block(2, 140, f1.point().hash(), false);
+    var f3 = block(3, 150, f2.point().hash(), false);
+
+    var report = execute(f1, f2, f3);
+
+    assertEquals(ChainSelection.Outcome.SWITCHED, report.outcome(), report.toString());
+    assertEquals(
+        List.of("begin", "rollback@10", "apply@110", "apply@140", "apply@150", "end"), sinkCalls);
+  }
+
+  /**
+   * Something appends onto the bare ancestor during the switch (readiness is withdrawn, so a forge
+   * cannot; this is the defence behind it): the fork's block is not linked onto the moved tip, the
+   * attempt is benign (KEPT, no block named as refused, the peer is not dropped) and our chain is
+   * put back.
+   */
+  @Test
+  void aTipThatMovesDuringTheSwitchIsARaceNotARefusal() {
+    var f1 = block(1, 110, ancestor.point().hash(), false);
+    var f2 = block(2, 140, f1.point().hash(), false);
+    var f3 = block(3, 150, f2.point().hash(), false);
+    var intruder = block(1, 111, ancestor.point().hash(), false);
+    executor.setBranchLedgerValidator(
+        new DelegatingGate() {
+          @Override
+          public Verdict validate(
+              LedgerPoint at, boolean forwardExtend, List<ReorgCoordinator.ForkBlock> branch) {
+            Verdict verdict = gate.validate(at, forwardExtend, branch);
+            if (forwardExtend && branch.equals(List.of(f1))) {
+              assertTrue(db.addBlock(intruder.stored()), "the intruder lands on the ancestor");
+            }
+            return verdict;
+          }
+        });
+
+    var report = execute(f1, f2, f3);
+
+    assertEquals(ChainSelection.Outcome.KEPT, report.outcome(), report.toString());
+    assertNull(report.rejected(), "a race names no block as refused");
+    assertTip(own2);
+    assertFalse(linked.contains(hex(f1)), "nothing was linked onto the moved tip");
+  }
+
+  /**
+   * Fable review finding 2: a fork the live judge held is not rolled back and restored again on
+   * every round. Within the backoff the plain hold answers; after it the judged switch retries.
+   */
+  @Test
+  void aLiveJudgeHoldBacksOffBeforeTheNextJudgedSwitch() {
+    var f1 = block(1, 110, ancestor.point().hash(), false);
+    var f2 = block(2, 140, f1.point().hash(), false);
+    var f3 = block(3, 150, f2.point().hash(), false);
+    executor.setBranchLedgerValidator(holdingAt(f2));
+
+    var first = execute(f1, f2, f3);
+    assertEquals(ChainSelection.Outcome.HELD_UNJUDGED, first.outcome(), first.toString());
+    int switchesAfterFirst = rollbacks();
+    assertEquals(2, switchesAfterFirst, "one judged switch, then the restore of our chain");
+
+    var second = execute(f1, f2, f3);
+    assertEquals(ChainSelection.Outcome.HELD_UNJUDGED, second.outcome(), second.toString());
+    assertEquals(switchesAfterFirst, rollbacks(), "backing off: our chain was not touched");
+    assertTip(own2);
+
+    executor.setLiveJudgeHoldBackoffNanos(0);
+    var third = execute(f1, f2, f3);
+    assertEquals(ChainSelection.Outcome.HELD_UNJUDGED, third.outcome(), third.toString());
+    assertEquals(
+        switchesAfterFirst + 2, rollbacks(), "after the backoff the judged switch retries");
+    assertTip(own2);
+  }
+
+  /**
+   * Fable review finding 3: the first block of the new epoch is judged by the forward judge on the
+   * live state at its parent, so the epoch transition is asked of the ledger exactly there: once,
+   * for that block's slot, while the derived state stands at the ancestor (epoch 0).
+   */
+  @Test
+  void theEpochTransitionIsAskedForOnTheLiveStateAtTheAncestor() {
+    List<String> ticks = new CopyOnWriteArrayList<>();
+    validator.setTickedLedger(
+        new TickedLedgerView.Source() {
+          @Override
+          public long currentEpoch() {
+            return sink.appliedPoint().map(p -> p.slot() / 100).orElse(-1L);
+          }
+
+          @Override
+          public Optional<TickedLedgerView> tickedView(TickedLedgerView.Request request) {
+            ticks.add(request.slot() + "@" + sink.appliedPoint().orElseThrow().slot());
+            return Optional.empty(); // no view: the judge abstains on what reads it
+          }
+
+          @Override
+          public Set<String> poolsChangedAtBoundary(long epoch) {
+            return Set.of();
+          }
+        });
+    var f1 = block(1, 110, ancestor.point().hash(), false);
+    var f2 = block(2, 140, f1.point().hash(), false);
+    var f3 = block(3, 150, f2.point().hash(), false);
+
+    var report = execute(f1, f2, f3);
+
+    assertEquals(ChainSelection.Outcome.SWITCHED, report.outcome(), report.toString());
+    assertEquals(List.of("110@10"), ticks, "one transition, for F1, on the state at the ancestor");
   }
 
   /** The kill switch restores the old hold: the reproducer of the incident's frozen tip. */
@@ -311,6 +419,64 @@ final class Regression_bf7_fork_past_the_epoch_boundary_is_judged_on_the_live_st
     }
     assertEquals(3, gate.unavailableBranches());
     assertTrue(linked.isEmpty());
+  }
+
+  /** The real gate, except that the live judge cannot judge {@code block} (no verdict). */
+  private ChainDbReorgExecutor.BranchLedgerValidator holdingAt(ReorgCoordinator.ForkBlock block) {
+    return new DelegatingGate() {
+      @Override
+      public Verdict validate(
+          LedgerPoint at, boolean forwardExtend, List<ReorgCoordinator.ForkBlock> branch) {
+        if (forwardExtend && branch.equals(List.of(block))) {
+          return new Verdict(Decision.STATE_UNAVAILABLE, true, "fixture: not judgeable");
+        }
+        return gate.validate(at, forwardExtend, branch);
+      }
+    };
+  }
+
+  /** A validator that answers as the real gate does; tests override the 3-argument form. */
+  private abstract class DelegatingGate implements ChainDbReorgExecutor.BranchLedgerValidator {
+    @Override
+    public Verdict validate(boolean forwardExtend, List<ReorgCoordinator.ForkBlock> branch) {
+      return validate(null, forwardExtend, branch);
+    }
+  }
+
+  /** How many times a switch rolled the derived state back to the ancestor (judged or restore). */
+  private int rollbacks() {
+    String toAncestor = "rollback@" + ancestor.point().slot();
+    return (int) sinkCalls.stream().filter(toAncestor::equals).count();
+  }
+
+  /** The UTxO sink, recording the order of what a switch asks of the derived state. */
+  private final class RecordingSink implements BlockSink {
+    @Override
+    public void applyBlock(LedgerPoint point, byte[] rawBlock) {
+      sinkCalls.add("apply@" + point.slot());
+      sink.applyBlock(point, rawBlock);
+    }
+
+    @Override
+    public void rollbackTo(LedgerPoint point) {
+      sinkCalls.add("rollback@" + point.slot());
+      sink.rollbackTo(point);
+    }
+
+    @Override
+    public void beginReorgBatch() {
+      sinkCalls.add("begin");
+    }
+
+    @Override
+    public void endReorgBatch() {
+      sinkCalls.add("end");
+    }
+
+    @Override
+    public Optional<LedgerPoint> appliedPoint() {
+      return sink.appliedPoint();
+    }
   }
 
   private ChainDbReorgExecutor.ExecReport execute(ReorgCoordinator.ForkBlock... fork) {

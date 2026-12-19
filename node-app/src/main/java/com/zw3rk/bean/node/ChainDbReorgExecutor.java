@@ -476,6 +476,45 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
   }
 
   /**
+   * BF7: how long a block the live judge held (no verdict, e.g. an Endorser Block closure not held
+   * yet) keeps a fork carrying it on the plain hold instead of another judged switch. Each judged
+   * switch rolls our chain back to the ancestor and, on a hold, puts it back: two reorgs, a
+   * mempool revalidate and the transition run twice. A hold clears on its own (the closure fetch
+   * was started), so the next attempt waits roughly one block interval.
+   */
+  static final long LIVE_JUDGE_HOLD_BACKOFF_NANOS = 20_000_000_000L;
+
+  private volatile long liveJudgeHoldBackoffNanos = LIVE_JUDGE_HOLD_BACKOFF_NANOS;
+
+  /** BF7: the last block the live judge held, and when. Null when none. */
+  private volatile LiveJudgeHold lastLiveJudgeHold;
+
+  private record LiveJudgeHold(LedgerPoint block, long atNanos) {}
+
+  /** BF7 test seam: the backoff after a live-judge hold ({@link #LIVE_JUDGE_HOLD_BACKOFF_NANOS}). */
+  void setLiveJudgeHoldBackoffNanos(long nanos) {
+    this.liveJudgeHoldBackoffNanos = nanos;
+  }
+
+  private void noteLiveJudgeHold(LedgerPoint block) {
+    lastLiveJudgeHold = new LiveJudgeHold(block, System.nanoTime());
+  }
+
+  /** BF7: whether {@code chunk} carries the block the live judge last held, within the backoff. */
+  private boolean liveJudgeBackingOff(List<ReorgCoordinator.ForkBlock> chunk) {
+    LiveJudgeHold hold = lastLiveJudgeHold;
+    if (hold == null || System.nanoTime() - hold.atNanos() >= liveJudgeHoldBackoffNanos) {
+      return false;
+    }
+    for (ReorgCoordinator.ForkBlock block : chunk) {
+      if (block.point().equals(hold.block())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
    * Fast-sync plan W0: the per-phase timers ({@code -Dcardano.bean.sync.timers}); {@link
    * SyncTimers#OFF} by default, so the ledger gate and the reorg each pay one boolean test.
    */
@@ -988,7 +1027,8 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
       if (verdict.refuse()
           && verdict.judgeOnLiveParent()
           && rollbackReorg
-          && boundaryForkLiveJudge) {
+          && boundaryForkLiveJudge
+          && !liveJudgeBackingOff(chunk)) {
         // BF7: held only because blocks lie past an epoch boundary after the ancestor. Judge them
         // where the state after the transition exists: on the live state, rolled back to the
         // ancestor inside the switch, each block before it is linked (reorgJudgedGuarded).
@@ -1103,13 +1143,23 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
           committedHeader = prefix;
         }
       }
-      // BF7: a block the live judge could not judge is a hold, not a finding against the block:
-      // nothing records it as refused and its peer is not dropped (C5's HELD_UNJUDGED).
+      // BF7: a block the live judge could not judge is a hold, and a judged switch that found the
+      // store tip moved under it raced; neither is a finding against the block: nothing records it
+      // as refused and its peer is not dropped. A hold backs the live judge off (see
+      // noteLiveJudgeHold); a race is retried next round like any guard abort (KEPT).
+      RuntimeException cause = result.rejected().cause();
       boolean held =
-          result.rejected().cause() instanceof ReorgCoordinator.BlockNotAdmitted refusal
-              && refusal.unjudged();
+          cause instanceof ReorgCoordinator.BlockNotAdmitted refusal && refusal.unjudged();
+      boolean raced = cause instanceof ReorgCoordinator.JudgedSwitchRaced;
+      if (held) {
+        noteLiveJudgeHold(result.rejected().point());
+      }
       return new ExecReport(
-          held ? ChainSelection.Outcome.HELD_UNJUDGED : ChainSelection.Outcome.REJECTED_INVALID,
+          raced
+              ? ChainSelection.Outcome.KEPT
+              : held
+                  ? ChainSelection.Outcome.HELD_UNJUDGED
+                  : ChainSelection.Outcome.REJECTED_INVALID,
           tipBlockNo,
           ancestorBlockNo,
           !bootstrap,
@@ -1118,7 +1168,7 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
           chunkBlocks,
           chunkBytes,
           true,
-          held ? null : result.rejected(),
+          held || raced ? null : result.rejected(),
           appended,
           committedHeader,
           displacedChain);

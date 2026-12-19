@@ -1435,7 +1435,9 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
         verdictOf(new BlockValidator.BranchJudgement(phase1, phase2), validator, async, partial);
     // BF7: held only for the blocks past the boundary (the judged ones agreed). Say so, so the
     // executor can judge them block by block on the live state inside the switch, where the state
-    // after the transition exists, instead of holding the fork for ever.
+    // after the transition exists, instead of holding the fork for ever. The live judge judges
+    // every block of the branch again, the pre-boundary ones included (the simple, uniform rule;
+    // they are few, and the live state is the authoritative one).
     return partial && verdict.refuse() && verdict.decision() == Decision.STATE_UNAVAILABLE
         ? verdict.judgedOnLiveParent()
         : verdict;
