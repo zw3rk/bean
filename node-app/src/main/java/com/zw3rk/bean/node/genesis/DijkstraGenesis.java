@@ -451,7 +451,7 @@ public record DijkstraGenesis(
    * #prototype()}), lifted to W51 by {@link LeiosPrototype#forGenesis} when the network's
    * shelley-genesis — {@code shelleyGenesisFile}, or else {@value #SHELLEY_SIBLING} beside {@code
    * dijkstraGenesisFile} — is magic 164 with systemStart at or after 2026-12-18T00:00:00Z. No
-   * readable shelley-genesis keeps the key-set reading (the node itself always has one).
+   * readable shelley-genesis keeps the key-set reading (a --leios node boot refuses that case).
    *
    * @throws IOException when a named or present file cannot be read
    * @throws IllegalArgumentException when a document does not parse or declares no generation
