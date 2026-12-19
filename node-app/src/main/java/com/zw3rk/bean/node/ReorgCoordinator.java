@@ -204,7 +204,8 @@ public final class ReorgCoordinator {
         allowDeepRollback,
         commitGuard,
         displacedProbe,
-        true);
+        true,
+        null);
   }
 
   /**
@@ -227,7 +228,121 @@ public final class ReorgCoordinator {
         allowDeepRollback,
         commitGuard,
         displacedProbe,
-        false);
+        false,
+        null);
+  }
+
+  /**
+   * BF7: judges one block of a branch on the live derived state at its parent, inside a {@link
+   * #reorgJudgedGuarded} switch: when it runs, every sink holds exactly {@code parent}, and neither
+   * the chain store nor any sink has seen {@code block}. To refuse the block it throws {@link
+   * BlockNotAdmitted}; any other exception is handled as a sink failure would be.
+   */
+  @FunctionalInterface
+  public interface BlockAdmission {
+    void admit(int index, ForkBlock block, LedgerPoint parent);
+  }
+
+  /**
+   * BF7: a {@link BlockAdmission} refused a block. {@code unjudged} says the judge could not form a
+   * verdict on it (a hold, not a finding against the block); otherwise the block is invalid.
+   */
+  public static final class BlockNotAdmitted extends RuntimeException {
+    private final boolean unjudged;
+
+    public BlockNotAdmitted(String detail, boolean unjudged) {
+      super(detail, null, false, false);
+      this.unjudged = unjudged;
+    }
+
+    public boolean unjudged() {
+      return unjudged;
+    }
+  }
+
+  /**
+   * BF7: as {@link #reorgReportingGuarded}, but no block of {@code newBranch} reaches the chain
+   * store or a sink before {@code admission} has judged it on the live state at its parent.
+   *
+   * <p>Why: the multi-peer gate judges a fork below the tip on a read-only reconstruction of the
+   * ancestor state, and that reconstruction cannot run an epoch transition. A fork whose ancestor
+   * lies before a boundary and whose blocks lie after it could therefore never be judged, and an
+   * enforcing gate held it for ever (the 2026-12-19 magic-164 tip freeze). Upstream's chain
+   * selection validates such a candidate from the intersection's ledger state and ticks through the
+   * boundary before the first block of the new epoch ({@code ChainSel.validateCandidate}, {@code
+   * LedgerDB.validateFork}, {@code applyChainTick}). Bean's equivalent of that ledger state is the
+   * live state rolled back by its journals, which is what a switch does anyway.
+   *
+   * <p>How: under the same commit guard and displaced-suffix probe, the store switches to the
+   * ancestor alone (our blocks above it are displaced) and the sinks roll back to it. Then, block
+   * by block inside the one adoption scope and reorg batch: judge the block on the live state at
+   * its parent (the forward path's judge, which runs the epoch transition for the first block of a
+   * new epoch and undoes it), link it into the store, apply it to the sinks. A refused block stops
+   * the switch exactly like a block whose sink apply throws: the store and the sinks are left at
+   * its parent and it is reported as {@link SwitchResult#rejected}, so the caller puts our own
+   * chain back. The batch keeps the forge's readiness withdrawn throughout, so nothing is forged on
+   * the intermediate tips. A block is never linked into the store before it is judged.
+   *
+   * <p>The intermediate tips (the ancestor, then each judged block) are published to readers of the
+   * store one at a time, unlike an ordinary switch, which publishes the branch at once; a
+   * chain-sync client sees the same roll back to the ancestor followed by the same roll forwards.
+   */
+  public synchronized GuardedSwitch reorgJudgedGuarded(
+      byte[] commonAncestorHash,
+      LedgerPoint commonAncestorPoint,
+      List<ForkBlock> newBranch,
+      boolean allowDeepRollback,
+      BooleanSupplier commitGuard,
+      Supplier<List<StoredBlock>> displacedProbe,
+      BlockAdmission admission) {
+    java.util.Objects.requireNonNull(admission, "admission");
+    return reorgReportingGuarded(
+        commonAncestorHash,
+        commonAncestorPoint,
+        newBranch,
+        allowDeepRollback,
+        commitGuard,
+        displacedProbe,
+        true,
+        admission);
+  }
+
+  /**
+   * BF7: judge block {@code i} of a judged switch on the live state at its parent (the sinks hold
+   * exactly that parent here), then link it into the store as a forward extension of that parent. A
+   * refusal throws before the store is touched. The link is guarded on the store tip still being
+   * the parent: the reorg batch withholds the forge's readiness, so nothing else can append, and a
+   * tip that moved anyway is refused rather than displaced.
+   */
+  private void admitAndLink(
+      int i,
+      List<ForkBlock> newBranch,
+      byte[] commonAncestorHash,
+      LedgerPoint commonAncestorPoint,
+      BlockAdmission admission) {
+    ForkBlock block = newBranch.get(i);
+    LedgerPoint parent = i == 0 ? commonAncestorPoint : newBranch.get(i - 1).point();
+    byte[] parentHash = i == 0 ? commonAncestorHash : newBranch.get(i - 1).stored().hash();
+    admission.admit(i, block, parent);
+    ChainDb.GuardedFork linked =
+        chainDb.switchToForkGuarded(
+            parentHash,
+            List.of(block.stored()),
+            false,
+            () ->
+                chainDb
+                    .tip()
+                    .map(tip -> java.util.Arrays.equals(tip.hash(), parentHash))
+                    .orElse(parentHash.length == 0), // Origin: nothing above it yet
+            List::of);
+    if (linked.guardAborted() || !linked.switched()) {
+      throw new IllegalStateException(
+          "the judged block at slot "
+              + block.point().slot()
+              + " could not be linked onto its parent at slot "
+              + (parent != null ? parent.slot() : -1L)
+              + (linked.guardAborted() ? " (the store tip moved)" : " (the store refused it)"));
+    }
   }
 
   private synchronized GuardedSwitch reorgReportingGuarded(
@@ -237,7 +352,8 @@ public final class ReorgCoordinator {
       boolean allowDeepRollback,
       BooleanSupplier commitGuard,
       Supplier<List<StoredBlock>> displacedProbe,
-      boolean traceAdoption) {
+      boolean traceAdoption,
+      BlockAdmission admission) {
     ChainDb.GuardedFork[] store = new ChainDb.GuardedFork[1];
     SwitchStep step =
         stored -> {
@@ -253,7 +369,8 @@ public final class ReorgCoordinator {
               : ChainDb.ForkSwitch.APPLIED;
         };
     SwitchResult result =
-        reportingReorg(commonAncestorHash, commonAncestorPoint, newBranch, step, traceAdoption);
+        reportingReorg(
+            commonAncestorHash, commonAncestorPoint, newBranch, step, traceAdoption, admission);
     ChainDb.GuardedFork fork = store[0];
     if (fork == null) {
       return new GuardedSwitch(result, List.of(), false);
@@ -286,7 +403,8 @@ public final class ReorgCoordinator {
         commonAncestorPoint,
         newBranch,
         stored -> chainDb.switchToForkReporting(commonAncestorHash, stored, allowDeepRollback),
-        true);
+        true,
+        null);
   }
 
   private SwitchResult reportingReorg(
@@ -294,7 +412,8 @@ public final class ReorgCoordinator {
       LedgerPoint commonAncestorPoint,
       List<ForkBlock> newBranch,
       SwitchStep step,
-      boolean traceAdoption) {
+      boolean traceAdoption,
+      BlockAdmission admission) {
     try {
       return new SwitchResult(
           reorg(
@@ -305,7 +424,8 @@ public final class ReorgCoordinator {
               () -> {},
               true,
               step,
-              traceAdoption),
+              traceAdoption,
+              admission),
           null);
     } catch (BranchBlockRejected rejected) {
       return new SwitchResult(false, rejected.block);
@@ -338,7 +458,8 @@ public final class ReorgCoordinator {
         restoreConsensusState,
         false,
         stored -> chainDb.switchToForkReporting(commonAncestorHash, stored, allowDeepRollback),
-        true);
+        true,
+        null);
   }
 
   /**
@@ -353,7 +474,8 @@ public final class ReorgCoordinator {
       Runnable restoreConsensusState,
       boolean reportRejectedBlock,
       SwitchStep step,
-      boolean traceAdoption) {
+      boolean traceAdoption,
+      BlockAdmission admission) {
     // Phase timers (default off): when the scope opens, hand the bracket the moment this adoption
     // asked for it, so the wait for the ordering lock is visible as scopeWait.
     long enteredNanos = AdoptionPhaseTimers.ENABLED ? System.nanoTime() : 0L;
@@ -373,7 +495,8 @@ public final class ReorgCoordinator {
           restoreConsensusState,
           reportRejectedBlock,
           step,
-          traceAdoption);
+          traceAdoption,
+          admission);
     } catch (Error fatal) {
       NodeFatal.fail(Thread.currentThread().getName() + " (reorg sink apply)", fatal);
       throw fatal;
@@ -388,12 +511,20 @@ public final class ReorgCoordinator {
       Runnable restoreConsensusState,
       boolean reportRejectedBlock,
       SwitchStep step,
-      boolean traceAdoption) {
+      boolean traceAdoption,
+      BlockAdmission admission) {
     // σ-drift instrumentation (#35): a real rollback (the prior tip leads the common ancestor) is
     // the only follow-path event that can drop derived state. Log its depth so a watched-pool stake
     // drop can be correlated with the exact reorg that caused it. Extensions (depth 0) are silent.
     long priorTipSlot = chainDb.tip().map(StoredBlock::slotNo).orElse(-1L);
-    List<ChainDb.Block> stored = newBranch.stream().map(ForkBlock::stored).toList();
+    if (admission != null && sink == null) {
+      // BF7: nothing holds the state a block would be judged on. Refuse before anything mutates.
+      throw new IllegalStateException("a judged switch needs the derived state sinks");
+    }
+    // BF7: a judged switch first only rolls the store back to the ancestor; each block is linked
+    // in the apply loop below, after it was judged.
+    List<ChainDb.Block> stored =
+        admission != null ? List.of() : newBranch.stream().map(ForkBlock::stored).toList();
     // Phase timers (default off; instrumentation only): null unless the flag is on and this
     // thread holds an open bracket. Every mark below is guarded by that null check.
     AdoptionPhaseTimers t = AdoptionPhaseTimers.ENABLED ? AdoptionPhaseTimers.current() : null;
@@ -501,6 +632,9 @@ public final class ReorgCoordinator {
         for (int i = 0; i < newBranch.size(); i++) {
           ReorgCoordinator.ForkBlock fb = newBranch.get(i);
           try {
+            if (admission != null) {
+              admitAndLink(i, newBranch, commonAncestorHash, commonAncestorPoint, admission);
+            }
             sink.applyBlock(fb.point(), fb.rawBlock());
             if (t != null) {
               t.blockApplied();
@@ -543,20 +677,34 @@ public final class ReorgCoordinator {
               }
             }
             byte[] backHash = i == 0 ? commonAncestorHash : newBranch.get(i - 1).stored().hash();
-            LOG.log(
-                System.Logger.Level.WARNING,
-                String.format(
-                    "[reorg] sink apply FAILED at slot %d (block %d/%d) — rolling chain+sinks"
-                        + " back to slot %d to avoid a silent gap-skip (σ-drift #35): %s",
-                    fb.point().slot(),
-                    i + 1,
-                    newBranch.size(),
-                    backPoint != null ? backPoint.slot() : -1L,
-                    applyFailed),
-                // The message alone hides WHERE a sink threw (e.g. an era-shape codec that indexes
-                // a segment past a non-segregated body). Emit the full stack trace so a live apply
-                // failure pins the exact file:line without a rebuild (#184).
-                applyFailed);
+            if (applyFailed instanceof BlockNotAdmitted refused) {
+              // BF7: judged and refused before the store or any sink saw it; nothing to unwind.
+              LOG.log(
+                  System.Logger.Level.WARNING,
+                  String.format(
+                      "[reorg] judged switch stopped at slot %d (block %d/%d): %s on the live"
+                          + " state at its parent — %s",
+                      fb.point().slot(),
+                      i + 1,
+                      newBranch.size(),
+                      refused.unjudged() ? "not judgeable" : "refused",
+                      refused.getMessage()));
+            } else {
+              LOG.log(
+                  System.Logger.Level.WARNING,
+                  String.format(
+                      "[reorg] sink apply FAILED at slot %d (block %d/%d) — rolling chain+sinks"
+                          + " back to slot %d to avoid a silent gap-skip (σ-drift #35): %s",
+                      fb.point().slot(),
+                      i + 1,
+                      newBranch.size(),
+                      backPoint != null ? backPoint.slot() : -1L,
+                      applyFailed),
+                  // The message alone hides WHERE a sink threw (e.g. an era-shape codec that
+                  // indexes a segment past a non-segregated body). Emit the full stack trace so a
+                  // live apply failure pins the exact file:line without a rebuild (#184).
+                  applyFailed);
+            }
             // P3: the chain half can be REFUSED (target outside the volatile fragment, or a roll
             // deeper than k — ChainDb.rollbackToLocked). Ignoring that boolean is what turned a
             // real inconsistency into a log line claiming a rollback that never happened.

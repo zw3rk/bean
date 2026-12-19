@@ -110,6 +110,11 @@ public final class AnchoredBranchLedger {
      * judged on that (see {@link #BOUNDARY_JUDGE_ENFORCE_PROPERTY}). Everything after it stays
      * unjudged: a candidate branch needs a copy of the full ledger state to be ticked past its own
      * leading blocks, and none exists (the live state is only ever rolled back by journal).
+     *
+     * <p>BF7: the multi-peer gate marks a fork held for this outcome (its judged blocks agreeing),
+     * and the executor judges it block by block on the live state inside the switch, where the
+     * transition is run ({@link ReorgCoordinator#reorgJudgedGuarded}). Without that a fork from a
+     * pre-boundary ancestor is never adopted, however long it grows.
      */
     BOUNDARY_UNJUDGED
   }

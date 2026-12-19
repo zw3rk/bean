@@ -24,6 +24,7 @@ import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 /**
  * The concrete {@link ChainSelection.ReorgExecutor}: turns a decided switch into the real
@@ -39,6 +40,8 @@ import java.util.Optional;
  * switchToFork}) also yields {@code REJECTED_TOO_DEEP}.
  */
 public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor {
+
+  private static final System.Logger LOG = System.getLogger(ChainDbReorgExecutor.class.getName());
 
   /** Fetches the bodies for {@code headers} (oldest-first) and bundles them for the reorg. */
   @FunctionalInterface
@@ -153,9 +156,27 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
      * {@code INVALID} or {@code STATE_UNAVAILABLE} with {@code refuse=false} — persist-only, and
      * deliberately not the same thing as having validated the branch.
      */
-    record Verdict(Decision decision, boolean refuse, String detail) {
+    record Verdict(Decision decision, boolean refuse, String detail, boolean judgeOnLiveParent) {
+      /**
+       * @param judgeOnLiveParent BF7: the branch forks below the tip and was held only because
+       *     blocks of it lie past an epoch boundary after the common ancestor, which the
+       *     reconstructed ancestor state cannot judge (every block before them agreed). The
+       *     executor may then judge it block by block on the live state inside the switch ({@link
+       *     ReorgCoordinator#reorgJudgedGuarded}). Meaningful only with {@code refuse}.
+       */
+      public Verdict {}
+
+      public Verdict(Decision decision, boolean refuse, String detail) {
+        this(decision, refuse, detail, false);
+      }
+
       public static Verdict valid() {
         return new Verdict(Decision.VALID, false, "");
+      }
+
+      /** BF7: this verdict, marked {@link #judgeOnLiveParent}. */
+      public Verdict judgedOnLiveParent() {
+        return new Verdict(decision, refuse, detail, true);
       }
     }
   }
@@ -434,6 +455,24 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
    */
   public void setBranchLedgerValidator(BranchLedgerValidator validator) {
     this.branchLedgerValidator = validator;
+  }
+
+  /** BF7: {@code -Dcardano.bean.multipeer.ledgerGate.boundaryForkLiveJudge}, default true. */
+  public static final String BOUNDARY_FORK_LIVE_JUDGE_PROPERTY =
+      "cardano.bean.multipeer.ledgerGate.boundaryForkLiveJudge";
+
+  /**
+   * BF7: judge a fork the gate held only because its blocks lie past an epoch boundary after the
+   * common ancestor ({@link BranchLedgerValidator.Verdict#judgeOnLiveParent}) block by block on the
+   * live state, inside the switch (see {@link ReorgCoordinator#reorgJudgedGuarded}). False keeps
+   * the hold, the behaviour before BF7, under which such a fork is never adopted.
+   */
+  private volatile boolean boundaryForkLiveJudge =
+      Boolean.parseBoolean(System.getProperty(BOUNDARY_FORK_LIVE_JUDGE_PROPERTY, "true"));
+
+  /** BF7 test and wiring seam: overrides {@link #BOUNDARY_FORK_LIVE_JUDGE_PROPERTY}. */
+  public void setBoundaryForkLiveJudge(boolean enabled) {
+    this.boundaryForkLiveJudge = enabled;
   }
 
   /**
@@ -887,6 +926,7 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
     BranchLedgerValidator ledgerGate = branchLedgerValidator;
     final byte[] commitGateAncestorHash = ancestorHash;
     Object monitorHandoff = null;
+    ReorgCoordinator.BlockAdmission admission = null; // BF7: set for a judged switch
     // ZD53: decided HERE, against the tip now, not the entry snapshot. The forge is not under the
     // selection monitor, so a block it landed on our tip during the body fetch makes the live view
     // one block ahead of the common ancestor; "the live view IS the ancestor view" is then false and
@@ -945,7 +985,23 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
             chunkBytes,
             true);
       }
-      if (verdict.refuse()) {
+      if (verdict.refuse()
+          && verdict.judgeOnLiveParent()
+          && rollbackReorg
+          && boundaryForkLiveJudge) {
+        // BF7: held only because blocks lie past an epoch boundary after the ancestor. Judge them
+        // where the state after the transition exists: on the live state, rolled back to the
+        // ancestor inside the switch, each block before it is linked (reorgJudgedGuarded).
+        LOG.log(
+            System.Logger.Level.INFO,
+            "BF7: the fork from ancestor slot "
+                + ancestorPoint.slot()
+                + " ("
+                + chunk.size()
+                + " block(s)) crosses an epoch boundary the ancestor state cannot be judged"
+                + " across; judging it block by block on the live state inside the switch");
+        admission = liveParentAdmission(ledgerGate);
+      } else if (verdict.refuse()) {
         // Refused: return WITHOUT calling coordinator.reorg, so ChainDb and every derived sink are
         // left exactly as they were. The candidate is simply not adopted. C5: a branch the gate
         // could not judge is HELD, not rejected — no verdict on the branch, retried next round.
@@ -985,14 +1041,25 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
     final List<ReorgCoordinator.ForkBlock> commitChunk = chunk;
     final long displacedBase = ancestorBlockNo;
     final boolean displacedBootstrap = bootstrap;
+    Supplier<List<StoredBlock>> displacedProbe =
+        () -> displacedAbove(commitAncestorHash, displacedBase, displacedBootstrap);
     ReorgCoordinator.GuardedSwitch guarded =
-        coordinator.reorgReportingGuarded(
-            commitAncestorHash,
-            commitAncestorPoint,
-            commitChunk,
-            allowDeepRollback,
-            switchGuard,
-            () -> displacedAbove(commitAncestorHash, displacedBase, displacedBootstrap));
+        admission == null
+            ? coordinator.reorgReportingGuarded(
+                commitAncestorHash,
+                commitAncestorPoint,
+                commitChunk,
+                allowDeepRollback,
+                switchGuard,
+                displacedProbe)
+            : coordinator.reorgJudgedGuarded(
+                commitAncestorHash,
+                commitAncestorPoint,
+                commitChunk,
+                allowDeepRollback,
+                switchGuard,
+                displacedProbe,
+                admission);
     timers.stop(SyncTimers.Phase.FOLLOW_REORG, reorgSpan, chunk.size());
     if (guarded.guardAborted()) {
       return new ExecReport(
@@ -1036,8 +1103,13 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
           committedHeader = prefix;
         }
       }
+      // BF7: a block the live judge could not judge is a hold, not a finding against the block:
+      // nothing records it as refused and its peer is not dropped (C5's HELD_UNJUDGED).
+      boolean held =
+          result.rejected().cause() instanceof ReorgCoordinator.BlockNotAdmitted refusal
+              && refusal.unjudged();
       return new ExecReport(
-          ChainSelection.Outcome.REJECTED_INVALID,
+          held ? ChainSelection.Outcome.HELD_UNJUDGED : ChainSelection.Outcome.REJECTED_INVALID,
           tipBlockNo,
           ancestorBlockNo,
           !bootstrap,
@@ -1046,7 +1118,7 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
           chunkBlocks,
           chunkBytes,
           true,
-          result.rejected(),
+          held ? null : result.rejected(),
           appended,
           committedHeader,
           displacedChain);
@@ -1086,6 +1158,25 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
         appended,
         committedHeader,
         displacedChain);
+  }
+
+  /**
+   * BF7: the judge of a {@link ReorgCoordinator#reorgJudgedGuarded} switch. Each block is a forward
+   * extension of the live state at its parent, so it is judged exactly as the forward path judges
+   * one: {@link BranchLedgerValidator#validate(LedgerPoint, boolean, List)} with {@code
+   * forwardExtend}, which runs the epoch transition for the first block of a new epoch on the live
+   * state and undoes it. A refusal stops the switch: {@code STATE_UNAVAILABLE} as a hold, anything
+   * else as an invalid block.
+   */
+  private static ReorgCoordinator.BlockAdmission liveParentAdmission(BranchLedgerValidator gate) {
+    return (index, block, parent) -> {
+      BranchLedgerValidator.Verdict verdict = gate.validate(parent, true, List.of(block));
+      if (verdict.refuse()) {
+        throw new ReorgCoordinator.BlockNotAdmitted(
+            verdict.detail(),
+            verdict.decision() == BranchLedgerValidator.Decision.STATE_UNAVAILABLE);
+      }
+    };
   }
 
   /**

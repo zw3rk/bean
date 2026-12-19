@@ -1413,6 +1413,8 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
       // The transition is not run on a reconstructed candidate, so only the leading blocks
       // were judged. Keep that evidence, but never admit the unjudged suffix under ENFORCE:
       // verdictOf holds it as unavailable unless the judged prefix already proves it invalid.
+      // BF7: that hold is marked below, and the executor then judges every block of the branch
+      // on the live state inside the switch (ReorgCoordinator#reorgJudgedGuarded).
       java.util.function.LongUnaryOperator epochs = validator.epochOfSlot();
       long anchorEpoch = epochs.applyAsLong(anchor.slot());
       int past = 0;
@@ -1429,8 +1431,14 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
               + "); the blocks past it need the state after the transition, which is not run on a"
               + " candidate");
     }
-    return verdictOf(
-        new BlockValidator.BranchJudgement(phase1, phase2), validator, async, partial);
+    Verdict verdict =
+        verdictOf(new BlockValidator.BranchJudgement(phase1, phase2), validator, async, partial);
+    // BF7: held only for the blocks past the boundary (the judged ones agreed). Say so, so the
+    // executor can judge them block by block on the live state inside the switch, where the state
+    // after the transition exists, instead of holding the fork for ever.
+    return partial && verdict.refuse() && verdict.decision() == Decision.STATE_UNAVAILABLE
+        ? verdict.judgedOnLiveParent()
+        : verdict;
   }
 
   /**
