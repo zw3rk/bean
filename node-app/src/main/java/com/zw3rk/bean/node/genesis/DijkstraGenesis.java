@@ -442,6 +442,37 @@ public record DijkstraGenesis(
     }
   }
 
+  /** The shelley-genesis file name the W51 date rule reads beside a dijkstra-genesis file. */
+  public static final String SHELLEY_SIBLING = "shelley-genesis.json";
+
+  /**
+   * The generation a dijkstra-genesis file declares on its network, for the offline tools (the
+   * wallet, the tag-19 key tool) that have files rather than a booted node: the key set ({@link
+   * #prototype()}), lifted to W51 by {@link LeiosPrototype#forGenesis} when the network's
+   * shelley-genesis — {@code shelleyGenesisFile}, or else {@value #SHELLEY_SIBLING} beside {@code
+   * dijkstraGenesisFile} — is magic 164 with systemStart at or after 2026-12-18T00:00:00Z. No
+   * readable shelley-genesis keeps the key-set reading (the node itself always has one).
+   *
+   * @throws IOException when a named or present file cannot be read
+   * @throws IllegalArgumentException when a document does not parse or declares no generation
+   */
+  public static LeiosPrototype generationOnNetwork(
+      Path dijkstraGenesisFile, Path shelleyGenesisFile) throws IOException {
+    LeiosPrototype keyLine =
+        parse(Files.readString(dijkstraGenesisFile, java.nio.charset.StandardCharsets.UTF_8))
+            .prototype();
+    Path shelley =
+        shelleyGenesisFile != null
+            ? shelleyGenesisFile
+            : dijkstraGenesisFile.toAbsolutePath().resolveSibling(SHELLEY_SIBLING);
+    if (shelleyGenesisFile == null && !Files.isReadable(shelley)) {
+      return keyLine;
+    }
+    ShelleyGenesis network =
+        ShelleyGenesis.parse(Files.readString(shelley, java.nio.charset.StandardCharsets.UTF_8));
+    return LeiosPrototype.forGenesis(keyLine, network.networkMagic(), network.systemStartInstant());
+  }
+
   private static final System.Logger LOG = System.getLogger(DijkstraGenesis.class.getName());
 
   /**

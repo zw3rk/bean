@@ -92,8 +92,8 @@ final class W50W51ReadinessTest {
     assertEquals(LeiosPrototype.W49, LeiosPrototype.forDijkstraKeys(24, true));
     assertThrows(
         IllegalArgumentException.class, () -> LeiosPrototype.resolveOverride("w50"));
-    assertThrows(
-        IllegalArgumentException.class, () -> LeiosPrototype.resolveOverride("w51"));
+    // rc-2026w51 (owner decision 2026-12-19): w51 is a valid name; it forces W51 on a W49 key set.
+    assertEquals(Optional.of(LeiosPrototype.W51), LeiosPrototype.resolveOverride("w51"));
   }
 
   @Test

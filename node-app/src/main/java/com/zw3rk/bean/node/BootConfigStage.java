@@ -290,7 +290,7 @@ final class BootConfigStage {
     final LeiosPrototype leiosPrototype;
     final com.zw3rk.bean.crypto.BlsVote.PopDst leiosPopDst;
     if (cfg.leios()) {
-      leiosPrototype =
+      LeiosPrototype keyLine =
           dijkstraGenesis
               .map(com.zw3rk.bean.node.genesis.DijkstraGenesis::prototype)
               .orElseThrow(
@@ -299,11 +299,35 @@ final class BootConfigStage {
                           "--leios requires dijkstra-genesis.json beside the shelley genesis:"
                               + " a 24-key document is W42 (refInputsCostPerMultiAssetPolicy)"
                               + " or W49 (refInputsCostPerMultiAssetByte)"));
-      LeiosPrototype.requireAssertionAgrees(leiosPrototype);
+      // rc-2026w51 kept the W49 key set: the network's own shelley-genesis (magic 164,
+      // systemStart >= 2026-12-18T00:00:00Z) tells the respun chain apart (owner decision
+      // 2026-12-19). -Dcardano.bean.leios.prototype=w51 forces W51 on a W49 key set; w49 on a
+      // genesis the date rule reads as W51 refuses boot (LeiosPrototype#reconcile).
+      LeiosPrototype detected =
+          shelleyGenesis
+              .map(
+                  g -> LeiosPrototype.forGenesis(keyLine, g.networkMagic(), g.systemStartInstant()))
+              .orElse(keyLine);
+      leiosPrototype = LeiosPrototype.reconcile(detected);
+      LOG.log(
+          System.Logger.Level.INFO,
+          "Leios generation armed: "
+              + leiosPrototype
+              + " (dijkstra-genesis key set "
+              + keyLine
+              + (detected != keyLine
+                  ? "; magic "
+                      + LeiosPrototype.MUSASHI_NETWORK_MAGIC
+                      + " systemStart at or after "
+                      + LeiosPrototype.W51_SYSTEM_START
+                      + " is W51"
+                  : "")
+              + (leiosPrototype != detected ? "; forced by -D" + LeiosPrototype.PROPERTY : "")
+              + ")");
       // Under W42+ the era decides the forged header shape (the 12-field header w42 left
       // unchanged, which W49 keeps). A v1 mode that contradicts it stops the boot here.
       cfg.leiosHeaderMode().requireConsistentWith(leiosPrototype);
-      // A 24-key genesis is W42 or W49. arm() accepts either.
+      // A 24-key genesis is W42, W49 or (by date or force) W51. arm() accepts any of them.
       LeiosPrototype.arm(leiosPrototype);
       // The N2N handshake ceiling follows the generation: W49 offers and accepts
       // NodeToNodeV_17 with the peras version-data field at V17 (the rc-2026w49 pin's

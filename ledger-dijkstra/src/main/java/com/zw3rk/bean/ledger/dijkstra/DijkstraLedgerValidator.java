@@ -23,13 +23,13 @@ import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.ConwayApplyTxErr;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.ForecastHorizon;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.LeiosKeyRegistrationRule;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.MonitoredRule;
-import com.zw3rk.bean.ledger.conway.ForecastHorizon;
 import com.zw3rk.bean.ledger.conway.NativeScript;
 import com.zw3rk.bean.ledger.conway.NativeScriptMemo;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
@@ -2026,7 +2026,7 @@ public final class DijkstraLedgerValidator {
         parentConway,
         current,
         legacy
-            ? (prototype.atLeast(LeiosPrototype.W51)
+            ? (prototype.zeroWithdrawalsInLegacyMode()
                 ? LedgerValidator.WithdrawalRule.ZERO_OR_EXACT_DRAIN
                 : LedgerValidator.WithdrawalRule.EXACT_DRAIN)
             : LedgerValidator.WithdrawalRule.UP_TO_BALANCE);

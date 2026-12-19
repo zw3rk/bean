@@ -505,14 +505,18 @@ final class TxAuxDataGrammar {
 
   /**
    * A byte string: definite only before version 12 ({@code decodeBytesDefinite}); definite or
-   * indefinite from 12 ({@code decodeBytesDefOrIndef}). Returns its length.
+   * indefinite from 12 ({@code decodeBytesDefOrIndef}) unless cardano-ledger #6326 is armed ({@link
+   * TxPartGrammar#refusesChunkedStrings}). Returns its length.
    */
   private static long bytes(CborReader r, int version, String what) {
     if (r.peekMajorType() != 2) {
       throw new CborException(what + " must be a byte string");
     }
-    if (version < TxEnvelope.DIJKSTRA_DECODER_VERSION && r.atIndefiniteStringHead()) {
-      throw new CborException(what + " must be a definite byte string before decoder version 12");
+    if (TxPartGrammar.refusesChunkedStrings(version) && r.atIndefiniteStringHead()) {
+      throw new CborException(
+          what
+              + " must be a definite byte string (below decoder version 12, and at every version"
+              + " under cardano-ledger #6326)");
     }
     // From version 12 an indefinite byte string walks its chunks without allocating a
     // concatenated copy; the definite form advances without even slicing.

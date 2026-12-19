@@ -45,17 +45,18 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 /**
- * CIP-0159 (cardano-foundation/CIPs#1367, cardano-ledger #6329) at {@link LeiosPrototype#W51}: a
- * top-level Plutus V1–V3 (legacy-mode) transaction may declare a <b>zero</b> withdrawal from a
- * registered reward account — the withdrawal is then a no-op and any balance the account holds
- * (e.g. a lovelace direct-deposited into it) stays — while a non-zero amount must still drain the
- * account exactly. The same zero withdrawal is refused below W51, where legacy mode keeps
- * {@code EXACT_DRAIN}.
+ * CIP-0159 (cardano-foundation/CIPs#1367, cardano-ledger issue #6329, fixed by PR #6362 {@code
+ * df89a0763}) is <b>not</b> part of {@link LeiosPrototype#W51}: #6362 merged 2026-12-17, 14 commits
+ * after the rc-2026w51 ledger pin {@code 8261c3ff4} (cardano-node {@code 644be620} {@code
+ * cabal.project:194-197}), whose {@code Dijkstra/Rules/Entities.hs:399-409} still fails {@code
+ * WithdrawalAmountsInexactInLegacyMode} on any non-draining amount, zero included. So under W51 a
+ * top-level Plutus V1–V3 (legacy-mode) transaction must still drain the account exactly: a zero
+ * withdrawal from an account holding a balance is refused, exactly as under W49. A bean that
+ * accepted it would admit and forge a transaction every W51 node refuses.
  *
- * <p>Teeth: drop the {@code W51 → ZERO_OR_EXACT_DRAIN} selection in {@code
- * LedgerValidator.withdrawalRule} (or in the hierarchy rule) and the zero-withdrawal acceptance
- * fails with {@code IncompleteWithdrawals}; widen the new rule to any amount up to the balance and
- * the partial-withdrawal refusal fails.
+ * <p>Teeth: re-arm {@code ZERO_OR_EXACT_DRAIN} for W51 in {@code LedgerValidator.withdrawalRule}
+ * (or in the hierarchy rule) and the W51 zero-withdrawal refusal fails; widen legacy mode to any
+ * amount up to the balance and the partial-withdrawal refusal fails.
  */
 final class Cip0159WithdrawalW51Test {
 
@@ -63,14 +64,21 @@ final class Cip0159WithdrawalW51Test {
   private static final Credential SCRIPT_ACCOUNT = scriptRewardCredential(V3.scriptHash());
   private static final long PARTIAL = BALANCE - 40_000L;
 
-  /** (+) W51: a legacy V3 transaction withdrawing 0 from an account holding 1 lovelace passes. */
+  /**
+   * (−) W51: a legacy V3 transaction withdrawing 0 from an account holding 1 lovelace is refused —
+   * the W51 pin has no CIP-0159 (#6362), so legacy mode is still the exact drain.
+   */
   @Test
-  void w51AcceptsAZeroWithdrawalFromALegacyTransaction() {
+  void w51StillRejectsAZeroWithdrawalFromALegacyTransaction() {
     byte[] input = filled(32, 0xB1);
     byte[] tx = legacyTx(input, 0L);
-    assertDoesNotThrow(
-        () -> legacyValidator(fundedUtxo(input), 1L).validate(decode(tx, LeiosPrototype.W51)),
-        "CIP-0159: declared == 0 passes in legacy mode under W51, whatever the balance");
+    ValidationException refused =
+        assertThrows(
+            ValidationException.class,
+            () -> legacyValidator(fundedUtxo(input), 1L).validate(decode(tx, LeiosPrototype.W51)),
+            "no CIP-0159 at the rc-2026w51 pin: declared 0 against balance 1 is inexact");
+    assertInstanceOf(
+        ConwayApplyTxErr.IncompleteWithdrawals.class, refused.structuredError().orElseThrow());
   }
 
   /** (−) The identical transaction under W49 is still refused: legacy exact drain is unchanged. */
@@ -105,8 +113,10 @@ final class Cip0159WithdrawalW51Test {
     ValidationException refused =
         assertThrows(
             ValidationException.class,
-            () -> legacyValidator(fundedUtxo(input), BALANCE).validate(decode(tx, LeiosPrototype.W51)),
-            "only 0 and the full balance pass ZERO_OR_EXACT_DRAIN");
+            () ->
+                legacyValidator(fundedUtxo(input), BALANCE)
+                    .validate(decode(tx, LeiosPrototype.W51)),
+            "only the full balance passes EXACT_DRAIN");
     assertInstanceOf(
         ConwayApplyTxErr.IncompleteWithdrawals.class, refused.structuredError().orElseThrow());
   }
@@ -129,12 +139,11 @@ final class Cip0159WithdrawalW51Test {
   }
 
   /**
-   * (+) Application: under W51 the pass overlay subtracts the declared amount, so a zero
-   * withdrawal leaves the account's balance (here 1 lovelace) exactly as it was, and a full
-   * withdrawal drains it to 0.
+   * (+) Application: under W51 the pass overlay refuses the zero withdrawal against a funded
+   * account (no CIP-0159), and a full withdrawal drains it to 0.
    */
   @Test
-  void thePassOverlayRetainsTheBalanceAfterAZeroWithdrawalUnderW51() {
+  void thePassOverlayDrainsAFullWithdrawalUnderW51() {
     byte[] input = filled(32, 0xB6);
     byte[] tx = legacyTx(input, 0L);
     DijkstraLedgerValidator validator = legacyValidator(fundedUtxo(input), 1L);
@@ -145,9 +154,8 @@ final class Cip0159WithdrawalW51Test {
     pass.setWithdrawalPrototype(LeiosPrototype.W51);
     validator.pinAccounts(pass);
 
-    assertDoesNotThrow(() -> validator.validate(decode(tx, LeiosPrototype.W51)));
-    assertEquals(
-        1L, pass.balanceOf(SCRIPT_ACCOUNT), "a 0 withdrawal deducts 0 — the account is not wiped");
+    assertThrows(
+        ValidationException.class, () -> validator.validate(decode(tx, LeiosPrototype.W51)));
 
     byte[] drainInput = filled(32, 0xB7);
     byte[] drainTx =

@@ -107,7 +107,9 @@ import java.util.concurrent.atomic.LongAdder;
  * alike. Two kinds of position are exempt and walked leniently as to strings: Plutus {@code Data}
  * (witness-set key 4, a redeemer's data, the content of an inline datum), which takes the chunked
  * form by plutus-core's own rules, and metadata (the Shelley map form, element 0 of the list form,
- * key 0 of the tag-259 map). {@link #normalize} never refuses.
+ * key 0 of the tag-259 map). {@link #normalize} never refuses. From rc-2026w51 (cardano-ledger
+ * #6326) the same refusal holds at decoder version 12, with the same two exemptions; {@link
+ * #useDefiniteStringsAtEveryVersion} arms it ({@link #refusesChunkedStrings}).
  *
  * <h2>Plutus Data</h2>
  *
@@ -168,6 +170,43 @@ public final class TxPartGrammar {
    * {@code eraProtVerLow} ({@code Internal/Definition/Era.hs:140}).
    */
   public static final int RECORD_FIELDS_INSIDE_VERSION = 12;
+
+  /**
+   * Whether the typed string positions refuse the chunked form at decoder version 12 too. Off by
+   * default: rc-2026w42/w49 (and rc-2026w50, which reverts the change for Musashi) read typed byte
+   * and text strings definite or chunked from 12 ({@code decodeBytesDefOrIndef} behind {@code
+   * ifDecoderVersionAtLeast (natVersion @12)}). cardano-ledger #6326 ({@code 14ff54ef5}, in the
+   * rc-2026w51 pin {@code 8261c3ff4}, {@code Decoding/Decoder.hs:358-359, :1383-1384, :1555-1556})
+   * makes {@code decodeBytes}, {@code decodeByteArray} and {@code decodeString} definite-only at
+   * every version. {@code LeiosPrototype.arm} sets it for {@code W51} and later, once per process,
+   * like the wider update-key switch of {@link PParamUpdateGrammar}. Plutus {@code Data} and
+   * metadata stay chunk-tolerant: they are not read by those decoders ({@code Metadata.hs:166-185}
+   * at {@code 8261c3ff4}; plutus-core's own {@code Data} decoder).
+   */
+  private static volatile boolean definiteStringsAtEveryVersion;
+
+  /**
+   * Arm (or disarm) the #6326 rule: typed string positions refuse the chunked form at every decoder
+   * version, not only below 12. Called by {@code LeiosPrototype.arm}; tests reset it.
+   */
+  public static void useDefiniteStringsAtEveryVersion(boolean definiteOnly) {
+    definiteStringsAtEveryVersion = definiteOnly;
+  }
+
+  /** Whether the #6326 rule is armed in this process. */
+  public static boolean definiteStringsAtEveryVersion() {
+    return definiteStringsAtEveryVersion;
+  }
+
+  /**
+   * Whether a typed byte or text string read at {@code decoderVersion} must be definite-length:
+   * always below 12, and from 12 when {@link #useDefiniteStringsAtEveryVersion} armed #6326. A
+   * negative version (the {@link #normalize} walk) never refuses.
+   */
+  public static boolean refusesChunkedStrings(int decoderVersion) {
+    return decoderVersion >= 0
+        && (decoderVersion < RECORD_FIELDS_INSIDE_VERSION || definiteStringsAtEveryVersion);
+  }
 
   /** Walk mode for {@link #normalize}: either indefinite form is accepted, nothing is refused. */
   private static final int ANY_VERSION = -1;
@@ -697,9 +736,36 @@ public final class TxPartGrammar {
           sequence(true, this::proposalProcedure);
         } else if (key == 23 && (any() || version >= RECORD_FIELDS_INSIDE_VERSION)) {
           subTransactions(topLevel);
+        } else if (key == 24
+            && !any()
+            && version >= RECORD_FIELDS_INSIDE_VERSION
+            && definiteStringsAtEveryVersion) {
+          requiredTopLevelGuards();
         } else {
           typed();
         }
+      }
+    }
+
+    /**
+     * {@code required_top_level_guards = {+ credential => plutus_data / nil}} (body key 24, top and
+     * sub level), walked only once #6326 is armed: the credential is a typed string position, the
+     * datum is Plutus {@code Data} — {@code decodeNonEmptyMapNoDuplicatesAnn decCBOR
+     * (decodeNullStrictMaybe decCBOR)} ({@code Dijkstra/TxBody.hs:476-479} at {@code 8261c3ff4})
+     * with {@code Data}'s {@code decCBOR = fromPlainDecoder Cborg.decode} ({@code
+     * Plutus/Data.hs:102}), plutus-core's chunk-tolerant reader. Without #6326 the whole value is
+     * one typed item, which is chunk-tolerant at 12 anyway, so earlier generations are unchanged.
+     * Anything but a map stays a typed item (the field decoder refuses it).
+     */
+    private void requiredTopLevelGuards() {
+      if (r.peekMajorType() != 5) {
+        typed();
+        return;
+      }
+      long n = r.readMapHeader();
+      for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
+        typed();
+        nullable(this::plutusData);
       }
     }
 
@@ -820,7 +886,7 @@ public final class TxPartGrammar {
       if (r.peekMajorType() != 2) {
         throw new Refused(what + " is #6.24 over something that is not a byte string");
       }
-      if (version < RECORD_FIELDS_INSIDE_VERSION && r.atIndefiniteStringHead()) {
+      if (refusesChunkedStrings(version) && r.atIndefiniteStringHead()) {
         throw new CborException(
             "indefinite-length byte string must be a definite byte string (the #6.24 wrapper)");
       }
@@ -1355,10 +1421,11 @@ public final class TxPartGrammar {
      * Skip one item whose strings upstream reads with {@code decodeBytes} / {@code decodeByteArray}
      * / {@code decodeString}: definite only below decoder version 12 ({@code
      * Decoding/Decoder.hs:358-363, :1379-1384, :1555-1560} at {@code a8202cd7f3}; the same at
-     * {@code d93c6546}). {@link #normalize} never refuses.
+     * {@code d93c6546}), and at every version once #6326 is armed ({@link #refusesChunkedStrings}).
+     * {@link #normalize} never refuses.
      */
     private void typed() {
-      if (!any() && version < RECORD_FIELDS_INSIDE_VERSION) {
+      if (!any() && refusesChunkedStrings(version)) {
         r.skipValueDefiniteStrings();
       } else {
         r.skipValue();

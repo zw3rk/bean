@@ -60,16 +60,18 @@ import java.util.Optional;
  *   bean-wallet verify --cert-file FILE
  * </pre>
  *
- * <p>Global flags, accepted anywhere: {@code --dijkstra-genesis FILE} or {@code --prototype
- * w49|w42} arm the Leios generation (the stock {@code main} otherwise runs as a NONE network).
+ * <p>Global flags, accepted anywhere: {@code --dijkstra-genesis FILE} (with the sibling {@code
+ * shelley-genesis.json}, which lifts a W49 key set to W51 on the respun magic-164 chain) or {@code
+ * --prototype w51|w49|w42} arm the Leios generation (the stock {@code main} otherwise runs as a
+ * NONE network).
  *
  * <p><b>What this builds.</b> Certificates — the parts of a transaction whose bytes are fixed by
  * the CDDL and whose BLS proof of possession only this operator's BLS key can generate. It does
  * <b>not</b> build or sign the surrounding transaction: those verbs print a certificate only (see
- * {@link LeiosKeyRegistrationMain} for the same boundary). {@code pool-registration-transaction}
- * is the separate step that wraps a finished certificate into a signed Dijkstra transaction from
- * explicit inputs and signing-key files ({@link PoolRegistrationTransactionVerb}). Splice the printed certificate into
- * a transaction whose witness set signs with the cold key.
+ * {@link LeiosKeyRegistrationMain} for the same boundary). {@code pool-registration-transaction} is
+ * the separate step that wraps a finished certificate into a signed Dijkstra transaction from
+ * explicit inputs and signing-key files ({@link PoolRegistrationTransactionVerb}). Splice the
+ * printed certificate into a transaction whose witness set signs with the cold key.
  *
  * <p><b>Which generation.</b> The BLS key encoding is the network's: {@code [bstr96, bstr48]} below
  * W49, {@code [bstr192, bstr96]} at W49 (cardano-ledger <a
@@ -140,34 +142,44 @@ public final class WalletCliMain {
    * {@code main} never armed one, so {@code pool-registration} / {@code
    * bls-registration-certificate} / {@code verify} answered as a NONE network ("arm W49 first").
    * {@code --dijkstra-genesis FILE} arms what the network's own genesis declares; {@code
-   * --prototype w49|w42} arms it by name. Both are optional: an already armed process (a test, an
-   * embedding node) is left as it is, and a conflicting request is refused by {@code arm}.
+   * --prototype w51|w49|w42} arms it by name, or (with a genesis) may agree with it or force w51 on
+   * a W49 key set. Both are optional: an already armed process (a test, an embedding node) is left
+   * as it is, and a conflicting request is refused by {@code arm}.
    */
-  private static String[] armGeneration(String[] args) throws IOException {
+  static String[] armGeneration(String[] args) throws IOException {
     List<String> rest = new ArrayList<>();
+    LeiosPrototype fromGenesis = null;
+    String named = null;
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--dijkstra-genesis" -> {
           if (++i >= args.length) {
             throw new FlagSyntaxException("--dijkstra-genesis needs a file");
           }
-          LeiosPrototype.arm(
-              com.zw3rk.bean.node.genesis.DijkstraGenesis.parse(
-                      Files.readString(Path.of(args[i]), StandardCharsets.UTF_8))
-                  .prototype());
+          // The key set, lifted to W51 by the sibling shelley-genesis (magic 164, systemStart
+          // >= 2026-12-18), exactly as the node arms it (LeiosPrototype#forGenesis).
+          fromGenesis =
+              com.zw3rk.bean.node.genesis.DijkstraGenesis.generationOnNetwork(
+                  Path.of(args[i]), null);
         }
         case "--prototype" -> {
           if (++i >= args.length) {
-            throw new FlagSyntaxException("--prototype needs w49 or w42");
+            throw new FlagSyntaxException("--prototype needs w51, w49 or w42");
           }
-          switch (args[i].toLowerCase(Locale.ROOT)) {
-            case "w49" -> LeiosPrototype.arm(LeiosPrototype.W49);
-            case "w42" -> LeiosPrototype.arm(LeiosPrototype.W42);
-            default -> throw new FlagSyntaxException("--prototype needs w49 or w42");
+          named = args[i].toLowerCase(Locale.ROOT);
+          if (!named.equals("w51") && !named.equals("w49") && !named.equals("w42")) {
+            throw new FlagSyntaxException("--prototype needs w51, w49 or w42");
           }
         }
         default -> rest.add(args[i]);
       }
+    }
+    if (fromGenesis != null) {
+      // --prototype may agree with the genesis, or force w51 on a W49 key set; anything else is
+      // the node's boot refusal (LeiosPrototype#reconcile), reported by main as a conflict.
+      LeiosPrototype.arm(LeiosPrototype.reconcile(fromGenesis, named));
+    } else if (named != null) {
+      LeiosPrototype.arm(LeiosPrototype.resolveOverride(named).orElseThrow());
     }
     return rest.toArray(new String[0]);
   }
@@ -891,7 +903,7 @@ public final class WalletCliMain {
     err.println(
         "usage: bean-wallet <bls-registration-certificate|pool-registration|"
             + "stake-registration|stake-delegation|pool-registration-transaction|verify> [flags]"
-            + " (global: --dijkstra-genesis FILE | --prototype w49|w42)");
+            + " (global: --dijkstra-genesis FILE | --prototype w51|w49|w42)");
     return 2;
   }
 

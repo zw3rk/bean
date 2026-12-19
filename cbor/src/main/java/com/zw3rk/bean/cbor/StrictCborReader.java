@@ -119,14 +119,15 @@ public final class StrictCborReader {
 
   /**
    * Read a typed byte string at {@code decoderVersion}: definite only below {@link
-   * TxPartGrammar#RECORD_FIELDS_INSIDE_VERSION} (12), definite or chunked from 12 — {@code
+   * TxPartGrammar#RECORD_FIELDS_INSIDE_VERSION} (12), definite or chunked from 12 unless
+   * cardano-ledger #6326 is armed ({@link TxPartGrammar#refusesChunkedStrings}) — {@code
    * decodeBytes} ({@code Decoding/Decoder.hs:358-363} at {@code a8202cd7f3}). The same gate {@link
    * TxPartGrammar} applies to a transaction part, through {@link
    * CborReader#readByteStringDefinite()}.
    */
   public byte[] readBytes(int decoderVersion) {
     return CborSegments.bytes(
-        decoderVersion < TxPartGrammar.RECORD_FIELDS_INSIDE_VERSION
+        TxPartGrammar.refusesChunkedStrings(decoderVersion)
             ? reader.readByteStringDefinite()
             : reader.readByteString());
   }

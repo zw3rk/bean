@@ -135,15 +135,15 @@ public final class LeiosKeyRegistrationMain {
         }
         case "--prototype" -> {
           if (++i >= args.length) {
-            return usage(err, "--prototype needs w42|w49");
+            return usage(err, "--prototype needs w42|w49|w51");
           }
           try {
             explicitPrototype = LeiosPrototype.resolveOverride(args[i]).orElse(null);
           } catch (IllegalArgumentException bad) {
-            return usage(err, "--prototype must be w42|w49, got " + args[i]);
+            return usage(err, "--prototype must be w42|w49|w51, got " + args[i]);
           }
           if (explicitPrototype == null) {
-            return usage(err, "--prototype must be w42|w49, got a blank value");
+            return usage(err, "--prototype must be w42|w49|w51, got a blank value");
           }
         }
         case "--dijkstra-genesis" -> {
@@ -173,7 +173,7 @@ public final class LeiosKeyRegistrationMain {
     LeiosPrototype generation;
     BlsVote.PopDst popDst;
     try {
-      generation = resolveGeneration(explicitPrototype, dijkstraGenesis);
+      generation = resolveGeneration(explicitPrototype, dijkstraGenesis, shelleyGenesis);
       popDst =
           generation != null
               ? LeiosPopDst.forPrototype(generation)
@@ -327,6 +327,17 @@ public final class LeiosKeyRegistrationMain {
    * @throws IllegalArgumentException when the generation is refused
    */
   static LeiosPrototype resolveGeneration(LeiosPrototype explicitPrototype, Path dijkstraGenesis) {
+    return resolveGeneration(explicitPrototype, dijkstraGenesis, null);
+  }
+
+  /**
+   * {@link #resolveGeneration(LeiosPrototype, Path)} on the network: a W49 key set is lifted to W51
+   * by the shelley-genesis ({@code shelleyGenesis}, or the sibling of {@code dijkstraGenesis}) when
+   * it is magic 164 with systemStart at or after 2026-12-18 ({@link LeiosPrototype#forGenesis}),
+   * and {@code --prototype w51} forces W51 on a W49 key set ({@link LeiosPrototype#reconcile}).
+   */
+  static LeiosPrototype resolveGeneration(
+      LeiosPrototype explicitPrototype, Path dijkstraGenesis, Path shelleyGenesis) {
     LeiosPrototype fromGenesis = null;
     if (dijkstraGenesis != null) {
       String json;
@@ -350,6 +361,17 @@ public final class LeiosKeyRegistrationMain {
         throw new IllegalArgumentException(
             "refusing " + dijkstraGenesis + ": " + refused.getMessage(), refused);
       }
+    }
+    if (fromGenesis != null) {
+      try {
+        fromGenesis = DijkstraGenesis.generationOnNetwork(dijkstraGenesis, shelleyGenesis);
+      } catch (IOException | RuntimeException unreadable) {
+        throw new IllegalArgumentException(
+            "refusing " + dijkstraGenesis + ": " + unreadable.getMessage(), unreadable);
+      }
+    }
+    if (explicitPrototype == LeiosPrototype.W51 && fromGenesis == LeiosPrototype.W49) {
+      return LeiosPrototype.W51; // the owner's explicit force on a W49 key set (reconcile)
     }
     if (explicitPrototype != null && fromGenesis != null && explicitPrototype != fromGenesis) {
       throw new IllegalArgumentException(
