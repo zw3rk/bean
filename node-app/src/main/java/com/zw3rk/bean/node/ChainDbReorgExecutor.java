@@ -23,6 +23,7 @@ import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.function.Supplier;
 
@@ -486,10 +487,19 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
 
   private volatile long liveJudgeHoldBackoffNanos = LIVE_JUDGE_HOLD_BACKOFF_NANOS;
 
-  /** BF7: the last block the live judge held, and when. Null when none. */
-  private volatile LiveJudgeHold lastLiveJudgeHold;
+  /**
+   * BF7: the blocks the live judge held recently, with when, oldest first. Several, so two peers
+   * offering two held forks in turn do not clear each other's backoff. Guarded by itself.
+   */
+  private final java.util.LinkedHashMap<LedgerPoint, Long> liveJudgeHolds =
+      new java.util.LinkedHashMap<>(16, 0.75f, false) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<LedgerPoint, Long> eldest) {
+          return size() > MAX_LIVE_JUDGE_HOLDS;
+        }
+      };
 
-  private record LiveJudgeHold(LedgerPoint block, long atNanos) {}
+  private static final int MAX_LIVE_JUDGE_HOLDS = 16;
 
   /** BF7 test seam: the backoff after a live-judge hold ({@link #LIVE_JUDGE_HOLD_BACKOFF_NANOS}). */
   void setLiveJudgeHoldBackoffNanos(long nanos) {
@@ -497,21 +507,27 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
   }
 
   private void noteLiveJudgeHold(LedgerPoint block) {
-    lastLiveJudgeHold = new LiveJudgeHold(block, System.nanoTime());
+    synchronized (liveJudgeHolds) {
+      liveJudgeHolds.remove(block); // re-insert at the young end
+      liveJudgeHolds.put(block, System.nanoTime());
+    }
   }
 
-  /** BF7: whether {@code chunk} carries the block the live judge last held, within the backoff. */
+  /** BF7: whether {@code chunk} carries a block the live judge held within the backoff. */
   private boolean liveJudgeBackingOff(List<ReorgCoordinator.ForkBlock> chunk) {
-    LiveJudgeHold hold = lastLiveJudgeHold;
-    if (hold == null || System.nanoTime() - hold.atNanos() >= liveJudgeHoldBackoffNanos) {
+    long now = System.nanoTime();
+    synchronized (liveJudgeHolds) {
+      if (liveJudgeHolds.isEmpty()) {
+        return false;
+      }
+      for (ReorgCoordinator.ForkBlock block : chunk) {
+        Long at = liveJudgeHolds.get(block.point());
+        if (at != null && now - at < liveJudgeHoldBackoffNanos) {
+          return true;
+        }
+      }
       return false;
     }
-    for (ReorgCoordinator.ForkBlock block : chunk) {
-      if (block.point().equals(hold.block())) {
-        return true;
-      }
-    }
-    return false;
   }
 
   /**
