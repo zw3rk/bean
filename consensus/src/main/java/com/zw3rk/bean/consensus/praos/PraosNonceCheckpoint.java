@@ -56,10 +56,12 @@ import java.util.TreeMap;
  * writes it as the settled frontier advances and reads it on resume.
  *
  * <p>Binary sidecar format (big-endian, atomic temp+rename), sibling to the chain store — magic
- * {@code "BNP2"}, then the point (slot + hash), epoch, the five nonces (each length-prefixed; empty
- * = {@link Nonce#NEUTRAL}), the op-cert counters (sorted for a deterministic file), and a
- * BLAKE2b-256 integrity digest over every preceding byte. Legacy BNP1 had no integrity digest and
- * is rejected fail-closed.
+ * {@code "BNP3"}, then the point (slot + hash), epoch, the six nonces (each length-prefixed; empty
+ * = {@link Nonce#NEUTRAL}; the sixth is {@code previousEpochNonce}, cert-validation-only state),
+ * the op-cert counters (sorted for a deterministic file), and a BLAKE2b-256 integrity digest over
+ * every preceding byte. Legacy BNP2 files (five nonces, no previous-epoch nonce) still parse —
+ * the missing nonce resumes as {@link Nonce#NEUTRAL} — while BNP1 had no integrity digest and is
+ * rejected fail-closed.
  *
  * @param slot the settled point's absolute slot — the tip this state is valid at
  * @param hash the settled point's block hash (a resume positions a caught-up peer here)
@@ -70,7 +72,8 @@ import java.util.TreeMap;
 public record PraosNonceCheckpoint(
     long slot, byte[] hash, long epoch, PraosNonces nonces, Map<String, Long> opcertCounters) {
 
-  private static final int MAGIC = 0x424E5032; // "BNP2" — integrity-protected nonce checkpoint
+  private static final int MAGIC = 0x424E5033; // "BNP3" — writes include previousEpochNonce
+  private static final int MAGIC_BNP2 = 0x424E5032; // "BNP2" — legacy five-nonce checkpoint
   private static final int HASH_LEN = 32;
   private static final int NONCE_LEN = 32;
   private static final int DIGEST_LEN = 32;
@@ -98,6 +101,7 @@ public record PraosNonceCheckpoint(
     validateNonce("candidate", nonces.candidate());
     validateNonce("lab", nonces.lab());
     validateNonce("lastEpochBlock", nonces.lastEpochBlock());
+    validateNonce("previousEpochNonce", nonces.previousEpochNonce());
     Objects.requireNonNull(opcertCounters, "opcertCounters");
     if (opcertCounters.size() > MAX_OPCERT_COUNTERS) {
       throw new IllegalArgumentException(
@@ -240,6 +244,7 @@ public record PraosNonceCheckpoint(
       writeNonce(out, nonces.candidate());
       writeNonce(out, nonces.lab());
       writeNonce(out, nonces.lastEpochBlock());
+      writeNonce(out, nonces.previousEpochNonce());
       // Sorted for a byte-deterministic file (aids diffing / reproducibility).
       Map<String, Long> sorted = new TreeMap<>(opcertCounters);
       out.writeInt(sorted.size());
@@ -282,7 +287,15 @@ public record PraosNonceCheckpoint(
         return Optional.empty();
       }
       try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
-        if (in.readInt() != MAGIC) {
+        int magic = in.readInt();
+        boolean hasPreviousEpochNonce;
+        if (magic == MAGIC) {
+          hasPreviousEpochNonce = true;
+        } else if (magic == MAGIC_BNP2) {
+          // Backwards-compatible: BNP2 predates previousEpochNonce (Peras cert-validation state);
+          // the missing nonce resumes as NEUTRAL, exactly as the 5-arg PraosNonces constructor.
+          hasPreviousEpochNonce = false;
+        } else {
           return Optional.empty();
         }
         long slot = in.readLong();
@@ -300,6 +313,7 @@ public record PraosNonceCheckpoint(
         Nonce candidate = readNonce(in);
         Nonce lab = readNonce(in);
         Nonce lastEpochBlock = readNonce(in);
+        Nonce previousEpochNonce = hasPreviousEpochNonce ? readNonce(in) : Nonce.NEUTRAL;
         int count = in.readInt();
         if (count < 0 || count > MAX_OPCERT_COUNTERS) {
           return Optional.empty();
@@ -322,7 +336,8 @@ public record PraosNonceCheckpoint(
                 slot,
                 hash,
                 epoch,
-                new PraosNonces(epochNonce, evolving, candidate, lab, lastEpochBlock),
+                new PraosNonces(
+                    epochNonce, evolving, candidate, lab, lastEpochBlock, previousEpochNonce),
                 counters));
       }
     } catch (IOException | IllegalArgumentException corrupt) {
@@ -350,7 +365,7 @@ public record PraosNonceCheckpoint(
             + file
             + " is present but invalid or legacy BNP1. Refuse resume: preserve the file for"
             + " diagnosis, then refold from a trustworthy snapshot with contiguous history and"
-            + " regenerate a BNP2 checkpoint.");
+            + " regenerate a BNP3 checkpoint.");
   }
 
   private static void writeNonce(DataOutputStream out, Nonce nonce) throws IOException {

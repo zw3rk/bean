@@ -100,6 +100,7 @@ public final class WbBootDryRunMain {
     Path socketPath = null;
     String network = null;
     boolean leios = false;
+    boolean peras = false;
     Path dbDir = null;
     Path nodeConfig = null;
     for (int i = 0; i < args.length; i++) {
@@ -111,6 +112,7 @@ public final class WbBootDryRunMain {
         case "--socket" -> socketPath = Path.of(next(args, i++));
         case "--network" -> network = next(args, i++);
         case "--leios" -> leios = true;
+        case "--peras" -> peras = true;
         case "--db-dir" -> dbDir = Path.of(next(args, i++));
         case "--node-config" -> nodeConfig = Path.of(next(args, i++));
         case "--boot" -> {
@@ -140,7 +142,8 @@ public final class WbBootDryRunMain {
         network,
         leios,
         dbDir,
-        nodeConfig);
+        nodeConfig,
+        peras);
   }
 
   private static String next(String[] args, int i) {

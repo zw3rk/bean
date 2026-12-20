@@ -275,6 +275,65 @@ public record DijkstraBlock(
     }
   }
 
+  /**
+   * Extract the raw Peras certificate slot bytes carried by {@code view}, if present — the mirror
+   * of {@link #extractLeiosCert(BlockView)} for the sixth (segregated) / trailing non-segregated
+   * body segment. The bytes are the verbatim slot item (the ledger's byte-string form); parse
+   * them with {@link #decodedPerasCert()} on a decoded block, or judge them through {@code
+   * BlockValidator}'s fail-closed {@code PerasCertValidationFailed} check, which this helper
+   * never bypasses.
+   */
+  public static Optional<byte[]> extractPerasCert(BlockView view) {
+    if (view == null || !view.isDijkstra()) {
+      return Optional.empty();
+    }
+    if (view.isNonSegregatedDijkstra()) {
+      try {
+        return NonSegregatedBlockBody.perasCertificate(view.bodySegments().get(0));
+      } catch (RuntimeException e) {
+        return Optional.empty();
+      }
+    }
+    List<byte[]> segs = view.bodySegments();
+    if (segs.size() >= LEIOS_SEGMENTS) {
+      return strictMaybe(segs.get(5));
+    }
+    return Optional.empty();
+  }
+
+  /** Convenience overload: extract the Peras certificate slot from raw block bytes (bare/tag-24). */
+  public static Optional<byte[]> extractPerasCert(byte[] rawBlock) {
+    if (rawBlock == null) {
+      return Optional.empty();
+    }
+    try {
+      BlockView view = BlockView.decode(rawBlock);
+      return extractPerasCert(view);
+    } catch (RuntimeException e) {
+      return Optional.empty();
+    }
+  }
+
+  /**
+   * The Peras certificate this block carries, decoded as a consensus {@link
+   * com.zw3rk.bean.consensus.peras.PerasCert} (Wave P0 codec; cryptographic quorum verification
+   * is Wave P1). The ledger slot holds the certificate as a byte string, so a byte-string slot is
+   * unwrapped first; an already-array slot is decoded as-is. Empty when the slot is absent. A
+   * malformed present certificate throws — extraction never silently drops one.
+   */
+  public Optional<com.zw3rk.bean.consensus.peras.PerasCert> decodedPerasCert() {
+    if (perasCert.isEmpty()) {
+      return Optional.empty();
+    }
+    byte[] raw = perasCert.get();
+    byte[] certCbor = raw;
+    CborReader probe = new CborReader(MemorySegment.ofArray(raw));
+    if (probe.peekMajorType() == 2) {
+      certCbor = probe.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    }
+    return Optional.of(com.zw3rk.bean.consensus.peras.PerasCert.decode(certCbor));
+  }
+
   /** Number of transactions in this ranking block. */
   public int transactionCount() {
     return transactionBodies.size();

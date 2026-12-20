@@ -68,6 +68,105 @@ public final class SnapshotLoader {
   private SnapshotLoader() {}
 
   /**
+   * Read the {@code ExtLedgerState} array header and validate its arity: 2 (legacy {@code
+   * [ledgerState, headerState]}) or 3 (Peras {@code [ledgerState, headerState, perasState]}),
+   * verified against ouroboros-consensus {@code Ledger.Extended#decodeExtLedgerState} — any other
+   * arity fails loudly instead of being guessed at. (Element 3 of the <em>Shelley</em> ledger
+   * state is Leios's cumulative-tx-bytes counter, a different array entirely; it is never read as
+   * Peras state.)
+   *
+   * @return the validated arity (2 or 3)
+   */
+  static long readExtLedgerStateArity(CborReader r) {
+    long arity = r.readArrayHeader();
+    if (arity != 2 && arity != 3) {
+      throw new IllegalStateException(
+          "ExtLedgerState: expected array of length 2 or 3, got "
+              + (arity < 0 ? "an indefinite-length array" : arity));
+    }
+    return arity;
+  }
+
+  /**
+   * Decode the {@code Bound} at the cursor on the strict nonce surface ({@link #loadNonces}):
+   * an array-form bound must be arity 3 (round defaults to 0) or 4 — {@link
+   * HardForkBound#readBound} refuses every other arity loudly. A non-array item in that position
+   * is a shorthand placeholder some synthetic fixtures write; it is skipped whole, as before.
+   */
+  private static void readBoundStrict(CborReader r) {
+    if (r.peekMajorType() == 4) {
+      HardForkBound.readBound(r);
+    } else {
+      r.skipValue();
+    }
+  }
+
+  /**
+   * Walk past the {@code Bound} on the ledger-interior surfaces: the same explicit arity-3|4
+   * decode as {@link #readBoundStrict} for a real array-form bound, plus the two shorthand stubs
+   * synthetic snapshot fixtures write in that position (a bare uint, or the empty array {@code
+   * []} — a real {@code Bound} is never either, and never empty). Any other array arity is
+   * refused loudly rather than skipped.
+   */
+  private static void readBound(CborReader r) {
+    if (r.peekMajorType() != 4) {
+      r.skipValue();
+      return;
+    }
+    byte[] raw = CborSegments.bytes(r.readRawItem());
+    if (raw.length == 1 && raw[0] == (byte) 0x80) {
+      return; // [] stub: the fixture does not model a bound here
+    }
+    CborReader copy = new CborReader(MemorySegment.ofArray(raw));
+    HardForkBound.readBound(copy);
+    if (copy.hasRemaining()) {
+      throw new IllegalStateException("HardFork Bound: trailing bytes in bound item");
+    }
+  }
+
+  /**
+   * Decode one {@code PerasState} item ({@code [perasEpochContextResolver,
+   * StrictMaybe(latestPerasCertOnChainRound)]}, {@code Ledger.Peras#decodePerasState}): the
+   * resolver is captured as its verbatim encoded CBOR item, and the cert round is CBOR {@code
+   * null} (absent) or an unsigned 64-bit round number.
+   */
+  static SnapshotPerasState readPerasState(CborReader r) {
+    long arity = r.readArrayHeader();
+    if (arity != 2) {
+      throw new IllegalStateException(
+          "PerasState: expected array of length 2, got "
+              + (arity < 0 ? "an indefinite-length array" : arity));
+    }
+    byte[] resolverRaw = CborSegments.bytes(r.readRawItem());
+    java.util.OptionalLong latestCertRound;
+    if (r.peekHeadByte() == 0xF6) {
+      r.readNull(); // StrictMaybe SNothing
+      latestCertRound = java.util.OptionalLong.empty();
+    } else {
+      latestCertRound = java.util.OptionalLong.of(r.readUInt());
+    }
+    return new SnapshotPerasState(resolverRaw, latestCertRound);
+  }
+
+  /**
+   * Extract the snapshot's {@code PerasState} (the third element of {@code ExtLedgerState}), or
+   * empty for a legacy arity-2 snapshot that predates Peras. {@link SnapshotPerasState#DEFAULT}
+   * is the value upstream substitutes in that case.
+   */
+  public static Optional<SnapshotPerasState> loadPerasState(byte[] stateBytes) {
+    CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
+    r.readArrayHeader(); // [snapshotVersion, ExtLedgerState]
+    r.readUInt(); // snapshot encoding version (1)
+    long arity = readExtLedgerStateArity(r);
+    r.skipValue(); // ledgerState
+    r.skipValue(); // headerState
+    if (arity == 2) {
+      return Optional.empty();
+    }
+    return Optional.of(readPerasState(r));
+  }
+
+  /**
    * Navigate the {@code ledgerState} telescope's Conway arm down to the {@code NewEpochState},
    * leaving the reader positioned to read its array. The shared prefix for every ledger-state field
    * (PParams, stake distribution, …).
@@ -75,7 +174,10 @@ public final class SnapshotLoader {
   private static void walkToNewEpochState(CborReader r) {
     r.readArrayHeader(); // [snapshotVersion, [ledgerState, headerState]]
     r.readUInt(); // snapshot encoding version (1)
-    r.readArrayHeader(); // [ledgerState, headerState]
+    // The ledger-interior walks read only element 0 (ledgerState); the ExtLedgerState arity
+    // (2 legacy / 3 with PerasState) is enforced strictly on the Peras surface below
+    // (loadPerasState / loadNonces), not here.
+    r.readArrayHeader(); // [ledgerState, headerState, perasState?]
 
     // ledgerState is a HardForkState telescope; the current era (Conway) is its
     // last arm.
@@ -84,7 +186,7 @@ public final class SnapshotLoader {
       r.skipValue();
     }
     r.readArrayHeader(); // current era = [bound, versionedState]
-    r.skipValue(); // bound
+    readBound(r); // bound — arity 3|4 decoded explicitly when in array form
     r.readArrayHeader(); // versionedState = [2, shelleyLedgerState]
     r.readUInt(); // shelley encoding version (2)
     enterAndSkipTo(r, 1); // shelleyLedgerState -> NewEpochState (skip the ledger tip)
@@ -830,7 +932,7 @@ public final class SnapshotLoader {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
     r.readArrayHeader(); // [snapshotVersion, [ledgerState, headerState]]
     r.readUInt(); // snapshot encoding version (1)
-    r.readArrayHeader(); // [ledgerState, headerState]
+    readExtLedgerStateArity(r); // [ledgerState, headerState, perasState?]
     r.skipValue(); // ledgerState
 
     r.readArrayHeader(); // headerState = [tip, chainDep]
@@ -841,7 +943,7 @@ public final class SnapshotLoader {
       r.skipValue(); // an elapsed era (Past)
     }
     r.readArrayHeader(); // Current = [bound, praosState]
-    r.skipValue(); // bound
+    readBoundStrict(r); // bound — arity 3|4 decoded explicitly, any other arity refused
 
     r.readArrayHeader(); // praosState = [version, fields]
     r.readUInt(); // PraosState encoding version (0)
@@ -851,10 +953,12 @@ public final class SnapshotLoader {
     Nonce evolving = Nonce.decode(r); // 3
     Nonce candidate = Nonce.decode(r); // 4
     Nonce epoch = Nonce.decode(r); // 5
-    r.skipValue(); // 6 previousEpochNonce (Peras only)
+    // 6 previousEpochNonce: cert-validation-only state (previous-epoch Peras cert verification);
+    // threaded into PraosNonces, never used as a leadership seed (that is `epoch` alone).
+    Nonce previousEpochNonce = Nonce.decode(r);
     Nonce lab = Nonce.decode(r); // 7
     Nonce lastEpochBlock = Nonce.decode(r); // 8
-    return new PraosNonces(epoch, evolving, candidate, lab, lastEpochBlock);
+    return new PraosNonces(epoch, evolving, candidate, lab, lastEpochBlock, previousEpochNonce);
   }
 
   /**
@@ -871,7 +975,7 @@ public final class SnapshotLoader {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
     r.readArrayHeader(); // [snapshotVersion, [ledgerState, headerState]]
     r.readUInt(); // snapshot encoding version (1)
-    r.readArrayHeader(); // [ledgerState, headerState]
+    r.readArrayHeader(); // [ledgerState, headerState, perasState?] (arity enforced on Peras paths)
     r.skipValue(); // ledgerState
     r.readArrayHeader(); // headerState = [tip, chainDep]
     r.skipValue(); // tip
@@ -880,7 +984,7 @@ public final class SnapshotLoader {
       r.skipValue(); // an elapsed era (Past)
     }
     r.readArrayHeader(); // Current = [bound, praosState]
-    r.skipValue(); // bound
+    readBound(r); // bound — arity 3|4 decoded explicitly when in array form
     r.readArrayHeader(); // praosState = [version, fields]
     r.readUInt(); // PraosState encoding version (0)
     r.readArrayHeader(); // the 8-field array
@@ -936,7 +1040,7 @@ public final class SnapshotLoader {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
     r.readArrayHeader(); // [snapshotVersion, [ledgerState, headerState]]
     r.readUInt(); // snapshot encoding version (1)
-    r.readArrayHeader(); // [ledgerState, headerState]
+    r.readArrayHeader(); // [ledgerState, headerState, perasState?] (arity enforced on Peras paths)
     r.skipValue(); // ledgerState
     r.readArrayHeader(); // headerState = [tip, chainDep]
     long withOrigin = r.readArrayHeader(); // WithOrigin AnnTip: 0 = Origin, 1 = At

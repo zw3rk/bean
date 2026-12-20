@@ -184,7 +184,22 @@ public record NodeConfig(
     Path nodeConfigFile,
     // w44 --txsub-logic <v1|v2|TxSubmissionLogicV1|TxSubmissionLogicV2>: override of the config's
     // TxSubmissionLogicVersion (-Dcardano.bean.txsub.logic likewise). null ⇒ not given.
-    String txSubmissionLogic) {
+    String txSubmissionLogic,
+    // Peras Wave P0 --peras (env BEAN_PERAS=1), default OFF: arms only the Peras codecs /
+    // snapshot foundation in this wave — no voting, chain-selection, or wire behaviour changes
+    // with it on, and with it off the node is byte-identical to today. Booting with it refuses
+    // fail-closed unless a dijkstra-genesis.json sits beside the shelley genesis
+    // (BootConfigStage), mirroring --leios. Completely independent of --leios (the Leios wire
+    // and the Peras machinery share mechanisms, never semantics).
+    boolean peras,
+    // -Dcardano.bean.peras.cert.enforce: whether a --peras node's certificate verdicts refuse
+    // blocks. Default TRUE whenever --peras is active (the Leios posture: enforcement on unless
+    // explicitly observed-only); inert (false) with --peras off. Setting the property without
+    // --peras refuses the boot at parse, LF1-style.
+    boolean perasCertEnforce) {
+
+  /** The Peras certificate-enforcement system property (see {@link #perasCertEnforce()}). */
+  static final String PERAS_CERT_ENFORCE_PROPERTY = "cardano.bean.peras.cert.enforce";
 
   /**
    * The Leios wire bean opens on a follow link. {@code NONE} = open no Leios mini-protocols (forge
@@ -383,6 +398,43 @@ public record NodeConfig(
             + " or set "
             + ALLOW_PUBLIC_NETWORK_LEIOS_ENV
             + "=1 only for a deliberate dev/test run.");
+  }
+
+  /** The Peras boot banner line: say whether Peras is on, its enforce posture, and nothing more. */
+  static String perasBanner(boolean peras, boolean perasCertEnforce) {
+    return peras
+        ? "🍐 Peras: ON (--peras) — Wave P0 codecs/snapshot foundation armed, cert.enforce="
+            + perasCertEnforce
+            + "; no voting/chain-selection/wire change yet"
+        : "🍐 Peras: off (no --peras) — no Peras behaviour anywhere";
+  }
+
+  /**
+   * Resolve {@code -Dcardano.bean.peras.cert.enforce} for a boot: default {@code true} when {@code
+   * --peras} is active (matching the Leios cert-enforce posture), inert {@code false} without it,
+   * and a refusal when the property is set without the flag (LF1 discipline: a switch that acts
+   * only with its feature on must not be settable on a node where it silently does nothing). A
+   * value other than {@code true}/{@code false} (trimmed, case-insensitive) refuses the boot.
+   */
+  static boolean resolvePerasCertEnforce(boolean peras, String propertyValue) {
+    if (propertyValue == null) {
+      return peras;
+    }
+    if (!peras) {
+      throw new IllegalArgumentException(
+          "Peras sub-switch given without --peras: -D" + PERAS_CERT_ENFORCE_PROPERTY
+              + ". It acts only with Peras on: add --peras on a Dijkstra/Peras network, or remove"
+              + " it.");
+    }
+    String trimmed = propertyValue.trim();
+    if (trimmed.equalsIgnoreCase("true")) {
+      return true;
+    }
+    if (trimmed.equalsIgnoreCase("false")) {
+      return false;
+    }
+    throw new IllegalArgumentException(
+        "-D" + PERAS_CERT_ENFORCE_PROPERTY + " must be true or false, got: " + propertyValue);
   }
 
   /** LF1: the one boot banner line that says whether the Leios prototype is on. */
@@ -637,6 +689,10 @@ public record NodeConfig(
     // sub-switches that only act with it on are collected as the operator wrote them, so a boot
     // without the flag can refuse them by name (requireLeiosForSubSwitches, after argv).
     boolean leios = isEnvTrue(env.get("BEAN_LEIOS"));
+    // Peras Wave P0 --peras (env BEAN_PERAS=1): default OFF, independent of --leios. Off ⇒ zero
+    // behavioural change anywhere. On ⇒ the boot refuses fail-closed without a
+    // dijkstra-genesis.json beside the shelley genesis (BootConfigStage), mirroring --leios.
+    boolean peras = isEnvTrue(env.get("BEAN_PERAS"));
     List<String> leiosSubSwitches = new ArrayList<>();
     // --leios-produce (M9 T2 live): turn this producer into a full Ouroboros Leios participant —
     // forge Endorser Blocks from the mempool, serve + diffuse them, cast committee votes, aggregate
@@ -783,6 +839,7 @@ public record NodeConfig(
         case "--dns-nonblocking" -> setPropertyOnce("bean.dns.nonblocking", "true");
         case "--db-dir" -> dbDir = Path.of(args[++i]);
         case "--leios" -> leios = true;
+        case "--peras" -> peras = true;
         case "--leios-produce" -> {
           leiosProduce = true;
           leiosSubSwitches.add("--leios-produce");
@@ -893,7 +950,14 @@ public record NodeConfig(
       refuseLeiosOnPublicNetwork(
           leiosTarget.magic(), isEnvTrue(env.get(ALLOW_PUBLIC_NETWORK_LEIOS_ENV)));
     }
+    // Peras gate, judged on the final command line: the enforce property resolves against the
+    // final --peras verdict (default true with it on), and refuses when set without it.
+    boolean perasCertEnforce =
+        resolvePerasCertEnforce(peras, System.getProperty(PERAS_CERT_ENFORCE_PROPERTY));
     LOG.log(leios ? System.Logger.Level.WARNING : System.Logger.Level.INFO, leiosBanner(leios));
+    LOG.log(
+        peras ? System.Logger.Level.WARNING : System.Logger.Level.INFO,
+        perasBanner(peras, perasCertEnforce));
     LOG.log(System.Logger.Level.INFO, followPipelineDepthBanner(followPipelineDepth));
     return new NodeConfig(
         network,
@@ -957,7 +1021,9 @@ public record NodeConfig(
         mempoolCapacityBytes,
         leiosMinOfferLead,
         nodeConfigFile,
-        txSubmissionLogic);
+        txSubmissionLogic,
+        peras,
+        perasCertEnforce);
   }
 
   /**

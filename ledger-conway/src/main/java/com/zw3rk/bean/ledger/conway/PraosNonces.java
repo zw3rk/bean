@@ -27,14 +27,45 @@ package com.zw3rk.bean.ledger.conway;
  *       epoch ends; it seeds the next epoch;
  *   <li>{@code lab} — the last applied block's header hash, as a nonce;
  *   <li>{@code lastEpochBlock} — the previous epoch's last-block nonce, combined with {@code
- *       candidate} to form the next epoch nonce.
+ *       candidate} to form the next epoch nonce;
+ *   <li>{@code previousEpochNonce} — the epoch nonce of the epoch before the current one: at an
+ *       epoch boundary the outgoing {@code epoch} value is stored here. It is <b>cert-validation
+ *       state only</b> (ledger-side previous-epoch Peras certificate verification needs it);
+ *       Praos leadership election NEVER reads it — {@code mkInputVRF} seeds from {@code epoch}
+ *       alone. Threading it means a snapshot's field 6 is decoded instead of skipped, and a
+ *       checkpoint persists it, so a resume after an epoch crossing keeps both nonces.
  * </ul>
  *
  * Verified against ouroboros-consensus {@code Ouroboros.Consensus.Protocol.Praos}
- * (tickChainDepState / reupdateChainDepState).
+ * (tickChainDepState / reupdateChainDepState) and {@code PolyPraos.hs} ({@code
+ * praosStatePreviousEpochNonce}, field 6 of the snapshot's PraosState array, set at a tick to the
+ * outgoing epoch nonce "needed to validate Peras certificates when they appear in blocks").
  */
 public record PraosNonces(
-    Nonce epoch, Nonce evolving, Nonce candidate, Nonce lab, Nonce lastEpochBlock) {
+    Nonce epoch,
+    Nonce evolving,
+    Nonce candidate,
+    Nonce lab,
+    Nonce lastEpochBlock,
+    Nonce previousEpochNonce) {
+
+  public PraosNonces {
+    java.util.Objects.requireNonNull(epoch, "epoch nonce");
+    java.util.Objects.requireNonNull(evolving, "evolving nonce");
+    java.util.Objects.requireNonNull(candidate, "candidate nonce");
+    java.util.Objects.requireNonNull(lab, "lab nonce");
+    java.util.Objects.requireNonNull(lastEpochBlock, "lastEpochBlock nonce");
+    java.util.Objects.requireNonNull(previousEpochNonce, "previousEpochNonce");
+  }
+
+  /**
+   * The pre-Peras (5-field) constructor, kept intact for every existing caller: the previous-epoch
+   * nonce defaults to {@link Nonce#NEUTRAL}, exactly as a legacy BNP2 nonce checkpoint (which
+   * predates the field) resumes.
+   */
+  public PraosNonces(Nonce epoch, Nonce evolving, Nonce candidate, Nonce lab, Nonce lastEpochBlock) {
+    this(epoch, evolving, candidate, lab, lastEpochBlock, Nonce.NEUTRAL);
+  }
 
   /**
    * The bare evolving step: the evolving nonce absorbs a block's VRF output ({@code evolving ⭒
@@ -44,7 +75,12 @@ public record PraosNonces(
    */
   public PraosNonces evolveWith(byte[] vrfOutput) {
     return new PraosNonces(
-        epoch, evolving.combine(Nonce.fromVrfOutput(vrfOutput)), candidate, lab, lastEpochBlock);
+        epoch,
+        evolving.combine(Nonce.fromVrfOutput(vrfOutput)),
+        candidate,
+        lab,
+        lastEpochBlock,
+        previousEpochNonce);
   }
 
   /**
@@ -90,17 +126,19 @@ public record PraosNonces(
     Nonce evolved = evolving.combine(contribution);
     boolean beforeFreeze = slot + stabilityWindow < firstSlotNextEpoch;
     Nonce frozenCandidate = beforeFreeze ? evolved : candidate;
-    return new PraosNonces(epoch, evolved, frozenCandidate, labNonce, lastEpochBlock);
+    return new PraosNonces(epoch, evolved, frozenCandidate, labNonce, lastEpochBlock, previousEpochNonce);
   }
 
   /**
    * The epoch-boundary transition (ouroboros-consensus {@code tickChainDepState}): the new epoch
-   * nonce is {@code candidate ⭒ lastEpochBlock} (no extra-entropy term in consensus-Praos), and the
-   * last-epoch-block nonce advances to {@code lab}. The candidate and evolving nonces carry over —
-   * the next block's {@link #applyBlock} resumes the candidate tracking the evolving value (H-10).
+   * nonce is {@code candidate ⭒ lastEpochBlock} (no extra-entropy term in consensus-Praos), the
+   * outgoing {@code epoch} nonce is stored as {@code previousEpochNonce} (cert-validation state
+   * for the epoch just ended — never a leadership seed), and the last-epoch-block nonce advances
+   * to {@code lab}. The candidate and evolving nonces carry over — the next block's {@link
+   * #applyBlock} resumes the candidate tracking the evolving value (H-10).
    */
   public PraosNonces tickEpoch() {
-    return new PraosNonces(candidate.combine(lastEpochBlock), evolving, candidate, lab, lab);
+    return new PraosNonces(candidate.combine(lastEpochBlock), evolving, candidate, lab, lab, epoch);
   }
 
   /** The next epoch's nonce at a boundary: {@code candidate ⭒ lastEpochBlock}. */

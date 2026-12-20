@@ -50,13 +50,13 @@ final class PraosNonceCheckpointTest {
       new PraosNonces(nonce(1), Nonce.NEUTRAL, nonce(2), Nonce.NEUTRAL, nonce(4));
 
   @Test
-  void writesExactBnp2BytesWithDeterministicallySortedCounters(@TempDir Path dir) throws Exception {
+  void writesExactBnp3BytesWithDeterministicallySortedCounters(@TempDir Path dir) throws Exception {
     Path file = dir.resolve("praos-nonce");
     new PraosNonceCheckpoint(1L, HASH, 2L, NONCES, Map.of(ISSUER_Z, 9L, ISSUER_A, 7L))
         .writeTo(file);
 
     String payloadHex =
-        "424e5032"
+        "424e5033"
             + "0000000000000001"
             + "00000020"
             + "aa".repeat(32)
@@ -69,6 +69,7 @@ final class PraosNonceCheckpointTest {
             + "00000000"
             + "00000020"
             + "04".repeat(32)
+            + "00000000"
             + "00000002"
             + "0038"
             + HexFormat.of().formatHex(ISSUER_A.getBytes(java.nio.charset.StandardCharsets.UTF_8))
@@ -115,7 +116,7 @@ final class PraosNonceCheckpointTest {
         .writeTo(file);
     byte[] valid = Files.readAllBytes(file);
 
-    // Each offset is a semantically unconstrained payload byte in BNP2: the block hash, epoch,
+    // Each offset is a semantically unconstrained payload byte in BNP3: the block hash, epoch,
     // three non-neutral nonces, and both nonnegative counters. Shape-only decoding accepts these
     // same-length corruptions, but a persisted consensus seed must fail closed on every one.
     for (int offset : new int[] {16, 55, 60, 100, 140, 241, 307}) {
@@ -419,6 +420,35 @@ final class PraosNonceCheckpointTest {
   private static Optional<PraosNonceCheckpoint> invokeStrictResumeRead(Path file) throws Exception {
     return (Optional<PraosNonceCheckpoint>)
         PraosNonceCheckpoint.class.getMethod("readForResume", Path.class).invoke(null, file);
+  }
+
+  @Test
+  void legacyBnp2CheckpointReadsWithNeutralPreviousEpochNonce(@TempDir Path dir) throws Exception {
+    Path file = dir.resolve("praos-nonce");
+    // The rawCheckpoint helper writes the BNP2 layout (five nonces, digest-sealed): backwards
+    // compatibility means it still resumes, with the pre-Peras field defaulted to NEUTRAL.
+    Files.write(file, rawCheckpoint(1L, HASH, 2L, nonceBytes(), 0, List.of()));
+    PraosNonceCheckpoint loaded = PraosNonceCheckpoint.readFrom(file).orElseThrow();
+    assertEquals(NONCES, loaded.nonces());
+    assertEquals(Nonce.NEUTRAL, loaded.nonces().previousEpochNonce());
+  }
+
+  @Test
+  void bnp3CheckpointRoundTripsPreviousEpochNonce(@TempDir Path dir) throws Exception {
+    Path file = dir.resolve("praos-nonce");
+    PraosNonces nonces =
+        new PraosNonces(nonce(1), Nonce.NEUTRAL, nonce(2), Nonce.NEUTRAL, nonce(4), nonce(9));
+    new PraosNonceCheckpoint(3L, HASH, 4L, nonces, Map.of(ISSUER_A, 5L)).writeTo(file);
+    PraosNonceCheckpoint loaded = PraosNonceCheckpoint.readFrom(file).orElseThrow();
+    assertEquals(nonces, loaded.nonces());
+    assertEquals(nonce(9), loaded.nonces().previousEpochNonce());
+  }
+
+  @Test
+  void tickEpochStoresTheOutgoingEpochNonceAsPreviousEpochNonce() {
+    // Upstream PolyPraos tick: previousEpochNonce := the epoch nonce being left behind
+    // (cert-validation state for the ended epoch; leadership still seeds from `epoch` alone).
+    assertEquals(NONCES.epoch(), NONCES.tickEpoch().previousEpochNonce());
   }
 
   private static List<byte[]> nonceBytes() {

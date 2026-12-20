@@ -1022,6 +1022,42 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
   }
 
   /**
+   * Extract the {@code peras_certificate} slot of a Dijkstra non-segregated {@code block_body}
+   * without decoding the transactions: the verbatim encoded slot item (the ledger's byte-string
+   * form), or empty when the slot is {@code nil}. The framing mirrors {@link
+   * #decodeNonSegregated(byte[])} exactly — definite or indefinite outer array, w35 (4-field,
+   * leading invalid-transactions) or w36 (3-field) — and a body of any other arity is refused
+   * rather than guessed at. This is a raw observer: it does not validate the certificate (the
+   * consensus layer's {@code PerasCertValidationFailed} check and the P1 cert verifier judge it).
+   */
+  public static java.util.Optional<byte[]> extractPerasCert(byte[] blockBody) {
+    Objects.requireNonNull(blockBody, "blockBody");
+    CborReader r = new CborReader(MemorySegment.ofArray(blockBody));
+    long fields = r.readArrayHeader();
+    if (fields < 0) {
+      r = new CborReader(MemorySegment.ofArray(definiteOuter(r)));
+      fields = r.readArrayHeader();
+    }
+    if (fields != W35_BODY_FIELDS && fields != W36_BODY_FIELDS) {
+      throw new IllegalStateException(
+          "Dijkstra block_body must be a "
+              + W36_BODY_FIELDS
+              + "-element (prototype-2026w36) or "
+              + W35_BODY_FIELDS
+              + "-element (prototype-2026w35) array, got "
+              + fields
+              + " elements");
+    }
+    if (fields == W35_BODY_FIELDS) {
+      r.skipValue(); // invalid_transactions (prototype-2026w35 only)
+    }
+    r.skipValue(); // transactions: skipped whole, never materialised
+    r.skipValue(); // leios_certificate
+    byte[] slot = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+    return isNull(slot) ? java.util.Optional.empty() : java.util.Optional.of(slot);
+  }
+
+  /**
    * Re-frame an indefinite-length outer {@code block_body} (the {@code 0x9F ... 0xFF} form) as a
    * definite-length array of the same items, so the arity-branched decoder above reads it exactly
    * as it reads the definite form. Requires 3 (w36) or 4 (w35) items and a closing break — any

@@ -153,7 +153,27 @@ final class BootConfigStage {
       com.zw3rk.bean.node.sync.SyncTimers syncTimers,
       // rc-2026w44: the network's node config, read ONCE here (NodeConfigFile); the egress budget
       // and the other node settings bean honours read it.
-      NodeConfigFile nodeConfig) {}
+      NodeConfigFile nodeConfig,
+      // Peras Wave P0: --peras (default off) and its resolved cert-enforce posture
+      // (-Dcardano.bean.peras.cert.enforce, default true with --peras on). Wave P0 arms codecs
+      // and snapshot decoding only; no stage acts on these beyond the fail-closed genesis gate.
+      boolean peras,
+      boolean perasCertEnforce) {}
+
+  /**
+   * Peras Wave P0 fail-closed gate: {@code --peras} without a Dijkstra genesis beside the shelley
+   * genesis refuses the boot, mirroring {@code --leios} (whose prototype resolution throws the
+   * same shape of refusal). Peras exists only on a Dijkstra-era network; booting it on a Conway
+   * genesis would half-arm a consensus feature with no parameters to run it.
+   */
+  static void requirePerasGenesis(boolean peras, boolean dijkstraGenesisPresent) {
+    if (peras && !dijkstraGenesisPresent) {
+      throw new IllegalArgumentException(
+          "--peras requires dijkstra-genesis.json beside the shelley genesis: a Dijkstra-era"
+              + " network's genesis (the Peras parameters and round length are read from it)."
+              + " Add the sibling file (with --leios) on a Dijkstra network, or remove --peras.");
+    }
+  }
 
   /**
    * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order, the
@@ -247,9 +267,20 @@ final class BootConfigStage {
     // cardano-ledger a8202cd7f3, :980-981 at cardano-ledger-conway-1.22.1.0), never the Dijkstra
     // genesis's update keys 34 and 35.
     Optional<com.zw3rk.bean.node.genesis.DijkstraGenesis> dijkstraGenesis =
-        cfg.leios()
+        (cfg.leios() || cfg.peras())
             ? com.zw3rk.bean.node.genesis.DijkstraGenesis.readSibling(shelleyGenesisFile)
             : Optional.empty();
+    // Peras Wave P0: --peras without the Dijkstra sibling refuses fail-closed here, before any
+    // era arming, mirroring the --leios refusal below. With --peras OFF nothing changes anywhere.
+    requirePerasGenesis(cfg.peras(), dijkstraGenesis.isPresent());
+    if (cfg.peras()) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "🍐 peras: ON (--peras) — dijkstra-genesis present, cert.enforce="
+              + cfg.perasCertEnforce()
+              + " (Wave P0: codecs/snapshot foundation only; no voting, chain-selection or wire"
+              + " change yet)");
+    }
     // LF2 (step 5, gate G4): the generation, the BLS round trip and the Dijkstra level projection
     // are armed only in a process that runs the Dijkstra era (--leios). Without it nothing is
     // armed: every reader of LeiosPrototype.active() falls back to NONE, the explicit non-Leios
@@ -554,7 +585,9 @@ final class BootConfigStage {
         warmPool,
         vrfKeyBinding,
         com.zw3rk.bean.node.sync.SyncTimers.fromSystemProperty(),
-        nodeConfig);
+        nodeConfig,
+        cfg.peras(),
+        cfg.perasCertEnforce());
   }
 
   /**

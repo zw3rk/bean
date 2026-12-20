@@ -64,7 +64,26 @@ public final class WbBootDryRun {
       String network,
       boolean leios,
       Path dbDir,
-      Path nodeConfig) {}
+      Path nodeConfig,
+      // Peras Wave P0: --peras (default off). Like --leios, it requires the Dijkstra sibling
+      // (fail-closed error here, suppressing the argv); the emitted argv carries --peras.
+      boolean peras) {
+
+    /** The pre-Peras constructor: {@code peras} off. Kept intact for existing launchers. */
+    public Inputs(
+        Path genesisDir,
+        Path keysDir,
+        List<String> peers,
+        int listenPort,
+        Path socketPath,
+        String network,
+        boolean leios,
+        Path dbDir,
+        Path nodeConfig) {
+      this(genesisDir, keysDir, peers, listenPort, socketPath, network, leios, dbDir, nodeConfig,
+          false);
+    }
+  }
 
   /**
    * The dry-run outcome: the resolved argv (empty when errors block it), and the findings.
@@ -135,7 +154,12 @@ public final class WbBootDryRun {
       }
       checkConwaySibling(shelleyFile, warnings, errors);
       if (inputs.leios()) {
-        checkDijkstraSibling(shelleyFile, errors);
+        checkDijkstraSibling(shelleyFile, errors, "--leios");
+      }
+      if (inputs.peras()) {
+        // Peras Wave P0 fail-closed, mirroring --leios and BootConfigStage.requirePerasGenesis:
+        // without the Dijkstra sibling the real boot refuses, so the dry-run suppresses the argv.
+        checkDijkstraSibling(shelleyFile, errors, "--peras");
       }
     }
     if (shelley != null) {
@@ -172,6 +196,9 @@ public final class WbBootDryRun {
       }
       if (inputs.leios()) {
         argv.add("--leios");
+      }
+      if (inputs.peras()) {
+        argv.add("--peras");
       }
       if (inputs.dbDir() != null) {
         argv.add("--db-dir");
@@ -215,14 +242,16 @@ public final class WbBootDryRun {
   }
 
   /**
-   * Dijkstra-sibling check, only under {@code --leios}: {@code BootConfigStage} refuses the boot
-   * without {@code dijkstra-genesis.json} beside the shelley genesis.
+   * Dijkstra-sibling check, only under {@code --leios} or {@code --peras} (Wave P0): {@code
+   * BootConfigStage} refuses either boot without {@code dijkstra-genesis.json} beside the shelley
+   * genesis.
    */
-  static void checkDijkstraSibling(Path shelleyFile, List<String> errors) {
+  static void checkDijkstraSibling(Path shelleyFile, List<String> errors, String flag) {
     Path sibling = shelleyFile.resolveSibling(DijkstraGenesis.FILE_NAME);
     if (!Files.isReadable(sibling)) {
       errors.add(
-          "--leios requires dijkstra-genesis.json beside the shelley genesis: "
+          flag
+              + " requires dijkstra-genesis.json beside the shelley genesis: "
               + sibling
               + " is not readable");
     }
