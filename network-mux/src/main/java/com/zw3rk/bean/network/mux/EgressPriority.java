@@ -39,7 +39,7 @@ package com.zw3rk.bean.network.mux;
  */
 public enum EgressPriority {
   /**
-   * Consensus-critical: KeepAlive(8), ChainSync(2), BlockFetch(3) — the protocols the node's
+   * Consensus-critical and control: KeepAlive(8), ChainSync(2) — the protocols the node's
    * liveness and chain progress depend on. Also the <em>default</em> for every protocol not
    * explicitly enumerated as best-effort below (Handshake, PeerSharing, the Node-to-Client suite,
    * and the bean-custom producer↔relay auth/block-push links): a protocol is deprioritized only
@@ -49,26 +49,43 @@ public enum EgressPriority {
   HIGH,
 
   /**
-   * Best-effort diffusion: TxSubmission2(4) and the provisional Ouroboros Leios (CIP-0164)
-   * announce/notify/fetch/votes range (16..19). These yield the bearer to any ready consensus
-   * writer. Under sustained HIGH load a LOW writer may wait indefinitely — that is the intended
-   * "consensus wins" trade-off, not a bug: block diffusion must proceed even if tx/EB diffusion
-   * stalls on a saturated link.
+   * Peras ObjectDiffusion: PerasCert(16) and PerasVote(17), below {@link #HIGH} (KeepAlive /
+   * ChainSync never wait behind a cert or vote) and above block/tx bulk in {@link #NORMAL} /
+   * {@link #LOW}, so a round cert/vote is not starved behind bulk block/EB transfers (a late cert
+   * misses the VR-1A voting window) while a vote flood still cannot starve ChainSync/KeepAlive.
+   */
+  ELEVATED,
+
+  /**
+   * BlockFetch(3) bodies: below Peras (bulk downloads must not delay a round cert past its
+   * voting window) but above best-effort {@link #LOW} diffusion, preserving the HC59 invariant
+   * that a TxSubmission2 flood cannot starve block fetch.
+   */
+  NORMAL,
+
+  /**
+   * Best-effort diffusion: TxSubmission2(4), the upstream Leios demo pair (Notify 18 / Fetch 19)
+   * and the bean-local Leios split (0x4C01..0x4C04). These yield the bearer to any ready higher
+   * tier; under sustained higher-priority load a LOW writer may wait indefinitely, the intended
+   * "consensus wins" trade-off.
    */
   LOW;
 
   /**
-   * The egress class of the given mini-protocol number: TxSubmission2 (4) and the provisional
-   * Leios N2N range (LeiosAnnounce 16 .. LeiosVotes 19; see {@link MiniProtocolId}) are {@link
-   * #LOW}; everything else — consensus, control, N2C, unknown — is {@link #HIGH}. Total and
-   * side-effect-free. A branch chain classifies the best-effort ids without boxing the argument
-   * for a set probe on the hot path.
+   * The egress class of the given mini-protocol number, by explicit switch over protocol ids
+   * (never a contiguous range: 16..19 spans Peras 16/17 and demo Leios 18/19 since Wave P0.5):
+   * PerasCert(16)/PerasVote(17) are {@link #ELEVATED}; BlockFetch(3) is {@link #NORMAL};
+   * TxSubmission2(4), DemoLeiosNotify(18), DemoLeiosFetch(19) and the bean-local Leios ids
+   * (0x4C01..0x4C04; see {@link MiniProtocolId}) are {@link #LOW}; everything else is {@link
+   * #HIGH}. Total and
+   * side-effect-free.
    */
   public static EgressPriority of(int protocolId) {
-    return (protocolId == MiniProtocolId.TX_SUBMISSION2.number()
-            || (protocolId >= MiniProtocolId.LEIOS_ANNOUNCE.number()
-                && protocolId <= MiniProtocolId.LEIOS_VOTES.number()))
-        ? LOW
-        : HIGH;
+    return switch (protocolId) {
+      case 16, 17 -> ELEVATED; // PERAS_CERT, PERAS_VOTE (MiniProtocolId)
+      case 3 -> NORMAL; // BLOCK_FETCH (bulk bodies)
+      case 4, 18, 19, 0x4C01, 0x4C02, 0x4C03, 0x4C04 -> LOW;
+      default -> HIGH;
+    };
   }
 }

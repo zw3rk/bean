@@ -46,7 +46,7 @@ import org.junit.jupiter.api.Timeout;
  * Regression (N-SINK, third bound) — <b>the inbound allowlist must come from the responders this
  * listener actually starts, not from the full set an N2N bearer may carry</b>.
  *
- * <p>{@code Mux.N2N_PROTOCOLS} admits LeiosAnnounce(16) and LeiosBlockNotify(17). Nothing on the
+ * <p>{@code Mux.N2N_PROTOCOLS} admits bean-local LeiosAnnounce(0x4C01) and LeiosBlockNotify(0x4C02). Nothing on the
  * inbound path responds to either — bean speaks them only as an outbound client — so each was a
  * 16 MiB reassembly buffer an unauthenticated peer could fill and walk away from, 32 MiB of pure
  * sink per connection before the M-bit's other side is counted.
@@ -141,10 +141,10 @@ final class Regression_n_sink_inbound_allowlist_from_responders {
       relay.start();
       assertFalse(
           bearerSurvivesSduOn(relay, MiniProtocolId.LEIOS_ANNOUNCE.number()),
-          "LeiosAnnounce(16) has no inbound responder — it must not be a 16 MiB sink");
+          "bean-local LeiosAnnounce has no inbound responder: it must not be a sink");
       assertFalse(
           bearerSurvivesSduOn(relay, MiniProtocolId.LEIOS_BLOCK_NOTIFY.number()),
-          "LeiosBlockNotify(17) has no inbound responder either");
+          "bean-local LeiosBlockNotify has no inbound responder either");
     }
   }
 

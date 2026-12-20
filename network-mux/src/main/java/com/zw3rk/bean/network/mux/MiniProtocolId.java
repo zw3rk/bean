@@ -33,16 +33,30 @@ public enum MiniProtocolId {
   // 9 = LocalTxMonitor (Node-to-Client)
   PEER_SHARING(10),
 
-  // Bean-local Leios N2N split (both ends are bean): announce (16), block notify (17), fetch
-  // (18), votes (19). These numbers are NOT upstream's: the upstream-compatible wire is the demo
-  // pair {@code DemoLeiosNotify.MINI_PROTOCOL_ID} (18) / {@code DemoLeiosFetch.MINI_PROTOCOL_ID}
-  // (19), which match the rc-2026w49 pin exactly (ouroboros-consensus
-  // leiosNotifyMiniProtocolNum = 18, leiosFetchMiniProtocolNum = 19, network #5473). Nothing
-  // outside the N2N path may depend on the bean-local numbers.
-  LEIOS_ANNOUNCE(16),
-  LEIOS_BLOCK_NOTIFY(17),
-  LEIOS_FETCH(18),
-  LEIOS_VOTES(19),
+  // Upstream Peras ObjectDiffusion (ouroboros-consensus): 16 = PerasCert, 17 = PerasVote.
+  // Spawned on a connection only when the handshake negotiated perasSupport (see
+  // {@code Mux.acceptedPerasSupport}); an SDU on either id when it did not is a fatal framing
+  // violation at the mux (fail-closed).
+  PERAS_CERT(16),
+  PERAS_VOTE(17),
+
+  // Upstream Leios demo wire (rc-2026w49 pin): DemoLeiosNotify = 18, DemoLeiosFetch = 19
+  // (ouroboros-consensus leiosNotifyMiniProtocolNum = 18, leiosFetchMiniProtocolNum = 19,
+  // network #5473). These mirror {@code DemoLeiosNotify.MINI_PROTOCOL_ID} /
+  // {@code DemoLeiosFetch.MINI_PROTOCOL_ID} in network-protocols, which keep their own numbers;
+  // both must stay 18/19.
+  DEMO_LEIOS_NOTIFY(18),
+  DEMO_LEIOS_FETCH(19),
+
+  // Bean-local Leios N2N split (both ends are bean): announce, block notify, fetch, votes.
+  // Bean-custom ids 0x4C01..0x4C04 ("L\x01".."L\x04"), matching the RELAY_UPSTREAM_AUTH
+  // (0x5241) / RELAY_BLOCK_PUSH (0x5250) convention — formerly 16..19, renumbered in Wave P0.5
+  // because 16/17 are upstream Peras and 18/19 are the upstream demo Leios wire above. Nothing
+  // outside the bean-to-bean N2N path may depend on these numbers.
+  LEIOS_ANNOUNCE(0x4C01),
+  LEIOS_BLOCK_NOTIFY(0x4C02),
+  LEIOS_FETCH(0x4C03),
+  LEIOS_VOTES(0x4C04),
 
   // bean-custom (NOT a standard N2N id): the light relay's upstream-auth challenge-response (#58),
   // run ONLY on the authenticated producer↔relay duplex link (both ends are bean). 0x5241 = "RA"

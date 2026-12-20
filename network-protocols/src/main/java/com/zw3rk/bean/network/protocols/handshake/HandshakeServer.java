@@ -137,9 +137,41 @@ public final class HandshakeServer {
       int maxVersion,
       int peerSharing,
       long proposalTimeoutNanos) {
+    return respond(
+        handshakeChannel,
+        networkMagic,
+        minVersion,
+        maxVersion,
+        peerSharing,
+        proposalTimeoutNanos,
+        false);
+  }
+
+  /**
+   * As {@link #respond(MuxChannel, long, int, int, int, long)}, declaring our {@code
+   * perasSupport} answer (false unless explicitly enabled): the negotiated support is {@code
+   * local && remote} gated on the accepted version, exposed as {@link
+   * HandshakeResult#acceptedPerasSupport()} and recorded on the connection's mux.
+   */
+  public static HandshakeResult respond(
+      MuxChannel handshakeChannel,
+      long networkMagic,
+      int minVersion,
+      int maxVersion,
+      int peerSharing,
+      long proposalTimeoutNanos,
+      boolean localPerasSupport) {
     NavigableMap<Integer, VersionData> proposal =
         receiveProposal(handshakeChannel, proposalTimeoutNanos);
-    return decide(handshakeChannel, proposal, networkMagic, minVersion, maxVersion, peerSharing);
+    return decide(
+        handshakeChannel,
+        proposal,
+        networkMagic,
+        minVersion,
+        maxVersion,
+        peerSharing,
+        false,
+        localPerasSupport);
   }
 
   /**
@@ -205,6 +237,27 @@ public final class HandshakeServer {
       int maxVersion,
       int peerSharing,
       boolean allowMagicFallback) {
+    return decide(
+        handshakeChannel,
+        proposal,
+        networkMagic,
+        minVersion,
+        maxVersion,
+        peerSharing,
+        allowMagicFallback,
+        false);
+  }
+
+  /** As {@link #decide(MuxChannel, NavigableMap, long, int, int, int, boolean)} with our perasSupport. */
+  public static HandshakeResult decide(
+      MuxChannel handshakeChannel,
+      NavigableMap<Integer, VersionData> proposal,
+      long networkMagic,
+      int minVersion,
+      int maxVersion,
+      int peerSharing,
+      boolean allowMagicFallback,
+      boolean localPerasSupport) {
     // Prefer the highest mutually-supported version with a matching network magic.
     int greatestCommonVersion = -1;
     for (int version = maxVersion; version >= minVersion; version--) {
@@ -231,7 +284,8 @@ public final class HandshakeServer {
         // N2N-11: a proposal with the query flag set is a capability probe — reply with
         // MsgQueryReply (the version table) rather than completing a handshake, per the spec.
         if (offered.query()) {
-          handshakeChannel.send(Handshake.queryReply(networkMagic, minVersion, maxVersion));
+          handshakeChannel.send(
+              Handshake.queryReply(networkMagic, minVersion, maxVersion, localPerasSupport));
           return new HandshakeResult.Refused(
               "query reply sent (peer probed versions, did not connect)", true);
         }
@@ -243,10 +297,17 @@ public final class HandshakeServer {
                     && offered.peerSharing() == Handshake.PEER_SHARING_ENABLED)
                 ? Handshake.PEER_SHARING_ENABLED
                 : Handshake.PEER_SHARING_DISABLED;
+        boolean agreedPerasSupport =
+            Handshake.agreedPerasSupport(version, localPerasSupport, offered.perasSupport());
         VersionData ours =
-            new VersionData(networkMagic, agreedInitiatorOnly, agreedPeerSharing, false);
+            new VersionData(
+                networkMagic, agreedInitiatorOnly, agreedPeerSharing, false, agreedPerasSupport);
         handshakeChannel.send(Handshake.acceptVersion(version, ours));
-        return new HandshakeResult.Accepted(version, ours);
+        HandshakeResult.Accepted accepted = new HandshakeResult.Accepted(version, ours);
+        if (handshakeChannel.mux() != null) {
+          handshakeChannel.mux().acceptedPerasSupport(accepted.acceptedPerasSupport());
+        }
+        return accepted;
       }
       // HS-MAGIC-FALLBACK: `version` IS the greatest common version (the first one offered,
       // scanning from the top) and its magic does not match. Upstream refuses unconditionally

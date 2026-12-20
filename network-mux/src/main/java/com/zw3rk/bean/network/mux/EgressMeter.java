@@ -40,11 +40,15 @@ public final class EgressMeter {
 
   static final int LANES = EgressLane.values().length;
 
-  /** Mini-protocols tracked by slot; anything else lands in the last slot ("other"). */
+  /**
+   * Mini-protocols tracked by slot; anything else (incl. bean-local Leios 0x4C01..0x4C04) lands
+   * in the last slot ("other"). Slots 16/17 are PerasCert/PerasVote (Wave P0.5 renumbering);
+   * 18/19 stay demo Leios Notify/Fetch.
+   */
   private static final int[] PROTOCOLS = {0, 2, 3, 4, 8, 10, 16, 17, 18, 19};
 
   private static final String[] PROTOCOL_NAMES = {
-    "hs", "cs", "bf", "tx", "ka", "ps", "l16", "l17", "notify", "fetch", "other"
+    "hs", "cs", "bf", "tx", "ka", "ps", "pcert16", "pvote17", "notify", "fetch", "other"
   };
 
   static final int PROTOCOL_SLOTS = PROTOCOLS.length + 1;

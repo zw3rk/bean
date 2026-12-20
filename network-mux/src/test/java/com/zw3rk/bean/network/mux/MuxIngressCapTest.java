@@ -55,6 +55,10 @@ final class MuxIngressCapTest {
         MuxChannel.MAX_MESSAGE_BYTES,
         MuxChannel.ingressCapFor(MiniProtocolId.LEIOS_VOTES.number()),
         "LeiosVotes provisional");
+    assertEquals(220_000, MuxChannel.ingressCapFor(16), "PerasCert (10*20000*1.1)");
+    assertEquals(55_000, MuxChannel.ingressCapFor(17), "PerasVote (50*1000*1.1)");
+    assertEquals(220_000, MuxChannel.ingressCapFor(MiniProtocolId.PERAS_CERT.number()));
+    assertEquals(55_000, MuxChannel.ingressCapFor(MiniProtocolId.PERAS_VOTE.number()));
     // Node-to-Client protocols (LocalChainSync 5, LocalTxSubmission 6, LocalStateQuery 7,
     // LocalTxMonitor 9) and unknown ids keep the generous blanket — LSQ whole-UTxO results are big.
     assertEquals(MuxChannel.MAX_MESSAGE_BYTES, MuxChannel.ingressCapFor(7), "LocalStateQuery");

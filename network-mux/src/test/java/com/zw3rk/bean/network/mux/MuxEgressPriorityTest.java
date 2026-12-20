@@ -131,7 +131,7 @@ final class MuxEgressPriorityTest {
             () -> mux.writeSdu(MiniProtocolId.BLOCK_FETCH.number(), false, small, 0, small.length),
             "block-fetch");
     blockFetch.start();
-    awaitUntil("the block-fetch writer to park", () -> sched.waitingHighForTest() == 1);
+    awaitUntil("the block-fetch writer to park", () -> sched.waitingNormalForTest() == 1);
 
     // Release the bearer. From here writes proceed immediately and record their protocol id in
     // order.

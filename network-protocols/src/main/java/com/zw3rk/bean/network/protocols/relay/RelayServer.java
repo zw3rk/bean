@@ -1450,8 +1450,8 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
    * the live wiring.
    *
    * <p>{@link Mux#N2N_PROTOCOLS} is the set an N2N bearer may <em>carry</em>; this is the set we
-   * <em>answer</em>. The difference is what a peer could fill and leave: LeiosAnnounce(16) and
-   * LeiosBlockNotify(17) are admitted by the N2N set but have no responder on the inbound path at
+   * <em>answer</em>. The difference is what a peer could fill and leave: bean-local LeiosAnnounce(0x4C01) and
+   * LeiosBlockNotify(0x4C02) are admitted by the N2N set but have no responder on the inbound path at
    * all — bean speaks them only as an outbound client — so each was a 16 MiB buffer a peer could
    * park bytes in and never be read from.
    *
@@ -1581,7 +1581,7 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
       // protocol (or any other id) is rejected at the framing layer, not buffered into a channel.
       //
       // N-SINK: and only the N2N ids this listener actually RESPONDS to. Mux.N2N_PROTOCOLS admits
-      // LeiosAnnounce(16) and LeiosBlockNotify(17), which have no responder anywhere on the inbound
+      // bean-local LeiosAnnounce(0x4C01) and LeiosBlockNotify(0x4C02), which have no responder anywhere on the inbound
       // path (they exist only as outbound clients), so a peer could fill a 16 MiB reassembly buffer
       // on each and leave it there. The set is resolved per connection from the responders this
       // listener will start, and fixed for the connection's whole life — no promotion, so no

@@ -180,9 +180,11 @@ final class EgressCreditTest {
 
   @Test
   void onTheCipWireTheBulkFetchIsChargedAndTheNotificationsAreNot() throws Exception {
-    // bean's provisional CIP wire numbers the fetch 18 (MiniProtocolId.LEIOS_FETCH): 18 must not
-    // ride the demo wire's uncharged set there
-    assertEquals(Set.of(8, 16, 17, 19), EgressPolicy.UNCHARGED_CIP_WIRE);
+    // bean's provisional CIP wire numbers the fetch 0x4C03 (MiniProtocolId.LEIOS_FETCH): it must
+    // not ride the demo wire's uncharged set there. Peras 16/17 are charged on every wire.
+    assertEquals(Set.of(8, 0x4C01, 0x4C02, 0x4C04), EgressPolicy.UNCHARGED_CIP_WIRE);
+    assertFalse(EgressPolicy.UNCHARGED_CIP_WIRE.contains(16), "PerasCert is charged");
+    assertFalse(EgressPolicy.UNCHARGED_CIP_WIRE.contains(17), "PerasVote is charged");
     assertEquals(Set.of(8), EgressPolicy.UNCHARGED_NO_LEIOS);
     EgressCredit cr = credit();
     InetAddress relay = InetAddress.getByName("203.0.113.21");

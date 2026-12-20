@@ -19,8 +19,25 @@ package com.zw3rk.bean.network.protocols.handshake;
 /** Outcome of the handshake mini-protocol: the peer accepted or refused. */
 public sealed interface HandshakeResult permits HandshakeResult.Accepted, HandshakeResult.Refused {
 
+  /**
+   * The negotiated Peras support: {@code true} only on an {@link Accepted} handshake whose agreed
+   * version data carries {@code perasSupport} (local && remote, version-gated). Future Peras
+   * ObjectDiffusion channels (mux 16/17) may spawn on a connection only when this is {@code true};
+   * the mux itself refuses SDUs on 16/17 while it is {@code false} (fail-closed).
+   */
+  default boolean acceptedPerasSupport() {
+    return this instanceof Accepted accepted && accepted.data().perasSupport();
+  }
+
   /** The peer accepted, negotiating {@code version} with the returned data. */
-  record Accepted(int version, VersionData data) implements HandshakeResult {}
+  record Accepted(int version, VersionData data) implements HandshakeResult {
+
+    /** The negotiated Peras support carried by the agreed version data. */
+    @Override
+    public boolean acceptedPerasSupport() {
+      return data.perasSupport();
+    }
+  }
 
   /**
    * The handshake did not produce a connection; {@code reason} carries a human-readable

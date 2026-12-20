@@ -19,18 +19,37 @@ package com.zw3rk.bean.network.protocols.handshake;
 /**
  * The Node-to-Node handshake version data. For versions ≤ 10 the wire form is {@code [networkMagic,
  * initiatorOnly]}; for versions ≥ 11 it is {@code [networkMagic, initiatorOnly, peerSharing,
- * query]}.
+ * query]}; at and above {@link Handshake#perasSupportFromVersion()} a trailing {@code perasSupport}
+ * bool is appended (v16 on the prototype line, v17 on the rc-2026w49 pin, whose v16 stays
+ * four-field).
  *
  * <p>{@code initiatorOnly} maps to the {@code InitiatorOnlyDiffusionMode} bool (verified in
  * NodeToNode/Version.hs: {@code True == InitiatorOnly}). A pure syncing client sets it true. See
  * lode/research/ouroboros-network/handshake.md.
+ *
+ * <p>{@code perasSupport} is the decoded fifth field, stored verbatim (false when the wire form
+ * carried none). The <em>negotiated</em> support is {@code local && remote} gated on the version
+ * carrying the field (see {@link Handshake#agreedPerasSupport}); this record never negotiates on
+ * its own, and the 4-arg constructor defaults it to {@code false} so existing local version data
+ * offers no Peras until explicitly enabled.
  */
 public record VersionData(
-    long networkMagic, boolean initiatorOnly, int peerSharing, boolean query, String decodeError) {
+    long networkMagic,
+    boolean initiatorOnly,
+    int peerSharing,
+    boolean query,
+    boolean perasSupport,
+    String decodeError) {
 
-  /** Well-formed version data. */
+  /** Well-formed version data with no Peras support (the pre-Peras local default). */
   public VersionData(long networkMagic, boolean initiatorOnly, int peerSharing, boolean query) {
-    this(networkMagic, initiatorOnly, peerSharing, query, null);
+    this(networkMagic, initiatorOnly, peerSharing, query, false, null);
+  }
+
+  /** Well-formed version data with an explicit {@code perasSupport} offer/answer. */
+  public VersionData(
+      long networkMagic, boolean initiatorOnly, int peerSharing, boolean query, boolean perasSupport) {
+    this(networkMagic, initiatorOnly, peerSharing, query, perasSupport, null);
   }
 
   /**
@@ -40,7 +59,7 @@ public record VersionData(
    * equals.
    */
   public static VersionData malformed(String decodeError) {
-    return new VersionData(-1, false, 0, false, decodeError);
+    return new VersionData(-1, false, 0, false, false, decodeError);
   }
 
   /** Whether this version's data did not decode (see {@link #malformed}). */
@@ -55,5 +74,15 @@ public record VersionData(
   /** A relay/responder's version data: it accepts inbound peers, so not initiator-only. */
   public static VersionData server(long networkMagic) {
     return new VersionData(networkMagic, false, 0, false);
+  }
+
+  /** A client's version data with an explicit {@code perasSupport} offer. */
+  public static VersionData client(long networkMagic, boolean perasSupport) {
+    return new VersionData(networkMagic, true, 0, false, perasSupport);
+  }
+
+  /** A relay/responder's version data with an explicit {@code perasSupport} answer. */
+  public static VersionData server(long networkMagic, boolean perasSupport) {
+    return new VersionData(networkMagic, false, 0, false, perasSupport);
   }
 }
