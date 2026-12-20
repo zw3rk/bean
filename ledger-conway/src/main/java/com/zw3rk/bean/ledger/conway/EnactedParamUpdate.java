@@ -49,6 +49,9 @@ import java.util.OptionalLong;
  *     a8202cd7f3}, the same at {@code 505fa722} and {@code 9df9f98c}), which {@code
  *     dijkstraApplyPPUpdates} enacts ({@code Dijkstra/PParams.hs:298}) and so removes the cap. An
  *     absent key keeps it (HC3)
+ * @param minPoolCost update key 16, the raw 64 bits of the coin; a reward floor from protocol
+ *     major 12 (EP10, {@link RewardParams#effectiveCost})
+ * @param minPoolMargin Dijkstra update key 39; the margin floor from protocol major 12 (EP10)
  */
 public record EnactedParamUpdate(
     OptionalLong nOpt,
@@ -59,13 +62,40 @@ public record EnactedParamUpdate(
     OptionalLong keyDeposit,
     OptionalLong poolDeposit,
     Optional<Ratio> maxPledgeLeverage,
-    boolean maxPledgeLeverageCleared) {
+    boolean maxPledgeLeverageCleared,
+    OptionalLong minPoolCost,
+    Optional<Ratio> minPoolMargin) {
 
   /** Key 38 is either a ratio or a null; one key, one value. */
   public EnactedParamUpdate {
     if (maxPledgeLeverageCleared && maxPledgeLeverage.isPresent()) {
       throw new IllegalArgumentException("key 38 both cleared and set");
     }
+  }
+
+  /** Without keys 16 and 39 — the shape before EP10. */
+  public EnactedParamUpdate(
+      OptionalLong nOpt,
+      Optional<Ratio> a0,
+      Optional<Ratio> rho,
+      Optional<Ratio> tau,
+      OptionalLong govActionLifetime,
+      OptionalLong keyDeposit,
+      OptionalLong poolDeposit,
+      Optional<Ratio> maxPledgeLeverage,
+      boolean maxPledgeLeverageCleared) {
+    this(
+        nOpt,
+        a0,
+        rho,
+        tau,
+        govActionLifetime,
+        keyDeposit,
+        poolDeposit,
+        maxPledgeLeverage,
+        maxPledgeLeverageCleared,
+        OptionalLong.empty(),
+        Optional.empty());
   }
 
   /** Without the explicit clear of key 38: an update that sets it to a ratio or not at all. */
@@ -98,6 +128,12 @@ public record EnactedParamUpdate(
 
   /** Dijkstra key 38: {@code StrictMaybe NonNegativeInterval ; max pledge leverage (CIP-50)}. */
   static final int MAX_PLEDGE_LEVERAGE_KEY = 38;
+
+  /** CDDL key 16: {@code coin ; min pool cost}. */
+  static final int MIN_POOL_COST_KEY = 16;
+
+  /** Dijkstra key 39: {@code unit_interval ; min pool margin}. */
+  static final int MIN_POOL_MARGIN_KEY = 39;
 
   /** Every update key this record reads (the ones {@link #decode} keeps). */
   private static final int[] FOLLOWED_KEYS = {
@@ -182,21 +218,31 @@ public record EnactedParamUpdate(
         || rho.isPresent()
         || tau.isPresent()
         || maxPledgeLeverage.isPresent()
-        || maxPledgeLeverageCleared;
+        || maxPledgeLeverageCleared
+        || minPoolCost.isPresent()
+        || minPoolMargin.isPresent();
   }
 
   /**
    * {@code base} with every reward-formula parameter this update sets replaced; a cleared key 38
-   * leaves no cap ({@code null}).
+   * leaves no cap ({@code null}). EP10: the reward floors of {@code base} carry over, and keys 16
+   * and 39 replace them when {@code base} has them (its rewarded epoch runs at protocol major 12 or
+   * later); below major 12 a key-16 update moves no reward ({@code clamp = const}).
    */
   public RewardParams overlay(RewardParams base) {
-    return new RewardParams(
-        rho.orElse(base.rho()),
-        tau.orElse(base.tau()),
-        a0.orElse(base.a0()),
-        nOpt.orElse(base.nOpt()),
-        base.d(),
-        maxPledgeLeverageCleared ? null : maxPledgeLeverage.orElse(base.maxPledgeLeverage()));
+    RewardParams out =
+        new RewardParams(
+            rho.orElse(base.rho()),
+            tau.orElse(base.tau()),
+            a0.orElse(base.a0()),
+            nOpt.orElse(base.nOpt()),
+            base.d(),
+            maxPledgeLeverageCleared ? null : maxPledgeLeverage.orElse(base.maxPledgeLeverage()));
+    if (!base.hasRewardFloors()) {
+      return out;
+    }
+    return out.withRewardFloors(
+        minPoolCost.orElse(base.minPoolCost()), minPoolMargin.orElse(base.minPoolMargin()));
   }
 
   /**
@@ -230,7 +276,9 @@ public record EnactedParamUpdate(
         fields.keyDeposit,
         fields.poolDeposit,
         fields.maxPledgeLeverage,
-        fields.maxPledgeLeverageCleared);
+        fields.maxPledgeLeverageCleared,
+        fields.minPoolCost,
+        fields.minPoolMargin);
   }
 
   /** Keeps the σ keys the typed reader reports. */
@@ -244,6 +292,8 @@ public record EnactedParamUpdate(
     OptionalLong poolDeposit = OptionalLong.empty();
     Optional<Ratio> maxPledgeLeverage = Optional.empty();
     boolean maxPledgeLeverageCleared;
+    OptionalLong minPoolCost = OptionalLong.empty();
+    Optional<Ratio> minPoolMargin = Optional.empty();
 
     @Override
     public void word(long key, long value) {
@@ -255,6 +305,8 @@ public record EnactedParamUpdate(
         keyDeposit = OptionalLong.of(value);
       } else if (key == POOL_DEPOSIT_KEY) {
         poolDeposit = OptionalLong.of(value);
+      } else if (key == MIN_POOL_COST_KEY) {
+        minPoolCost = OptionalLong.of(value);
       }
     }
 
@@ -272,6 +324,8 @@ public record EnactedParamUpdate(
         }
       } else if (key == MAX_PLEDGE_LEVERAGE_KEY) {
         maxPledgeLeverage = Optional.of(new Ratio(numerator, denominator));
+      } else if (key == MIN_POOL_MARGIN_KEY) {
+        minPoolMargin = Optional.of(new Ratio(numerator, denominator));
       }
     }
 

@@ -27,9 +27,35 @@ package com.zw3rk.bean.ledger.conway;
  * positional indices 8–11 of the protocol-parameter array; {@code d} is absent in Conway
  * (implicitly 0) and read from a separate index for the pre-Conway eras; {@code maxPledgeLeverage}
  * is {@code null} when unset (every Conway array and a Dijkstra array carrying {@code null}).
+ *
+ * <p><b>The reward-time floors, protocol major 12 and later.</b> From protocol major 12 the reward
+ * calculation pays every pool on {@code max(cost, ppMinPoolCost)} and {@code max(margin,
+ * ppMinPoolMargin)}, both read from the parameters of the rewarded epoch ({@code prevPParams}):
+ * the operator's share ({@code mkPoolRewardInfo}) and each member's ({@code rewardOnePoolMember})
+ * alike (cardano-ledger {@code c632bd2ac}, {@code eras/shelley/impl/src/Cardano/Ledger/Shelley/
+ * Rewards.hs:296-301, :351-363}; the free variables at {@code LedgerState/PulsingReward.hs:198-206};
+ * {@code ppMinPoolMarginG} is {@code minBound} through Conway, {@code
+ * libs/cardano-ledger-core/src/Cardano/Ledger/Core/PParams.hs:519-521}, and Dijkstra key 39).
+ * {@code minPoolMargin} is {@code null} when the rewarded epoch ran below major 12, and then
+ * neither floor applies ({@code clamp = const}); otherwise it is the {@code ppMinPoolMargin} in
+ * force (possibly 0) and {@code minPoolCost} the {@code ppMinPoolCost} in force. {@code
+ * minPoolCost} is read only while {@code minPoolMargin} is non-null.
  */
 public record RewardParams(
-    Ratio rho, Ratio tau, Ratio a0, long nOpt, Ratio d, Ratio maxPledgeLeverage) {
+    Ratio rho,
+    Ratio tau,
+    Ratio a0,
+    long nOpt,
+    Ratio d,
+    Ratio maxPledgeLeverage,
+    long minPoolCost,
+    Ratio minPoolMargin) {
+
+  /** Without the major-12 reward floors: every shape before protocol major 12. */
+  public RewardParams(
+      Ratio rho, Ratio tau, Ratio a0, long nOpt, Ratio d, Ratio maxPledgeLeverage) {
+    this(rho, tau, a0, nOpt, d, maxPledgeLeverage, 0L, null);
+  }
 
   /** Conway (post-decentralisation): {@code d = 0}, recovering the original 4-field shape. */
   public RewardParams(Ratio rho, Ratio tau, Ratio a0, long nOpt) {
@@ -53,6 +79,47 @@ public record RewardParams(
    * Immutable-record idiom — the original instance is untouched.
    */
   public RewardParams withDecentralisation(Ratio newD) {
-    return new RewardParams(rho, tau, a0, nOpt, newD, maxPledgeLeverage);
+    return new RewardParams(
+        rho, tau, a0, nOpt, newD, maxPledgeLeverage, minPoolCost, minPoolMargin);
+  }
+
+  /**
+   * A copy whose rewarded epoch runs at protocol major 12 or later, under {@code minPoolCost} and
+   * {@code minPoolMargin} ({@code ppMinPoolCost}, {@code ppMinPoolMargin}).
+   */
+  public RewardParams withRewardFloors(long minPoolCost, Ratio minPoolMargin) {
+    java.util.Objects.requireNonNull(minPoolMargin, "minPoolMargin");
+    return new RewardParams(
+        rho, tau, a0, nOpt, d, maxPledgeLeverage, minPoolCost, minPoolMargin);
+  }
+
+  /** A copy carrying the reward floors of {@code source} (none when {@code source} has none). */
+  public RewardParams withRewardFloorsOf(RewardParams source) {
+    return new RewardParams(
+        rho, tau, a0, nOpt, d, maxPledgeLeverage, source.minPoolCost, source.minPoolMargin);
+  }
+
+  /** Whether the major-12 reward floors apply: the rewarded epoch ran at protocol major 12+. */
+  public boolean hasRewardFloors() {
+    return minPoolMargin != null;
+  }
+
+  /**
+   * The cost a pool is paid on: {@code max(cost, minPoolCost)} from protocol major 12, else the
+   * registered cost. Both are uint64 coins held as raw bits, so the comparison is unsigned.
+   */
+  public long effectiveCost(long cost) {
+    if (minPoolMargin == null) {
+      return cost;
+    }
+    return Long.compareUnsigned(cost, minPoolCost) >= 0 ? cost : minPoolCost;
+  }
+
+  /** The margin a pool is paid on: {@code max(margin, minPoolMargin)} from major 12, else its own. */
+  public Ratio effectiveMargin(Ratio margin) {
+    if (minPoolMargin == null) {
+      return margin;
+    }
+    return margin.compareTo(minPoolMargin) >= 0 ? margin : minPoolMargin;
   }
 }

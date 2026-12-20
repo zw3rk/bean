@@ -668,7 +668,99 @@ public final class SnapshotLoader {
     Ratio a0 = readBoundedRatio(r); // 9  pledge influence (a0)
     Ratio rho = readBoundedRatio(r); // 10 monetary expansion (rho)
     Ratio tau = readBoundedRatio(r); // 11 treasury cut (tau)
-    return new RewardParams(rho, tau, a0, nOpt, Ratio.ZERO, readLeverageTail(r, fieldCount));
+    return readTail(r, fieldCount, new RewardParams(rho, tau, a0, nOpt));
+  }
+
+  /** The protocol major from which the reward floors apply (EP10, {@link RewardParams}). */
+  static final long REWARD_FLOORS_MAJOR = 12;
+
+  /**
+   * Entries 12 onward of a served PParams positional array, read into {@code base}: the
+   * protocol version (12), {@code minPoolCost} (13), the Dijkstra CIP-50 leverage ({@link
+   * #readLeverageTail}) and, right after it, {@code minPoolMargin} ({@code
+   * Enact.arrayIndexForUpdateKey(39)}). EP10: an array whose protocol major is 12 or later yields
+   * the reward floors ({@link RewardParams#withRewardFloors}) — its {@code minPoolMargin}, or 0
+   * when the array has no such slot; any other array leaves them unset, as upstream's {@code clamp
+   * = const} below major 12. A slot 12 that is not a {@code [major, minor]} pair (a shape this
+   * reader does not know) is skipped and also leaves the floors unset.
+   */
+  private static RewardParams readTail(CborReader r, long fieldCount, RewardParams base) {
+    if (endsAt(r, fieldCount, 12)) {
+      return base;
+    }
+    long major = readProtocolMajor(r);
+    if (endsAt(r, fieldCount, 13)) {
+      return base;
+    }
+    boolean floors = major >= REWARD_FLOORS_MAJOR;
+    long minPoolCost = 0L;
+    if (floors) {
+      minPoolCost = r.readUInt(); // 13 minPoolCost
+    } else {
+      r.skipValue();
+    }
+    LeverageSlot leverage = readLeverageTail(r, fieldCount, 14);
+    RewardParams withLeverage =
+        new RewardParams(
+            base.rho(), base.tau(), base.a0(), base.nOpt(), base.d(), leverage.value());
+    if (!floors) {
+      return withLeverage;
+    }
+    // At major 12 the floors apply whatever the array's width: upstream gates on the major alone.
+    // A state that keeps a Conway-width array past the Dijkstra fork has no margin slot, and then
+    // the margin floor is ppMinPoolMarginG's minBound, 0 (the cost floor still applies).
+    int marginIdx = Enact.arrayIndexForUpdateKey(EnactedParamUpdate.MIN_POOL_MARGIN_KEY);
+    int leverageIdx = Enact.arrayIndexForUpdateKey(EnactedParamUpdate.MAX_PLEDGE_LEVERAGE_KEY);
+    boolean marginSlot =
+        leverage.present() && marginIdx == leverageIdx + 1 && !endsAt(r, fieldCount, marginIdx);
+    return withLeverage.withRewardFloors(
+        minPoolCost, marginSlot ? readBoundedRatio(r) : Ratio.ZERO);
+  }
+
+  /**
+   * Entry 12, the protocol version {@code [major, minor]}: its major, or {@code -1} for any other
+   * shape (skipped whole, as this reader skipped entry 12 before EP10).
+   */
+  private static long readProtocolMajor(CborReader r) {
+    if (r.peekMajorType() != 4) {
+      r.skipValue();
+      return -1;
+    }
+    long len = r.readArrayHeader();
+    long major = -1;
+    long read = 0;
+    if (len != 0 && r.peekMajorType() == 0) {
+      major = r.readUInt();
+      read = 1;
+    }
+    if (len >= 0) {
+      for (long i = read; i < len; i++) {
+        r.skipValue();
+      }
+      return len == 2 ? major : -1;
+    }
+    long seen = read;
+    while (!r.tryReadBreak()) {
+      r.skipValue();
+      seen++;
+    }
+    return seen == 2 ? major : -1;
+  }
+
+  /**
+   * The leverage slot of an array: {@code present} when the array reaches it (its value then
+   * {@code null} for an explicit CBOR null), absent when the array ends before it.
+   */
+  private record LeverageSlot(boolean present, Ratio value) {
+    static final LeverageSlot ABSENT = new LeverageSlot(false, null);
+  }
+
+  /**
+   * Whether the array holds no entry at {@code index}, the next one to read: a definite array of
+   * {@code fieldCount <= index} entries, or an indefinite one whose break comes now (consumed).
+   */
+  private static boolean endsAt(CborReader r, long fieldCount, int index) {
+    return fieldCount >= 0 ? fieldCount <= index : r.tryReadBreak();
   }
 
   /**
@@ -679,32 +771,33 @@ public final class SnapshotLoader {
    * CBOR null (explicitly unset) or as a tag-30 ratio. Anything else in that slot is a malformed
    * array.
    */
-  private static Ratio readLeverageTail(CborReader r, long fieldCount) {
+  private static LeverageSlot readLeverageTail(CborReader r, long fieldCount, int from) {
     int leverageIdx = Enact.arrayIndexForUpdateKey(EnactedParamUpdate.MAX_PLEDGE_LEVERAGE_KEY);
     if (fieldCount >= 0) {
       if (fieldCount <= leverageIdx) {
-        return null; // Conway-length array: no leverage slot
+        return LeverageSlot.ABSENT; // Conway-length array: no leverage slot
       }
-      for (int i = 12; i < leverageIdx; i++) {
+      for (int i = from; i < leverageIdx; i++) {
         r.skipValue();
       }
     } else {
-      for (int i = 12; i < leverageIdx; i++) {
+      for (int i = from; i < leverageIdx; i++) {
         if (r.tryReadBreak()) {
-          return null; // indefinite array ending early: no leverage slot
+          return LeverageSlot.ABSENT; // indefinite array ending early: no leverage slot
         }
         r.skipValue();
       }
       if (r.tryReadBreak()) {
-        return null;
+        return LeverageSlot.ABSENT;
       }
     }
     if (r.peekMajorType() == 7) {
       r.readNull(); // StrictMaybe SNothing: explicitly unset
-      return null;
+      return new LeverageSlot(true, null);
     }
-    return readBoundedRatio(r);
+    return new LeverageSlot(true, readBoundedRatio(r));
   }
+
 
   /**
    * Read one bounded ratio ({@code NonNegativeInterval} or {@code UnitInterval}) of a ledger

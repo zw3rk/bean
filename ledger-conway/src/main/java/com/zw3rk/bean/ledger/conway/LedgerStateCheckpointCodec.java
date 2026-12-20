@@ -688,13 +688,16 @@ public final class LedgerStateCheckpointCodec {
     // encodes exactly as v7/v8 did (5 elements), and either extension alone adds one element (6),
     // both together two (7). Each staged entry likewise carries its own leverage as an optional
     // sixth field.
+    //
+    // EP10: the major-12 reward floors (RewardParams.minPoolCost/minPoolMargin) travel the same
+    // way, as one optional element [minPoolCost, num, den] right after the leverage (a three-entry
+    // array, where a leverage ratio is a two-entry one), in the current params and in each staged
+    // entry. A state without floors encodes exactly as before.
     RewardParams current = rp.get();
-    boolean hasCurrentLeverage = current.maxPledgeLeverage() != null;
-    w.writeArrayHeader(5 + (hasCurrentLeverage ? 1 : 0) + (staged.isEmpty() ? 0 : 1));
+    w.writeArrayHeader(
+        5 + optionalTailCount(current) + (staged.isEmpty() ? 0 : 1));
     writeRewardParamFields(w, current);
-    if (hasCurrentLeverage) {
-      writeRatio(w, current.maxPledgeLeverage());
-    }
+    writeOptionalTail(w, current);
     if (!staged.isEmpty()) {
       List<Long> epochs = new ArrayList<>(staged.keySet());
       epochs.sort(Comparator.naturalOrder());
@@ -702,15 +705,28 @@ public final class LedgerStateCheckpointCodec {
       for (Long epoch : epochs) {
         RewardParams sp = staged.get(epoch);
         w.writeUInt(epoch);
-        if (sp.maxPledgeLeverage() == null) {
-          w.writeArrayHeader(5);
-          writeRewardParamFields(w, sp);
-        } else {
-          w.writeArrayHeader(6);
-          writeRewardParamFields(w, sp);
-          writeRatio(w, sp.maxPledgeLeverage());
-        }
+        w.writeArrayHeader(5 + optionalTailCount(sp));
+        writeRewardParamFields(w, sp);
+        writeOptionalTail(w, sp);
       }
+    }
+  }
+
+  /** LED18-1/EP10: how many optional elements (leverage, floors) {@code p} adds to its base five. */
+  private static int optionalTailCount(RewardParams p) {
+    return (p.maxPledgeLeverage() != null ? 1 : 0) + (p.hasRewardFloors() ? 1 : 0);
+  }
+
+  /** LED18-1/EP10: the leverage ratio when set, then the floors {@code [cost, num, den]} when set. */
+  private static void writeOptionalTail(CborWriter w, RewardParams p) {
+    if (p.maxPledgeLeverage() != null) {
+      writeRatio(w, p.maxPledgeLeverage());
+    }
+    if (p.hasRewardFloors()) {
+      w.writeArrayHeader(3)
+          .writeUInt(p.minPoolCost())
+          .writeInteger(p.minPoolMargin().numerator())
+          .writeInteger(p.minPoolMargin().denominator());
     }
   }
 
@@ -1292,9 +1308,10 @@ public final class LedgerStateCheckpointCodec {
 
   /**
    * Read the reward-params entry; {@code staged} is non-null only for a v8+ stream, which alone may
-   * carry the sixth/seventh (leverage/staged) elements — a pre-v8 stream claiming one is malformed.
-   * LED18-1: with 6 elements the sixth is disambiguated by its major type — an array is the current
-   * leverage ratio, a map is the staged map (an unleveled v8 stream keeps its exact old shape).
+   * carry elements past the base five — a pre-v8 stream claiming one is malformed. LED18-1/EP10:
+   * the optional elements are told apart by shape — a two-entry array is the current leverage
+   * ratio, a three-entry array the major-12 reward floors, a map (last) the staged map — so an
+   * unleveled, unfloored v8 stream keeps its exact old shape.
    */
   private static Optional<RewardParams> readOptionalRewardParams(
       CborReader r, Map<Long, RewardParams> staged) {
@@ -1306,56 +1323,72 @@ public final class LedgerStateCheckpointCodec {
       if (n != 5) {
         throw new IllegalStateException("reward params: expected 5 elements, got " + n);
       }
-    } else if (n < 5 || n > 7) {
-      throw new IllegalStateException("reward params: expected 5, 6, or 7 elements, got " + n);
+    } else if (n < 5 || n > 8) {
+      throw new IllegalStateException("reward params: expected 5 to 8 elements, got " + n);
     }
-    RewardParams base = readRewardParamFields(r);
-    RewardParams current = base;
-    if (n == 6) {
-      if (r.peekMajorType() == 4) {
-        Ratio leverage = readRatio(r);
-        current =
-            new RewardParams(base.rho(), base.tau(), base.a0(), base.nOpt(), base.d(), leverage);
-      } else {
-        readStagedRewardParamsMap(r, staged);
+    RewardParams current = readRewardParamFields(r);
+    long rest = n - 5;
+    // LED18-1/EP10: the optional leverage and floors come first, each an array; the staged map, a
+    // map, comes last.
+    int tail = 0;
+    while (rest > 0 && r.peekMajorType() == 4) {
+      if (tail == 2) {
+        throw new IllegalStateException("reward params: more than two optional elements");
       }
-    } else if (n == 7) {
-      Ratio leverage = readRatio(r);
-      current =
-          new RewardParams(base.rho(), base.tau(), base.a0(), base.nOpt(), base.d(), leverage);
+      current = readOptionalTailElement(r, current);
+      tail++;
+      rest--;
+    }
+    if (rest == 1) {
       readStagedRewardParamsMap(r, staged);
+    } else if (rest != 0) {
+      throw new IllegalStateException("reward params: " + rest + " unexpected trailing elements");
     }
     return Optional.of(current);
   }
 
   /**
-   * LED18-1: read the staged reward-params map; each entry carries its own optional sixth element,
-   * the leverage ratio in force for that enactment.
+   * LED18-1/EP10: one optional element after the base five — a two-entry array is the leverage
+   * ratio, a three-entry array {@code [minPoolCost, num, den]} the major-12 reward floors. The
+   * leverage precedes the floors and each appears at most once.
+   */
+  private static RewardParams readOptionalTailElement(CborReader r, RewardParams p) {
+    long len = r.readArrayHeader();
+    if (len == 2) {
+      if (p.maxPledgeLeverage() != null || p.hasRewardFloors()) {
+        throw new IllegalStateException("reward params: leverage repeated or after the floors");
+      }
+      Ratio leverage = new Ratio(r.readBigInteger(), r.readBigInteger());
+      return new RewardParams(p.rho(), p.tau(), p.a0(), p.nOpt(), p.d(), leverage);
+    }
+    if (len == 3) {
+      if (p.hasRewardFloors()) {
+        throw new IllegalStateException("reward params: reward floors repeated");
+      }
+      long minPoolCost = r.readUInt();
+      return p.withRewardFloors(minPoolCost, new Ratio(r.readBigInteger(), r.readBigInteger()));
+    }
+    throw new IllegalStateException("reward params: optional element of " + len + " entries");
+  }
+
+  /**
+   * LED18-1: read the staged reward-params map; each entry carries its own optional leverage ratio
+   * and (EP10) its own optional reward floors.
    */
   private static void readStagedRewardParamsMap(CborReader r, Map<Long, RewardParams> staged) {
     long m = requireMap(r, "staged reward params");
     for (long i = 0; i < m; i++) {
       long epoch = r.readUInt();
       long entryLen = r.readArrayHeader();
-      if (entryLen != 5 && entryLen != 6) {
+      if (entryLen < 5 || entryLen > 7) {
         throw new IllegalStateException(
-            "staged reward params entry: expected 5 or 6 elements, got " + entryLen);
+            "staged reward params entry: expected 5 to 7 elements, got " + entryLen);
       }
-      RewardParams entryBase = readRewardParamFields(r);
-      if (entryLen == 6) {
-        Ratio entryLeverage = readRatio(r);
-        staged.put(
-            epoch,
-            new RewardParams(
-                entryBase.rho(),
-                entryBase.tau(),
-                entryBase.a0(),
-                entryBase.nOpt(),
-                entryBase.d(),
-                entryLeverage));
-      } else {
-        staged.put(epoch, entryBase);
+      RewardParams entry = readRewardParamFields(r);
+      for (long t = 5; t < entryLen; t++) {
+        entry = readOptionalTailElement(r, entry);
       }
+      staged.put(epoch, entry);
     }
   }
 

@@ -382,8 +382,13 @@ public final class RewardsCalculator {
                 totalStake,
                 rp.maxPledgeLeverage());
         BigInteger pot = Rewards.poolPotExact(pp.pledge(), ownerStake, apparent, optimal);
-        long leader =
-            Rewards.leaderRewardExact(pot, pp.cost(), pp.margin(), stake, ownerStake, totalStake);
+        // EP10: from protocol major 12 the operator and the members are paid on max(cost,
+        // ppMinPoolCost) and max(margin, ppMinPoolMargin) of the rewarded epoch (cardano-ledger
+        // c632bd2ac Shelley/Rewards.hs:351-363 and :296-301; RewardParams#effectiveMargin). The
+        // pledge test and the pot above read the registration as before.
+        long cost = rp.effectiveCost(pp.cost());
+        Ratio margin = rp.effectiveMargin(pp.margin());
+        long leader = Rewards.leaderRewardExact(pot, cost, margin, stake, ownerStake, totalStake);
         // The ledger processes every pool that produced blocks (mkPoolRewardInfo) and
         // credits its operator's reward account, even when the leader share floors to
         // zero (e.g. an unmet pledge gives pot = 0) — so the gate is "made blocks".
@@ -399,7 +404,7 @@ public final class RewardsCalculator {
               poolId,
               new MemberPool(
                   owners,
-                  Rewards.memberRewardRateExact(pot, pp.cost(), pp.margin(), stake, totalStake)));
+                  Rewards.memberRewardRateExact(pot, cost, margin, stake, totalStake)));
           if (prefilter && !registeredAtPulserStart.contains(pp.rewardAccount())) {
             continue; // T3: no leader reward; the pool's delegators are still paid from its pot
           }

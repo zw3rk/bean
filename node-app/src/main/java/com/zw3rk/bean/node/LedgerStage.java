@@ -789,6 +789,20 @@ final class LedgerStage {
     // supplied, so it throws — on a warm boot nothing else parses the genesis, and the
     // snapshot-less boot's relaxed mempool means requireProducerValidationStateSource below
     // cannot catch a null tracker either.
+    // EP10: B1's genesis parameters, built before the tracker so that a chain born at protocol
+    // major 12 seeds the reward floors (ppMinPoolCost, ppMinPoolMargin) its reward updates read
+    // (FullNodeMain.withGenesisRewardFloors). The from-genesis refold below arms the mempool from
+    // this same state.
+    final FromGenesisParamFollower.Built genesisB1 =
+        snapshotStateBytes == null && shelleyGenesis.isPresent()
+            ? BootTimers.global().phase("boot.pparams-build", () -> genesisParamState(bootConfig))
+            : null;
+    final Optional<byte[]> genesisPParamsArray =
+        genesisB1 == null || genesisB1.state() == null
+            ? Optional.empty()
+            : Optional.of(
+                com.zw3rk.bean.ledger.conway.GenesisPParams.toArray(
+                    genesisB1.state().baseEntries()));
     LedgerStateTracker ledgerStateTracker =
         BootTimers.global()
             .phase(
@@ -813,7 +827,9 @@ final class LedgerStage {
                         sigmaResume ? ledgerResume : Optional.empty(),
                         genesisGovActionLifetime, // sigma-8b
                         // K-KPARAM: the undo log covers exactly what the store admits
-                        securityParamK));
+                        securityParamK,
+                        null,
+                        genesisPParamsArray));
     if (ledgerStateTracker != null) {
       // WS44: σ reads each phase-2-invalid transaction's forfeited collateral from the record the
       // UTxO sink wrote, before any fold below (the from-genesis rebuild, the boot replay).
@@ -1031,7 +1047,10 @@ final class LedgerStage {
       // network's parameters, every enacted key), handed over before the re-fold so the re-fold
       // brings it to the tip's epoch; the shadow compares it with what each consumer uses.
       FromGenesisParamFollower.Built b1 =
-          BootTimers.global().phase("boot.pparams-build", () -> genesisParamState(bootConfig));
+          genesisB1 != null
+              ? genesisB1
+              : BootTimers.global()
+                  .phase("boot.pparams-build", () -> genesisParamState(bootConfig));
       final FromGenesisParamFollower follower =
           BootTimers.global()
               .phase(

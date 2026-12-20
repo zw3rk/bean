@@ -2046,6 +2046,25 @@ public final class FullNodeMain {
     return offerGraphArmed ? ANNOUNCE_CLOSURE_DEFER_ARMED_DEFAULT_MILLIS : 0L;
   }
 
+  /**
+   * EP10: the reward parameters a from-genesis boot seeds, with the major-12 reward floors ({@code
+   * ppMinPoolCost}, {@code ppMinPoolMargin}) of the genesis protocol parameters when the chain is
+   * born at protocol major 12 or later. The shelley genesis alone gives rho/tau/a0/nOpt/d; the floors
+   * come from the era-translated genesis array (B1's base: shelley {@code minPoolCost}, dijkstra
+   * {@code minPoolMargin}), which {@link SnapshotLoader#rewardParamsFromArray} reads. Without the
+   * array, or below major 12, {@code shelleyParams} is returned unchanged.
+   */
+  static com.zw3rk.bean.ledger.conway.RewardParams withGenesisRewardFloors(
+      com.zw3rk.bean.ledger.conway.RewardParams shelleyParams, Optional<byte[]> genesisPParamsArray) {
+    if (genesisPParamsArray.isEmpty()) {
+      return shelleyParams;
+    }
+    com.zw3rk.bean.ledger.conway.RewardParams fromArray =
+        com.zw3rk.bean.ledger.conway.SnapshotLoader.rewardParamsFromArray(
+            genesisPParamsArray.get());
+    return fromArray.hasRewardFloors() ? shelleyParams.withRewardFloorsOf(fromArray) : shelleyParams;
+  }
+
   static LedgerStateTracker buildLedgerStateTracker(
       byte[] snapshotStateBytes,
       LiveUtxo snapshotUtxo,
@@ -2145,6 +2164,37 @@ public final class FullNodeMain {
       java.util.OptionalLong genesisGovActionLifetime,
       int undoDepthK,
       java.util.function.Consumer<com.zw3rk.bean.ledger.conway.LedgerState> incrementalStakeSeed) {
+    return buildLedgerStateTracker(
+        snapshotStateBytes,
+        snapshotUtxo,
+        network,
+        magic,
+        shelleyGenesis,
+        genesisInjection,
+        resume,
+        genesisGovActionLifetime,
+        undoDepthK,
+        incrementalStakeSeed,
+        Optional.empty());
+  }
+
+  /**
+   * As above, with the genesis protocol-parameter array (B1's base, {@link
+   * FromGenesisParamFollower}) a from-genesis seed reads its major-12 reward floors from (EP10,
+   * {@link #withGenesisRewardFloors}). Empty on a snapshot boot and when B1 was not built.
+   */
+  static LedgerStateTracker buildLedgerStateTracker(
+      byte[] snapshotStateBytes,
+      LiveUtxo snapshotUtxo,
+      String network,
+      long magic,
+      Optional<ShelleyGenesis> shelleyGenesis,
+      ShelleyGenesisInjection genesisInjection,
+      Optional<LedgerCheckpointResume.Validated> resume,
+      java.util.OptionalLong genesisGovActionLifetime,
+      int undoDepthK,
+      java.util.function.Consumer<com.zw3rk.bean.ledger.conway.LedgerState> incrementalStakeSeed,
+      Optional<byte[]> genesisPParamsArray) {
     // NDC-B15: the undo log must be at least as deep as the governance tracker's history (2160 on
     // every network — on preview where k = 432 a retirement-only branch at depth (432, 2160]
     // otherwise loses its certificate history while governance and UTxO history are retained).
@@ -2176,7 +2226,8 @@ public final class FullNodeMain {
                                       ledgerState,
                                       genesisInjection,
                                       genesis.maxLovelaceSupply(),
-                                      genesis.rewardParams(),
+                                      withGenesisRewardFloors(
+                                          genesis.rewardParams(), genesisPParamsArray),
                                       genesis.poolDeposit()));
                       // sigma-8b: arm proposal-deposit tracking from genesis (see the
                       // conway-genesis sibling read in run()).
