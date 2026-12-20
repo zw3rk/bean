@@ -58,9 +58,9 @@ final class FullNodeMainEgressUnchargedTest {
   void theCipWireFreesAnnounceNotifyAndVotesAndChargesTheBulkFetch() {
     Set<Integer> set = FullNodeMain.egressUncharged(NodeConfig.LeiosWire.CIP);
     assertEquals(EgressPolicy.UNCHARGED_CIP_WIRE, set);
-    assertEquals(Set.of(8, 16, 17, 19), set);
+    assertEquals(Set.of(8, 0x4C01, 0x4C02, 0x4C04), set);
     assertFalse(
         set.contains(MiniProtocolId.LEIOS_FETCH.number()),
-        "LeiosFetch (18 on this wire) is the bulk transfer: charged");
+        "LeiosFetch (0x4C03 on this wire) is the bulk transfer: charged");
   }
 }

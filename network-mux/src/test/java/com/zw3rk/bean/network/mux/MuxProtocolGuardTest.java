@@ -139,7 +139,7 @@ final class MuxProtocolGuardTest {
   @Test
   @Timeout(10)
   void unassignedProtocolStillRejected() {
-    // The existing MUX-1 guard: an unassigned id outside 0..10 and 16..19 is rejected.
+    // The existing MUX-1 guard: an unassigned id outside 0..10, 16..19 and 0x4C01..0x4C04 is rejected.
     byte[] header = new SduHeader(0, 99, false, 4).encode();
     Mux mux = new Mux(new OneFrameBearer(header)); // null allow-set: known + Leios range applies
     MuxChannel ch = mux.channel(MiniProtocolId.CHAIN_SYNC);
@@ -190,7 +190,8 @@ final class MuxProtocolGuardTest {
   @Test
   @Timeout(10)
   void lenientReceiveItemRejectsDepthBomb() {
-    MuxChannel channel = new Mux(new OneFrameBearer(new byte[0])).channel(16);
+    MuxChannel channel =
+        new Mux(new OneFrameBearer(new byte[0])).channel(MiniProtocolId.LEIOS_ANNOUNCE);
     byte[] nested = new byte[600];
     Arrays.fill(nested, 0, nested.length - 1, (byte) 0x81); // array[1] nested many times
     nested[nested.length - 1] = 0x00;
@@ -202,7 +203,8 @@ final class MuxProtocolGuardTest {
   @Test
   @Timeout(10)
   void lenientReceiveItemRejectsOverflowLengthArgument() {
-    MuxChannel channel = new Mux(new OneFrameBearer(new byte[0])).channel(16);
+    MuxChannel channel =
+        new Mux(new OneFrameBearer(new byte[0])).channel(MiniProtocolId.LEIOS_ANNOUNCE);
     byte[] hugeByteString = new byte[] {0x5b, -1, -1, -1, -1, -1, -1, -1, -1};
     channel.deliver(hugeByteString, 0, hugeByteString.length);
 

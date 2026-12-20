@@ -98,12 +98,9 @@ final class EgressScheduler {
   }
 
   private final ReentrantLock lock = new ReentrantLock();
-  // Signalled when the bearer frees up for a HIGH waiter (end / shutdown). Split from
-  // lowAvailable so waking one class never stamps the other awake.
-  private final Condition highAvailable = lock.newCondition();
-  // Signalled when the bearer frees up for a LOW waiter (end / shutdown). LOW additionally yields
-  // to any waiting HIGH, so a HIGH arrival still jumps the LOW backlog.
-  private final Condition lowAvailable = lock.newCondition();
+  // Signalled when the bearer frees up (end / shutdown); every waiter re-checks its own class
+  // gate, so a HIGH arrival still jumps the whole lower-priority backlog.
+  private final Condition available = lock.newCondition();
 
   // True while a writer holds the bearer. The core mutual-exclusion flag.
   private boolean busy;
@@ -116,6 +113,9 @@ final class EgressScheduler {
   // deterministic test can spin until a known number of LOW writers are parked before releasing the
   // bearer, then assert the admission order.
   private int waitingLow;
+  // Writers currently blocked in begin(), by EgressPriority ordinal (HIGH=0, ELEVATED=1,
+  // NORMAL=2, LOW=3): a writer yields to any waiter of a strictly higher class (lower ordinal).
+  private final int[] waitingByOrdinal = new int[EgressPriority.values().length];
   // Set once the owning mux tears down. Parked writers are woken and fail fast (the bearer is dead)
   // rather than blocking forever — a HIGH flood could otherwise pin a LOW writer's virtual thread
   // past connection close.
@@ -135,49 +135,51 @@ final class EgressScheduler {
     }
     lock.lock();
     try {
-      boolean high = priority == EgressPriority.HIGH;
-      if (high) {
+      int ordinal = priority.ordinal();
+      waitingByOrdinal[ordinal]++;
+      if (priority == EgressPriority.HIGH) {
         waitingHigh++;
-      } else {
+      } else if (priority == EgressPriority.LOW) {
         waitingLow++;
       }
       try {
-        // HIGH waits only for the bearer to free up. LOW additionally yields to any waiting HIGH,
-        // so
-        // HIGH never queues behind LOW. The while-loop re-checks after every wakeup, so a wakeup
-        // race can never let a LOW writer slip past a still-waiting HIGH one.
-        if (high) {
-          while (busy && !closed) {
-            highAvailable.awaitUninterruptibly();
-          }
-        } else {
-          while ((busy || waitingHigh > 0) && !closed) {
-            lowAvailable.awaitUninterruptibly();
-          }
+        // A writer waits only for the bearer to free up and no strictly-higher-class writer
+        // waiting, so a writer never queues behind a lower tier (HIGH > ELEVATED > NORMAL > LOW). The
+        // while-loop re-checks after every wakeup, so a wakeup race can never let a lower-class
+        // writer slip past a still-waiting higher-class one.
+        while ((busy || hasHigherWaiting(ordinal)) && !closed) {
+          available.awaitUninterruptibly();
         }
         if (closed) {
-          // Never grant a slot on a torn-down bearer: fail fast without marking busy, so we cannot
-          // start two concurrent writes into a half-closed bearer during teardown. Wake one waiter
-          // so a thread parked after shutdown's broadcast still fails fast instead of hanging on a
-          // bearer that will never free up.
-          if (waitingHigh > 0) {
-            highAvailable.signal();
-          } else if (waitingLow > 0) {
-            lowAvailable.signal();
-          }
+          // Never grant a slot on a torn-down bearer: fail fast without marking busy, so we
+          // cannot start two concurrent writes into a half-closed bearer at teardown. Wake the
+          // waiters so a thread parked after shutdown's broadcast still fails fast instead of
+          // hanging on a bearer that will never free up.
+          available.signalAll();
           throw new MuxException("mux egress scheduler closed");
         }
         busy = true;
       } finally {
-        if (high) {
+        waitingByOrdinal[ordinal]--;
+        if (priority == EgressPriority.HIGH) {
           waitingHigh--;
-        } else {
+        } else if (priority == EgressPriority.LOW) {
           waitingLow--;
         }
       }
     } finally {
       lock.unlock();
     }
+  }
+
+  /** Whether any writer of a strictly higher class (lower ordinal) is currently waiting. */
+  private boolean hasHigherWaiting(int ordinal) {
+    for (int i = 0; i < ordinal; i++) {
+      if (waitingByOrdinal[i] > 0) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -216,14 +218,9 @@ final class EgressScheduler {
         fifoTurn.signalAll(); // the next ticket's holder proceeds; the others re-wait
         return;
       }
-      // Wake a single waiter — a HIGH one if any is parked, else a LOW one. The woken thread
-      // re-checks its own class gate, so a waiting HIGH writer still wins the race against any LOW
-      // writer for the freed bearer, with one wakeup instead of a stampede.
-      if (waitingHigh > 0) {
-        highAvailable.signal();
-      } else if (waitingLow > 0) {
-        lowAvailable.signal();
-      }
+      // Wake every waiter: each re-checks its own class gate, so a waiting HIGH (then ELEVATED, then NORMAL)
+      // writer still wins the race against any lower-class writer for the freed bearer.
+      available.signalAll();
     } finally {
       lock.unlock();
     }
@@ -238,8 +235,7 @@ final class EgressScheduler {
     lock.lock();
     try {
       closed = true;
-      highAvailable.signalAll();
-      lowAvailable.signalAll();
+      available.signalAll();
       fifoTurn.signalAll();
     } finally {
       lock.unlock();
@@ -274,6 +270,26 @@ final class EgressScheduler {
     lock.lock();
     try {
       return waitingLow;
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  /** Number of ELEVATED (Peras) writers currently blocked in {@link #begin}. */
+  int waitingElevatedForTest() {
+    lock.lock();
+    try {
+      return waitingByOrdinal[EgressPriority.ELEVATED.ordinal()];
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  /** Number of NORMAL (BlockFetch) writers currently blocked in {@link #begin}. */
+  int waitingNormalForTest() {
+    lock.lock();
+    try {
+      return waitingByOrdinal[EgressPriority.NORMAL.ordinal()];
     } finally {
       lock.unlock();
     }

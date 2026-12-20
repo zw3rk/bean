@@ -30,8 +30,9 @@ public final class HandshakeClient {
    * NodeToNodeV_14 / V_15 / V_16}. All three map to the same {@code CardanoNodeToNodeVersion2}
    * (identical block/era codec), so this only changes which version is <em>named</em> at handshake,
    * never the block wire — but it stops a v16 peer negotiating <em>down</em> to v14. V_15 adds SRV
-   * support; V_16 adds an (experimental) {@code perasSupport} versionData field that bean encodes
-   * {@code false} (no Peras), so no Peras mini-protocol is ever negotiated on. Both the initiator
+   * support; V_16 adds an (experimental) {@code perasSupport} versionData field (V_17 on the
+   * rc-2026w49 pin), encoded from the local offer (false unless explicitly enabled) and
+   * negotiated {@code local && remote} gated on the version. Both the initiator
    * ({@link #negotiate}) and responder ({@link HandshakeServer#respond}) default to {@link
    * #maxNegotiableVersion()}, which a W49 boot raises to 17 for {@code NodeToNodeV_17}.
    */
@@ -165,13 +166,66 @@ public final class HandshakeClient {
       boolean initiatorOnly,
       int peerSharing,
       long responseTimeoutNanos) {
+    return negotiate(
+        handshakeChannel,
+        networkMagic,
+        minVersion,
+        maxVersion,
+        initiatorOnly,
+        peerSharing,
+        false,
+        responseTimeoutNanos);
+  }
+
+  /**
+   * As {@link #negotiate(MuxChannel, long, int, int, boolean, int, long)}, also declaring our
+   * {@code perasSupport} offer: the negotiated support is {@code local && remote} gated on the
+   * accepted version carrying the field, exposed as {@link
+   * HandshakeResult#acceptedPerasSupport()} and recorded on the connection's mux (the mux refuses
+   * SDUs on Peras 16/17 unless it was negotiated).
+   */
+  public static HandshakeResult negotiate(
+      MuxChannel handshakeChannel,
+      long networkMagic,
+      int minVersion,
+      int maxVersion,
+      boolean initiatorOnly,
+      int peerSharing,
+      boolean perasSupport,
+      long responseTimeoutNanos) {
     handshakeChannel.send(
         Handshake.proposeVersions(
-            networkMagic, minVersion, maxVersion, initiatorOnly, peerSharing));
+            networkMagic, minVersion, maxVersion, initiatorOnly, peerSharing, perasSupport));
     HandshakeResult result =
         handshakeChannel.receive(Handshake::decodeResponse, responseTimeoutNanos);
-    return combineCapabilities(
-        validateAccepted(result, networkMagic, minVersion, maxVersion), initiatorOnly, peerSharing);
+    HandshakeResult negotiated =
+        combineCapabilities(
+            validateAccepted(result, networkMagic, minVersion, maxVersion),
+            initiatorOnly,
+            peerSharing,
+            perasSupport);
+    if (negotiated instanceof HandshakeResult.Accepted accepted && handshakeChannel.mux() != null) {
+      handshakeChannel.mux().acceptedPerasSupport(accepted.acceptedPerasSupport());
+    }
+    return negotiated;
+  }
+
+  /** Negotiate over the full range declaring diffusion mode, peerSharing and perasSupport. */
+  public static HandshakeResult negotiate(
+      MuxChannel handshakeChannel,
+      long networkMagic,
+      boolean initiatorOnly,
+      int peerSharing,
+      boolean perasSupport) {
+    return negotiate(
+        handshakeChannel,
+        networkMagic,
+        Handshake.MIN_VERSION,
+        maxNegotiableVersion(),
+        initiatorOnly,
+        peerSharing,
+        perasSupport,
+        DEFAULT_RESPONSE_TIMEOUT_NANOS);
   }
 
   /** Convenience: negotiate as a pure initiator requesting peer sharing. */
@@ -209,6 +263,12 @@ public final class HandshakeClient {
    */
   static HandshakeResult combineCapabilities(
       HandshakeResult result, boolean initiatorOnly, int peerSharing) {
+    return combineCapabilities(result, initiatorOnly, peerSharing, false);
+  }
+
+  /** As {@link #combineCapabilities(HandshakeResult, boolean, int)} with our perasSupport offer. */
+  static HandshakeResult combineCapabilities(
+      HandshakeResult result, boolean initiatorOnly, int peerSharing, boolean localPerasSupport) {
     if (!(result instanceof HandshakeResult.Accepted accepted)) {
       return result;
     }
@@ -219,10 +279,16 @@ public final class HandshakeClient {
                 && remote.peerSharing() == Handshake.PEER_SHARING_ENABLED)
             ? Handshake.PEER_SHARING_ENABLED
             : Handshake.PEER_SHARING_DISABLED;
+    boolean agreedPerasSupport =
+        Handshake.agreedPerasSupport(accepted.version(), localPerasSupport, remote.perasSupport());
     return new HandshakeResult.Accepted(
         accepted.version(),
         new VersionData(
-            remote.networkMagic(), agreedInitiatorOnly, agreedPeerSharing, remote.query()));
+            remote.networkMagic(),
+            agreedInitiatorOnly,
+            agreedPeerSharing,
+            remote.query(),
+            agreedPerasSupport));
   }
 
   /**

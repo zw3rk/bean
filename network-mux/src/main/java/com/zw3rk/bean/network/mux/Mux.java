@@ -63,9 +63,9 @@ public final class Mux implements AutoCloseable {
    * conversation-id field allows 0..32767, but only 0..10 are assigned across N2N and N2C
    * (handshake 0, N2C tx-sub 1, chain-sync 2, block-fetch 3, tx-submission2 4, local chain-sync 5,
    * local tx-sub 6, local state-query 7, keep-alive 8, local tx-monitor 9, peer-sharing 10) — plus
-   * the provisional Leios range {@link #LEIOS_PROTOCOL_MIN}..{@link #LEIOS_PROTOCOL_MAX} (16..19,
-   * N-LOW-03: this constant alone does <em>not</em> bound what the demuxer admits). The demuxer
-   * refuses an SDU naming any id outside {@code 0..MAX_KNOWN_PROTOCOL} and outside the Leios range
+   * plus Peras 16/17, demo Leios 18/19 and the bean-local Leios ids 0x4C01..0x4C04
+   * (N-LOW-03: this constant alone does <em>not</em> bound what the demuxer admits). The demuxer
+   * refuses an SDU naming any id outside {@code 0..MAX_KNOWN_PROTOCOL} and those ids
    * (see {@link #N2N_PROTOCOLS} / {@link #N2C_PROTOCOLS} for the per-bearer allow-list) rather than
    * allocating a channel for it — otherwise a peer could name tens of thousands of distinct
    * protocol ids and force us to allocate (and buffer into) a channel for each, a
@@ -75,10 +75,14 @@ public final class Mux implements AutoCloseable {
 
   /**
    * The mini-protocol ids valid on an N2N bearer (MUX-A2): handshake(0), chain-sync(2),
-   * block-fetch(3), tx-submission2(4), keep-alive(8), peer-sharing(10), and the provisional
-   * Ouroboros Leios (CIP-0164) range LeiosAnnounce(16)..LeiosVotes(19).
+   * block-fetch(3), tx-submission2(4), keep-alive(8), peer-sharing(10), PerasCert(16) /
+   * PerasVote(17) (admitted only when perasSupport was negotiated, see
+   * {@link #acceptedPerasSupport}), DemoLeiosNotify(18) / DemoLeiosFetch(19), and the bean-local
+   * Leios split (0x4C01..0x4C04).
    */
-  public static final Set<Integer> N2N_PROTOCOLS = Set.of(0, 2, 3, 4, 8, 10, 16, 17, 18, 19);
+  public static final Set<Integer> N2N_PROTOCOLS =
+      Set.of(
+          0, 2, 3, 4, 8, 10, 16, 17, 18, 19, 0x4C01, 0x4C02, 0x4C03, 0x4C04);
 
   /**
    * The mini-protocol ids valid on an N2C bearer (MUX-A2): handshake(0), local-chain-sync(5),
@@ -87,14 +91,23 @@ public final class Mux implements AutoCloseable {
   public static final Set<Integer> N2C_PROTOCOLS = Set.of(0, 5, 6, 7, 9);
 
   /**
-   * Provisional Ouroboros Leios (CIP-0164) N2N mini-protocol id range (LeiosAnnounce 16 ..
-   * LeiosVotes 19; see {@link MiniProtocolId}). Admitted by the demuxer alongside 0..10; the gap
-   * 11..15 stays rejected, so MUX-1's bound is ≤15 channels, not the full 15-bit space.
-   * PIN-AT-BUILD: re-pin once {@code ouroboros-network} assigns the real numbers.
+   * Highest protocol id with a pre-boxed {@code channels} key (0..19 covers the assigned N2N ids
+   * incl. Peras 16/17 and demo Leios 18/19). Bean-local Leios (0x4C01..0x4C04) and the relay
+   * custom ids have their own pre-boxed keys below; anything else falls back to a fresh box.
    */
-  private static final int LEIOS_PROTOCOL_MIN = 16;
+  private static final int MAX_PREBOXED_ID = 19;
 
-  private static final int LEIOS_PROTOCOL_MAX = 19;
+  /** Whether {@code protocolId} is a bean-local Leios split id (0x4C01..0x4C04). */
+  private static boolean isBeanLocalLeios(int protocolId) {
+    return protocolId >= MiniProtocolId.LEIOS_ANNOUNCE.number()
+        && protocolId <= MiniProtocolId.LEIOS_VOTES.number();
+  }
+
+  /** Whether {@code protocolId} is an upstream Peras ObjectDiffusion id (16/17). */
+  private static boolean isPerasProtocol(int protocolId) {
+    return protocolId == MiniProtocolId.PERAS_CERT.number()
+        || protocolId == MiniProtocolId.PERAS_VOTE.number();
+  }
 
   /**
    * Pre-boxed {@code channels} keys for every admittable protocol id in both directions: the demux
@@ -102,12 +115,12 @@ public final class Mux implements AutoCloseable {
    * lookup) keeps the hot path allocation-free. Ids outside {@code 0..MAX} (never admittable today)
    * fall back to a fresh box in {@link #boxedKey}.
    */
-  private static final Integer[] INITIATOR_KEYS = new Integer[LEIOS_PROTOCOL_MAX + 1];
+  private static final Integer[] INITIATOR_KEYS = new Integer[MAX_PREBOXED_ID + 1];
 
-  private static final Integer[] RESPONDER_KEYS = new Integer[LEIOS_PROTOCOL_MAX + 1];
+  private static final Integer[] RESPONDER_KEYS = new Integer[MAX_PREBOXED_ID + 1];
 
   static {
-    for (int i = 0; i <= LEIOS_PROTOCOL_MAX; i++) {
+    for (int i = 0; i <= MAX_PREBOXED_ID; i++) {
       INITIATOR_KEYS[i] = key(i, false);
       RESPONDER_KEYS[i] = key(i, true);
     }
@@ -129,6 +142,23 @@ public final class Mux implements AutoCloseable {
       key(MiniProtocolId.RELAY_BLOCK_PUSH.number(), false);
   private static final Integer RELAY_PUSH_RESPONDER_KEY =
       key(MiniProtocolId.RELAY_BLOCK_PUSH.number(), true);
+
+  private static final Integer LEIOS_ANNOUNCE_INITIATOR_KEY =
+      key(MiniProtocolId.LEIOS_ANNOUNCE.number(), false);
+  private static final Integer LEIOS_ANNOUNCE_RESPONDER_KEY =
+      key(MiniProtocolId.LEIOS_ANNOUNCE.number(), true);
+  private static final Integer LEIOS_BLOCK_NOTIFY_INITIATOR_KEY =
+      key(MiniProtocolId.LEIOS_BLOCK_NOTIFY.number(), false);
+  private static final Integer LEIOS_BLOCK_NOTIFY_RESPONDER_KEY =
+      key(MiniProtocolId.LEIOS_BLOCK_NOTIFY.number(), true);
+  private static final Integer LEIOS_FETCH_INITIATOR_KEY =
+      key(MiniProtocolId.LEIOS_FETCH.number(), false);
+  private static final Integer LEIOS_FETCH_RESPONDER_KEY =
+      key(MiniProtocolId.LEIOS_FETCH.number(), true);
+  private static final Integer LEIOS_VOTES_INITIATOR_KEY =
+      key(MiniProtocolId.LEIOS_VOTES.number(), false);
+  private static final Integer LEIOS_VOTES_RESPONDER_KEY =
+      key(MiniProtocolId.LEIOS_VOTES.number(), true);
 
   /**
    * N-SINK — the channel <b>direction(s)</b> this side of a bearer actually drains.
@@ -205,6 +235,10 @@ public final class Mux implements AutoCloseable {
   private volatile Set<Integer> allowedProtocols;
   // N-SINK: the direction(s) this side serves, and the bearer-wide un-decoded-byte ceiling.
   private volatile ServedRole servedRole = ServedRole.BOTH;
+  // Whether the handshake on this connection negotiated perasSupport (both peers): only then
+  // are SDUs on PERAS_CERT(16)/PERAS_VOTE(17) admitted; otherwise they are a fatal framing
+  // violation (fail-closed, channels 16/17 are never registered). Default false.
+  private volatile boolean acceptedPerasSupport;
   private volatile long maxIngressBufferedBytes = DEFAULT_MAX_INGRESS_BUFFERED_BYTES;
   // NET-6: steady-state idle deadline (ms) with no traffic in EITHER direction; 0 disables.
   // The per-SDU watchdog above only bounds a STARTED frame, and the wait for the first header
@@ -305,6 +339,22 @@ public final class Mux implements AutoCloseable {
    */
   public void allowedProtocols(Set<Integer> allowedProtocols) {
     this.allowedProtocols = allowedProtocols == null ? null : Set.copyOf(allowedProtocols);
+  }
+
+  /**
+   * Declare whether this connection negotiated Peras support in the handshake (Wave P0.5): the
+   * handshake client/server set it from the negotiated result. While false (the default), an
+   * inbound SDU on PERAS_CERT(16) or PERAS_VOTE(17) tears the connection down as a protocol
+   * violation and no channel for 16/17 is ever created by the demuxer (fail-closed).
+   */
+  public Mux acceptedPerasSupport(boolean accepted) {
+    this.acceptedPerasSupport = accepted;
+    return this;
+  }
+
+  /** Whether this connection negotiated Peras support (see {@link #acceptedPerasSupport(boolean)}). */
+  public boolean acceptedPerasSupport() {
+    return acceptedPerasSupport;
   }
 
   /**
@@ -933,7 +983,7 @@ public final class Mux implements AutoCloseable {
 
   /** The pre-boxed {@link #channels} key when admittable, a fresh box otherwise. */
   private static Integer boxedKey(int protocolId, boolean responder) {
-    if (protocolId >= 0 && protocolId <= LEIOS_PROTOCOL_MAX) {
+    if (protocolId >= 0 && protocolId <= MAX_PREBOXED_ID) {
       return responder ? RESPONDER_KEYS[protocolId] : INITIATOR_KEYS[protocolId];
     }
     if (protocolId == MiniProtocolId.RELAY_UPSTREAM_AUTH.number()) {
@@ -941,6 +991,18 @@ public final class Mux implements AutoCloseable {
     }
     if (protocolId == MiniProtocolId.RELAY_BLOCK_PUSH.number()) {
       return responder ? RELAY_PUSH_RESPONDER_KEY : RELAY_PUSH_INITIATOR_KEY;
+    }
+    if (protocolId == MiniProtocolId.LEIOS_ANNOUNCE.number()) {
+      return responder ? LEIOS_ANNOUNCE_RESPONDER_KEY : LEIOS_ANNOUNCE_INITIATOR_KEY;
+    }
+    if (protocolId == MiniProtocolId.LEIOS_BLOCK_NOTIFY.number()) {
+      return responder ? LEIOS_BLOCK_NOTIFY_RESPONDER_KEY : LEIOS_BLOCK_NOTIFY_INITIATOR_KEY;
+    }
+    if (protocolId == MiniProtocolId.LEIOS_FETCH.number()) {
+      return responder ? LEIOS_FETCH_RESPONDER_KEY : LEIOS_FETCH_INITIATOR_KEY;
+    }
+    if (protocolId == MiniProtocolId.LEIOS_VOTES.number()) {
+      return responder ? LEIOS_VOTES_RESPONDER_KEY : LEIOS_VOTES_INITIATOR_KEY;
     }
     return key(protocolId, responder);
   }
@@ -950,7 +1012,7 @@ public final class Mux implements AutoCloseable {
    * excluded}, {@code allowedProtocols}) that must not box per SDU.
    */
   private static Integer boxedProtocolId(int protocolId) {
-    if (protocolId >= 0 && protocolId <= LEIOS_PROTOCOL_MAX) {
+    if (protocolId >= 0 && protocolId <= MAX_PREBOXED_ID) {
       return INITIATOR_KEYS[protocolId];
     }
     if (protocolId == MiniProtocolId.RELAY_UPSTREAM_AUTH.number()) {
@@ -1210,12 +1272,19 @@ public final class Mux implements AutoCloseable {
       // (each with a buffer) for ids we never serve — a pre-auth heap-exhaustion DoS. A bad id is
       // a fatal framing violation: tear the whole connection down (propagates to the outer
       // catch). The trusted path (allowedProtocols == null) admits every assigned id plus the
-      // provisional Leios range [LEIOS_PROTOCOL_MIN, LEIOS_PROTOCOL_MAX] (CIP-0164).
+      // 18/19 and bean-local Leios 0x4C01..0x4C04. Peras 16/17 require negotiated perasSupport.
+      if (isPerasProtocol(protocolId) && !acceptedPerasSupport) {
+        throw new MuxException(
+            "SDU for Peras mini-protocol " + protocolId + " sent without negotiated perasSupport"
+                + " (protocol violation; channels 16/17 are not registered on this connection)");
+      }
       boolean valid =
           allowedProtocols != null
               ? allowedProtocols.contains(boxedProtocolId(protocolId))
               : protocolId <= MAX_KNOWN_PROTOCOL
-                  || (protocolId >= LEIOS_PROTOCOL_MIN && protocolId <= LEIOS_PROTOCOL_MAX);
+                  || protocolId == MiniProtocolId.DEMO_LEIOS_NOTIFY.number()
+                  || protocolId == MiniProtocolId.DEMO_LEIOS_FETCH.number()
+                  || isBeanLocalLeios(protocolId);
       if (!valid) {
         throw new MuxException("SDU for mini-protocol " + protocolId + " not valid on this bearer");
       }
@@ -1447,7 +1516,7 @@ public final class Mux implements AutoCloseable {
     // HC59: under round-robin every message is written one SDU per turn (the yielding path, whose
     // gate is then a plain FIFO); only the priority gate keeps a HIGH message contiguous.
     boolean perSdu =
-        priority == EgressPriority.LOW || egress.mode() == EgressScheduling.ROUND_ROBIN;
+        priority != EgressPriority.HIGH || egress.mode() == EgressScheduling.ROUND_ROBIN;
     EgressBudget.Connection budget = egressConnection;
     if (budget != null) {
       EgressLane lane = EgressLane.of(protocolId, responder);
@@ -1463,7 +1532,7 @@ public final class Mux implements AutoCloseable {
         if (perSdu) {
           writeChunksYielding(protocolId, responder, payload, off, len, priority, null, lane);
         } else {
-          writeChunksAtomic(protocolId, responder, payload, off, len);
+          writeChunksAtomic(protocolId, responder, payload, off, len, priority);
         }
         budget.chargeDirect(len + sduCount(len) * SduHeader.SIZE);
         return;
@@ -1480,7 +1549,7 @@ public final class Mux implements AutoCloseable {
           null,
           EgressLane.of(protocolId, responder));
     } else {
-      writeChunksAtomic(protocolId, responder, payload, off, len);
+      writeChunksAtomic(protocolId, responder, payload, off, len, priority);
     }
   }
 
@@ -1493,10 +1562,10 @@ public final class Mux implements AutoCloseable {
    * HIGH path: one egress hold for every chunk of the message (unchanged from before Track A.2).
    */
   private void writeChunksAtomic(
-      int protocolId, boolean responder, byte[] payload, int off, int len) {
+      int protocolId, boolean responder, byte[] payload, int off, int len, EgressPriority priority) {
     EgressMeter meter = egressMeter;
     long gateStart = meter == null ? 0L : System.nanoTime();
-    egress.begin(EgressPriority.HIGH);
+    egress.begin(priority);
     long gateWait = meter == null ? 0L : System.nanoTime() - gateStart;
     // One deadline spans the whole multi-chunk message: the per-chunk watchdog alone lets a peer
     // that drains one frame per window hold the HIGH egress slot for chunks x window.

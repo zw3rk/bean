@@ -17,13 +17,14 @@
 package com.zw3rk.bean.network.mux;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 
 /**
- * The centralized egress-class mapping ({@link EgressPriority#of}). Positive: consensus + control +
- * unknown ids are HIGH; negative (best-effort): TxSubmission2 and the Leios range are LOW. This is
- * the auditable policy that keeps a tx/EB flood from starving block fetch.
+ * The centralized egress-class mapping ({@link EgressPriority#of}), Wave P0.5 tiers: HIGH
+ * (KeepAlive/ChainSync/control) &gt; ELEVATED (Peras 16/17) &gt; NORMAL (BlockFetch bulk) &gt; LOW
+ * (TxSubmission2, demo Leios 18/19, bean-local Leios 0x4C01..0x4C04).
  */
 final class EgressPriorityTest {
 
@@ -31,23 +32,39 @@ final class EgressPriorityTest {
   void consensusProtocolsAreHigh() {
     assertEquals(EgressPriority.HIGH, EgressPriority.of(MiniProtocolId.KEEP_ALIVE.number()));
     assertEquals(EgressPriority.HIGH, EgressPriority.of(MiniProtocolId.CHAIN_SYNC.number()));
-    assertEquals(EgressPriority.HIGH, EgressPriority.of(MiniProtocolId.BLOCK_FETCH.number()));
+  }
+
+  @Test
+  void perasIsElevatedBelowHighAndAboveBulk() {
+    assertEquals(EgressPriority.ELEVATED, EgressPriority.of(MiniProtocolId.PERAS_CERT.number()));
+    assertEquals(EgressPriority.ELEVATED, EgressPriority.of(MiniProtocolId.PERAS_VOTE.number()));
+    assertEquals(EgressPriority.ELEVATED, EgressPriority.of(16));
+    assertEquals(EgressPriority.ELEVATED, EgressPriority.of(17));
+    assertEquals(EgressPriority.NORMAL, EgressPriority.of(MiniProtocolId.BLOCK_FETCH.number()));
+    assertTrue(
+        EgressPriority.HIGH.ordinal()
+            < EgressPriority.ELEVATED.ordinal()
+            && EgressPriority.ELEVATED.ordinal() < EgressPriority.NORMAL.ordinal()
+            && EgressPriority.NORMAL.ordinal() < EgressPriority.LOW.ordinal(),
+        "tier order HIGH > Peras(ELEVATED) > BlockFetch(NORMAL) > LOW");
   }
 
   @Test
   void bestEffortDiffusionIsLow() {
-    // The tx flood that motivated the change, plus the provisional Leios diffusion range (16..19),
-    // where the demo wire uses Notify=18 / Fetch=19.
     assertEquals(EgressPriority.LOW, EgressPriority.of(MiniProtocolId.TX_SUBMISSION2.number()));
-    assertEquals(EgressPriority.LOW, EgressPriority.of(16));
-    assertEquals(EgressPriority.LOW, EgressPriority.of(17));
+    assertEquals(EgressPriority.LOW, EgressPriority.of(MiniProtocolId.DEMO_LEIOS_NOTIFY.number()));
+    assertEquals(EgressPriority.LOW, EgressPriority.of(MiniProtocolId.DEMO_LEIOS_FETCH.number()));
     assertEquals(EgressPriority.LOW, EgressPriority.of(18));
     assertEquals(EgressPriority.LOW, EgressPriority.of(19));
+    assertEquals(EgressPriority.LOW, EgressPriority.of(MiniProtocolId.LEIOS_ANNOUNCE.number()));
+    assertEquals(EgressPriority.LOW, EgressPriority.of(MiniProtocolId.LEIOS_BLOCK_NOTIFY.number()));
+    assertEquals(EgressPriority.LOW, EgressPriority.of(MiniProtocolId.LEIOS_FETCH.number()));
+    assertEquals(EgressPriority.LOW, EgressPriority.of(MiniProtocolId.LEIOS_VOTES.number()));
   }
 
   @Test
   void controlAndClientProtocolsDefaultToHigh() {
-    // Conservative default: anything not explicitly best-effort keeps full priority so we never
+    // Conservative default: anything not explicitly classified keeps full priority so we never
     // accidentally deprioritize a control/consensus path. Handshake(0), PeerSharing(10), the N2C
     // suite (5/6/7/9), and the bean-custom producer<->relay links (RELAY_UPSTREAM_AUTH,
     // RELAY_BLOCK_PUSH) must all be HIGH.

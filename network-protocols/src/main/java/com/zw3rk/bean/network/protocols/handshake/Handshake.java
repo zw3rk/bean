@@ -57,10 +57,10 @@ public final class Handshake {
    * Defaults to 16 (NodeToNodeV_16, "experimental" Peras); a {@code --leios} boot for the
    * rc-2026w49 generation raises it to 17 ({@link #usePerasSupportFromVersion}), matching the
    * respin pin (cardano-diffusion {@code Version.hs:161,198-200}: the field is sent and required
-   * exactly at {@code >= minPerasVersion = V17}). bean does not implement Peras, so it always
-   * encodes {@code false}; the negotiated support is {@code min(false, peer)} = unsupported, so
-   * no Peras mini-protocol ever runs against bean. Volatile: the boot writes it once before any
-   * handshake runs; tests set and reset it around the W49 cases.
+   * exactly at {@code >= minPerasVersion = V17}). The encoded bool is the proposing side's
+   * {@link VersionData#perasSupport()} (false unless explicitly enabled); the negotiated support
+   * is {@link #agreedPerasSupport(int, boolean, boolean)}. Volatile: the boot writes it once
+   * before any handshake runs; tests set and reset it around the W49 cases.
    */
   private static volatile int perasSupportFrom = 16;
 
@@ -82,6 +82,16 @@ public final class Handshake {
           "peras version-data field cannot start below PEER_SHARING_FROM: " + version);
     }
     perasSupportFrom = version;
+  }
+
+  /**
+   * The negotiated {@code perasSupport}: upstream's {@code min(local, remote)}, gated on the
+   * negotiated {@code version} actually carrying the field ({@code version >=
+   * perasSupportFromVersion()}). Never {@code true} on a pre-field version (v14/v15, or a
+   * four-field v16 on the W49 pin), whatever either side stored. Total and side-effect-free.
+   */
+  public static boolean agreedPerasSupport(int version, boolean local, boolean remote) {
+    return version >= perasSupportFrom && local && remote;
   }
 
   /**
@@ -136,10 +146,27 @@ public final class Handshake {
    */
   public static byte[] proposeVersions(
       long networkMagic, int minVersion, int maxVersion, boolean initiatorOnly, int peerSharing) {
+    return proposeVersions(
+        networkMagic, minVersion, maxVersion, initiatorOnly, peerSharing, false);
+  }
+
+  /**
+   * As {@link #proposeVersions(long, int, int, boolean, int)}, also declaring our {@code
+   * perasSupport} offer (encoded only at versions carrying the field; default {@code false} —
+   * Peras stays off until explicitly enabled).
+   */
+  public static byte[] proposeVersions(
+      long networkMagic,
+      int minVersion,
+      int maxVersion,
+      boolean initiatorOnly,
+      int peerSharing,
+      boolean perasSupport) {
     if (minVersion < MIN_VERSION || maxVersion < minVersion) {
       throw new IllegalArgumentException("invalid version range " + minVersion + ".." + maxVersion);
     }
-    VersionData self = new VersionData(networkMagic, initiatorOnly, peerSharing, false);
+    VersionData self =
+        new VersionData(networkMagic, initiatorOnly, peerSharing, false, perasSupport);
     CborWriter w = new CborWriter();
     w.writeArrayHeader(2).writeUInt(TAG_PROPOSE); // MsgProposeVersions tag
     w.writeMapHeader(maxVersion - minVersion + 1);
@@ -153,14 +180,15 @@ public final class Handshake {
   /** Encode one version's data, choosing the arity that matches the version. */
   public static void writeVersionData(CborWriter w, int version, VersionData data) {
     if (version >= perasSupportFromVersion()) {
-      // perasSupportFrom+: append the trailing perasSupport bool. bean never supports Peras ⇒
-      // always false. Under W49 that is v17+ (v16 stays 4 fields, as the respin pin sends it).
+      // perasSupportFrom+: append the trailing perasSupport bool from the version data (the
+      // local offer/answer; false unless explicitly enabled). Under W49 that is v17+ (v16 stays
+      // 4 fields, as the respin pin sends it).
       w.writeArrayHeader(5)
           .writeUInt(data.networkMagic())
           .writeBool(data.initiatorOnly())
           .writeUInt(data.peerSharing())
           .writeBool(data.query())
-          .writeBool(false);
+          .writeBool(data.perasSupport());
     } else if (version >= PEER_SHARING_FROM) {
       w.writeArrayHeader(4)
           .writeUInt(data.networkMagic())
@@ -262,12 +290,18 @@ public final class Handshake {
    * data}} shape as the proposal, with our server-side version data.
    */
   public static byte[] queryReply(long networkMagic, int minVersion, int maxVersion) {
+    return queryReply(networkMagic, minVersion, maxVersion, false);
+  }
+
+  /** As {@link #queryReply(long, int, int)}, declaring our {@code perasSupport} answer. */
+  public static byte[] queryReply(
+      long networkMagic, int minVersion, int maxVersion, boolean perasSupport) {
     CborWriter w = new CborWriter();
     w.writeArrayHeader(2).writeUInt(TAG_QUERY_REPLY);
     w.writeMapHeader(maxVersion - minVersion + 1);
     for (int v = minVersion; v <= maxVersion; v++) { // ascending => canonical map keys
       w.writeUInt(v);
-      writeVersionData(w, v, VersionData.server(networkMagic));
+      writeVersionData(w, v, VersionData.server(networkMagic, perasSupport));
     }
     return w.toByteArray();
   }
@@ -368,8 +402,9 @@ public final class Handshake {
    * 4+ for every version (Postel, after leios-era nodes proposed v16's five fields while bean
    * decoded every offered version): a v14 offer with two fields then completed with
    * peerSharing/query silently defaulted. Versions bean does not know are skipped undecoded
-   * ({@link #decodeOffers}), so a newer version's longer data can never reach this. bean never
-   * negotiates Peras on, so the decoded perasSupport value is dropped.
+   * ({@link #decodeOffers}), so a newer version's longer data can never reach this. The decoded
+   * perasSupport bool is stored verbatim in {@link VersionData#perasSupport()} (false when the
+   * wire form carried no fifth field); negotiation gates it via {@link #agreedPerasSupport}.
    */
   private static VersionData decodeVersionData(CborReader r, int version) {
     long arity = r.readArrayHeader();
@@ -394,10 +429,11 @@ public final class Handshake {
       peerSharing = (int) peerSharingWire;
       query = r.readBool();
     }
+    boolean perasSupport = false;
     if (expected == 5 || v16Five) {
-      r.readBool(); // perasSupport: must be a bool; bean never negotiates Peras on
+      perasSupport = r.readBool(); // perasSupport: must be a bool; stored for negotiation
     }
-    return new VersionData(magic, initiatorOnly, peerSharing, query);
+    return new VersionData(magic, initiatorOnly, peerSharing, query, perasSupport);
   }
 
   private static String decodeRefuseReason(CborReader r) {

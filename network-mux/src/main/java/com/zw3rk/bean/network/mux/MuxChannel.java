@@ -43,7 +43,7 @@ public final class MuxChannel {
 
   /**
    * Coarse upper bound on the inbound reassembly buffer for the Node-to-Client protocols,
-   * provisional Leios ids (16..19), and unknown ids (a remote-OOM guard on those channels — see
+   * bean-local Leios ids (0x4C01..0x4C04), and unknown ids (a remote-OOM guard on those channels — see
    * {@link #ingressCapFor}). It is <em>not</em> the ceiling across every protocol: BlockFetch's own
    * cap ({@code ingressCapFor(3)} = 23_068_694 bytes, ~22 MiB) is higher (N-LOW-01) because a
    * single block body can legitimately exceed 16 MiB. A power of two so the doubling-grow lands
@@ -62,11 +62,11 @@ public final class MuxChannel {
    * per-peer memory-amplification vector; the per-protocol caps close it. Sourced from {@code
    * cardano-diffusion/Cardano.Network.NodeToNode} (verified vs upstream {@code main}): ChainSync =
    * {@code 300·1400·1.1}; BlockFetch = {@code max(10·2097154, 100·90112)·1.1}; TxSubmission2 =
-   * {@code 10·(44+65540)·1.1}; KeepAlive = {@code 1280·1.1}; Handshake = {@code 4·1440} (its
-   * per-message {@code ProtocolSizeLimits}, as it runs before the mux). The Node-to-Client
-   * protocols (5/6/7/9) and provisional Leios ids (16..19) keep the generous {@link
-   * #MAX_MESSAGE_BYTES} — a {@code LocalStateQuery} whole-UTxO result and Leios EB fetch payloads
-   * are legitimately large — as do unknown ids.
+   * per-message {@code ProtocolSizeLimits}, as it runs before the mux); PerasCert =
+   * {@code 10*20000*1.1} and PerasVote = {@code 50*1000*1.1} (upstream ObjectDiffusion ingress
+   * queues). The Node-to-Client protocols (5/6/7/9) and bean-local Leios ids (0x4C01..0x4C04)
+   * keep the generous {@link #MAX_MESSAGE_BYTES} (a {@code LocalStateQuery} whole-UTxO result and
+   * Leios EB fetch payloads are legitimately large), as do unknown ids incl. demo Leios 18/19.
    */
   static int ingressCapFor(int protocolId) {
     return switch (protocolId) {
@@ -76,6 +76,8 @@ public final class MuxChannel {
       case 4 -> TX_SUBMISSION2_MAX_MESSAGE_BYTES;
       case 8 -> 1_408; // KeepAlive
       case 10 -> 5_760; // PeerSharing: 4 * 1440 (≤255 addrs * 16B, one TCP initial window)
+      case 16 -> 220_000; // PerasCert: 10 * 20_000 + 10% margin (upstream ingress queue)
+      case 17 -> 55_000; // PerasVote: 50 * 1_000 + 10% margin (upstream ingress queue)
       default -> MAX_MESSAGE_BYTES; // N2C (5/6/7/9) + unknown
     };
   }
@@ -254,6 +256,10 @@ public final class MuxChannel {
       case 4 -> "tx"; // tx-submission2
       case 8 -> "ka"; // keep-alive
       case 10 -> "ps"; // peer-sharing
+      case 16 -> "pc"; // peras-cert
+      case 17 -> "pv"; // peras-vote
+      case 18 -> "ln"; // demo leios notify
+      case 19 -> "lf"; // demo leios fetch
       default -> "p" + id;
     };
   }

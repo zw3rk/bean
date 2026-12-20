@@ -71,8 +71,9 @@ public final class EgressPolicy {
    * their connection's tier. The Leios numbers depend on the wire, and the bulk fetch must never
    * be among them: on the demo wire (rc-2026w4x, upstream's numbering) LeiosNotify is 18 and
    * LeiosFetch 19 (DemoLeiosNotify/DemoLeiosFetch.MINI_PROTOCOL_ID); on bean's provisional CIP wire
-   * 18 is LEIOS_FETCH and the notifications are announce (16), block-notify (17) and votes (19),
-   * votes riding LeiosNotify upstream.
+   * the notifications are announce, block-notify and votes on the bean-local ids 0x4C01/0x4C02/
+   * 0x4C04 (fetch 0x4C03 is charged), votes riding LeiosNotify upstream. PerasCert(16)/PerasVote(17)
+   * are charged on every wire: a vote/cert flood must count against credit.
    */
 
   /** Uncharged without Leios: keep-alive only. */
@@ -80,7 +81,7 @@ public final class EgressPolicy {
 
   /** Uncharged on the demo wire: keep-alive and LeiosNotify (18); LeiosFetch (19) is charged. */
   public static final Set<Integer> UNCHARGED_DEMO_WIRE =
-      Set.of(MiniProtocolId.KEEP_ALIVE.number(), 18);
+      Set.of(MiniProtocolId.KEEP_ALIVE.number(), MiniProtocolId.DEMO_LEIOS_NOTIFY.number());
 
   /** Uncharged on the provisional CIP wire: keep-alive, announce, block-notify, votes. */
   public static final Set<Integer> UNCHARGED_CIP_WIRE =
