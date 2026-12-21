@@ -4625,6 +4625,45 @@ public final class ProducerWiring {
       boolean abandonOwnForkAtEqualHeight,
       ChainOrder order,
       ForgeTelemetrySink telemetry) {
+    return monitorForgeVetoVerdict(
+        leaderSlot,
+        tip,
+        wallClockSlot,
+        nowMillis,
+        staleTipThreshold,
+        activeSlotsPerSecond,
+        bestCandidateBlockNo,
+        following,
+        ourTipView,
+        bestCandidate,
+        abandonOwnForkAtEqualHeight,
+        order,
+        null,
+        telemetry);
+  }
+
+  /**
+   * Peras Wave P2: as {@link #monitorForgeVetoVerdict(long, Optional, long, long, long, double,
+   * long, boolean, java.util.function.Supplier, java.util.function.Supplier, boolean, ChainOrder,
+   * ForgeTelemetrySink)} plus the weighted boosts — MONITOR must log the ENFORCE-equivalent
+   * verdict, and ENFORCE is now weighted (see the spinner overload), so the height-only +
+   * equal-height-only refinement here is audited and replaced when boosts are active.
+   */
+  static ForgeLoop.Verdict monitorForgeVetoVerdict(
+      long leaderSlot,
+      Optional<StoredBlock> tip,
+      long wallClockSlot,
+      long nowMillis,
+      long staleTipThreshold,
+      double activeSlotsPerSecond,
+      long bestCandidateBlockNo,
+      boolean following,
+      java.util.function.Supplier<SelectView> ourTipView,
+      java.util.function.Supplier<ForgeSyncGate.BestCandidateTip> bestCandidate,
+      boolean abandonOwnForkAtEqualHeight,
+      ChainOrder order,
+      java.util.function.Supplier<ForgeSyncGate.WeightedBoosts> weightedBoosts,
+      ForgeTelemetrySink telemetry) {
     long tipSlot = tip.map(StoredBlock::slotNo).orElse(Long.MIN_VALUE);
     long tipBlk = tip.map(StoredBlock::blockNo).orElse(Long.MIN_VALUE);
     // Defer the ForgeAction compute + the synchronized System.err.printf (format + flush) to the
@@ -4640,19 +4679,38 @@ public final class ProducerWiring {
           // under the abandon policy (mirrors LateForgeSpinner.awaitForgeableTip). Without it
           // MONITOR would log FORGE on an equal-height fork ENFORCE would skip, and the recount
           // would under-count the fork axis wherever --abandon-equal-height-fork is on.
-          boolean forkChoiceOk = ForgeSyncGate.onBestValidatedChain(tipBlk, bestCandidateBlockNo);
-          if (forkChoiceOk
-              && abandonOwnForkAtEqualHeight
+          // Peras P2 AUDIT: mirror the weighted spinner (ENFORCE-equivalence): active boosts
+          // decide by total weight at ANY heights; inactive ⇒ legacy height + equal-height VRF.
+          ForgeSyncGate.WeightedBoosts boosts =
+              weightedBoosts == null ? null : weightedBoosts.get();
+          boolean forkChoiceOk;
+          if (boosts != null
+              && boosts.active()
               && ourTipView != null
               && bestCandidate != null
               && order != null) {
             ForgeSyncGate.BestCandidateTip best = bestCandidate.get();
             SelectView ours = ourTipView.get();
-            if (best != null
-                && ours != null
-                && best.view() != null
-                && best.view().blockNo() == tipBlk) {
-              forkChoiceOk = ForgeSyncGate.onBestValidatedChain(ours, best, true, order);
+            forkChoiceOk =
+                (best == null || ours == null)
+                    ? ForgeSyncGate.onBestValidatedChain(tipBlk, bestCandidateBlockNo)
+                    : ForgeSyncGate.onBestValidatedChain(
+                        ours, best, abandonOwnForkAtEqualHeight, order, boosts);
+          } else {
+            forkChoiceOk = ForgeSyncGate.onBestValidatedChain(tipBlk, bestCandidateBlockNo);
+            if (forkChoiceOk
+                && abandonOwnForkAtEqualHeight
+                && ourTipView != null
+                && bestCandidate != null
+                && order != null) {
+              ForgeSyncGate.BestCandidateTip best = bestCandidate.get();
+              SelectView ours = ourTipView.get();
+              if (best != null
+                  && ours != null
+                  && best.view() != null
+                  && best.view().blockNo() == tipBlk) {
+                forkChoiceOk = ForgeSyncGate.onBestValidatedChain(ours, best, true, order);
+              }
             }
           }
           ForgeSyncGate.ForgeAction action =
@@ -4938,6 +4996,10 @@ public final class ProducerWiring {
       // own tip against it at equal height, so it does not forge a same-height sibling the selector
       // would reject on the VRF. Null on the single-peer path ⇒ the gate fails open.
       java.util.function.Supplier<ForgeSyncGate.BestCandidateTip> bestCandidateView,
+      // Peras Wave P2: the follower-published normalized suffix boosts for the forge gates
+      // (legacyForgeSkip / LateForgeSpinner / monitor verdict). Null or INACTIVE ⇒ legacy
+      // raw-blockNo gates bit-for-bit (--peras off). Nullable by design (single-peer path).
+      java.util.function.Supplier<ForgeSyncGate.WeightedBoosts> weightedBoosts,
       // feat/partition-forge-veto: the follower's torn-free partition signal (confirmed flag +
       // drought/solo evidence for the log). Wired to followerRef.get().partitionState(); returns
       // PartitionState.HEALTHY on the single-peer path / before the follower exists ⇒ never veto.
@@ -5131,6 +5193,7 @@ public final class ProducerWiring {
     var forgeAdoptionLedger = spec.forgeAdoptionLedger();
     var bestCandidateBlockNo = spec.bestCandidateBlockNo();
     var bestCandidateView = spec.bestCandidateView();
+    var weightedBoosts = spec.weightedBoosts(); // Peras P2 (nullable ⇒ legacy gates)
     var partitionState = spec.partitionState();
     var abandonOwnForkAtEqualHeight = spec.abandonOwnForkAtEqualHeight();
     var preForgeReorg = spec.preForgeReorg();
@@ -5364,7 +5427,11 @@ public final class ProducerWiring {
                     // ForgePendingWait gate waits for it, then forges on the newest tip.
                     // (Since vetoge2 one above never skips anyway; the wait still helps
                     // adoption catch up before the forge.)
-                    pendingWaitMs > 0);
+                    pendingWaitMs > 0,
+                    // Peras P2 AUDIT: the legacyForgeSkip above compared raw blockNo
+                    // (onBestValidatedChain height shortcut + behindNetworkByHeight). The
+                    // weighted overload compares total weight when boosts are active.
+                    weightedBoosts != null ? weightedBoosts.get() : null);
             if (skip == ForgeSyncGate.LegacySkip.BEHIND_NETWORK) {
               long netTip = Math.min(networkTipSlot.getAsLong(), wallClockSlot);
               long w = lastSyncWarnSlot.get();
@@ -5638,6 +5705,7 @@ public final class ProducerWiring {
                     bestCandidateView,
                     abandonOwnForkAtEqualHeight,
                     forgeChainOrder,
+                    weightedBoosts, // Peras P2: ENFORCE-equivalent weighted verdict
                     monitorForgeVetoTelemetry.get());
               }
               // ENFORCE: event-driven bounded spin (may block ≤W, woken by a fresh adoption). The
@@ -5663,7 +5731,8 @@ public final class ProducerWiring {
                       () -> safeTipView(chainDb),
                       bestCandidateView,
                       abandonOwnForkAtEqualHeight,
-                      forgeChainOrder);
+                      forgeChainOrder,
+                      weightedBoosts); // Peras P2 weighted fork choice (null ⇒ legacy)
               if (!r.shouldForge()) {
                 LOG.log(
                     System.Logger.Level.WARNING,

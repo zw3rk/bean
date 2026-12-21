@@ -19,6 +19,11 @@ package com.zw3rk.bean.node;
 import com.zw3rk.bean.consensus.CandidateFragment;
 import com.zw3rk.bean.consensus.MultiPeerSelection;
 import com.zw3rk.bean.consensus.SelectView;
+import com.zw3rk.bean.consensus.peras.AnchoredFragmentView;
+import com.zw3rk.bean.consensus.peras.FragmentPoint;
+import com.zw3rk.bean.consensus.peras.PerasChainOrder;
+import com.zw3rk.bean.consensus.peras.PerasWeightSnapshot;
+import com.zw3rk.bean.consensus.peras.WeightedSelectView;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.StrictWireValidation;
 import com.zw3rk.bean.network.mux.NodeFatal;
@@ -2245,6 +2250,78 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
 
   private volatile SelectionIdleSleep selectionIdleSleep = Thread::sleep;
 
+  // ============================================================ Peras Wave P2: weight wakeup
+  //
+  // AUDIT (raw-blockNo policies under --peras in this class). selectAndMaybeSwitchUnguarded's
+  // tip fold, stillPreferredAtCommit's re-check, preferTrustedSeedAtEqualHeight's redirect,
+  // maybeReanchorStaleOwnFork (Fix 1), peerAheadByHeight (stall diagnostics) and
+  // bestCandidateBlockNoCache all read raw blockNo. Under a non-empty PerasWeightSnapshot the
+  // selection tick instead decides via MultiPeerSelection.bestPeerWeighted over common-anchor
+  // normalized fragments (see the tick), stillPreferredAtCommit re-checks weighted, the trusted
+  // redirect is refused against a heavier winner, and the stale re-anchor uses the weighted
+  // form; the forge gate reads weightedBoosts(). peerAheadByHeight/maxBlockNoCache stay as
+  // DIAGNOSTIC/liveness signals (stall watchdog, catch-up cadence) — they never adopt a chain, so
+  // a heavier-shorter candidate cannot be masked by them (adoption runs through the tick above).
+  // With an empty snapshot every path below is byte-identical to legacy.
+
+  /** Peras Wave P2: live weight-snapshot source (EMPTY ⇒ legacy selection, zero change). */
+  private volatile java.util.function.Supplier<PerasWeightSnapshot> perasSnapshots =
+      () -> PerasWeightSnapshot.EMPTY;
+
+  /** Peras Wave P2: fingerprint last acted on by the wakeup/ticker (init: the EMPTY fingerprint). */
+  private volatile long lastPerasFingerprint = PerasWeightSnapshot.EMPTY.fingerprint();
+
+  /** Peras Wave P2: set by {@link #onPerasWeightSnapshotChanged}; the ticker skips its idle sleep. */
+  private final java.util.concurrent.atomic.AtomicBoolean perasWakePending =
+      new java.util.concurrent.atomic.AtomicBoolean(false);
+
+  /** Peras Wave P2: the selection ticker thread (interrupt wakeup; null before it starts). */
+  private volatile Thread selectionTickerThread;
+
+  /** Peras Wave P2: normalized boosts for the forge gate (INACTIVE ⇒ legacy gate). */
+  private volatile ForgeSyncGate.WeightedBoosts weightedBoostsCache =
+      ForgeSyncGate.WeightedBoosts.INACTIVE;
+
+  /** Peras Wave P2: install the live weight-snapshot source on this follower AND its selection. */
+  void perasWeightSnapshots(java.util.function.Supplier<PerasWeightSnapshot> snapshots) {
+    java.util.function.Supplier<PerasWeightSnapshot> source =
+        snapshots == null ? () -> PerasWeightSnapshot.EMPTY : snapshots;
+    this.perasSnapshots = source;
+    selection.perasSnapshots(source);
+    lastPerasFingerprint = currentPerasSnapshot().fingerprint();
+  }
+
+  /** Peras Wave P2: the current weight snapshot (never null). */
+  PerasWeightSnapshot currentPerasSnapshot() {
+    PerasWeightSnapshot snapshot = perasSnapshots.get();
+    return snapshot == null ? PerasWeightSnapshot.EMPTY : snapshot;
+  }
+
+  /** Peras Wave P2: the forge gate's normalized boosts (INACTIVE with Peras off). */
+  ForgeSyncGate.WeightedBoosts weightedBoosts() {
+    return weightedBoostsCache;
+  }
+
+  /**
+   * Peras Wave P2 out-of-band cert wakeup: a newly diffused Peras cert bumps the snapshot
+   * fingerprint; the selection ticker must re-evaluate existing {@code CandidateFragment}s
+   * immediately — even with no new ChainSync RollForward. Cheap no-op when Peras is off (empty
+   * snapshot) or the fingerprint is unchanged. Wakes the ticker by flag + interrupt (the ticker's
+   * idle {@code Thread.sleep} ends and the stray-interrupt absorber lets the loop re-tick at
+   * once); before the ticker starts, the next tick observes the new fingerprint itself.
+   */
+  void onPerasWeightSnapshotChanged() {
+    PerasWeightSnapshot snapshot = currentPerasSnapshot();
+    if (snapshot.isEmpty() || snapshot.fingerprint() == lastPerasFingerprint) {
+      return;
+    }
+    perasWakePending.set(true);
+    Thread ticker = selectionTickerThread;
+    if (ticker != null) {
+      ticker.interrupt();
+    }
+  }
+
   /** The selection ticker's thread name (thread dumps, {@link StrayInterrupt}'s count). */
   static final String SELECT_TICKER_NAME = "chain-select";
 
@@ -2301,7 +2378,12 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
           // fetch then counts as failed) is absorbed by the idle wait or, when the wait is skipped,
           // before the next tick, so it is never carried into a later tick's channel reads.
           int burst = 0;
+          selectionTickerThread = Thread.currentThread(); // Peras P2 wakeup target
           while (running.getAsBoolean()) {
+            // Peras P2: observe the latest cert fingerprint each tick (the wakeup hook only
+            // shortens the latency; correctness never depends on it — the tick reads the
+            // supplier fresh).
+            lastPerasFingerprint = currentPerasSnapshot().fingerprint();
             if (!StrayInterrupt.absorbPending(SELECT_TICKER_NAME, running.getAsBoolean())) {
               return;
             }
@@ -2315,7 +2397,10 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
             }
             burst = 0;
             try {
-              selectionIdleSleep.await(SELECTION_TICK_MILLIS);
+              // Peras P2: a cert wakeup skips the idle sleep (immediate re-evaluation).
+              if (!perasWakePending.getAndSet(false)) {
+                selectionIdleSleep.await(SELECTION_TICK_MILLIS);
+              }
             } catch (InterruptedException ie) {
               if (!StrayInterrupt.absorb(SELECT_TICKER_NAME, running.getAsBoolean())) {
                 return; // the shutdown interrupt: running is false
@@ -5454,6 +5539,40 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
         return;
       }
 
+      // Peras Wave P2: weighted fragment views + winner (only with a non-empty snapshot; ANY
+      // build failure falls back to the legacy tip fold below — adoption safety never depends on
+      // view construction). AUDIT: maxBlockNo/bestCandidateSnapshot above stay raw-blockNo
+      // DIAGNOSTICS for the cadence/stall signals; the ADOPTION decision below is weighted.
+      PerasWeightSnapshot perasSnap = currentPerasSnapshot();
+      AnchoredFragmentView perasOurView = null;
+      Map<String, AnchoredFragmentView> perasCandViews = Map.of();
+      Optional<String> perasWinner = Optional.empty();
+      if (!perasSnap.isEmpty()) {
+        try {
+          perasOurView = ourFragmentView().orElse(null);
+          if (perasOurView != null) {
+            Map<String, AnchoredFragmentView> views = new java.util.HashMap<>();
+            for (String peer : tips.keySet()) {
+              candidateFragmentView(peer).ifPresent(v -> views.put(peer, v));
+            }
+            perasCandViews = views;
+            if (!views.isEmpty()) {
+              perasWinner =
+                  selection.bestPeerWeighted(
+                      perasOurView, views, chainDb.maxRollbackDepth());
+            }
+          }
+        } catch (RuntimeException viewFailure) {
+          perasOurView = null;
+          perasCandViews = Map.of();
+          perasWinner = Optional.empty();
+        }
+      }
+      // Peras P2: publish normalized boosts for the forge gate (INACTIVE ⇒ legacy gate).
+      weightedBoostsCache =
+          computeWeightedBoosts(perasSnap, perasOurView, perasCandViews, tips);
+      boolean perasWinnerConsumed = false;
+
       // PERF-DS-R3-04: share the registry map until the first removal — most ticks remove
       // nothing and previously paid a full copy up front.
       // PERF-DS-R3-04: share the registry map until the first removal — most ticks remove
@@ -5464,8 +5583,13 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
         // byte-identical to the pre-2c path). MONITOR evaluates the would-be rejoin and logs it
         // against the kept-ours outcome without acting (soak-then-enforce).
         final SelectView tipForDecision = ourTip; // ourTip is re-read after a switch below
+        // Peras P2: the weighted winner (computed once for this tick, common-anchor normalized)
+        // decides the FIRST adoption attempt; later iterations (after switches/removals re-read
+        // ourTip) run the legacy fold, exactly as before.
         Optional<String> winner =
-            selection.bestPeer(
+            (perasWinner.isPresent() && !perasWinnerConsumed)
+                ? perasWinner
+                : selection.bestPeer(
                 tipForDecision,
                 remainingTips,
                 crossingRejoinMode,
@@ -5488,6 +5612,7 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
                             tipForDecision.blockNo()));
                   }
                 });
+        perasWinnerConsumed = true; // Peras P2: weighted verdict applies once per tick
         if (winner.isEmpty()) {
           // Fix 1 (adopt-side fork-lock escape): bestPeer kept bean's own chain. On the leios
           // producer
@@ -5513,7 +5638,17 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
         // chain (from either) still wins by length, so an untrusted peer on the SAME chain as the
         // seed
         // keeps serving fast catch-up unchanged (the seed is not a throughput gate).
-        String peer = preferTrustedSeedAtEqualHeight(winner.get(), remainingTips);
+        // Peras P2 AUDIT (preferTrustedSeedAtEqualHeight): the redirect compares raw equal
+        // HEIGHT only. Under --peras it must never displace a HEAVIER weighted winner for a
+        // lighter trusted sibling at the same height — gateTrustedRedirect refuses the redirect
+        // when the seed's normalized total weight is strictly below the winner's (empty
+        // snapshot: legacy). Single assignment keeps `peer` effectively final for the lambdas.
+        String peer =
+            gateTrustedRedirect(
+                preferTrustedSeedAtEqualHeight(winner.get(), remainingTips),
+                winner.get(),
+                perasSnap,
+                perasCandViews);
         CandidateFragment fragment = registry.fragment(peer).orElse(null);
         PeerSession session = sessions.get(peer);
         if (fragment == null || session == null) {
@@ -5790,14 +5925,43 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     long now = System.currentTimeMillis();
     long droughtMillis = now - delivered.atMillis();
     long wcSlot = wallClockSlot.getAsLong();
-    Optional<MultiPeerSelection.StaleForkReanchorDecision> decision =
-        selection.staleForkReanchor(
-            ourTip,
-            tips,
-            wcSlot,
-            STALE_FORK_MAX_SLOTS_BEHIND_WALLCLOCK,
-            droughtMillis,
-            STALL_DELIVERY_DROUGHT_MILLIS);
+    // Peras P2 AUDIT (staleForkReanchor): legacy clause (a) requires our raw blockNo strictly
+    // above the candidate's — under --peras a shorter-but-HEAVIER candidate is the correct
+    // re-anchor target and a lighter one must never pull us off a heavier boosted fork. The
+    // weighted form encodes both; empty snapshot ⇒ legacy decision exactly.
+    Optional<MultiPeerSelection.StaleForkReanchorDecision> decision;
+    PerasWeightSnapshot snap = currentPerasSnapshot();
+    if (snap.isEmpty()) {
+      decision =
+          selection.staleForkReanchor(
+              ourTip,
+              tips,
+              wcSlot,
+              STALE_FORK_MAX_SLOTS_BEHIND_WALLCLOCK,
+              droughtMillis,
+              STALL_DELIVERY_DROUGHT_MILLIS);
+    } else {
+      decision = Optional.empty();
+      try {
+        Optional<AnchoredFragmentView> ours = ourFragmentView();
+        if (ours.isPresent()) {
+          Map<String, AnchoredFragmentView> views = new java.util.HashMap<>();
+          for (String peer : tips.keySet()) {
+            candidateFragmentView(peer).ifPresent(v -> views.put(peer, v));
+          }
+          decision =
+              selection.staleForkReanchorWeighted(
+                  ours.orElseThrow(),
+                  views,
+                  wcSlot,
+                  STALE_FORK_MAX_SLOTS_BEHIND_WALLCLOCK,
+                  droughtMillis,
+                  STALL_DELIVERY_DROUGHT_MILLIS);
+        }
+      } catch (RuntimeException viewFailure) {
+        decision = Optional.empty();
+      }
+    }
     if (decision.isEmpty()) {
       return; // not a stale higher own-fork (or a condition unmet/uncertain) ⇒ KEEP
     }
@@ -5937,6 +6101,24 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
    * comparator. Called under {@code selectionMonitor}.
    */
   private boolean stillPreferredAtCommit(String peer, SelectView candidateTip) {
+    // Peras P2 AUDIT: the commit re-check must agree with weighted selection — a forge landing
+    // during the fetch must not resurrect a tip the weighted order now rejects (and vice versa:
+    // a cert arriving mid-fetch can make the candidate preferred; the re-check sees it). Empty
+    // snapshot (or unbuildable views) ⇒ legacy re-check below, byte-identical.
+    PerasWeightSnapshot snap = currentPerasSnapshot();
+    if (!snap.isEmpty()) {
+      try {
+        Optional<AnchoredFragmentView> ours = ourFragmentView();
+        Optional<AnchoredFragmentView> cand = candidateFragmentView(peer);
+        if (ours.isPresent() && cand.isPresent()) {
+          return selection.perasOrder().evaluate(
+                  snap, ours.orElseThrow(), cand.orElseThrow(), chainDb.maxRollbackDepth())
+              == PerasChainOrder.FragmentDecision.PREFER_CANDIDATE;
+        }
+      } catch (RuntimeException viewFailure) {
+        // fall through to the legacy re-check
+      }
+    }
     SelectView currentTip = chainDbTipView().orElse(GENESIS_FLOOR);
     // F2: the commit re-check honors the same staging — MONITOR must not adopt on 2c grounds a
     // selection it never made (a null sink evaluates silently there).
@@ -6989,6 +7171,155 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
    * when there is no candidate (⇒ the forge gate fails open). Called only from {@code
    * selectAndMaybeSwitch} under {@code selectionMonitor}.
    */
+  // ============================================================ Peras Wave P2: fragment views
+
+  private static FragmentPoint pointOf(StoredBlock block) {
+    return new FragmentPoint(block.slotNo(), block.hash(), block.blockNo());
+  }
+
+  /**
+   * Our chain as an anchored fragment view: the settled tip (or first block) as anchor, then the
+   * volatile walk to our tip (bounded by the rollback depth + slack). Empty only when no chain
+   * exists at all (genesis-empty view) or the tip view cannot be projected.
+   */
+  private Optional<AnchoredFragmentView> ourFragmentView() {
+    Optional<StoredBlock> start = chainDb.settledTip();
+    if (start.isEmpty()) {
+      start = chainDb.firstBlock();
+    }
+    if (start.isEmpty()) {
+      return Optional.of(AnchoredFragmentView.emptyAt(Optional.empty()));
+    }
+    List<FragmentPoint> seq = new ArrayList<>();
+    seq.add(pointOf(start.orElseThrow()));
+    byte[] cursor = start.orElseThrow().hash();
+    int cap = chainDb.maxRollbackDepth() + 2;
+    while (seq.size() <= cap) {
+      Optional<StoredBlock> next = chainDb.next(cursor);
+      if (next.isEmpty()) {
+        break;
+      }
+      seq.add(pointOf(next.orElseThrow()));
+      cursor = next.orElseThrow().hash();
+    }
+    FragmentPoint anchor = seq.get(0);
+    List<FragmentPoint> points = seq.subList(1, seq.size());
+    if (points.isEmpty()) {
+      return Optional.of(AnchoredFragmentView.emptyAt(Optional.of(anchor)));
+    }
+    Optional<SelectView> tip = chainDbTipView();
+    if (tip.isEmpty()) {
+      return Optional.empty();
+    }
+    return Optional.of(new AnchoredFragmentView(Optional.of(anchor), points, tip));
+  }
+
+  /** A peer's {@code CandidateFragment} as an anchored view; empty when its anchor is unpositioned. */
+  private Optional<AnchoredFragmentView> candidateFragmentView(String peer) {
+    CandidateFragment fragment = registry.fragment(peer).orElse(null);
+    if (fragment == null) {
+      return Optional.empty();
+    }
+    CandidateFragment.Snapshot snap = fragment.snapshot();
+    Optional<FragmentPoint> anchor = anchorPointOf(snap.anchorHash());
+    List<FragmentPoint> points = new ArrayList<>(snap.headers().size());
+    for (com.zw3rk.bean.network.protocols.chainsync.BlockHeader h : snap.headers()) {
+      points.add(new FragmentPoint(h.slot(), h.headerHash(), h.blockNo()));
+    }
+    if (points.isEmpty()) {
+      return anchor.isPresent()
+          ? Optional.of(AnchoredFragmentView.emptyAt(anchor))
+          : Optional.empty();
+    }
+    if (anchor.isEmpty()) {
+      return Optional.empty(); // sliding anchor below our stored chain: unbuildable → fallback
+    }
+    var last = snap.headers().get(snap.headers().size() - 1);
+    if (!last.isParsed()) {
+      return Optional.empty();
+    }
+    return Optional.of(
+        new AnchoredFragmentView(anchor, points, Optional.of(SelectView.from(last))));
+  }
+
+  /**
+   * Peras P2: refuse a trusted-seed redirect to a strictly lighter candidate over a heavier
+   * winner (normalized totals over the two candidates' common anchor). Identity otherwise.
+   */
+  private static String gateTrustedRedirect(
+      String chosen,
+      String winner,
+      PerasWeightSnapshot snapshot,
+      Map<String, AnchoredFragmentView> candViews) {
+    if (chosen == null || chosen.equals(winner) || snapshot.isEmpty()) {
+      return chosen;
+    }
+    AnchoredFragmentView winnerView = candViews.get(winner);
+    AnchoredFragmentView seedView = candViews.get(chosen);
+    if (winnerView == null || seedView == null) {
+      return chosen;
+    }
+    Optional<long[]> pairTotals =
+        PerasChainOrder.normalizedTotalWeights(snapshot, winnerView, seedView);
+    if (pairTotals.isPresent()
+        && Long.compareUnsigned(pairTotals.orElseThrow()[1], pairTotals.orElseThrow()[0]) < 0) {
+      return winner;
+    }
+    return chosen;
+  }
+
+  /** The positioned point for a stored/settled hash, if we know its slot + block number. */
+  private Optional<FragmentPoint> anchorPointOf(byte[] anchorHash) {
+    Optional<StoredBlock> stored = chainDb.get(anchorHash);
+    if (stored.isPresent()) {
+      return Optional.of(pointOf(stored.orElseThrow()));
+    }
+    Optional<com.zw3rk.bean.storage.ChainExtension.Parent> parent =
+        chainDb.extensionParent(anchorHash);
+    if (parent.isPresent() && parent.orElseThrow().positioned()) {
+      var p = parent.orElseThrow();
+      return Optional.of(new FragmentPoint(p.slotNo(), p.hash(), p.blockNo()));
+    }
+    return Optional.empty();
+  }
+
+  /**
+   * Peras P2: normalized suffix boosts (ours vs the strict-best candidate, mirroring {@link
+   * #bestCandidateSnapshot}'s peer) for the forge gate. INACTIVE unless the snapshot is non-empty
+   * and the pair normalizes — the gate then delegates to legacy exactly.
+   */
+  private ForgeSyncGate.WeightedBoosts computeWeightedBoosts(
+      PerasWeightSnapshot snapshot,
+      AnchoredFragmentView ourView,
+      Map<String, AnchoredFragmentView> candViews,
+      Map<String, SelectView> tips) {
+    if (snapshot.isEmpty() || ourView == null || candViews.isEmpty()) {
+      return ForgeSyncGate.WeightedBoosts.INACTIVE;
+    }
+    Optional<String> best = selection.strictBestCandidate(tips);
+    if (best.isEmpty()) {
+      return ForgeSyncGate.WeightedBoosts.INACTIVE;
+    }
+    AnchoredFragmentView candView = candViews.get(best.orElseThrow());
+    if (candView == null) {
+      return ForgeSyncGate.WeightedBoosts.INACTIVE;
+    }
+    Optional<PerasChainOrder.NormalizedPair> pair =
+        PerasChainOrder.normalizeToCommonAnchor(ourView, candView);
+    if (pair.isEmpty()) {
+      return ForgeSyncGate.WeightedBoosts.INACTIVE;
+    }
+    long ourBoost =
+        WeightedSelectView.of(snapshot, pair.orElseThrow().oursSuffix())
+            .map(WeightedSelectView::weightBoost)
+            .orElse(0L);
+    long candBoost =
+        WeightedSelectView.of(snapshot, pair.orElseThrow().candidateSuffix())
+            .map(WeightedSelectView::weightBoost)
+            .orElse(0L);
+    return new ForgeSyncGate.WeightedBoosts(ourBoost, candBoost, true);
+  }
+
   private ForgeSyncGate.BestCandidateTip bestCandidateSnapshot(Map<String, SelectView> tips) {
     Optional<String> best = selection.strictBestCandidate(tips);
     if (best.isEmpty()) {

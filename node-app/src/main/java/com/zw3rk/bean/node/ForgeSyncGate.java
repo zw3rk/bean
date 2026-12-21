@@ -18,6 +18,8 @@ package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.consensus.ChainOrder;
 import com.zw3rk.bean.consensus.SelectView;
+import com.zw3rk.bean.consensus.peras.PerasChainOrder;
+import com.zw3rk.bean.consensus.peras.WeightedSelectView;
 import java.util.Locale;
 
 /**
@@ -212,6 +214,23 @@ public final class ForgeSyncGate {
    * mismatched (view, hash) pair. The gate VRF-tiebreaks bean's own tip against {@link #view()} at
    * equal height via {@link ChainOrder#preferCandidate}.
    */
+  /**
+   * Peras Wave P2: the normalized suffix boosts of our chain vs the best validated candidate
+   * (both relative to their common anchor, as computed by the follower's selection tick), plus
+   * whether the weighted comparison is active (snapshot non-empty AND normalization succeeded).
+   * {@link #INACTIVE} (zero boosts, inactive) makes every weighted overload delegate to the legacy
+   * raw-{@code blockNo} gate bit-for-bit — the {@code --peras}-off behaviour.
+   *
+   * @param ourBoost boost summed over our suffix after the common anchor
+   * @param candBoost boost summed over the candidate suffix after the common anchor
+   * @param active whether the weighted comparison is armed
+   */
+  public record WeightedBoosts(long ourBoost, long candBoost, boolean active) {
+
+    /** Legacy behaviour: no Peras weighting (the default with {@code --peras} off). */
+    public static final WeightedBoosts INACTIVE = new WeightedBoosts(0L, 0L, false);
+  }
+
   public record BestCandidateTip(SelectView view, byte[] tipHash) {
     /**
      * Defensive copy: a record carrying {@code byte[]} must copy on the way in, so a caller
@@ -295,6 +314,56 @@ public final class ForgeSyncGate {
     // tie is never surrendered. Reuses the exact comparator the cross-peer selector folds, so the
     // forge gate and fork choice can never disagree at equal height.
     return !order.preferCandidate(ourTip, cand);
+  }
+
+  /**
+   * Peras Wave P2 weighted form of {@link #onBestValidatedChain(SelectView, BestCandidateTip,
+   * boolean, ChainOrder)}: the forge gate must agree with weighted fork choice — forging on a
+   * chain a heavier boosted candidate beats is a born-orphan, and skipping a forge because a
+   * longer-but-lighter candidate is ahead by raw height strands a heavier chain. Rules (active
+   * boosts only; inactive delegates to the legacy overload exactly):
+   *
+   * <ul>
+   *   <li>candidate total weight more than one above ours ⇒ skip (the "two or more behind" rule,
+   *       in weight);
+   *   <li>equal total weight ⇒ the equal-height treatment: policy OFF forges; policy ON skips iff
+   *       the weighted order prefers the candidate (Praos tiebreak at equal weight);
+   *   <li>ours heavier (or exactly one behind in weight) ⇒ forge.
+   * </ul>
+   *
+   * <p>AUDIT: this replaces the raw-{@code blockNo} height shortcut (legacy {@code
+   * cand.blockNo() != ourTip.blockNo()} branch) under {@code --peras}; {@link #isPendingSibling}
+   * stays height-based by design (a fetch-wait adjacency hint, not fork choice — a heavier
+   * candidate two-plus weight ahead still skips via {@link #behindNetworkByHeight} weighted).
+   */
+  public static boolean onBestValidatedChain(
+      SelectView ourTip,
+      BestCandidateTip best,
+      boolean abandonOwnForkAtEqualHeight,
+      ChainOrder order,
+      WeightedBoosts boosts) {
+    if (boosts == null || !boosts.active()) {
+      return onBestValidatedChain(ourTip, best, abandonOwnForkAtEqualHeight, order);
+    }
+    if (best == null || ourTip == null) {
+      return true; // fail-open, as legacy
+    }
+    long ourTotal = ourTip.blockNo() + boosts.ourBoost();
+    long candTotal = best.view().blockNo() + boosts.candBoost();
+    if (Long.compareUnsigned(candTotal, ourTotal + 1L) > 0) {
+      return false; // candidate heavier by ≥2: a forge here cannot win (weighted "two behind")
+    }
+    if (Long.compareUnsigned(candTotal, ourTotal) == 0) {
+      if (!abandonOwnForkAtEqualHeight) {
+        return true; // equal weight, policy off: height-only forge, as legacy equal-height
+      }
+      return !new PerasChainOrder(order)
+          .preferCandidate(
+              new WeightedSelectView(ourTip.blockNo(), boosts.ourBoost(), ourTip),
+              new WeightedSelectView(
+                  best.view().blockNo(), boosts.candBoost(), best.view()));
+    }
+    return true; // ours heavier, or candidate exactly one weight ahead (fair slot battle)
   }
 
   /**
@@ -415,6 +484,42 @@ public final class ForgeSyncGate {
       ChainOrder order,
       boolean followingNetwork,
       boolean forgeOnPendingCandidate) {
+    return legacyForgeSkip(
+        mode,
+        beanTipSlot,
+        networkTipSlot,
+        wallClockSlot,
+        networkTipFresh,
+        ourTipView,
+        bestCandidate,
+        abandonOwnForkAtEqualHeight,
+        order,
+        followingNetwork,
+        forgeOnPendingCandidate,
+        WeightedBoosts.INACTIVE);
+  }
+
+  /**
+   * Peras Wave P2 weighted form of the 12-arg {@link #legacyForgeSkip}: identical caught-up gate,
+   * but the peer-ahead floor ({@link #behindNetworkByHeight} weighted) and the fork-choice
+   * sub-gate ({@link #onBestValidatedChain} weighted) compare TOTAL WEIGHT when {@code boosts} is
+   * active, so a shorter-but-heavier candidate still skips (never forge a born-orphan onto the
+   * lighter chain) and a longer-but-lighter candidate no longer suppresses forging on our heavier
+   * chain. Inactive boosts delegate to the legacy behaviour bit-for-bit.
+   */
+  public static LegacySkip legacyForgeSkip(
+      NodeConfig.ForgeVetoMode mode,
+      long beanTipSlot,
+      long networkTipSlot,
+      long wallClockSlot,
+      boolean networkTipFresh,
+      SelectView ourTipView,
+      BestCandidateTip bestCandidate,
+      boolean abandonOwnForkAtEqualHeight,
+      ChainOrder order,
+      boolean followingNetwork,
+      boolean forgeOnPendingCandidate,
+      WeightedBoosts boosts) {
     if (!legacySkipsActive(mode)) {
       return LegacySkip.NONE; // ENFORCE: the event-driven veto owns the decision.
     }
@@ -423,7 +528,8 @@ public final class ForgeSyncGate {
     // not just the TIP_TOO_STALE floor. Computed once and threaded into caughtUp so a stale signal
     // + a tip trailing wall-clock is treated as evidence of a blind/stalled follow ONLY when a
     // validated peer really is ahead — never on a normal low-density gap where bean IS the head.
-    boolean behindByHeight = behindNetworkByHeight(ourTipView, bestCandidate, followingNetwork);
+    boolean behindByHeight =
+        behindNetworkByHeight(ourTipView, bestCandidate, followingNetwork, boosts);
     if (!caughtUp(
         beanTipSlot,
         netTip,
@@ -443,7 +549,8 @@ public final class ForgeSyncGate {
           ? LegacySkip.NONE
           : LegacySkip.TIP_TOO_STALE;
     }
-    if (!onBestValidatedChain(ourTipView, bestCandidate, abandonOwnForkAtEqualHeight, order)) {
+    if (!onBestValidatedChain(
+        ourTipView, bestCandidate, abandonOwnForkAtEqualHeight, order, boosts)) {
       return LegacySkip.ON_WORSE_FORK;
     }
     return LegacySkip.NONE;
@@ -482,15 +589,30 @@ public final class ForgeSyncGate {
    */
   public static boolean behindNetworkByHeight(
       SelectView ourTipView, BestCandidateTip best, boolean followingNetwork) {
+    return behindNetworkByHeight(ourTipView, best, followingNetwork, WeightedBoosts.INACTIVE);
+  }
+
+  /**
+   * Peras Wave P2 weighted form: "behind" means the candidate's TOTAL WEIGHT is at least two
+   * above ours (a shorter-but-heavier candidate counts; a longer-but-lighter one does not
+   * suppress forging on our heavier chain). Inactive boosts delegate to legacy exactly.
+   */
+  public static boolean behindNetworkByHeight(
+      SelectView ourTipView, BestCandidateTip best, boolean followingNetwork, WeightedBoosts boosts) {
     if (!followingNetwork) {
       return false; // no real network ⇒ our tip is the tip ⇒ never behind
     }
     if (best == null || ourTipView == null) {
       return false; // no validated candidate / no own tip ⇒ fail-open
     }
-    // Two or more ahead. Written against the candidate side so a huge own block number cannot
-    // overflow (best is never Long.MIN_VALUE here — a null best fails open above).
-    return best.view().blockNo() - 1 > ourTipView.blockNo();
+    if (boosts == null || !boosts.active()) {
+      // Two or more ahead. Written against the candidate side so a huge own block number cannot
+      // overflow (best is never Long.MIN_VALUE here — a null best fails open above).
+      return best.view().blockNo() - 1 > ourTipView.blockNo();
+    }
+    long ourTotal = ourTipView.blockNo() + boosts.ourBoost();
+    long candTotal = best.view().blockNo() + boosts.candBoost();
+    return Long.compareUnsigned(candTotal - 1L, ourTotal) > 0;
   }
 
   /**
@@ -539,6 +661,11 @@ public final class ForgeSyncGate {
     if (delivered == null) {
       return false; // no delivery baseline yet ⇒ fail open
     }
+    // AUDIT (P2): raw-blockNo "ahead" here is a drought-veto precondition, not fork choice. Under
+    // --peras a shorter-but-heavier candidate makes us behind in WEIGHT, so returning false (the
+    // weighted ON_WORSE_FORK / behind gates own the skip) stays correct; a longer-but-lighter
+    // candidate leaves us ahead in weight and the veto may still fire on drought evidence —
+    // conservative (stops forging), never a wrong adoption. Left legacy by design.
     if (ourBlockNo < bestCandidateBlockNo) {
       return false; // not ahead — the existing BEHIND_NETWORK / ON_WORSE_FORK gates own this
       // (exactly one behind is now a fair slot battle owned by no gate, by design — vetoge2)
@@ -646,6 +773,9 @@ public final class ForgeSyncGate {
           || onOurChain.test(t.tipHash())) {
         continue;
       }
+      // AUDIT (P2): picking the highest competing tip by raw blockNo only chooses WHICH tip is
+      // reported; every competing chain sets the same 7-block bar, so the veto outcome is
+      // weight-independent. Left legacy by design (evidence classification, not adoption).
       if (competing == null || t.view().blockNo() > competing.view().blockNo()) {
         competing = t;
       }

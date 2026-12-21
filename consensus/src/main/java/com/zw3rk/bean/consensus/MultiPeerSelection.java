@@ -16,12 +16,17 @@
  */
 package com.zw3rk.bean.consensus;
 
+import com.zw3rk.bean.consensus.peras.AnchoredFragmentView;
+import com.zw3rk.bean.consensus.peras.PerasChainOrder;
+import com.zw3rk.bean.consensus.peras.PerasWeightSnapshot;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 /**
  * Stage E2: chain selection across many peers — pick the best of {our chain} ∪ {all peers'
@@ -69,6 +74,16 @@ public final class MultiPeerSelection {
    */
   private final boolean abandonOwnForkAtEqualHeight;
 
+  /** Peras Wave P2: live weight-snapshot source for {@link #bestPeerWeighted} (EMPTY by default). */
+  private volatile Supplier<PerasWeightSnapshot> perasSnapshots;
+
+  /** Peras Wave P2: restricted-flavor weighted order over {@link #order} as tiebreaker. */
+  private final PerasChainOrder perasOrder;
+
+  /** Peras Wave P2: unrestricted-flavor weighted order for candidate-vs-candidate ranking. */
+  private static final PerasChainOrder UNRESTRICTED_PERAS_ORDER =
+      new PerasChainOrder(new ChainOrder(new VrfTiebreakerFlavor.Unrestricted()));
+
   public MultiPeerSelection(ChainOrder order) {
     this(order, false);
   }
@@ -79,8 +94,42 @@ public final class MultiPeerSelection {
    *     Praos) for a pure follower / a relayed producer.
    */
   public MultiPeerSelection(ChainOrder order, boolean abandonOwnForkAtEqualHeight) {
+    this(order, abandonOwnForkAtEqualHeight, () -> PerasWeightSnapshot.EMPTY);
+  }
+
+  /**
+   * Peras Wave P2: as above, plus the live {@link PerasWeightSnapshot} supplier the weighted
+   * fragment path ({@link #bestPeerWeighted}) reads. Defaults to {@link PerasWeightSnapshot#EMPTY}
+   * in the other constructors — with an empty snapshot the weighted path delegates to the legacy
+   * tip fold byte-for-byte, so {@code --peras} off is zero-behaviour-change.
+   */
+  public MultiPeerSelection(
+      ChainOrder order,
+      boolean abandonOwnForkAtEqualHeight,
+      Supplier<PerasWeightSnapshot> perasSnapshots) {
     this.order = order;
     this.abandonOwnForkAtEqualHeight = abandonOwnForkAtEqualHeight;
+    this.perasSnapshots = Objects.requireNonNull(perasSnapshots, "perasSnapshots");
+    this.perasOrder = new PerasChainOrder(order);
+  }
+
+  /**
+   * Peras Wave P2: rewire the live snapshot source (the follower's cert-arrival wakeup calls this
+   * when the cert store is installed). Volatile publication; readers see the latest supplier.
+   */
+  public void perasSnapshots(Supplier<PerasWeightSnapshot> perasSnapshots) {
+    this.perasSnapshots = Objects.requireNonNull(perasSnapshots, "perasSnapshots");
+  }
+
+  /** The current Peras weight snapshot (never null; EMPTY when Peras is off). */
+  public PerasWeightSnapshot perasWeightSnapshot() {
+    PerasWeightSnapshot snapshot = perasSnapshots.get();
+    return snapshot == null ? PerasWeightSnapshot.EMPTY : snapshot;
+  }
+
+  /** The restricted-flavor weighted order (candidate-vs-ours, mirroring {@link #order}). */
+  public PerasChainOrder perasOrder() {
+    return perasOrder;
   }
 
   /**
@@ -337,6 +386,193 @@ public final class MultiPeerSelection {
    * crossing, and the candidate's {@link SelectView} for the greppable monitor/enforce log line.
    */
   public record CrossingRejoinDecision(String peer, SelectView candidate) {}
+
+  // ============================================================ Peras Wave P2: weighted fragments
+  //
+  // AUDIT (raw-blockNo policies under --peras). Every tip-only policy in this class compares raw
+  // blockNo: the strict fold + phase-1 ranking here, the equal-height abandon (phase 2), the
+  // crossing rejoin (phase 2c), and staleForkReanchor (Fix 1 below). Under --peras those
+  // comparisons are WRONG whenever boosts differ (a shorter-but-heavier fork would be ignored,
+  // and an equal-height abandon could drop a heavier boosted tip for a lighter sibling). The
+  // weighted path below is therefore the ONLY selection entry point a --peras follower may use:
+  // it normalizes fragments to a common anchor, enforces the length-based k cap (CON-22), and
+  // ranks by total weight; the legacy producer policies run inside it ONLY over candidates that
+  // are not lighter than ours (see bestPeerWeighted). The tip-only methods above stay byte-
+  // identical for --peras-off callers and for tests that pin legacy behaviour.
+
+  /**
+   * Peras Wave P2 weighted selection over anchored fragments: normalize each candidate against
+   * ours at their highest common ancestor, refuse disjoint or deeper-than-{@code k} (length-based,
+   * CON-22) candidates, keep those the weighted order prefers, and rank the survivors
+   * candidate-vs-candidate with the unrestricted weighted order (deterministic sorted fold,
+   * mirroring CON36-1). With an empty snapshot this delegates to the legacy tip fold ({@link
+   * #bestPeer(SelectView, Map, CrossingRejoinMode, java.util.function.Consumer)}) exactly. With a
+   * non-empty snapshot, when no candidate is weighted-preferred, the producer abandon / crossing
+   * policies may still fire — but only to a candidate whose normalized total weight is NOT lighter
+   * than ours, so they can never override a heavier boosted fork.
+   *
+   * @param ourFragment our anchored fragment (anchor + suffix points + tip view)
+   * @param candidateFragments peer id → anchored fragment (each peer's sliding-anchor fragment)
+   * @param k the length-based security parameter (rollback cap in blocks)
+   * @param mode the crossing-rejoin staging for the gated legacy fallback (see {@link #bestPeer})
+   */
+  public Optional<String> bestPeerWeighted(
+      AnchoredFragmentView ourFragment,
+      Map<String, AnchoredFragmentView> candidateFragments,
+      int k,
+      CrossingRejoinMode mode,
+      java.util.function.Consumer<CrossingRejoinDecision> monitor) {
+    Objects.requireNonNull(ourFragment, "ourFragment");
+    Objects.requireNonNull(candidateFragments, "candidateFragments");
+    PerasWeightSnapshot snapshot = perasWeightSnapshot();
+    if (snapshot.isEmpty()) {
+      // --peras off (or no certs yet): byte-identical legacy tip fold.
+      return bestPeer(
+          tipViewOf(ourFragment), tipViewsOf(candidateFragments), mode, monitor);
+    }
+    // Weighted eligibility: PREFER_CANDIDATE only (common anchor + within-k + heavier/tiebreak-win).
+    List<Map.Entry<String, AnchoredFragmentView>> sorted =
+        new ArrayList<>(candidateFragments.entrySet());
+    sorted.sort(Map.Entry.comparingByKey());
+    String bestPeer = null;
+    AnchoredFragmentView bestFragment = null;
+    for (Map.Entry<String, AnchoredFragmentView> e : sorted) {
+      AnchoredFragmentView cand = e.getValue();
+      if (cand == null) {
+        continue;
+      }
+      if (perasOrder.evaluate(snapshot, ourFragment, cand, k)
+          != PerasChainOrder.FragmentDecision.PREFER_CANDIDATE) {
+        continue;
+      }
+      if (bestFragment == null
+          || UNRESTRICTED_PERAS_ORDER.preferCandidateOver(snapshot, bestFragment, cand)) {
+        bestPeer = e.getKey();
+        bestFragment = cand;
+      }
+    }
+    if (bestPeer != null) {
+      return Optional.of(bestPeer); // weighted winner: producer policies must not override it
+    }
+    // No weighted winner. The legacy producer policies (abandon / crossing) may still escape a
+    // private fork — but only toward a candidate at least as heavy as ours. A strictly lighter
+    // candidate (losing only because ours is boosted) is never adopted over our heavier chain.
+    Optional<String> legacyWinner =
+        bestPeer(tipViewOf(ourFragment), tipViewsOf(candidateFragments), mode, monitor);
+    if (legacyWinner.isEmpty()) {
+      return legacyWinner;
+    }
+    AnchoredFragmentView winnerFragment = candidateFragments.get(legacyWinner.orElseThrow());
+    if (winnerFragment == null) {
+      return Optional.empty();
+    }
+    Optional<long[]> totals =
+        PerasChainOrder.normalizedTotalWeights(snapshot, ourFragment, winnerFragment);
+    if (totals.isEmpty()) {
+      return Optional.empty(); // disjoint: never adopt on legacy grounds under Peras
+    }
+    long[] pair = totals.orElseThrow();
+    return Long.compareUnsigned(pair[1], pair[0]) < 0 ? Optional.empty() : legacyWinner;
+  }
+
+  /** {@link #bestPeerWeighted} with crossing-rejoin ENFORCE and no monitor sink. */
+  public Optional<String> bestPeerWeighted(
+      AnchoredFragmentView ourFragment, Map<String, AnchoredFragmentView> candidateFragments, int k) {
+    return bestPeerWeighted(
+        ourFragment, candidateFragments, k, CrossingRejoinMode.ENFORCE, null);
+  }
+
+  /**
+   * Peras Wave P2 weighted stale-fork re-anchor: like {@link #staleForkReanchor} but the
+   * adoption target is chosen by WEIGHT (a shorter-but-heavier candidate counts — legacy clause
+   * (a) by raw blockNo would miss it), and a candidate lighter than our boosted chain never
+   * re-anchors us off it. Conditions (b) wall-clock gap, (c) drought, (d) fresher slot are
+   * unchanged. Empty snapshot ⇒ delegates to the legacy {@link #staleForkReanchor} on tip views.
+   */
+  public Optional<StaleForkReanchorDecision> staleForkReanchorWeighted(
+      AnchoredFragmentView ourFragment,
+      Map<String, AnchoredFragmentView> candidateFragments,
+      long wallClockSlot,
+      long maxSlotsBehindWallClock,
+      long droughtMillis,
+      long droughtWindowMillis) {
+    Objects.requireNonNull(ourFragment, "ourFragment");
+    Objects.requireNonNull(candidateFragments, "candidateFragments");
+    PerasWeightSnapshot snapshot = perasWeightSnapshot();
+    SelectView ourTip = tipViewOf(ourFragment);
+    if (snapshot.isEmpty()) {
+      return staleForkReanchor(
+          ourTip, tipViewsOf(candidateFragments), wallClockSlot, maxSlotsBehindWallClock,
+          droughtMillis, droughtWindowMillis);
+    }
+    if (wallClockSlot < 0) {
+      return Optional.empty();
+    }
+    long wallClockGap = wallClockSlot - ourTip.slot();
+    if (wallClockGap < maxSlotsBehindWallClock) {
+      return Optional.empty();
+    }
+    if (droughtMillis < droughtWindowMillis) {
+      return Optional.empty();
+    }
+    List<Map.Entry<String, AnchoredFragmentView>> sorted =
+        new ArrayList<>(candidateFragments.entrySet());
+    sorted.sort(Map.Entry.comparingByKey());
+    String bestPeer = null;
+    AnchoredFragmentView bestFragment = null;
+    for (Map.Entry<String, AnchoredFragmentView> e : sorted) {
+      AnchoredFragmentView cand = e.getValue();
+      if (cand == null || cand.isEmpty()) {
+        continue;
+      }
+      if (cand.tipView().orElseThrow().slot() <= ourTip.slot()) {
+        continue; // (d) must be fresher by final slot
+      }
+      // Heavier-than-us (or equal-weight but strictly higher by legacy blocks) is required:
+      // never re-anchor OFF a heavier boosted chain onto a lighter one.
+      Optional<long[]> totals =
+          PerasChainOrder.normalizedTotalWeights(snapshot, ourFragment, cand);
+      boolean heavierOrEqual =
+          totals.isPresent()
+              && Long.compareUnsigned(totals.orElseThrow()[1], totals.orElseThrow()[0]) >= 0;
+      if (!heavierOrEqual) {
+        continue; // never re-anchor off our (possibly boosted) chain onto a lighter one
+      }
+      if (bestFragment == null
+          || UNRESTRICTED_PERAS_ORDER.preferCandidateOver(snapshot, bestFragment, cand)) {
+        bestPeer = e.getKey();
+        bestFragment = cand;
+      }
+    }
+    if (bestPeer == null) {
+      return Optional.empty();
+    }
+    return Optional.of(
+        new StaleForkReanchorDecision(
+            bestPeer, bestFragment.tipView().orElseThrow(), wallClockGap, droughtMillis));
+  }
+
+  /** Tip view of a fragment: its tip view, or an anchor-derived floor view when empty. */
+  private static SelectView tipViewOf(AnchoredFragmentView fragment) {
+    if (fragment.tipView().isPresent()) {
+      return fragment.tipView().orElseThrow();
+    }
+    long blockNo = fragment.anchorBlockNo();
+    long slot = fragment.anchor().map(p -> p.slot()).orElse(-1L);
+    return new SelectView(blockNo, slot, new byte[0], -1L, new byte[0]);
+  }
+
+  /** Peer → tip-view projection for the legacy folds (empty fragments contribute their floor). */
+  private static Map<String, SelectView> tipViewsOf(
+      Map<String, AnchoredFragmentView> candidateFragments) {
+    Map<String, SelectView> tips = new java.util.LinkedHashMap<>();
+    for (Map.Entry<String, AnchoredFragmentView> e : candidateFragments.entrySet()) {
+      if (e.getValue() != null) {
+        tips.put(e.getKey(), tipViewOf(e.getValue()));
+      }
+    }
+    return tips;
+  }
 
   // ============================================================ Fix 1: stale-own-fork adopt-side
   //                                                              re-anchor (fork-lock escape)

@@ -119,6 +119,45 @@ final class LateForgeSpinner {
       Supplier<ForgeSyncGate.BestCandidateTip> bestCandidate,
       boolean abandonOwnForkAtEqualHeight,
       ChainOrder order) {
+    return awaitForgeableTip(
+        leaderSlot,
+        maxSlotsBehind,
+        windowMillis,
+        wallClockSlot,
+        nowMillis,
+        tip,
+        bestCandidateBlockNo,
+        followingNetwork,
+        tipEvents,
+        ourTipView,
+        bestCandidate,
+        abandonOwnForkAtEqualHeight,
+        order,
+        null);
+  }
+
+  /**
+   * Peras Wave P2: as the overload above, plus the follower-published normalized boosts. When
+   * active, fork choice is the WEIGHTED gate (a shorter-but-heavier candidate skips; a
+   * longer-but-lighter one no longer blocks via the height-only pre-check) — the AUDIT of this
+   * class's raw-{@code blockNo} {@code onBestValidatedChain(t.blockNo(), bestBlockNo)} shortcut.
+   * Null/inactive boosts ⇒ the legacy overload behaviour bit-for-bit.
+   */
+  static Result awaitForgeableTip(
+      long leaderSlot,
+      long maxSlotsBehind,
+      long windowMillis,
+      LongSupplier wallClockSlot,
+      LongSupplier nowMillis,
+      Supplier<TipView> tip,
+      LongSupplier bestCandidateBlockNo,
+      boolean followingNetwork,
+      TipEvents tipEvents,
+      Supplier<SelectView> ourTipView,
+      Supplier<ForgeSyncGate.BestCandidateTip> bestCandidate,
+      boolean abandonOwnForkAtEqualHeight,
+      ChainOrder order,
+      Supplier<ForgeSyncGate.WeightedBoosts> weightedBoosts) {
     long start = nowMillis.getAsLong();
     long deadline = start + windowMillis;
     while (true) {
@@ -129,15 +168,32 @@ final class LateForgeSpinner {
       // both the slot and the block number from that single snapshot.
       TipView t = tip.get();
       long bestBlockNo = bestCandidateBlockNo.getAsLong();
-      boolean forkChoiceOk = ForgeSyncGate.onBestValidatedChain(t.blockNo(), bestBlockNo);
-      if (forkChoiceOk
-          && abandonOwnForkAtEqualHeight
+      ForgeSyncGate.WeightedBoosts boosts =
+          weightedBoosts == null ? null : weightedBoosts.get();
+      boolean forkChoiceOk;
+      if (boosts != null
+          && boosts.active()
           && ourTipView != null
           && bestCandidate != null
           && order != null) {
         ForgeSyncGate.BestCandidateTip best = bestCandidate.get();
-        if (best != null && best.view().blockNo() == t.blockNo()) {
-          forkChoiceOk = ForgeSyncGate.onBestValidatedChain(ourTipView.get(), best, true, order);
+        SelectView ours = ourTipView.get();
+        forkChoiceOk =
+            (best == null || ours == null)
+                ? ForgeSyncGate.onBestValidatedChain(t.blockNo(), bestBlockNo)
+                : ForgeSyncGate.onBestValidatedChain(
+                    ours, best, abandonOwnForkAtEqualHeight, order, boosts);
+      } else {
+        forkChoiceOk = ForgeSyncGate.onBestValidatedChain(t.blockNo(), bestBlockNo);
+        if (forkChoiceOk
+            && abandonOwnForkAtEqualHeight
+            && ourTipView != null
+            && bestCandidate != null
+            && order != null) {
+          ForgeSyncGate.BestCandidateTip best = bestCandidate.get();
+          if (best != null && best.view().blockNo() == t.blockNo()) {
+            forkChoiceOk = ForgeSyncGate.onBestValidatedChain(ourTipView.get(), best, true, order);
+          }
         }
       }
       ForgeAction action =

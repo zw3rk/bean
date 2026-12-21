@@ -18,6 +18,10 @@ package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.consensus.ChainOrder;
 import com.zw3rk.bean.consensus.SelectView;
+import com.zw3rk.bean.consensus.peras.AnchoredFragmentView;
+import com.zw3rk.bean.consensus.peras.FragmentPoint;
+import com.zw3rk.bean.consensus.peras.PerasChainOrder;
+import com.zw3rk.bean.consensus.peras.PerasWeightSnapshot;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
@@ -112,6 +116,14 @@ public final class SinglePeerForkReorg {
   private final ChainDb chainDb;
   private final ReorgCoordinator coordinator;
   private final ChainOrder order;
+
+  /**
+   * Peras Wave P2: live weight-snapshot source for the weighted {@code decide} branch. Defaults to
+   * {@link PerasWeightSnapshot#EMPTY} (legacy raw-{@code blockNo} decide, byte-identical) via the
+   * existing constructors; a {@code --peras} wiring supplies the cert-store-backed snapshot.
+   */
+  private final java.util.function.Supplier<PerasWeightSnapshot> perasSnapshots;
+
   private final SinglePeerValidationWindow validationWindow;
 
   /**
@@ -196,15 +208,58 @@ public final class SinglePeerForkReorg {
       boolean abandonOwnForkAtEqualHeight,
       SinglePeerValidationWindow validationWindow,
       long maxRetainedBytes) {
+    this(
+        chainDb,
+        ledger,
+        abandonOwnForkAtEqualHeight,
+        validationWindow,
+        maxRetainedBytes,
+        () -> PerasWeightSnapshot.EMPTY);
+  }
+
+  /**
+   * Peras Wave P2: as the package-visible test-seam constructor, plus the live weight snapshot.
+   * With an empty snapshot {@link #decide} is byte-identical to legacy.
+   */
+  public SinglePeerForkReorg(
+      ChainDb chainDb,
+      BlockSink ledger,
+      boolean abandonOwnForkAtEqualHeight,
+      SinglePeerValidationWindow validationWindow,
+      java.util.function.Supplier<PerasWeightSnapshot> perasSnapshots) {
+    this(
+        chainDb,
+        ledger,
+        abandonOwnForkAtEqualHeight,
+        validationWindow,
+        Math.multiplyExact((long) chainDb.maxRollbackDepth() + 1L, MAX_RETAINED_BYTES_PER_BLOCK),
+        perasSnapshots);
+  }
+
+  SinglePeerForkReorg(
+      ChainDb chainDb,
+      BlockSink ledger,
+      boolean abandonOwnForkAtEqualHeight,
+      SinglePeerValidationWindow validationWindow,
+      long maxRetainedBytes,
+      java.util.function.Supplier<PerasWeightSnapshot> perasSnapshots) {
     if (maxRetainedBytes < 0) {
       throw new IllegalArgumentException("maxRetainedBytes must be non-negative");
     }
     this.chainDb = chainDb;
     this.coordinator = new ReorgCoordinator(chainDb, ledger);
     this.order = ChainOrder.conway();
+    this.perasSnapshots =
+        perasSnapshots == null ? () -> PerasWeightSnapshot.EMPTY : perasSnapshots;
     this.validationWindow = validationWindow;
     this.abandonOwnForkAtEqualHeight = abandonOwnForkAtEqualHeight;
     this.maxRetainedBytes = maxRetainedBytes;
+  }
+
+  /** The live Peras weight snapshot (never null; EMPTY when Peras is off). */
+  PerasWeightSnapshot perasWeightSnapshot() {
+    PerasWeightSnapshot snapshot = perasSnapshots.get();
+    return snapshot == null ? PerasWeightSnapshot.EMPTY : snapshot;
   }
 
   /**
@@ -246,6 +301,8 @@ public final class SinglePeerForkReorg {
    * exactly that). A momentary skew vs the follow loop costs at most one wrong skip/forge decision,
    * which is harmless.
    */
+  // AUDIT (P2): deferring while ANY branch is buffered only SKIPS a forge (never adopts/abandons
+  // a chain), so it stays correct under --peras for heavier-shorter and lighter branches alike.
   public boolean forgeShouldDeferToNetworkBranch() {
     // A competing network branch buffered ⇒ our tip is an un-diffusable private fork the follow
     // loop
@@ -365,8 +422,19 @@ public final class SinglePeerForkReorg {
     long candBlockNo = branch.getLast().stored().blockNo();
     long ourTipBlockNo = chainDb.tip().map(StoredBlock::blockNo).orElse(-1L);
 
+    // Peras Wave P2 AUDIT: the raw-blockNo clauses below (longer wins / shorter refused /
+    // equal-height abandon) are correct ONLY with an empty snapshot. With boosts, a shorter
+    // branch can be heavier (must switch — legacy clause 1 would refuse it forever) and our
+    // equal-height tip can be heavier (legacy abandon would drop it for a lighter branch). The
+    // weighted pre-check decides whenever fragment views are buildable; the length-based k cap
+    // was already enforced at offer() (anchor depth), so CON-22 is unchanged. Unbuildable views
+    // (unparsed tip header) fall through to legacy exactly.
+    Optional<Boolean> weighted = weightedPrefer(candHeader);
+
     boolean prefer;
-    if (candBlockNo != ourTipBlockNo) {
+    if (weighted.isPresent()) {
+      prefer = weighted.get();
+    } else if (candBlockNo != ourTipBlockNo) {
       // Praos clause 1 — longest chain. Strictly longer wins; strictly shorter keeps ours. This is
       // era-agnostic (no header decode) and is the operative case for #114 (bean many blocks
       // behind). Applies to BOTH policies: a strictly-shorter network branch is refused even under
@@ -429,6 +497,100 @@ public final class SinglePeerForkReorg {
     } finally {
       reset();
     }
+  }
+
+  /**
+   * Peras Wave P2 weighted preference over the common anchor (the buffered branch's fork point):
+   * heavier total weight wins; lighter never abandons our (possibly boosted) tip — including
+   * under the equal-height producer abandon, which fires only at EQUAL total weight; equal weight
+   * defers to the legacy equal-height policy (abandon, else the Praos tiebreak). Empty when the
+   * snapshot is empty or a tip view cannot be projected (unparsed header) — the caller then runs
+   * the legacy clauses byte-for-byte.
+   */
+  private Optional<Boolean> weightedPrefer(BlockHeader candHeader) {
+    PerasWeightSnapshot snapshot = perasWeightSnapshot();
+    if (snapshot.isEmpty() || branch.isEmpty() || anchorHash == null) {
+      return Optional.empty();
+    }
+    Optional<AnchoredFragmentView> ours = ourSuffixView();
+    Optional<AnchoredFragmentView> cand = branchView();
+    if (ours.isEmpty() || cand.isEmpty()) {
+      return Optional.empty();
+    }
+    Optional<long[]> totals =
+        PerasChainOrder.normalizedTotalWeights(snapshot, ours.orElseThrow(), cand.orElseThrow());
+    if (totals.isEmpty()) {
+      return Optional.empty(); // same anchor by construction — defensive fall-through to legacy
+    }
+    long[] pair = totals.orElseThrow();
+    int cmp = Long.compareUnsigned(pair[1], pair[0]);
+    if (cmp > 0) {
+      return Optional.of(true); // heavier (incl. shorter-but-heavier): switch once validated
+    }
+    if (cmp < 0) {
+      return Optional.of(false); // lighter: never abandon our heavier chain for it
+    }
+    // Equal total weight: the legacy equal-height policy owns the tie (abandon the private fork,
+    // else the strict Praos VRF/opcert tiebreak).
+    return Optional.of(abandonOwnForkAtEqualHeight || tiebreakPrefersCandidate(candHeader));
+  }
+
+  /** Our suffix after the branch anchor, walked from ChainDb (bounded by the rollback depth). */
+  private Optional<AnchoredFragmentView> ourSuffixView() {
+    Optional<StoredBlock> anchor = chainDb.get(anchorHash);
+    if (anchor.isEmpty()) {
+      return Optional.empty();
+    }
+    FragmentPoint anchorPoint =
+        new FragmentPoint(
+            anchor.orElseThrow().slotNo(), anchor.orElseThrow().hash(), anchor.orElseThrow().blockNo());
+    List<FragmentPoint> points = new ArrayList<>();
+    byte[] cursor = anchorHash;
+    int cap = chainDb.maxRollbackDepth() + 1;
+    while (points.size() <= cap) {
+      Optional<StoredBlock> next = chainDb.next(cursor);
+      if (next.isEmpty()) {
+        break;
+      }
+      StoredBlock block = next.orElseThrow();
+      points.add(new FragmentPoint(block.slotNo(), block.hash(), block.blockNo()));
+      cursor = block.hash();
+    }
+    Optional<SelectView> tipView =
+        chainDb.tip().flatMap(t -> decodeView(t.header()));
+    if (points.isEmpty()) {
+      // Our tip IS the anchor: an empty suffix (its weight is the anchor block number).
+      return Optional.of(AnchoredFragmentView.emptyAt(Optional.of(anchorPoint)));
+    }
+    if (tipView.isEmpty()) {
+      return Optional.empty();
+    }
+    return Optional.of(new AnchoredFragmentView(Optional.of(anchorPoint), points, tipView));
+  }
+
+  /** The buffered branch as an anchored fragment view (anchor = the fork point on our chain). */
+  private Optional<AnchoredFragmentView> branchView() {
+    Optional<StoredBlock> anchor = chainDb.get(anchorHash);
+    if (anchor.isEmpty() || branch.isEmpty()) {
+      return Optional.empty();
+    }
+    FragmentPoint anchorPoint =
+        new FragmentPoint(
+            anchor.orElseThrow().slotNo(), anchor.orElseThrow().hash(), anchor.orElseThrow().blockNo());
+    List<FragmentPoint> points = new ArrayList<>(branch.size());
+    for (ReorgCoordinator.ForkBlock forkBlock : branch) {
+      ChainDb.Block stored = forkBlock.stored();
+      points.add(new FragmentPoint(stored.slotNo(), stored.hash(), stored.blockNo()));
+    }
+    BlockHeader lastHeader = branchHeaders.get(branchHeaders.size() - 1);
+    if (lastHeader == null) {
+      return Optional.empty();
+    }
+    Optional<SelectView> tipView = viewOf(lastHeader);
+    if (tipView.isEmpty()) {
+      return Optional.empty();
+    }
+    return Optional.of(new AnchoredFragmentView(Optional.of(anchorPoint), points, tipView));
   }
 
   /**

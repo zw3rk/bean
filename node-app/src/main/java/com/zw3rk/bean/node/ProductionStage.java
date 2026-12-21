@@ -570,6 +570,12 @@ final class ProductionStage {
                 MultiPeerFollower f = followerRef.get();
                 return f != null ? f.bestCandidateView() : null;
               },
+              // Peras Wave P2: follower-published normalized boosts for the weighted forge gates.
+              // INACTIVE until a --peras cert store feeds the snapshot (empty ⇒ legacy gates).
+              () -> {
+                MultiPeerFollower f = followerRef.get();
+                return f != null ? f.weightedBoosts() : ForgeSyncGate.WeightedBoosts.INACTIVE;
+              },
               // feat/partition-forge-veto: the follower's partition signal for the leader-only
               // forge
               // veto (behind -Dcardano.bean.forge.partitionVeto). HEALTHY when no follower exists
