@@ -168,7 +168,6 @@ final class BootConfigStage {
       // boot in this JVM inherits armed Peras state (the stores themselves close below).
       ProducerWiring.setPerasCertSupplierForForge(null);
       BlockValidator.installPerasCertEnforcement(false, null, null);
-      BlockValidator.installPerasLatestCertOnChainRoundSource(null);
       PerasDiffusionWiring.clearBootSession();
       perasMetricsRegistration.ifPresent(
           registration -> {
@@ -186,8 +185,8 @@ final class BootConfigStage {
    * Peras parameters from the Dijkstra genesis (H-2): the W41 genesis carries block-min slots
    * ({@code perasMinCandidateBlockAge}), boost weight ({@code perasCertBoost}), committee size,
    * safety margin and bootstrap round; the remaining fields (ignorance/cooldown/cert-max/
-   * arrival/quorum) have no genesis key and keep {@link PerasParams#DEFAULT_CONSENSUS}. Absent
-   * W41 values (or non-positive overrides) fall back cleanly per-field.
+   * arrival/quorum) have no genesis key and keep {@link PerasParams#DEFAULT_CONSENSUS}. Absent W41
+   * values (or non-positive overrides) fall back cleanly per-field.
    */
   static com.zw3rk.bean.consensus.peras.PerasParams perasParamsFromGenesis(
       Optional<com.zw3rk.bean.node.genesis.DijkstraGenesis> dijkstraGenesis) {
@@ -226,9 +225,9 @@ final class BootConfigStage {
 
   /**
    * Peras Wave P0 fail-closed gate: {@code --peras} without a Dijkstra genesis beside the shelley
-   * genesis refuses the boot, mirroring {@code --leios} (whose prototype resolution throws the
-   * same shape of refusal). Peras exists only on a Dijkstra-era network; booting it on a Conway
-   * genesis would half-arm a consensus feature with no parameters to run it.
+   * genesis refuses the boot, mirroring {@code --leios} (whose prototype resolution throws the same
+   * shape of refusal). Peras exists only on a Dijkstra-era network; booting it on a Conway genesis
+   * would half-arm a consensus feature with no parameters to run it.
    */
   static void requirePerasGenesis(boolean peras, boolean dijkstraGenesisPresent) {
     if (peras && !dijkstraGenesisPresent) {
@@ -681,7 +680,6 @@ final class BootConfigStage {
         }
         ProducerWiring.setPerasCertSupplierForForge(null);
         BlockValidator.installPerasCertEnforcement(false, null, null);
-        BlockValidator.installPerasLatestCertOnChainRoundSource(null);
         PerasDiffusionWiring.clearBootSession();
         com.zw3rk.bean.network.protocols.objectdiffusion.PerasSessionRegistry.clear();
         throw bootFailure;
@@ -700,7 +698,6 @@ final class BootConfigStage {
       // this JVM may have left installed (M-2 incl. the boot-session reference).
       ProducerWiring.setPerasCertSupplierForForge(null);
       BlockValidator.installPerasCertEnforcement(false, null, null);
-      BlockValidator.installPerasLatestCertOnChainRoundSource(null);
       PerasDiffusionWiring.clearBootSession();
       com.zw3rk.bean.network.protocols.objectdiffusion.PerasSessionRegistry.clear();
     }

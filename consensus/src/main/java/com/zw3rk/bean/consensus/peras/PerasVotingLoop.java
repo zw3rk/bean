@@ -24,26 +24,26 @@ import java.util.Optional;
 
 /**
  * The producer-side Peras voter (Wave P5): for one round, decide deterministically whether this
- * pool votes, sign exactly one vote, make it durable in {@link PerasOwnVoteWal} <em>before</em>
- * it becomes visible, and only then insert it into {@link PerasVoteStore} (which is where the
+ * pool votes, sign exactly one vote, make it durable in {@link PerasOwnVoteWal} <em>before</em> it
+ * becomes visible, and only then insert it into {@link PerasVoteStore} (which is where the
  * ObjectDiffusion outbound ticket announcement picks it up).
  *
- * <p>Strict durability order (the crash-safety contract): WAL lookup for {@code (roundNo,
- * poolId)} -> signing ({@link PerasBls} vote signature under {@code "VOTE:PERAS/LEDGER:V0"},
- * plus the 48-byte BLS VRF under {@code "VRF:PERAS/LEDGER:V0"} for a non-persistent seat) ->
- * WAL append ({@code force(true)} + parent-dir fsync inside the WAL) -> vote-store insert.
- * A crash between the WAL append and the store insert loses nothing: on restart
- * {@link #restoreActiveVotes(PerasRoundNo)} re-inserts the WAL's active-round votes, and the
- * next {@link #evaluate(Input)} for that round finds the identical WAL vote and re-ensures it
- * in the store instead of signing a second one. A conflicting WAL vote for the same round is
- * refused outright ({@link VotingOutcome.EquivocationRefused}) — this pool never signs or
- * diffuses two different votes in one round, ever.
+ * <p>Strict durability order (the crash-safety contract): WAL lookup for {@code (roundNo, poolId)}
+ * -> signing ({@link PerasBls} vote signature under {@code "VOTE:PERAS/LEDGER:V0"}, plus the
+ * 48-byte BLS VRF under {@code "VRF:PERAS/LEDGER:V0"} for a non-persistent seat) -> WAL append
+ * ({@code force(true)} + parent-dir fsync inside the WAL) -> vote-store insert. A crash between the
+ * WAL append and the store insert loses nothing: on restart {@link
+ * #restoreActiveVotes(PerasRoundNo)} re-inserts the WAL's active-round votes, and the next {@link
+ * #evaluate(Input)} for that round finds the identical WAL vote and re-ensures it in the store
+ * instead of signing a second one. A conflicting WAL vote for the same round is refused outright
+ * ({@link VotingOutcome.EquivocationRefused}) — this pool never signs or diffuses two different
+ * votes in one round, ever.
  *
  * <p>Lock discipline (CON4-3): the epoch context is resolved through {@link
  * PerasEpochContextResolver} without holding any store lock, and no store monitor is held while
  * user/caller code runs. The one-round trigger is synchronous and single-threaded by caller
- * contract (the forge/round ticker drives it); concurrent {@code evaluate} calls for the same
- * round are additionally fenced by the WAL's own synchronized record path.
+ * contract (the forge/round ticker drives it); concurrent {@code evaluate} calls for the same round
+ * are additionally fenced by the WAL's own synchronized record path.
  *
  * <p>Zero key leakage: the secret key is only ever handed to {@link PerasBls} signing calls;
  * outcomes and metrics never carry it (see {@link PerasVoterCredentials#toString()}).
@@ -92,8 +92,8 @@ public final class PerasVotingLoop {
     }
 
     /**
-     * The WAL already holds a different own vote for this round: signing/diffusing the
-     * attempted candidate would equivocate, so nothing was signed and nothing was diffused.
+     * The WAL already holds a different own vote for this round: signing/diffusing the attempted
+     * candidate would equivocate, so nothing was signed and nothing was diffused.
      */
     record EquivocationRefused(PerasVote existingVote, PerasBoostedBlock attemptedBlock)
         implements VotingOutcome {
@@ -110,11 +110,11 @@ public final class PerasVotingLoop {
   }
 
   /**
-   * One round's trigger inputs, derived by the caller from its chain tip/store state: the
-   * candidate block (the preferred-chain block at the {@link PerasVotingRules} horizon), the
-   * latest on-chain cert round, and the VR-1A/VR-1B provenance of the latest cert seen
-   * (arrival slot, its round-start slot, and whether the candidate extends its boosted block).
-   * With no cert seen yet the provenance fields are ignored (Origin-seen path).
+   * One round's trigger inputs, derived by the caller from its chain tip/store state: the candidate
+   * block (the preferred-chain block at the {@link PerasVotingRules} horizon), the latest on-chain
+   * cert round, and the VR-1A/VR-1B provenance of the latest cert seen (arrival slot, its
+   * round-start slot, and whether the candidate extends its boosted block). With no cert seen yet
+   * the provenance fields are ignored (Origin-seen path).
    */
   public record Input(
       PerasRoundNo currRoundNo,
@@ -160,7 +160,6 @@ public final class PerasVotingLoop {
   private final PerasParams params;
   private final PerasBootstrapPolicy bootstrapPolicy;
   private final PerasEpochContextResolver resolver;
-  private final PerasCertStore certStore;
   private final PerasVoteStore voteStore;
   private final PerasOwnVoteWal ownVoteWal;
   private final PerasMetrics metrics;
@@ -170,7 +169,6 @@ public final class PerasVotingLoop {
       PerasParams params,
       PerasBootstrapPolicy bootstrapPolicy,
       PerasEpochContextResolver resolver,
-      PerasCertStore certStore,
       PerasVoteStore voteStore,
       PerasOwnVoteWal ownVoteWal,
       PerasMetrics metrics) {
@@ -178,10 +176,26 @@ public final class PerasVotingLoop {
     this.params = Objects.requireNonNull(params, "params");
     this.bootstrapPolicy = Objects.requireNonNull(bootstrapPolicy, "bootstrapPolicy");
     this.resolver = Objects.requireNonNull(resolver, "resolver");
-    this.certStore = Objects.requireNonNull(certStore, "certStore");
     this.voteStore = Objects.requireNonNull(voteStore, "voteStore");
     this.ownVoteWal = Objects.requireNonNull(ownVoteWal, "ownVoteWal");
     this.metrics = Objects.requireNonNull(metrics, "metrics");
+  }
+
+  /**
+   * R2 L-3.1: legacy delegating constructor — {@code certStore} was held but never read after H-6
+   * moved latest-cert provenance into {@link Input}; it is accepted and ignored so existing call
+   * sites keep compiling. Prefer the cert-store-free canonical constructor.
+   */
+  public PerasVotingLoop(
+      PerasVoterCredentials credentials,
+      PerasParams params,
+      PerasBootstrapPolicy bootstrapPolicy,
+      PerasEpochContextResolver resolver,
+      PerasCertStore certStore,
+      PerasVoteStore voteStore,
+      PerasOwnVoteWal ownVoteWal,
+      PerasMetrics metrics) {
+    this(credentials, params, bootstrapPolicy, resolver, voteStore, ownVoteWal, metrics);
   }
 
   /** L-1: only the PUBLIC pool id is exposed — never the credentials (secret key) holder. */
@@ -197,8 +211,8 @@ public final class PerasVotingLoop {
   /**
    * Evaluate one round and, when every gate passes, cast this pool's vote durably.
    *
-   * @throws IOException when the WAL append/fsync fails (the vote is then NOT in the store and
-   *     must not be assumed cast; the caller retries the round after reopening the WAL)
+   * @throws IOException when the WAL append/fsync fails (the vote is then NOT in the store and must
+   *     not be assumed cast; the caller retries the round after reopening the WAL)
    */
   public VotingOutcome evaluate(Input input) throws IOException {
     Objects.requireNonNull(input, "input");
@@ -240,6 +254,7 @@ public final class PerasVotingLoop {
         // seat may now belong to an honest peer, and blind re-injection would poison its seat
         // and falsely flag it an equivocator.
         if (existingVote.seatIndex() != seat.index()
+            || !java.util.Arrays.equals(seat.poolId(), existing.get().poolId())
             || !PerasVoteVerifier.verify(context, existingVote).valid()) {
           return skipped(
               SkipReason.VOTING_RULES_DENIED,
@@ -256,9 +271,13 @@ public final class PerasVotingLoop {
           metrics.voteCast();
           return new VotingOutcome.Voted(existingVote, true, outcome.admission());
         }
-        // H-6: duplicate replays and store rejections are NOT fresh casts.
+        // H-6/R2 L-3.1: duplicate replays and store rejections are NOT fresh casts. An
+        // identical vote already in the store is the idempotent already-voted case, distinct
+        // from a rules denial.
         return skipped(
-            SkipReason.VOTING_RULES_DENIED,
+            outcome.admission() == PerasVoteStore.Admission.DUPLICATE_IDENTICAL
+                ? SkipReason.ALREADY_VOTED_IN_ROUND
+                : SkipReason.VOTING_RULES_DENIED,
             "WAL vote restore not freshly admitted: " + outcome.admission());
       }
       metrics.equivocationGuardTriggered();
@@ -354,11 +373,11 @@ public final class PerasVotingLoop {
   }
 
   /**
-   * Re-insert every WAL-retained own vote at rounds {@code >= minRound} into the vote store
-   * (boot restoration after a crash between WAL fsync and diffusion). Idempotent: votes the
-   * store already holds are duplicates and stay counted once. Votes the store refuses (round
-   * aged out of its admission window, or a peer vote for this seat arrived first and the store
-   * keeps that first vote) are skipped, never double-counted.
+   * Re-insert every WAL-retained own vote at rounds {@code >= minRound} into the vote store (boot
+   * restoration after a crash between WAL fsync and diffusion). Idempotent: votes the store already
+   * holds are duplicates and stay counted once. Votes the store refuses (round aged out of its
+   * admission window, or a peer vote for this seat arrived first and the store keeps that first
+   * vote) are skipped, never double-counted.
    *
    * @return how many WAL votes are now present in the store (newly admitted + already present)
    */
@@ -379,6 +398,14 @@ public final class PerasVotingLoop {
       var resolved = resolver.resolve(stored.roundNo());
       if (!(resolved instanceof PerasEpochContextResolver.ResolveResult.Found found)
           || !found.context().contains(stored.roundNo())
+          // R2 L-2: the seat at the vote's index must belong to the pool the WAL recorded —
+          // two pools sharing a BLS key that swapped seats across a reorg must not inherit
+          // each other's WAL vote on signature validity alone.
+          || found.context().committee().seats().stream()
+              .filter(s -> s.index() == stored.vote().seatIndex())
+              .findFirst()
+              .map(seat -> !java.util.Arrays.equals(seat.poolId(), stored.poolId()))
+              .orElse(true)
           || !PerasVoteVerifier.verify(found.context(), stored.vote()).valid()) {
         continue;
       }

@@ -24,9 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
-import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.NonSegregatedBlockBody;
-import com.zw3rk.bean.consensus.SelectView;
 import com.zw3rk.bean.consensus.leios.DijkstraBlock;
 import com.zw3rk.bean.consensus.peras.PerasBoostedBlock;
 import com.zw3rk.bean.consensus.peras.PerasCert;
@@ -44,9 +42,10 @@ import com.zw3rk.bean.consensus.peras.PerasVoteVerifier;
 import com.zw3rk.bean.consensus.peras.PerasWeight;
 import com.zw3rk.bean.consensus.peras.PerasWfa;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
+import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.crypto.BlsVote;
-import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Nonce;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.network.protocols.Point;
@@ -74,10 +73,10 @@ import org.junit.jupiter.api.io.TempDir;
 
 /**
  * Wave P5 neon#xhigh remediation regressions (node-app side): C-2 BlockValidator
- * future/expired/regressing cert gate, M-1 strict CBOR slot + instance-override null
- * semantics, C-3 ProducerWiring/ForgeLoop slot latch TOCTOU, H-5 openSession lock-leak,
- * M-3 atomic inclusion view (Origin pruning), C-4 RelativeTime arrival clock + settled-tip
- * GC + epoch provisioning surface, and H-7 attachBootFollower/closePerasSession lifecycle.
+ * future/expired/regressing cert gate, M-1 strict CBOR slot + instance-override null semantics, C-3
+ * ProducerWiring/ForgeLoop slot latch TOCTOU, H-5 openSession lock-leak, M-3 atomic inclusion view
+ * (Origin pruning), C-4 RelativeTime arrival clock + settled-tip GC + epoch provisioning surface,
+ * and H-7 attachBootFollower/closePerasSession lifecycle.
  */
 class PerasRemediationNodeTest {
 
@@ -94,7 +93,6 @@ class PerasRemediationNodeTest {
   @AfterEach
   void clearStatics() {
     BlockValidator.installPerasCertEnforcement(false, null, null);
-    BlockValidator.installPerasLatestCertOnChainRoundSource(null);
     ProducerWiring.setPerasCertSupplierForForge(null);
     var session = PerasDiffusionWiring.bootSession();
     if (session != null) {
@@ -188,7 +186,7 @@ class PerasRemediationNodeTest {
   // ---- C-2: future / expired / regressing in-body certs fail closed ----------------------------
 
   @Test
-  void c2FutureExpiredAndRegressingCertsFailClosed() throws Exception {
+  void c2FutureExpiredFailClosedAndRegressingPassesFetch() throws Exception {
     var committee = committee();
     var resolver = resolver(committee);
     BlockView genuine = genuine();
@@ -212,18 +210,18 @@ class PerasRemediationNodeTest {
     String expiredMsg = refusal(expiredValidator, expiredView);
     assertTrue(expiredMsg.contains("expired"), expiredMsg);
 
-    // Regressing cert: valid round-0 cert but latest on-chain is already at the block round.
+    // R2 NEW C-1: a regressing-looking cert (round 0 in a block at blockRound) PASSES
+    // fetch-time validation — monotonicity is branch-scoped and enforced at fold time by
+    // LedgerStateTracker, never against the adopted live tip here (which would reject
+    // legitimate competing forks fetched before any rollback).
     var regressingValidator = enforcing(expiredView);
-    regressingValidator.setPerasCertEnforcement(true, resolver, new PerasCertVerifier(LARGE_EXPIRY));
-    regressingValidator.setPerasLatestCertOnChainRoundSource(
-        () -> Optional.of(new PerasRoundNo(blockRound)));
-    String regressingMsg = refusal(regressingValidator, expiredView);
-    assertTrue(regressingMsg.contains("regressing"), regressingMsg);
+    regressingValidator.setPerasCertEnforcement(
+        true, resolver, new PerasCertVerifier(LARGE_EXPIRY));
+    regressingValidator.judgeBlockBodySize(expiredView, pointOf(expiredView)); // must not throw
 
-    // Control: same cert, nothing on chain yet, generous expiry — passes the gate.
+    // Control: same cert, generous expiry — passes the gate.
     var okValidator = enforcing(expiredView);
     okValidator.setPerasCertEnforcement(true, resolver, new PerasCertVerifier(LARGE_EXPIRY));
-    okValidator.setPerasLatestCertOnChainRoundSource(Optional::empty);
     okValidator.judgeBlockBodySize(expiredView, pointOf(expiredView)); // must not throw
   }
 
@@ -470,5 +468,4 @@ class PerasRemediationNodeTest {
         "cert store closed by closePerasSession");
     chainDb.close();
   }
-
 }

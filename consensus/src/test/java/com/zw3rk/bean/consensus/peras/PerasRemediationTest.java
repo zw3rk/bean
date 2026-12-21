@@ -39,11 +39,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * Wave P5 neon#xhigh remediation regressions (consensus side): C-1 atomic {@code
- * RoundSnapshot} vs the bounded equivocation ring, H-3 WAL re-verification across an
- * epoch-boundary seat reassignment, H-4 duplicate-BLS-key Sybil dedup, H-6 atomic {@code
- * LatestCertSeen} + pre-WAL future-slot refusal, the H-7 non-persistent VRF seat
- * end-to-end path, and L-1/L-2 hygiene.
+ * Wave P5 neon#xhigh remediation regressions (consensus side): C-1 atomic {@code RoundSnapshot} vs
+ * the bounded equivocation ring, H-3 WAL re-verification across an epoch-boundary seat
+ * reassignment, H-4 duplicate-BLS-key Sybil dedup, H-6 atomic {@code LatestCertSeen} + pre-WAL
+ * future-slot refusal, the H-7 non-persistent VRF seat end-to-end path, and L-1/L-2 hygiene.
  */
 class PerasRemediationTest {
 
@@ -290,6 +289,82 @@ class PerasRemediationTest {
     }
   }
 
+  // ---- R2 L-2/L-3.1: WAL seat poolId check + distinct already-voted skip ------------------------
+
+  @Test
+  void l2SharedBlsKeyPoolsSwappingSeatsDoNotInheritEachOthersWalVote(@TempDir Path tmp)
+      throws Exception {
+    // Pools 2 and 3 SHARE one BLS secret; stakes put pool2 at seat 2, pool3 at seat 3.
+    BigInteger shared = secretKey(2);
+    BigInteger[] secrets = {secretKey(0), secretKey(1), shared, shared, secretKey(4)};
+    var committee = committee(new long[] {400, 350, 150, 60, 40}, secrets);
+    int seat2 = committee.seatByPoolId(poolId(2)).orElseThrow().index();
+    assertEquals(2, seat2, "precondition: pool2 holds seat 2");
+    var candidate = PerasBoostedBlock.origin();
+    var seat2Vote =
+        PerasVoteVerifier.forgeVoteIfEligible(
+                committee, seat2, shared, PerasRoundNo.ZERO, candidate)
+            .orElseThrow();
+    // Crypto verifies (shared key) — only the poolId check can refuse it for pool3.
+    assertTrue(PerasVoteVerifier.verify(context(committee), seat2Vote).valid());
+
+    var wal = PerasOwnVoteWal.open(tmp.resolve("wal"));
+    var resolver = new PerasEpochContextResolver(context(committee));
+    var votes = voteStore(resolver);
+    try (PerasCertStore certs = PerasCertStore.open(tmp.resolve("certs"), PARAMS)) {
+      // WAL attributes the seat-2 vote to pool3 (the seat swap misattribution).
+      wal.recordOwnVote(poolId(3), seat2Vote);
+      var loop =
+          new PerasVotingLoop(
+              new PerasVoterCredentials(poolId(3), shared),
+              PARAMS,
+              PerasBootstrapPolicy.fromParams(PARAMS),
+              resolver,
+              votes,
+              wal,
+              new PerasMetrics());
+      assertEquals(0, loop.restoreActiveVotes(PerasRoundNo.ZERO), "poolId mismatch refuses");
+      assertFalse(votes.containsVote(PerasRoundNo.ZERO, seat2));
+    } finally {
+      votes.close();
+      wal.close();
+    }
+  }
+
+  @Test
+  void l31DuplicateWalReplaySkipsAsAlreadyVoted(@TempDir Path tmp) throws Exception {
+    var committee = committee();
+    var resolver = new PerasEpochContextResolver(context(committee));
+    var wal = PerasOwnVoteWal.open(tmp.resolve("wal"));
+    var votes = voteStore(resolver);
+    try (PerasCertStore certs = PerasCertStore.open(tmp.resolve("certs"), PARAMS)) {
+      var metrics = new PerasMetrics();
+      var loop =
+          new PerasVotingLoop(
+              new PerasVoterCredentials(poolId(0), secretKey(0)),
+              PARAMS,
+              PerasBootstrapPolicy.fromParams(PARAMS),
+              resolver,
+              votes,
+              wal,
+              metrics);
+      var input =
+          PerasVotingLoop.Input.of(PerasRoundNo.ZERO, PerasBoostedBlock.origin(), Optional.empty());
+      assertTrue(loop.evaluate(input).voted(), "first evaluation casts");
+      var replay = loop.evaluate(input);
+      assertFalse(replay.voted());
+      var skipped =
+          org.junit.jupiter.api.Assertions.assertInstanceOf(
+              PerasVotingLoop.VotingOutcome.Skipped.class, replay);
+      assertEquals(PerasMetrics.SkipReason.ALREADY_VOTED_IN_ROUND, skipped.reason());
+      assertEquals(1, metrics.votingSkippedCount(PerasMetrics.SkipReason.ALREADY_VOTED_IN_ROUND));
+      assertEquals(1, metrics.votesCast(), "replay is not a fresh cast");
+    } finally {
+      votes.close();
+      wal.close();
+    }
+  }
+
   // ---- H-6: pre-WAL future-slot refusal + atomic LatestCertSeen --------------------------------
 
   @Test
@@ -488,7 +563,8 @@ class PerasRemediationTest {
         Arrays.equals(poolId(0), a.poolId()), "public poolId() returns the defensive copy");
   }
 
-  // ---- L-2: unsigned candidate ordering ----------------------------------------------------------
+  // ---- L-2: unsigned candidate ordering
+  // ----------------------------------------------------------
 
   @Test
   void l2CandidateOrderIsOriginThenUnsignedSlotThenUnsignedHash() throws Exception {

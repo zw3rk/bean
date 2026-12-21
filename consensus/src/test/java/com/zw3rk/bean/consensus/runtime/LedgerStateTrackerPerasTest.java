@@ -19,18 +19,26 @@ package com.zw3rk.bean.consensus.runtime;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.peras.PerasRoundNo;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.StakeSnapshot;
+import com.zw3rk.bean.ledger.conway.TickedLedgerView;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
 
 /**
- * Wave P5 neon#xhigh C-2/H-2 tracker coupling: fold-time monotonic recording (an older cert at
- * a later slot never regresses {@code latestPerasCertOnChainRound}), multi-block rollback
- * restoring the prior maximum, snapshot seeding of the settled baseline, and compaction
- * advancing the baseline while bounding the in-RAM map.
+ * Wave P5 neon#xhigh C-2/H-2 tracker coupling: fold-time monotonic recording (an older cert at a
+ * later slot never regresses {@code latestPerasCertOnChainRound}), multi-block rollback restoring
+ * the prior maximum, snapshot seeding of the settled baseline, and compaction advancing the
+ * baseline while bounding the in-RAM map.
  */
 class LedgerStateTrackerPerasTest {
 
@@ -113,6 +121,104 @@ class LedgerStateTrackerPerasTest {
     assertEquals(round(3), tracker.latestPerasCertOnChainRound());
     assertTrue(
         tracker.latestPerasCertOnChainRound().isPresent(), "settled baseline survives rollback");
+  }
+
+  // ---- R2 NEW C-2: dry-run gate, outside-monitor drain, cross-epoch rollback ------------------
+
+  private static LedgerStateTracker epochTracker() {
+    var state = new LedgerState();
+    var empty = new StakeSnapshot(Map.of(), Map.of());
+    state.seedSnapshots(empty, empty, empty, 0L);
+    var tracker = new LedgerStateTracker(state, EpochSchedule.fromGenesis(100L));
+    tracker.setPerasTrackingEnabled(true);
+    return tracker;
+  }
+
+  private static byte[] conwayBlock() {
+    var header =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeArrayHeader(10)
+            .writeUInt(1)
+            .writeUInt(1)
+            .writeBytes(new byte[32])
+            .writeBytes(new byte[32])
+            .writeBytes(new byte[32])
+            .writeArrayHeader(2)
+            .writeBytes(new byte[64])
+            .writeBytes(new byte[80])
+            .writeUInt(1)
+            .writeBytes(new byte[32])
+            .writeArrayHeader(4)
+            .writeBytes(new byte[32])
+            .writeUInt(0)
+            .writeUInt(0)
+            .writeBytes(new byte[64])
+            .writeArrayHeader(2)
+            .writeUInt(9)
+            .writeUInt(0)
+            .writeBytes(new byte[448])
+            .toByteArray();
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeUInt(BlockView.CONWAY_BLOCK)
+        .writeArrayHeader(5)
+        .writeEncoded(header)
+        .writeArrayHeader(0)
+        .writeArrayHeader(0)
+        .writeMapHeader(0)
+        .writeArrayHeader(0)
+        .toByteArray();
+  }
+
+  @Test
+  void dryRunCrossingEpochDoesNotFirePerasHook() {
+    var tracker = epochTracker();
+    var fired = new AtomicBoolean(false);
+    tracker.setPerasEpochTransitionHook(
+        (java.util.function.Consumer<LedgerStateTracker.PerasEpochSnapshot>)
+            snap -> fired.set(true));
+    var request =
+        new TickedLedgerView.Request(100L, false, List.of(), List.of(), List.of(), List.of());
+    tracker.tickedView(request);
+    tracker.flushPendingPerasEpochTransition();
+    assertTrue(!fired.get(), "tickedView dry run must never provision live Peras contexts");
+    assertEquals(0L, tracker.ledgerState().currentEpoch(), "dry transition undone");
+  }
+
+  @Test
+  void liveEpochTransitionCapturesSnapshotAndFlushesOutsideMonitor() {
+    var tracker = epochTracker();
+    var seen = new ArrayList<LedgerStateTracker.PerasEpochSnapshot>();
+    var heldLock = new AtomicBoolean(true);
+    tracker.setPerasEpochTransitionHook(
+        (java.util.function.Consumer<LedgerStateTracker.PerasEpochSnapshot>)
+            snap -> {
+              seen.add(snap);
+              heldLock.set(Thread.holdsLock(tracker));
+            });
+    tracker.advanceEpochTo(100L);
+    assertEquals(1L, tracker.ledgerState().currentEpoch());
+    assertTrue(seen.isEmpty(), "hook captured, not run under the monitor");
+    tracker.flushPendingPerasEpochTransition();
+    assertEquals(1, seen.size());
+    assertEquals(1L, seen.get(0).epoch());
+    assertTrue(!heldLock.get(), "provisioning runs outside LedgerStateTracker monitor");
+  }
+
+  @Test
+  void crossEpochRollbackReprovisionsRolledBackEpoch() {
+    var tracker = epochTracker();
+    var epochs = new ArrayList<Long>();
+    tracker.setPerasEpochTransitionHook(
+        (java.util.function.Consumer<LedgerStateTracker.PerasEpochSnapshot>)
+            snap -> epochs.add(snap.epoch()));
+    tracker.applyBlock(point(50), conwayBlock());
+    tracker.applyBlock(point(100), conwayBlock());
+    assertEquals(List.of(1L), epochs, "entering epoch 1 provisioned");
+    tracker.rollbackTo(point(50));
+    assertEquals(0L, tracker.ledgerState().currentEpoch());
+    assertEquals(List.of(1L, 0L), epochs, "cross-epoch rollback re-provisions epoch 0");
   }
 
   @Test

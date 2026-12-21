@@ -27,40 +27,40 @@ import com.zw3rk.bean.consensus.peras.PerasVoteStore;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.MuxChannel;
-import java.util.Collections;
-import java.util.Map;
-import java.util.WeakHashMap;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.node.perf.MetricsSections;
+import java.util.Collections;
+import java.util.Map;
 import java.util.Objects;
+import java.util.WeakHashMap;
 import java.util.function.BooleanSupplier;
 
 /**
- * Wave P4 N2N wiring for Peras ObjectDiffusion (PERAS_CERT 16 / PERAS_VOTE 17): spawns the
- * inbound (initiator) and outbound (responder) drivers on a negotiated connection, and registers
- * the {@link PerasMetrics} Prometheus section.
+ * Wave P4 N2N wiring for Peras ObjectDiffusion (PERAS_CERT 16 / PERAS_VOTE 17): spawns the inbound
+ * (initiator) and outbound (responder) drivers on a negotiated connection, and registers the {@link
+ * PerasMetrics} Prometheus section.
  *
  * <p><b>Flag-off safety is structural:</b> both starters return {@code false} and spawn nothing
- * unless {@link Mux#acceptedPerasSupport()} — which itself requires the local {@code --peras}
- * offer AND the remote's support on a field-carrying version. With {@code --peras} off (the
- * default) no session is ever constructed, the handshake offers {@code perasSupport=false}, and
- * SDUs on 16/17 tear the connection down at the mux exactly as before this wave. Egress classes
- * are the mux's {@code EgressPriority} mapping (cert {@code PERAS_CERT}, vote {@code ELEVATED},
- * both strictly below HIGH ChainSync/KeepAlive).
+ * unless {@link Mux#acceptedPerasSupport()} — which itself requires the local {@code --peras} offer
+ * AND the remote's support on a field-carrying version. With {@code --peras} off (the default) no
+ * session is ever constructed, the handshake offers {@code perasSupport=false}, and SDUs on 16/17
+ * tear the connection down at the mux exactly as before this wave. Egress classes are the mux's
+ * {@code EgressPriority} mapping (cert {@code PERAS_CERT}, vote {@code ELEVATED}, both strictly
+ * below HIGH ChainSync/KeepAlive).
  *
  * <p>Driver threads are virtual; a protocol violation inside a driver records the violation and
- * closes the mux itself (see the ObjectDiffusion drivers), so this wiring only supervises
- * thread exit and the peer gauges. The composition root ({@code BootConfigStage}) opens the
- * boot session via {@link #openSession} and installs it in the {@code PerasSessionRegistry}
- * when {@code --peras} is on; connection paths consult the registry. Epoch <em>contexts</em>
- * (committees per epoch) are provisioned by {@code LedgerStage} from the live ledger state
- * (nonces + pool distributions + 96-byte BLS keys, read outside the lock-free resolver) at
- * boot and on every epoch transition via {@link Session#provisionEpochContexts}, which also
- * re-runs cryptographically-verified WAL restore (C-4). Until a context resolves admission
- * cleanly defers every object. Producer voting/aggregation scheduling ({@code
- * PerasVotingLoop}/{@code PerasCertAggregator}) has no CLI voter-key provisioning yet and is
- * therefore NOT scheduled in production — the cert-inclusion/validator/diffusion surface is
- * live, but a pool only votes once a composition-root caller supplies its credentials.
+ * closes the mux itself (see the ObjectDiffusion drivers), so this wiring only supervises thread
+ * exit and the peer gauges. The composition root ({@code BootConfigStage}) opens the boot session
+ * via {@link #openSession} and installs it in the {@code PerasSessionRegistry} when {@code --peras}
+ * is on; connection paths consult the registry. Epoch <em>contexts</em> (committees per epoch) are
+ * provisioned by {@code LedgerStage} from the live ledger state (nonces + pool distributions +
+ * 96-byte BLS keys, read outside the lock-free resolver) at boot and on every epoch transition via
+ * {@link Session#provisionEpochContexts}, which also re-runs cryptographically-verified WAL restore
+ * (C-4). Until a context resolves admission cleanly defers every object. Producer
+ * voting/aggregation scheduling ({@code PerasVotingLoop}/{@code PerasCertAggregator}) has no CLI
+ * voter-key provisioning yet and is therefore NOT scheduled in production — the
+ * cert-inclusion/validator/diffusion surface is live, but a pool only votes once a composition-root
+ * caller supplies its credentials.
  */
 public final class PerasDiffusionWiring {
 
@@ -68,11 +68,11 @@ public final class PerasDiffusionWiring {
 
   /**
    * Live Peras muxes and their per-mux state (M-4 / NEW CRITICAL-1 / NEW HIGH-2): cert+vote x
-   * initiator+responder share one record per mux, so a duplex connection counts as ONE active
-   * peer and {@code peerDisconnected} fires only when every Peras driver on that mux has exited.
-   * The record also makes a duplicate {@code startInitiator}/{@code startResponder} on the same
-   * mux an atomic no-op (belt-and-suspenders against a caller that starts a direction twice,
-   * e.g. {@code N2nDuplex.start} plus an explicit starter at the call site).
+   * initiator+responder share one record per mux, so a duplex connection counts as ONE active peer
+   * and {@code peerDisconnected} fires only when every Peras driver on that mux has exited. The
+   * record also makes a duplicate {@code startInitiator}/{@code startResponder} on the same mux an
+   * atomic no-op (belt-and-suspenders against a caller that starts a direction twice, e.g. {@code
+   * N2nDuplex.start} plus an explicit starter at the call site).
    */
   private static final Map<Mux, PeerState> ACTIVE_PEERS =
       Collections.synchronizedMap(new WeakHashMap<>());
@@ -81,15 +81,16 @@ public final class PerasDiffusionWiring {
   private static final class PeerState {
     boolean initiatorStarted;
     boolean responderStarted;
+
     /** Exact number of drivers actually spawned and not yet exited (2 per direction). */
     int activeDrivers;
   }
 
   /**
-   * A live Peras diffusion session: the durable cert store, the vote store, the own-vote WAL
-   * (when boot-opened; {@code null} for hand-built test sessions), the epoch-context resolver,
-   * the admission pipeline over them, and the P5 boot-restoration state (restored own-vote
-   * count, chain-relative arrival slot, follower wakeup hook, on-chain cert-round source).
+   * A live Peras diffusion session: the durable cert store, the vote store, the own-vote WAL (when
+   * boot-opened; {@code null} for hand-built test sessions), the epoch-context resolver, the
+   * admission pipeline over them, and the P5 boot-restoration state (restored own-vote count,
+   * chain-relative arrival slot, follower wakeup hook, on-chain cert-round source).
    */
   public static final class Session {
     private final PerasCertStore certStore;
@@ -98,27 +99,67 @@ public final class PerasDiffusionWiring {
     private final com.zw3rk.bean.consensus.peras.PerasEpochContextResolver resolver;
     private final com.zw3rk.bean.consensus.peras.PerasOwnVoteWal ownVoteWal;
     private final PerasParams params;
+
     /**
      * C-4 chain-relative arrival clock: nanoseconds since the chain's {@code SystemStart}
      * (RelativeTime), fed to admission's VR-1A clock. Backed by the composition root's {@code
-     * SlotClock} supplier in production ({@code Duration.between(systemStart, now).toNanos()});
-     * the cell fallback is only for hand-built test sessions. NEVER a slot counter and never a
+     * SlotClock} supplier in production ({@code Duration.between(systemStart, now).toNanos()}); the
+     * cell fallback is only for hand-built test sessions. NEVER a slot counter and never a
      * JVM-local {@code nanoTime}.
      */
-    private final java.util.concurrent.atomic.AtomicLong arrivalNanosCell =
-        new java.util.concurrent.atomic.AtomicLong();
-    private volatile java.util.function.LongSupplier arrivalRelativeNanosOverride;
+    private final java.util.concurrent.atomic.AtomicLong arrivalNanosCell;
 
-    /** The chain-relative arrival-nanos supplier admission reads (C-4). */
+    /**
+     * R2 NEW H-1: THE single arrival clock shared with {@link PerasObjectAdmission} (and the cert
+     * aggregator). Admission reads {@code () -> arrivalClockRef.get().getAsLong()}, so {@link
+     * #setArrivalRelativeNanos} and {@link #setChainArrivalSlot} both take effect on the very next
+     * admission — previously the session copied the shared cell's initial {@code 0L} into a private
+     * cell and admission kept reading the orphaned cell forever.
+     */
+    private final java.util.concurrent.atomic.AtomicReference<java.util.function.LongSupplier>
+        arrivalClockRef;
+
+    private volatile EpochNonceView epochNonceView;
+    private volatile boolean closed;
+
+    /** The chain-relative arrival-nanos supplier admission reads (C-4/R2 H-1: live-ref view). */
     public java.util.function.LongSupplier arrivalRelativeNanos() {
-      var override = arrivalRelativeNanosOverride;
-      return override != null ? override : arrivalNanosCell::get;
+      return () -> arrivalClockRef.get().getAsLong();
     }
 
     /** Wire the production RelativeTime supplier (SlotClock-backed; tests pass deterministic). */
     public void setArrivalRelativeNanos(java.util.function.LongSupplier supplier) {
-      this.arrivalRelativeNanosOverride = supplier;
+      arrivalClockRef.set(supplier != null ? supplier : arrivalNanosCell::get);
     }
+
+    /**
+     * R2 NEW C-2: the topology-appropriate epoch-nonce view resolved by FinishStage (live after
+     * LedgerStage's boot provisioning), late-bound so epoch provisioning reads the CURRENT view
+     * instead of a boot-time guess.
+     */
+    public void setEpochNonceView(EpochNonceView view) {
+      this.epochNonceView = view;
+    }
+
+    public EpochNonceView epochNonceView() {
+      return epochNonceView;
+    }
+
+    /** R2 C-2: the snapshot epoch whose nonces {@code SnapshotLoader.loadNonces} may supply. */
+    private volatile long perasSnapshotEpoch = -1L;
+
+    public void setPerasSnapshotEpoch(long epoch) {
+      this.perasSnapshotEpoch = epoch;
+    }
+
+    public long perasSnapshotEpoch() {
+      return perasSnapshotEpoch;
+    }
+
+    public boolean isClosed() {
+      return closed;
+    }
+
     private volatile Runnable snapshotWakeup;
     private volatile java.util.function.Supplier<java.util.Optional<com.zw3rk.bean.consensus.peras.PerasRoundNo>>
         latestCertOnChainRoundSource = java.util.Optional::empty;
@@ -142,10 +183,10 @@ public final class PerasDiffusionWiring {
         com.zw3rk.bean.consensus.peras.PerasEpochContextResolver resolver,
         com.zw3rk.bean.consensus.peras.PerasOwnVoteWal ownVoteWal,
         PerasParams params) {
-      this(certStore, voteStore, admission, resolver, ownVoteWal, params, null);
+      this(certStore, voteStore, admission, resolver, ownVoteWal, params, null, null);
     }
 
-    /** Boot constructor sharing the arrival-slot cell admission was built against. */
+    /** Boot constructor sharing the arrival cell + clock ref admission was built against. */
     Session(
         PerasCertStore certStore,
         PerasVoteStore voteStore,
@@ -153,18 +194,25 @@ public final class PerasDiffusionWiring {
         com.zw3rk.bean.consensus.peras.PerasEpochContextResolver resolver,
         com.zw3rk.bean.consensus.peras.PerasOwnVoteWal ownVoteWal,
         PerasParams params,
-        java.util.concurrent.atomic.AtomicLong sharedArrivalSlot) {
+        java.util.concurrent.atomic.AtomicLong sharedArrivalSlot,
+        java.util.concurrent.atomic.AtomicReference<java.util.function.LongSupplier>
+            sharedArrivalClock) {
       this.certStore = Objects.requireNonNull(certStore, "certStore");
       this.voteStore = Objects.requireNonNull(voteStore, "voteStore");
       this.admission = Objects.requireNonNull(admission, "admission");
       this.resolver = Objects.requireNonNull(resolver, "resolver");
       this.ownVoteWal = ownVoteWal;
       this.params = Objects.requireNonNull(params, "params");
-      if (sharedArrivalSlot != null) {
-        // Legacy shared cell carried SLOTS; it is no longer used for admission (C-4 wires
-        // nanos). Retained assignment-free: the cell is observed via chainArrivalSlot().
-        this.arrivalNanosCell.set(sharedArrivalSlot.get());
-      }
+      // R2 H-1: assign the SHARED cell directly (never copy its initial value into a private
+      // cell), and share the one clock ref admission reads through.
+      this.arrivalNanosCell =
+          sharedArrivalSlot != null
+              ? sharedArrivalSlot
+              : new java.util.concurrent.atomic.AtomicLong();
+      this.arrivalClockRef =
+          sharedArrivalClock != null
+              ? sharedArrivalClock
+              : new java.util.concurrent.atomic.AtomicReference<>(this.arrivalNanosCell::get);
     }
 
     public PerasCertStore certStore() {
@@ -202,10 +250,10 @@ public final class PerasDiffusionWiring {
     }
 
     /**
-     * Feed the chain-relative arrival clock (C-4): converts the chain slot at the canonical
-     * 1s slot length to RelativeTime nanoseconds. Production prefers {@link
-     * #setArrivalRelativeNanos} (SlotClock-backed); this remains for slot-driven callers/tests.
-     * Saturates instead of overflowing.
+     * Feed the chain-relative arrival clock (C-4): converts the chain slot at the canonical 1s slot
+     * length to RelativeTime nanoseconds. Production prefers {@link #setArrivalRelativeNanos}
+     * (SlotClock-backed); this remains for slot-driven callers/tests. Saturates instead of
+     * overflowing.
      */
     public void setChainArrivalSlot(long slot) {
       long nanos;
@@ -223,26 +271,36 @@ public final class PerasDiffusionWiring {
     }
 
     /**
-     * C-4 epoch provisioning hook: install the {@code (curr, prev)} bounded-context window from
-     * the live ledger state (nonces + BLS pool distribution, read strictly OUTSIDE any resolver
-     * lock per CON4-3 by the caller), then re-run WAL own-vote restoration now that contexts
-     * resolve. Called at boot (LedgerStage, live tracker) and on every epoch transition.
+     * C-4 epoch provisioning hook: install the {@code (curr, prev)} bounded-context window from the
+     * live ledger state (nonces + BLS pool distribution, read strictly OUTSIDE any resolver lock
+     * per CON4-3 by the caller), then re-run WAL own-vote restoration now that contexts resolve.
+     * Called at boot (LedgerStage, live tracker) and on every epoch transition.
      *
      * @return how many WAL own votes restoration admitted
      */
     public int provisionEpochContexts(
         com.zw3rk.bean.consensus.peras.PerasEpochContextResolver.BoundedContext curr,
         com.zw3rk.bean.consensus.peras.PerasEpochContextResolver.BoundedContext prev) {
-      resolver.replace(java.util.Optional.ofNullable(curr), java.util.Optional.ofNullable(prev));
+      // R2 NEW C-2: on a forward +1 transition with no authored prev, SLIDE curr -> prev via
+      // advanceTo instead of replace(curr, empty) wiping the previous epoch's context.
+      boolean slide =
+          curr != null
+              && prev == null
+              && resolver.snapshot().curr().map(c -> c.epoch() == curr.epoch() - 1).orElse(false);
+      if (slide) {
+        resolver.advanceTo(curr);
+      } else {
+        resolver.replace(java.util.Optional.ofNullable(curr), java.util.Optional.ofNullable(prev));
+      }
       int restored = restoreOwnVotesFromWal(this);
       noteRestoredOwnVotes(restored);
       return restored;
     }
 
     /**
-     * C-4 settled-tip GC wiring: prune certs and votes strictly below the ImmutableDb settled
-     * tip slot. Best-effort (logged, never thrown into the settled-advance path): a prune
-     * failure defers to the next settled advance.
+     * C-4 settled-tip GC wiring: prune certs and votes strictly below the ImmutableDb settled tip
+     * slot. Best-effort (logged, never thrown into the settled-advance path): a prune failure
+     * defers to the next settled advance.
      */
     public void pruneSettledBefore(long immTipSlot) {
       try {
@@ -276,14 +334,27 @@ public final class PerasDiffusionWiring {
       voteStore.advanceCurrentRound(new com.zw3rk.bean.consensus.peras.PerasRoundNo(round));
     }
 
+    /**
+     * R2 NEW C-3: wall-clock round refresh — advance the vote round to the round containing the
+     * current chain-relative instant (arrival-clock nanos at the canonical 1s slot length), so the
+     * round clock moves even through quiet/cooldown slots with no block adoption.
+     */
+    public void advanceVoteRoundFromClock() {
+      long nanos = arrivalClockRef.get().getAsLong();
+      if (nanos <= 0) {
+        return;
+      }
+      advanceVoteRoundForSlot(nanos / 1_000_000_000L);
+    }
+
     /** Install the follower fingerprint wakeup fired after every cert-store snapshot change. */
     public void setSnapshotWakeup(Runnable wakeup) {
       this.snapshotWakeup = wakeup;
     }
 
     /**
-     * Install the rollback-coupled latest-on-chain cert-round source (the ledger tracker's
-     * {@code latestPerasCertOnChainRound} in production; empty until wired).
+     * Install the rollback-coupled latest-on-chain cert-round source (the ledger tracker's {@code
+     * latestPerasCertOnChainRound} in production; empty until wired).
      */
     public void setLatestCertOnChainRoundSource(
         java.util.function.Supplier<java.util.Optional<com.zw3rk.bean.consensus.peras.PerasRoundNo>> source) {
@@ -328,11 +399,12 @@ public final class PerasDiffusionWiring {
 
     /**
      * Close the session (H-2): wake parked outbound awaiters via the vote-store close, close the
-     * durable cert store and own-vote WAL (releasing their file locks), and clear the
-     * process-wide registry so no later boot in this JVM inherits armed Peras state. Idempotent
-     * at the store level.
+     * durable cert store and own-vote WAL (releasing their file locks), and clear the process-wide
+     * registry so no later boot in this JVM inherits armed Peras state. Idempotent at the store
+     * level.
      */
     public void close() {
+      closed = true;
       voteStore.close();
       try {
         certStore.close();
@@ -364,21 +436,21 @@ public final class PerasDiffusionWiring {
   }
 
   /**
-   * M-2: clear the process-wide boot session reference (no close — the owning BootConfig closes
-   * the stores). Called on {@code --peras}-OFF boots and boot-failure paths so a stale session
-   * from a prior boot in this JVM is never visible to later stages.
+   * M-2: clear the process-wide boot session reference (no close — the owning BootConfig closes the
+   * stores). Called on {@code --peras}-OFF boots and boot-failure paths so a stale session from a
+   * prior boot in this JVM is never visible to later stages.
    */
   public static void clearBootSession() {
     bootSession = null;
   }
 
   /**
-   * Attach a freshly built follower to the boot session (Wave P5 boot ordering): install the
-   * cert store's rebuilt {@link com.zw3rk.bean.consensus.peras.PerasWeightSnapshot} as the
-   * follower's live snapshot source and fire its fingerprint wakeup on every snapshot change.
-   * The snapshot was rebuilt from the durable cert log inside {@link #openSession} — before any
-   * follower or forge gate existed — so the follower never selects against an empty snapshot on
-   * a restarted node. No-op when no boot session is armed ({@code --peras} off).
+   * Attach a freshly built follower to the boot session (Wave P5 boot ordering): install the cert
+   * store's rebuilt {@link com.zw3rk.bean.consensus.peras.PerasWeightSnapshot} as the follower's
+   * live snapshot source and fire its fingerprint wakeup on every snapshot change. The snapshot was
+   * rebuilt from the durable cert log inside {@link #openSession} — before any follower or forge
+   * gate existed — so the follower never selects against an empty snapshot on a restarted node.
+   * No-op when no boot session is armed ({@code --peras} off).
    */
   public static void attachBootFollower(MultiPeerFollower follower) {
     Session session = bootSession;
@@ -391,8 +463,8 @@ public final class PerasDiffusionWiring {
 
   /**
    * Canonical rate-limit key for a mux (H-1): the remote host/IP with any ephemeral port and
-   * direction prefix stripped, so reconnect churn from one host shares one bucket; an unknown
-   * label ({@code "?"}) gets a unique per-connection identity so unrelated peers never collide.
+   * direction prefix stripped, so reconnect churn from one host shares one bucket; an unknown label
+   * ({@code "?"}) gets a unique per-connection identity so unrelated peers never collide.
    */
   static String canonicalPeerKey(String peerLabel, Mux mux) {
     String label = peerLabel == null ? "" : peerLabel.trim();
@@ -438,8 +510,8 @@ public final class PerasDiffusionWiring {
    * drivers} driver slots (exactly 2: cert + vote). Returns {@code true} iff the caller won the
    * claim and must spawn the drivers; a duplicate claim on the same mux+direction is a no-op
    * returning {@code false} (NEW CRITICAL-1). {@code true} is also returned iff this claim took
-   * {@code activeDrivers} from 0 to positive — encoded by the caller checking the pre-claim
-   * state via {@link Claim}.
+   * {@code activeDrivers} from 0 to positive — encoded by the caller checking the pre-claim state
+   * via {@link Claim}.
    */
   private enum Claim { FIRST, SUBSEQUENT, DUPLICATE }
 
@@ -504,8 +576,8 @@ public final class PerasDiffusionWiring {
 
   /**
    * Start the responder (outbound) drivers for certs and votes on {@code mux}, iff Peras was
-   * negotiated on this connection. Channels are acquired BEFORE the peer is registered (M-4),
-   * so a channel failure can never leak a {@code peerConnected} count.
+   * negotiated on this connection. Channels are acquired BEFORE the peer is registered (M-4), so a
+   * channel failure can never leak a {@code peerConnected} count.
    *
    * @return {@code true} iff any driver was spawned
    */
@@ -555,10 +627,9 @@ public final class PerasDiffusionWiring {
 
   /**
    * Start the initiator (inbound) drivers for certs and votes on {@code mux}, iff Peras was
-   * negotiated on this connection. {@code terminateRequested} is polled between pipeline steps
-   * (the upstream control-message seam); {@code null} means run until the connection ends.
-   * Channels are acquired before peer registration (M-4); admission is keyed by the canonical
-   * host key (H-1).
+   * negotiated on this connection. {@code terminateRequested} is polled between pipeline steps (the
+   * upstream control-message seam); {@code null} means run until the connection ends. Channels are
+   * acquired before peer registration (M-4); admission is keyed by the canonical host key (H-1).
    *
    * @return {@code true} iff any driver was spawned
    */
@@ -622,21 +693,21 @@ public final class PerasDiffusionWiring {
    *
    * <ol>
    *   <li>open {@link PerasCertStore} — replaying its durable log rebuilds {@link
-   *       com.zw3rk.bean.consensus.peras.PerasWeightSnapshot};</li>
-   *   <li>open {@link com.zw3rk.bean.consensus.peras.PerasOwnVoteWal} under {@code dir/
-   *       own-votes} and reload its active-round own votes into the vote store
+   *       com.zw3rk.bean.consensus.peras.PerasWeightSnapshot};
+   *   <li>open {@link com.zw3rk.bean.consensus.peras.PerasOwnVoteWal} under {@code dir/ own-votes}
+   *       and reload its active-round own votes into the vote store
    *       (crash-between-fsync-and-diffuse recovery: the vote was durable before it was ever
-   *       visible, so a restart must make it visible, never re-sign or drop it);</li>
+   *       visible, so a restart must make it visible, never re-sign or drop it);
    *   <li>wire the cert store's snapshot-change callback to the metrics fingerprint and the
-   *       session's follower wakeup hook.</li>
+   *       session's follower wakeup hook.
    * </ol>
    *
-   * <p>The vote store's context resolver delegates to {@code resolver} (the 2-epoch {@code
-   * (curr, prev)} cache the composition root provisions; lock-safe per CON4-3); admission's
-   * arrival clock reads the session's chain-relative arrival slot (0 until the chain feeds
-   * it). With no contexts resolved every object still defers cleanly rather than verifying
-   * against nothing, and WAL votes whose context is not yet resolvable stay WAL-retained for
-   * the voting loop's restore pass once contexts land.
+   * <p>The vote store's context resolver delegates to {@code resolver} (the 2-epoch {@code (curr,
+   * prev)} cache the composition root provisions; lock-safe per CON4-3); admission's arrival clock
+   * reads the session's chain-relative arrival slot (0 until the chain feeds it). With no contexts
+   * resolved every object still defers cleanly rather than verifying against nothing, and WAL votes
+   * whose context is not yet resolvable stay WAL-retained for the voting loop's restore pass once
+   * contexts land.
    */
   public static Session openSession(
       java.nio.file.Path dir, com.zw3rk.bean.consensus.peras.PerasEpochContextResolver resolver)
@@ -689,12 +760,15 @@ public final class PerasDiffusionWiring {
               10_000,
               1_000_000,
               com.zw3rk.bean.consensus.peras.PerasRoundNo.ZERO);
-      // Admission reads the CHAIN-RELATIVE arrival nanos (C-4): the composition root's
-      // SlotClock RelativeTime supplier when given, else the session cell.
+      // Admission reads the CHAIN-RELATIVE arrival nanos (C-4/R2 H-1): ONE shared clock ref —
+      // the composition root's SlotClock RelativeTime supplier when given, else the session
+      // cell — read through the ref on every admission, so Session setters take effect live.
       java.util.concurrent.atomic.AtomicLong arrivalCell =
           new java.util.concurrent.atomic.AtomicLong();
-      java.util.function.LongSupplier admissionClock =
-          arrivalRelativeNanos != null ? arrivalRelativeNanos : arrivalCell::get;
+      java.util.concurrent.atomic.AtomicReference<java.util.function.LongSupplier> arrivalClockRef =
+          new java.util.concurrent.atomic.AtomicReference<>(
+              arrivalRelativeNanos != null ? arrivalRelativeNanos : arrivalCell::get);
+      java.util.function.LongSupplier admissionClock = () -> arrivalClockRef.get().getAsLong();
       PerasObjectAdmission admission =
           new PerasObjectAdmission(
               certStore,
@@ -709,10 +783,15 @@ public final class PerasDiffusionWiring {
               new PerasPeerRateLimiter(32, 8),
               null);
       Session live =
-          new Session(certStore, voteStore, admission, resolver, ownVoteWal, params, arrivalCell);
-      if (arrivalRelativeNanos != null) {
-        live.setArrivalRelativeNanos(arrivalRelativeNanos);
-      }
+          new Session(
+              certStore,
+              voteStore,
+              admission,
+              resolver,
+              ownVoteWal,
+              params,
+              arrivalCell,
+              arrivalClockRef);
       // 3. Snapshot-change callback -> metrics fingerprint + follower wakeup (outside cert-store
       // lock, per the store contract). Installed on the live session's store; the follower hook
       // is attached later by attachBootFollower.
@@ -758,11 +837,11 @@ public final class PerasDiffusionWiring {
 
   /**
    * Reload the WAL's retained own votes into the session's vote store (boot restoration,
-   * crash-between-fsync-and-diffuse recovery). The vote store's current round is first advanced
-   * to the newest restored round so the restored votes sit inside its admission window. Votes
-   * whose epoch context does not yet resolve are refused by the store and stay WAL-retained —
-   * the voting loop's restore pass re-runs once contexts provision. Best-effort counts only
-   * votes now present in the store.
+   * crash-between-fsync-and-diffuse recovery). The vote store's current round is first advanced to
+   * the newest restored round so the restored votes sit inside its admission window. Votes whose
+   * epoch context does not yet resolve are refused by the store and stay WAL-retained — the voting
+   * loop's restore pass re-runs once contexts provision. Best-effort counts only votes now present
+   * in the store.
    */
   public static int restoreOwnVotesFromWal(Session session) {
     var wal = session.ownVoteWal();
@@ -788,7 +867,14 @@ public final class PerasDiffusionWiring {
               instanceof com.zw3rk.bean.consensus.peras.PerasEpochContextResolver.ResolveResult.Found
               found)
           || !found.context().contains(stored.roundNo())
-          || !com.zw3rk.bean.consensus.peras.PerasVoteVerifier.verify(found.context(), stored.vote())
+          // R2 L-2: the seat at the vote's index must belong to the WAL-recorded pool.
+          || found.context().committee().seats().stream()
+              .filter(s -> s.index() == stored.vote().seatIndex())
+              .findFirst()
+              .map(seat -> !java.util.Arrays.equals(seat.poolId(), stored.poolId()))
+              .orElse(true)
+          || !com.zw3rk.bean.consensus.peras.PerasVoteVerifier.verify(
+                  found.context(), stored.vote())
               .valid()) {
         continue;
       }
@@ -813,17 +899,20 @@ public final class PerasDiffusionWiring {
     return present;
   }
 
-  /** As {@link #openSession(java.nio.file.Path, com.zw3rk.bean.consensus.peras.PerasEpochContextResolver)}
-   * with an empty resolver (resolves nothing until P5 provisions epoch contexts). */
+  /**
+   * As {@link #openSession(java.nio.file.Path,
+   * com.zw3rk.bean.consensus.peras.PerasEpochContextResolver)} with an empty resolver (resolves
+   * nothing until P5 provisions epoch contexts).
+   */
   public static Session openSession(java.nio.file.Path dir) throws java.io.IOException {
     return openSession(dir, new com.zw3rk.bean.consensus.peras.PerasEpochContextResolver());
   }
 
   /**
-   * Arm a boot session process-wide: install it in the {@code PerasSessionRegistry} (local
-   * offer + gated starters) and register its metrics section. Returns the metrics registration,
-   * which the boot carries on its config and closes on shutdown (H-2). Called only on a {@code
-   * --peras} boot — flag-off boots install nothing and behave exactly as before.
+   * Arm a boot session process-wide: install it in the {@code PerasSessionRegistry} (local offer +
+   * gated starters) and register its metrics section. Returns the metrics registration, which the
+   * boot carries on its config and closes on shutdown (H-2). Called only on a {@code --peras} boot
+   * — flag-off boots install nothing and behave exactly as before.
    */
   public static MetricsSections.Registration armBootSession(Session session) {
     java.util.Objects.requireNonNull(session, "session");
@@ -835,7 +924,9 @@ public final class PerasDiffusionWiring {
     return registerMetrics(session.metrics());
   }
 
-  /** Register {@code metrics} as the shared {@code /metrics} "peras" section (close unregisters). */
+  /**
+   * Register {@code metrics} as the shared {@code /metrics} "peras" section (close unregisters).
+   */
   public static MetricsSections.Registration registerMetrics(PerasMetrics metrics) {
     Objects.requireNonNull(metrics, "metrics");
     return MetricsSections.shared().register("peras", metrics::prometheus);

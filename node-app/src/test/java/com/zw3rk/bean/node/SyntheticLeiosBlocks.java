@@ -88,12 +88,34 @@ public final class SyntheticLeiosBlocks {
       boolean certified,
       byte[] leiosCert,
       List<byte[]> bodyTxs) {
+    return v2Block(blockNo, slot, prevHash, announcementCbor, certified, leiosCert, bodyTxs, null);
+  }
+
+  /**
+   * As {@link #v2Block}, with an in-body Peras certificate segment (one CBOR item, spliced verbatim
+   * as the body's peras_certificate field; {@code null} = absent/nil). R2 C-1 fold tests.
+   */
+  public static Built v2Block(
+      long blockNo,
+      long slot,
+      byte[] prevHash,
+      byte[] announcementCbor,
+      boolean certified,
+      byte[] leiosCert,
+      List<byte[]> bodyTxs,
+      byte[] perasCertSegment) {
     if (leiosCert != null) {
       requireOneCborItem("leiosCert", leiosCert);
     }
+    if (perasCertSegment != null) {
+      requireOneCborItem("perasCertSegment", perasCertSegment);
+    }
     byte[] body =
         NonSegregatedBlockBody.assemble(
-            Optional.empty(), bodyTxs, Optional.ofNullable(leiosCert), Optional.empty());
+            Optional.empty(),
+            bodyTxs,
+            Optional.ofNullable(leiosCert),
+            Optional.ofNullable(perasCertSegment));
     byte[] headerBody =
         BlockForge.headerBodyV2(
             blockNo,

@@ -23,10 +23,10 @@ import java.util.Objects;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Peras diffusion counters and gauges (Wave P4), in Bean's Prometheus conventions: atomic
- * counters plus a {@link #prometheus()} text rendering ({@code bean_peras_*}) that node-app
- * registers as a {@code MetricsSections} section when Peras is enabled. With Peras off nothing
- * registers a section and {@code /metrics} is unchanged.
+ * Peras diffusion counters and gauges (Wave P4), in Bean's Prometheus conventions: atomic counters
+ * plus a {@link #prometheus()} text rendering ({@code bean_peras_*}) that node-app registers as a
+ * {@code MetricsSections} section when Peras is enabled. With Peras off nothing registers a section
+ * and {@code /metrics} is unchanged.
  */
 public final class PerasMetrics {
 
@@ -66,6 +66,8 @@ public final class PerasMetrics {
     KEY_MISMATCH,
     NOT_ELIGIBLE_VRF,
     VOTING_RULES_DENIED,
+    /** R2 L-3.1: WAL replay found our identical vote already in the store (idempotent). */
+    ALREADY_VOTED_IN_ROUND,
     WAL_CLOSED
   }
 
@@ -227,13 +229,39 @@ public final class PerasMetrics {
   /** Prometheus text ({@code bean_peras_*}); every series prints even at zero. */
   public String prometheus() {
     StringBuilder out = new StringBuilder(1024);
-    counter(out, "bean_peras_certs_received_total", "Peras certs received via ObjectDiffusion", certsReceived.get());
-    counter(out, "bean_peras_votes_received_total", "Peras votes received via ObjectDiffusion", votesReceived.get());
-    counter(out, "bean_peras_certs_admitted_total", "Peras certs admitted to the cert store", certsAdmitted.get());
-    counter(out, "bean_peras_votes_admitted_total", "Peras votes admitted to the vote store", votesAdmitted.get());
-    counter(out, "bean_peras_duplicate_winner_alerts_total", "MultipleWinnersInRound alerts (valid conflicting certs quarantined)", duplicateWinnerAlerts.get());
-    counter(out, "bean_peras_vote_equivocations_total", "Equivocating votes recorded (valid, refused from quorum)", voteEquivocations.get());
-    out.append("# HELP bean_peras_admission_rejected_total Peras objects rejected by the admission pipeline, by stage\n");
+    counter(
+        out,
+        "bean_peras_certs_received_total",
+        "Peras certs received via ObjectDiffusion",
+        certsReceived.get());
+    counter(
+        out,
+        "bean_peras_votes_received_total",
+        "Peras votes received via ObjectDiffusion",
+        votesReceived.get());
+    counter(
+        out,
+        "bean_peras_certs_admitted_total",
+        "Peras certs admitted to the cert store",
+        certsAdmitted.get());
+    counter(
+        out,
+        "bean_peras_votes_admitted_total",
+        "Peras votes admitted to the vote store",
+        votesAdmitted.get());
+    counter(
+        out,
+        "bean_peras_duplicate_winner_alerts_total",
+        "MultipleWinnersInRound alerts (valid conflicting certs quarantined)",
+        duplicateWinnerAlerts.get());
+    counter(
+        out,
+        "bean_peras_vote_equivocations_total",
+        "Equivocating votes recorded (valid, refused from quorum)",
+        voteEquivocations.get());
+    out.append(
+        "# HELP bean_peras_admission_rejected_total Peras objects rejected by the admission"
+            + " pipeline, by stage\n");
     out.append("# TYPE bean_peras_admission_rejected_total counter\n");
     for (RejectReason reason : RejectReason.values()) {
       String label = reason.name().toLowerCase(Locale.ROOT);
@@ -246,7 +274,9 @@ public final class PerasMetrics {
     gauge(out, "bean_peras_latest_cert_round", "Latest admitted Peras cert round (unsigned)", Long.toUnsignedString(latestCertRound.get()));
     // L-2: a 64-bit fingerprint exported as float64 silently drops its low bits; the hex-label
     // info series carries the exact value (value 1 is the conventional info-metric payload).
-    out.append("# HELP bean_peras_weight_snapshot_info Peras weight snapshot fingerprint (hex label; exact 64-bit)\n");
+    out.append(
+        "# HELP bean_peras_weight_snapshot_info Peras weight snapshot fingerprint (hex label; exact"
+            + " 64-bit)\n");
     out.append("# TYPE bean_peras_weight_snapshot_info gauge\n");
     out.append("bean_peras_weight_snapshot_info{fingerprint=\"0x")
         .append(String.format("%016x", weightSnapshotFingerprint.get())).append("\"} 1\n");

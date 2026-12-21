@@ -809,4 +809,38 @@ final class LedgerStateCheckpointCodecTest {
         () -> LedgerStateCheckpointCodec.decode(w.toByteArray()),
         "an unknown magic must be rejected");
   }
+
+  // ---- R2 NEW H-2: v18 carries the latest Peras cert round; Origin keeps older bytes ------------
+
+  @Test
+  void perasRoundSurvivesCheckpointRoundTripAsV18() {
+    LedgerState withRound = buildRich();
+    withRound.setPerasLatestCertOnChainRoundForCheckpoint(java.util.OptionalLong.of(42L));
+    byte[] cbor = LedgerStateCheckpointCodec.encode(withRound.snapshot());
+    assertEquals(
+        LedgerStateCheckpointCodec.FORMAT_VERSION_V18,
+        checkpointVersion(cbor),
+        "a present Peras round writes v18");
+    LedgerState.Snapshot decoded = LedgerStateCheckpointCodec.decode(cbor);
+    assertEquals(java.util.OptionalLong.of(42L), decoded.latestPerasCertOnChainRound());
+    LedgerState restored = new LedgerState();
+    restored.restore(decoded);
+    assertEquals(
+        java.util.OptionalLong.of(42L), restored.perasLatestCertOnChainRoundForCheckpoint());
+    // Re-encode byte-identical (the codec's byte-exact contract).
+    assertArrayEquals(cbor, LedgerStateCheckpointCodec.encode(restored.snapshot()));
+  }
+
+  @Test
+  void originPerasRoundKeepsPreV18BytesAndDecodesEmpty() {
+    LedgerState plain = buildRich();
+    byte[] cbor = LedgerStateCheckpointCodec.encode(plain.snapshot());
+    assertTrue(
+        checkpointVersion(cbor) < LedgerStateCheckpointCodec.FORMAT_VERSION_V18,
+        "Origin keeps the exact older layout (minimal-encoding rule)");
+    assertEquals(
+        java.util.OptionalLong.empty(),
+        LedgerStateCheckpointCodec.decode(cbor).latestPerasCertOnChainRound(),
+        "pre-v18 checkpoints decode as Origin (pre-bump behaviour)");
+  }
 }

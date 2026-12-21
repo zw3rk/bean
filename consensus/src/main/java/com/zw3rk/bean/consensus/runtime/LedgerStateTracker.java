@@ -124,34 +124,113 @@ public final class LedgerStateTracker
    * ExtLedgerState[2].perasState}). Keyed by folded slot: a block carrying an in-body Peras cert
    * records its round at its slot when {@link #perasTrackingEnabled} is set (only on a {@code
    * --peras} boot with cert enforcement), and {@link #rollbackTo(LedgerPoint)} prunes every slot
-   * after the rollback point — so a fork switch that rolls back the block carrying a cooldown
-   * cert restores the prior on-chain round instead of leaving a monotonic side-variable lying.
-   * Empty (and never populated) with tracking off: zero behaviour change when {@code --peras} is
-   * off. Guarded by this tracker's monitor like every other folded state here.
+   * after the rollback point — so a fork switch that rolls back the block carrying a cooldown cert
+   * restores the prior on-chain round instead of leaving a monotonic side-variable lying. Empty
+   * (and never populated) with tracking off: zero behaviour change when {@code --peras} is off.
+   * Guarded by this tracker's monitor like every other folded state here.
    */
   private final java.util.NavigableMap<Long, com.zw3rk.bean.consensus.peras.PerasRoundNo>
       perasCertRoundBySlot = new java.util.TreeMap<>();
 
   /**
-   * H-2 settled baseline: the latest on-chain Peras cert round over history that has been
-   * compacted out of {@link #perasCertRoundBySlot} (seeded from an arity-3 snapshot's {@code
-   * PerasState}, advanced on compaction past the settled/rollback horizon). It is a FLOOR over
-   * settled history — settled blocks are beyond the k-block rollback horizon by definition, so
-   * the baseline is never rolled back; {@link #latestPerasCertOnChainRound()} returns {@code
-   * max(baseline, perasCertRoundBySlot)} (C-2 monotonic maximum, never {@code lastKey()}).
-   * Checkpoint persistence is NOT added here: {@code LedgerState.Snapshot} is a wide record
-   * with dozens of construction sites and the round lives in the tracker, not {@code
-   * LedgerState}; the conditional in H-2 ("if non-breaking/version-safe") is therefore not met
-   * by a Snapshot field in this pass — snapshot seeding covers the restart that matters.
+   * H-2 settled baseline: the latest on-chain Peras cert round over history that has been compacted
+   * out of {@link #perasCertRoundBySlot} (seeded from an arity-3 snapshot's {@code PerasState},
+   * advanced on compaction past the settled/rollback horizon). It is a FLOOR over settled history —
+   * settled blocks are beyond the k-block rollback horizon by definition, so the baseline is never
+   * rolled back; {@link #latestPerasCertOnChainRound()} returns {@code max(baseline,
+   * perasCertRoundBySlot)} (C-2 monotonic maximum, never {@code lastKey()}). R2 NEW H-2: the latest
+   * round is also mirrored into the ledger state's checkpoint field ({@link
+   * LedgerState#setPerasLatestCertOnChainRoundForCheckpoint}) on every record / seed / rollback /
+   * compaction, so the TRUST {@code LedgerCheckpoint} persists it atomically (codec v18) and a
+   * resume re-seeds the baseline without refolding settled blocks.
    */
   private com.zw3rk.bean.consensus.peras.PerasRoundNo settledPerasCertOnChainRound;
 
-  /** Epoch-transition hook (C-4 provisioning refresh); invoked under this monitor at a boundary. */
+  /**
+   * Wave P5 R2 (NEW C-2): a lightweight immutable capture of the ledger facts Peras epoch
+   * provisioning needs, taken under this monitor at an epoch boundary (or a cross-epoch rollback)
+   * so the provisioning callback itself runs OUTSIDE the monitor — never a {@code
+   * LedgerState.snapshot()} deep copy held across committee construction / WAL / BLS work.
+   *
+   * @param epoch the epoch entered (forward transition) or landed on (rollback)
+   * @param tipSlot the slot that crossed the boundary (or the rollback point's slot)
+   * @param poolDistribution the entered epoch's pool distribution, when the snapshots serve it
+   * @param prevPoolDistribution the prior epoch's distribution, when served
+   * @param currentPoolParams defensive copy of the live current pool parameters
+   * @param poolLeiosKeys defensive copy of the Dijkstra tag-19 Leios voting keys
+   */
+  public record PerasEpochSnapshot(
+      long epoch,
+      long tipSlot,
+      Optional<PoolDistribution> poolDistribution,
+      Optional<PoolDistribution> prevPoolDistribution,
+      Map<String, com.zw3rk.bean.ledger.conway.PoolParameters> currentPoolParams,
+      Map<String, LedgerState.LeiosKeyState> poolLeiosKeys) {
+    public PerasEpochSnapshot {
+      poolDistribution = poolDistribution == null ? Optional.empty() : poolDistribution;
+      prevPoolDistribution = prevPoolDistribution == null ? Optional.empty() : prevPoolDistribution;
+      currentPoolParams = currentPoolParams == null ? Map.of() : Map.copyOf(currentPoolParams);
+      poolLeiosKeys = poolLeiosKeys == null ? Map.of() : Map.copyOf(poolLeiosKeys);
+    }
+  }
+
+  /** Epoch-transition hook (C-4 provisioning refresh); invoked OUTSIDE this monitor (R2 C-2). */
   private volatile Runnable perasEpochTransitionHook;
+
+  private volatile java.util.function.Consumer<PerasEpochSnapshot> perasEpochTransitionConsumer;
+
+  /**
+   * Captured under the monitor, drained outside it by {@link #flushPendingPerasEpochTransition}.
+   */
+  private volatile PerasEpochSnapshot pendingPerasEpoch;
 
   /** Install the epoch-transition hook the composition root uses to re-provision Peras contexts. */
   public void setPerasEpochTransitionHook(Runnable hook) {
     this.perasEpochTransitionHook = hook;
+  }
+
+  /** Install the snapshot-carrying epoch-transition hook (R2 C-2; runs outside this monitor). */
+  public void setPerasEpochTransitionHook(java.util.function.Consumer<PerasEpochSnapshot> hook) {
+    this.perasEpochTransitionConsumer = hook;
+  }
+
+  /**
+   * Drain a captured epoch transition: run the provisioning callback OUTSIDE this tracker's monitor
+   * (R2 C-2). Called by the apply/rollback wrappers after the synchronized fold exits, and directly
+   * by callers that drove {@code advanceEpochTo} themselves. Best-effort: a provisioning failure
+   * never wedges the fold (contexts defer to the next boundary/boot).
+   */
+  public void flushPendingPerasEpochTransition() {
+    PerasEpochSnapshot pending = pendingPerasEpoch;
+    if (pending == null) {
+      return;
+    }
+    pendingPerasEpoch = null;
+    try {
+      var consumer = perasEpochTransitionConsumer;
+      if (consumer != null) {
+        consumer.accept(pending);
+      } else {
+        Runnable hook = perasEpochTransitionHook;
+        if (hook != null) {
+          hook.run();
+        }
+      }
+    } catch (RuntimeException provisioningFailed) {
+      // best-effort by contract (see advanceEpochTo)
+    }
+  }
+
+  /** Capture the lightweight provisioning snapshot. Caller holds this monitor. */
+  private PerasEpochSnapshot capturePerasEpochSnapshot(long tipSlot) {
+    long epoch = ledgerState.currentEpoch();
+    return new PerasEpochSnapshot(
+        epoch,
+        tipSlot,
+        epoch >= 0 ? ledgerState.poolDistributionForEpoch(epoch) : Optional.empty(),
+        epoch > 0 ? ledgerState.poolDistributionForEpoch(epoch - 1) : Optional.empty(),
+        ledgerState.currentPoolParams(),
+        new java.util.HashMap<>(ledgerState.poolLeiosKeys()));
   }
 
   /** Newest uncompacted cert-bearing entries retained (rollback-safety bound, see record path). */
@@ -159,7 +238,9 @@ public final class LedgerStateTracker
 
   private volatile boolean perasTrackingEnabled;
 
-  /** Enable/disable in-body Peras cert tracking (set once at boot from the {@code --peras} posture). */
+  /**
+   * Enable/disable in-body Peras cert tracking (set once at boot from the {@code --peras} posture).
+   */
   public synchronized void setPerasTrackingEnabled(boolean enabled) {
     this.perasTrackingEnabled = enabled;
   }
@@ -170,9 +251,9 @@ public final class LedgerStateTracker
 
   /**
    * Seed the settled baseline from an arity-3 snapshot's {@code PerasState} (H-2): blocks at or
-   * before the snapshot point are never refolded, so without this the tracker would report
-   * Origin after a snapshot boot whose settled chain already carries a cooldown cert.
-   * Monotonic: a stale smaller seed never lowers an existing baseline.
+   * before the snapshot point are never refolded, so without this the tracker would report Origin
+   * after a snapshot boot whose settled chain already carries a cooldown cert. Monotonic: a stale
+   * smaller seed never lowers an existing baseline.
    */
   public synchronized void seedSettledPerasCertOnChainRound(
       com.zw3rk.bean.consensus.peras.PerasRoundNo round) {
@@ -181,6 +262,20 @@ public final class LedgerStateTracker
         || round.compareTo(settledPerasCertOnChainRound) > 0) {
       settledPerasCertOnChainRound = round;
     }
+    syncPerasCheckpointRoundLocked();
+  }
+
+  /**
+   * R2 H-2: mirror the tracker's latest on-chain round into the ledger state's checkpoint field so
+   * {@code LedgerState.snapshot()} (and thus the TRUST {@code LedgerCheckpoint}) carries it
+   * atomically. Caller holds this monitor.
+   */
+  private void syncPerasCheckpointRoundLocked() {
+    var latest = latestPerasCertOnChainRoundLocked();
+    ledgerState.setPerasLatestCertOnChainRoundForCheckpoint(
+        latest.isPresent()
+            ? java.util.OptionalLong.of(latest.get().value())
+            : java.util.OptionalLong.empty());
   }
 
   /** The settled baseline round (H-2 diagnostics/tests), empty = nothing settled/seeded. */
@@ -191,10 +286,10 @@ public final class LedgerStateTracker
 
   /**
    * Record that the block folded at {@code point} carries the in-body Peras cert for {@code round}
-   * (C-2 monotonic): a round at or below the current running maximum is IGNORED — an older
-   * valid cert included at a later slot can never regress {@link
-   * #latestPerasCertOnChainRound()}. Rollback of the block that SET the maximum still restores
-   * the prior maximum by pruning its slot entry (see {@link #rollbackTo}).
+   * (C-2 monotonic): a round at or below the current running maximum is IGNORED — an older valid
+   * cert included at a later slot can never regress {@link #latestPerasCertOnChainRound()}.
+   * Rollback of the block that SET the maximum still restores the prior maximum by pruning its slot
+   * entry (see {@link #rollbackTo}).
    */
   public synchronized void recordPerasCertOnChain(
       LedgerPoint point, com.zw3rk.bean.consensus.peras.PerasRoundNo round) {
@@ -209,14 +304,15 @@ public final class LedgerStateTracker
         round,
         (a, b) -> Long.compareUnsigned(a.value(), b.value()) >= 0 ? a : b);
     compactPerasCertRoundsLocked();
+    syncPerasCheckpointRoundLocked();
   }
 
   /**
-   * H-2 compaction: fold every entry at a slot strictly below {@code horizonSlot} into the
-   * settled baseline and drop it, bounding RAM. The caller supplies a horizon that is beyond
-   * the rollback reach (a settled slot, or the automatic newest-{@link
-   * #MAX_UNCOMPACTED_PERAS_ENTRIES} bound in the record path: cert-bearing blocks within the
-   * tracker's k-block undo depth number at most k, far below the retained bound).
+   * H-2 compaction: fold every entry at a slot strictly below {@code horizonSlot} into the settled
+   * baseline and drop it, bounding RAM. The caller supplies a horizon that is beyond the rollback
+   * reach (a settled slot, or the automatic newest-{@link #MAX_UNCOMPACTED_PERAS_ENTRIES} bound in
+   * the record path: cert-bearing blocks within the tracker's k-block undo depth number at most k,
+   * far below the retained bound).
    */
   public synchronized void compactPerasCertRoundsBefore(long horizonSlot) {
     var head = perasCertRoundBySlot.headMap(horizonSlot, false);
@@ -229,6 +325,7 @@ public final class LedgerStateTracker
       }
       head.clear();
     }
+    syncPerasCheckpointRoundLocked();
   }
 
   private void compactPerasCertRoundsLocked() {
@@ -258,9 +355,9 @@ public final class LedgerStateTracker
   }
 
   /**
-   * The latest on-chain Peras cert round on the currently folded chain: the monotonic maximum
-   * over the settled baseline and every retained slot entry (C-2/H-2), rollback-coupled through
-   * {@link #rollbackTo} slot pruning for uncompacted entries.
+   * The latest on-chain Peras cert round on the currently folded chain: the monotonic maximum over
+   * the settled baseline and every retained slot entry (C-2/H-2), rollback-coupled through {@link
+   * #rollbackTo} slot pruning for uncompacted entries.
    */
   public synchronized Optional<com.zw3rk.bean.consensus.peras.PerasRoundNo>
       latestPerasCertOnChainRound() {
@@ -270,40 +367,65 @@ public final class LedgerStateTracker
   /**
    * After a successful fold commit: when tracking is on, read the folded block's Peras cert slot
    * and record its round at {@code point}. A malformed present cert is skipped (never thrown into
-   * the fold): the validator's BBODY gate is what refuses such a block, and tracking must not
-   * wedge adoption of an otherwise-foldable block.
+   * the fold): the validator's BBODY gate is what refuses such a block, and tracking must not wedge
+   * adoption of an otherwise-foldable block.
    */
   private void notePerasCertFromFoldedBlock(LedgerPoint point, BlockView block) {
     if (!perasTrackingEnabled) {
       return;
     }
+    perasCertRoundOfBlock(block).ifPresent(round -> recordPerasCertOnChain(point, round));
+  }
+
+  /**
+   * The round of the in-body Peras cert {@code block} carries, when its slot strictly decodes (M-1:
+   * one CBOR byte string covering the whole slot). Empty for an absent, malformed or unreadable
+   * slot — the stateless validator's BBODY gate is what refuses such a block, and extraction here
+   * never wedges the fold.
+   */
+  static Optional<com.zw3rk.bean.consensus.peras.PerasRoundNo> perasCertRoundOfBlock(
+      BlockView block) {
     try {
-      com.zw3rk.bean.consensus.leios.DijkstraBlock.extractPerasCert(block)
-          .ifPresent(
-              slotBytes -> {
-                try {
-                  // M-1: the slot MUST be a CBOR byte string (major type 2, DijkstraCertificateSlots
-                  // .readPeras / Haskell `newtype PerasCert ByteArray`) covering the WHOLE slot
-                  // item — bare arrays and trailing bytes are refused (not recorded).
-                  var probe =
-                      new com.zw3rk.bean.cbor.CborReader(
-                          java.lang.foreign.MemorySegment.ofArray(slotBytes));
-                  if (probe.peekMajorType() != 2) {
-                    return;
-                  }
-                  byte[] certCbor =
-                      probe.readByteString().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
-                  if (probe.hasRemaining()) {
-                    return;
-                  }
-                  var cert = com.zw3rk.bean.consensus.peras.PerasCert.decode(certCbor);
-                  recordPerasCertOnChain(point, cert.roundNo());
-                } catch (RuntimeException malformed) {
-                  // Fail-closed at the validator, invisible here (see method doc).
-                }
-              });
+      var slot = com.zw3rk.bean.consensus.leios.DijkstraBlock.extractPerasCert(block);
+      if (slot.isEmpty()) {
+        return Optional.empty();
+      }
+      byte[] slotBytes = slot.get();
+      var probe =
+          new com.zw3rk.bean.cbor.CborReader(java.lang.foreign.MemorySegment.ofArray(slotBytes));
+      if (probe.peekMajorType() != 2) {
+        return Optional.empty();
+      }
+      byte[] certCbor = probe.readByteString().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
+      if (probe.hasRemaining()) {
+        return Optional.empty();
+      }
+      return Optional.of(com.zw3rk.bean.consensus.peras.PerasCert.decode(certCbor).roundNo());
     } catch (RuntimeException unreadable) {
-      // Same posture: extraction failure never wedges the fold.
+      return Optional.empty();
+    }
+  }
+
+  /**
+   * R2 NEW C-1 branch-scoped cert monotonicity: {@code certRound} must be strictly greater than the
+   * latest on-chain round of the BRANCH this block folds onto (the tracker's state after any
+   * fork-point rollback, threaded forward per folded block) — never the adopted live tip's round,
+   * which fetch-time validation cannot know for a competing fork. Throws {@link
+   * IllegalStateException} (a consensus violation; the fold's frame rolls back) on a regressing or
+   * duplicate round.
+   */
+  static void checkPerasCertMonotonicity(
+      Optional<com.zw3rk.bean.consensus.peras.PerasRoundNo> certRound,
+      Optional<com.zw3rk.bean.consensus.peras.PerasRoundNo> branchLatest) {
+    if (certRound.isPresent()
+        && branchLatest.isPresent()
+        && certRound.get().compareTo(branchLatest.get()) <= 0) {
+      throw new IllegalStateException(
+          "Peras cert monotonicity violated on this branch: cert round "
+              + certRound.get().unsignedValue()
+              + " <= branch latest on-chain round "
+              + branchLatest.get().unsignedValue()
+              + " (PerasCertValidationFailed)");
     }
   }
 
@@ -843,7 +965,7 @@ public final class LedgerStateTracker
   }
 
   @Override
-  public synchronized void applyBlock(LedgerPoint point, byte[] rawBlock) {
+  public void applyBlock(LedgerPoint point, byte[] rawBlock) {
     applyBlock(point, rawBlock, List.of());
   }
 
@@ -869,12 +991,15 @@ public final class LedgerStateTracker
    * txs, {@code Shelley/Ledger/Forge.hs:132-142}, so the RB/EB order only matters at the tick.)
    */
   @Override
-  public synchronized void applyBlock(
-      LedgerPoint point, byte[] rawBlock, List<byte[]> endorserBlockTxBodies) {
+  public void applyBlock(LedgerPoint point, byte[] rawBlock, List<byte[]> endorserBlockTxBodies) {
     // Decode the block, then fold it through the shared core below — passing no precomputed body so
-    // it derives ConwayShapedBody.of inside the undo frame, exactly as before.
-    applyDecodedBlock(
-        point, BlockView.decode(rawBlock), null, endorserBlockTxBodies, FoldAuthority.LOCAL);
+    // it derives ConwayShapedBody.of inside the undo frame, exactly as before. R2 C-2: the fold
+    // runs under this monitor, but a captured Peras epoch transition drains AFTER it exits.
+    synchronized (this) {
+      applyDecodedBlock(
+          point, BlockView.decode(rawBlock), null, endorserBlockTxBodies, FoldAuthority.LOCAL);
+    }
+    flushPendingPerasEpochTransition();
   }
 
   /**
@@ -906,10 +1031,13 @@ public final class LedgerStateTracker
    * FOLD route that is the common path, not an edge case.
    */
   @Override
-  public synchronized void applyCertifiedBlock(
+  public void applyCertifiedBlock(
       LedgerPoint point, byte[] rawBlock, List<byte[]> certifiedClosure) {
-    applyDecodedBlock(
-        point, BlockView.decode(rawBlock), null, certifiedClosure, FoldAuthority.CERTIFICATE);
+    synchronized (this) {
+      applyDecodedBlock(
+          point, BlockView.decode(rawBlock), null, certifiedClosure, FoldAuthority.CERTIFICATE);
+    }
+    flushPendingPerasEpochTransition();
   }
 
   /**
@@ -931,17 +1059,20 @@ public final class LedgerStateTracker
    * ever driven on the boot-replay thread.
    */
   @Override
-  public synchronized void applyDecoded(PreDecodedBlock pre) {
+  public void applyDecoded(PreDecodedBlock pre) {
     if (!pre.decoded() || pre.view() == null) {
       applyBlock(pre.point(), pre.rawBlock(), pre.endorserBlockTxBodies());
       return;
     }
-    applyDecodedBlock(
-        pre.point(),
-        pre.view(),
-        txLevels != null ? null : pre.body(),
-        pre.endorserBlockTxBodies(),
-        FoldAuthority.LOCAL);
+    synchronized (this) {
+      applyDecodedBlock(
+          pre.point(),
+          pre.view(),
+          txLevels != null ? null : pre.body(),
+          pre.endorserBlockTxBodies(),
+          FoldAuthority.LOCAL);
+    }
+    flushPendingPerasEpochTransition();
   }
 
   /**
@@ -953,7 +1084,8 @@ public final class LedgerStateTracker
    * precisely). Every step — the parse guard, per-point idempotency, EB fold, epoch-boundary tick,
    * per-tx fold, commit — is identical whichever way the body arrives.
    */
-  private synchronized void applyDecodedBlock(
+  /** Caller holds this tracker's monitor (the apply wrappers synchronize, then drain Peras). */
+  private void applyDecodedBlock(
       LedgerPoint point,
       BlockView block,
       ConwayBlockBody providedBody,
@@ -1098,6 +1230,16 @@ public final class LedgerStateTracker
           // valid-only fold dropped the stake-bearing collateral returns, under-counting σ.
           applyInvalidCollateral(point, bt.bodyBytes(), bt.decoded() ? bt.tx() : null, authority);
         }
+      }
+      // R2 NEW C-1: branch-scoped Peras cert monotonicity, enforced HERE (the branch-stateful
+      // fold) before commit — the branch latest is this tracker's state after any fork-point
+      // rollback, threaded forward by each folded block's record below. A regressing/duplicate
+      // cert throws inside the frame, so the block rolls back unadopted. Fetch-time validation
+      // deliberately does NOT know this (a competing fork's ancestor round differs from the
+      // adopted tip's).
+      if (perasTrackingEnabled) {
+        checkPerasCertMonotonicity(
+            perasCertRoundOfBlock(block), latestPerasCertOnChainRoundLocked());
       }
       ledgerState.commitBlock();
       currentPoint = point;
@@ -1640,19 +1782,13 @@ public final class LedgerStateTracker
     } finally {
       ledgerState.tapRewardCredits(null);
     }
-    // C-4: a completed epoch transition re-provisions Peras epoch contexts (curr/prev window
-    // slide) + WAL restore in the composition root. Fired OUTSIDE any resolver lock (the
-    // resolver is lock-free; CON4-3) and best-effort: a provisioning failure must never wedge
-    // the fold — contexts simply defer until the next boundary/boot.
-    if (perasTrackingEnabled && ledgerState.currentEpoch() != fromEpoch) {
-      Runnable hook = perasEpochTransitionHook;
-      if (hook != null) {
-        try {
-          hook.run();
-        } catch (RuntimeException provisioningFailed) {
-          // best-effort by contract (see above)
-        }
-      }
+    // C-4/R2 NEW C-2: a completed epoch transition re-provisions Peras epoch contexts. NEVER
+    // on a dry run (tickedView's transition is undone — the live resolver must not mutate);
+    // capture only the lightweight snapshot under this monitor and let the apply/rollback
+    // wrappers drain the callback OUTSIDE it (no snapshot() deep copy, no lock nesting across
+    // committee construction / WAL / BLS verification).
+    if (!dryRunning && perasTrackingEnabled && ledgerState.currentEpoch() != fromEpoch) {
+      pendingPerasEpoch = capturePerasEpochSnapshot(slot);
     }
     if (creditTap != null && ledgerState.currentEpoch() == fromEpoch + 1) {
       pinBoundaryView(
@@ -1674,8 +1810,8 @@ public final class LedgerStateTracker
    * ends this epoch will compute an update — and the inputs it will use ({@link
    * LedgerState#captureRewardComputeInputs}) are already stable (the {@code go} snapshot, its
    * frozen parameters, {@code nesBprev}, the frozen fee pot and the in-force reward params no
-   * longer change mid-epoch; only the live fee accrual and {@code nesBcur} move, and neither
-   * enters the update). Before the window, arming would waste CPU on an update HC18 never applies.
+   * longer change mid-epoch; only the live fee accrual and {@code nesBcur} move, and neither enters
+   * the update). Before the window, arming would waste CPU on an update HC18 never applies.
    * Re-arming with identical inputs is a no-op (the first future is kept); changed inputs cancel
    * the stale future and launch a new one. Only the fold thread calls this, under this monitor.
    */
@@ -1720,15 +1856,15 @@ public final class LedgerStateTracker
   }
 
   /**
-   * P2-A: the epoch's reward update for a boundary {@link #crossBoundaries} is about to tick —
-   * from the background precomputation when it is armed for exactly the inputs the synchronous
-   * {@link LedgerState#computeRewardUpdate} would use now, else synchronously. The precomputation
-   * runs the same pure {@link RewardsCalculator#compute} over the same inputs, so a consumed hit
-   * is bit-for-bit the synchronous update. A {@code dryRunning} ({@link #tickedView}) consume
-   * keeps the slot armed, so the immediately following {@link #applyDecodedBlock} hits the same
-   * completed future with no recomputation; a live consume evicts it (the 80-180 MB map must not
-   * outlive its boundary). Any failure or mismatch falls back to the synchronous computation.
-   * Only the fold / dry-run paths call this, under this monitor.
+   * P2-A: the epoch's reward update for a boundary {@link #crossBoundaries} is about to tick — from
+   * the background precomputation when it is armed for exactly the inputs the synchronous {@link
+   * LedgerState#computeRewardUpdate} would use now, else synchronously. The precomputation runs the
+   * same pure {@link RewardsCalculator#compute} over the same inputs, so a consumed hit is
+   * bit-for-bit the synchronous update. A {@code dryRunning} ({@link #tickedView}) consume keeps
+   * the slot armed, so the immediately following {@link #applyDecodedBlock} hits the same completed
+   * future with no recomputation; a live consume evicts it (the 80-180 MB map must not outlive its
+   * boundary). Any failure or mismatch falls back to the synchronous computation. Only the fold /
+   * dry-run paths call this, under this monitor.
    */
   private RewardsCalculator.Result resolveRewardUpdate(boolean pulsed) {
     if (maxSupply <= 0 || !pulsed) {
@@ -1937,18 +2073,38 @@ public final class LedgerStateTracker
   }
 
   @Override
-  public synchronized void rollbackTo(LedgerPoint point) {
+  public void rollbackTo(LedgerPoint point) {
     if (point == null) {
       return;
     }
+    synchronized (this) {
+      rollbackToLocked(point);
+    }
+    // R2 C-2/L-3.2: a rollback that crosses an epoch boundary captured a provisioning snapshot
+    // under the monitor; drain it outside (see rollbackToLocked).
+    flushPendingPerasEpochTransition();
+  }
+
+  /** The rollback body; caller holds this monitor. */
+  private void rollbackToLocked(LedgerPoint point) {
+    long epochBefore = ledgerState.currentEpoch();
     // Precise undo: reverse every block newer than the point (plan item 4), then track the point so
     // a re-apply of the rolled-back range is not skipped by the idempotency guard.
     ledgerState.rollbackTo(point);
     // Peras P5: the on-chain cert round is rollback-coupled with the folded chain — entries at
     // slots after the rollback point belong to the abandoned fork and must not survive it.
     perasCertRoundBySlot.tailMap(point.slot(), false).clear();
+    syncPerasCheckpointRoundLocked();
     if (currentPoint == null || point.slot() < currentPoint.slot()) {
       currentPoint = point;
+    }
+    // R2 C-2/L-3.2: rolling back across an epoch boundary re-provisions the rolled-back epoch's
+    // Peras contexts (captured here, drained outside the monitor by rollbackTo).
+    if (!dryRunning
+        && perasTrackingEnabled
+        && epochBefore >= 0
+        && ledgerState.currentEpoch() != epochBefore) {
+      pendingPerasEpoch = capturePerasEpochSnapshot(point.slot());
     }
     // P2-A: rollback invalidates any armed precomputation unconditionally — the inputs it was
     // captured from may no longer hold, and re-checking pulsing against the rewound point is

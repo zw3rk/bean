@@ -252,8 +252,8 @@ public final class LedgerState implements RewardAccountView {
    * Stake credential → the credentialed DRep its account points at, so a move or a stake
    * deregistration is O(1). Not always the reverse of {@link #drepDelegators}: in the bootstrap
    * phase an account may point at a DRep that was not registered when it delegated, and is then in
-   * no set ({@link #moveDRepDelegator}). Checkpointed independently since v16. Older
-   * checkpoints fall back to rebuilding it from the sets.
+   * no set ({@link #moveDRepDelegator}). Checkpointed independently since v16. Older checkpoints
+   * fall back to rebuilding it from the sets.
    */
   private Map<Credential, Credential> stakeDRep = new HashMap<>();
 
@@ -371,6 +371,27 @@ public final class LedgerState implements RewardAccountView {
    * sum at the next boundary. A v2–v5 checkpoint restores it as zero, the pre-bump behaviour.
    */
   private long pendingTreasuryDonation;
+
+  /**
+   * R2 NEW H-2 (checkpoint format v18): the latest on-chain Peras cert round mirrored from the
+   * consensus tracker's rollback-coupled state ({@code LedgerStateTracker}), so a TRUST {@code
+   * LedgerCheckpoint} resume restores it without refolding settled blocks. Empty = Origin (no cert
+   * on chain). Volatile: written under the tracker monitor, read by {@link #snapshot()} on the
+   * checkpointer thread.
+   */
+  private volatile java.util.OptionalLong perasLatestCertOnChainRoundCheckpoint =
+      java.util.OptionalLong.empty();
+
+  /** Set the checkpoint-carried latest Peras cert round (the tracker's to publish; R2 H-2). */
+  public void setPerasLatestCertOnChainRoundForCheckpoint(java.util.OptionalLong round) {
+    this.perasLatestCertOnChainRoundCheckpoint =
+        round == null ? java.util.OptionalLong.empty() : round;
+  }
+
+  /** The checkpoint-carried latest Peras cert round, empty = Origin (R2 H-2). */
+  public java.util.OptionalLong perasLatestCertOnChainRoundForCheckpoint() {
+    return perasLatestCertOnChainRoundCheckpoint;
+  }
 
   /**
    * The {@code poolDeposit} protocol parameter (deployed pparams idx 6). A pool registered after
@@ -5653,7 +5674,11 @@ public final class LedgerState implements RewardAccountView {
       Optional<Map<Credential, Credential>> stakeDRep,
       // DEBUG-EPOCHSTATE gate 1 (v16): each registered DRep's verbatim anchor item bytes
       // (absent key = SNothing). Empty in every checkpoint written before v16.
-      Map<Credential, byte[]> drepAnchors) {
+      Map<Credential, byte[]> drepAnchors,
+      // R2 NEW H-2 (v18): the latest on-chain Peras cert round (upstream ExtLedgerState
+      // PerasState's StrictMaybe), mirrored by the consensus tracker. Empty (Origin) in every
+      // checkpoint written before v18, which is exactly the pre-bump reset behaviour.
+      java.util.OptionalLong latestPerasCertOnChainRound) {
 
     /** Pre-v16 shape: current DRep pointers were absent and restore used reverse membership. */
     public Snapshot(
@@ -5719,7 +5744,8 @@ public final class LedgerState implements RewardAccountView {
           stakePointers,
           pointerStakeActive,
           Optional.empty(),
-          Map.of());
+          Map.of(),
+          java.util.OptionalLong.empty());
     }
 
     /**
@@ -5786,7 +5812,8 @@ public final class LedgerState implements RewardAccountView {
           Map.of(),
           false,
           Optional.empty(),
-          Map.of());
+          Map.of(),
+          java.util.OptionalLong.empty());
     }
 
     /**
@@ -6072,6 +6099,10 @@ public final class LedgerState implements RewardAccountView {
       stakePointers = stakePointers == null ? Map.of() : Map.copyOf(stakePointers);
       stakeDRep = stakeDRep == null ? Optional.empty() : stakeDRep.map(Map::copyOf);
       drepAnchors = drepAnchors == null ? Map.of() : copyBytesMap(drepAnchors);
+      latestPerasCertOnChainRound =
+          latestPerasCertOnChainRound == null
+              ? java.util.OptionalLong.empty()
+              : latestPerasCertOnChainRound;
     }
   }
 
@@ -6127,7 +6158,8 @@ public final class LedgerState implements RewardAccountView {
             : Optional.of(stakeDRep),
         // Shared live arrays are never mutated after storing, so no copy is needed here
         // (same treatment as the deposit maps above); restore() clones on the way back in.
-        drepAnchors);
+        drepAnchors,
+        perasLatestCertOnChainRoundCheckpoint);
   }
 
   /** Live W42 voting-key stamps, for {@link Snapshot#w42BlsStamps()}. */
@@ -6233,6 +6265,8 @@ public final class LedgerState implements RewardAccountView {
     drepDeposits.putAll(snap.drepDeposits());
     drepAnchors.clear();
     snap.drepAnchors().forEach((k, v) -> drepAnchors.put(k, v.clone()));
+    // v18 (R2 H-2). Origin from an older checkpoint: exactly the pre-bump reset behaviour.
+    perasLatestCertOnChainRoundCheckpoint = snap.latestPerasCertOnChainRound();
     // v10 (L-CERTFOLLOW C2). Empty from an older checkpoint: every stamp is unknown, and unknown
     // counts as not expired — exactly the pre-bump behaviour.
     poolRegistrationEpochs.clear();

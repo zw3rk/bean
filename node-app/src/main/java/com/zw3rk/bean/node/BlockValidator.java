@@ -749,7 +749,8 @@ public final class BlockValidator {
     this.bbodyGeneration = generation;
   }
 
-  // ---- Peras Wave P5: in-body certificate gate ---------------------------------------------------
+  // ---- Peras Wave P5: in-body certificate gate
+  // ---------------------------------------------------
   //
   // CRITICAL INVARIANT: with Peras enforcement off (the default, and every --peras-OFF boot) a
   // present in-body Peras cert fails closed exactly as upstream rc-2026w41 requires
@@ -769,8 +770,8 @@ public final class BlockValidator {
 
   /**
    * Boot-install the Peras in-body cert enforcement posture (composition root, {@code --peras}
-   * boots with cert.enforce on). {@code enabled=false} (or a {@code --peras}-off boot) restores
-   * the fail-closed-everything default. Idempotent; cleared on session close.
+   * boots with cert.enforce on). {@code enabled=false} (or a {@code --peras}-off boot) restores the
+   * fail-closed-everything default. Idempotent; cleared on session close.
    */
   public static void installPerasCertEnforcement(
       boolean enabled,
@@ -812,38 +813,11 @@ public final class BlockValidator {
     return perasVerifierBoot;
   }
 
-  // C-2 monotonicity source: the live tracker's latestPerasCertOnChainRound, wired by the
-  // composition root (LedgerStage, live tracker only — H-1). Null = unwired (check skipped,
-  // the tracker's own monotonic record still refuses regressions at fold time).
-  private volatile java.util.function.Supplier<
-          java.util.Optional<com.zw3rk.bean.consensus.peras.PerasRoundNo>>
-      perasLatestOnChainInstance;
-  private static volatile java.util.function.Supplier<
-          java.util.Optional<com.zw3rk.bean.consensus.peras.PerasRoundNo>>
-      perasLatestOnChainBoot;
-
-  /** Per-instance latest-on-chain-round source (tests, fork-local wiring). */
-  public void setPerasLatestCertOnChainRoundSource(
-      java.util.function.Supplier<java.util.Optional<com.zw3rk.bean.consensus.peras.PerasRoundNo>>
-          source) {
-    this.perasLatestOnChainInstance = source;
-  }
-
-  /** Boot-install the latest-on-chain-round source (composition root, live tracker only). */
-  public static void installPerasLatestCertOnChainRoundSource(
-      java.util.function.Supplier<java.util.Optional<com.zw3rk.bean.consensus.peras.PerasRoundNo>>
-          source) {
-    perasLatestOnChainBoot = source;
-  }
-
-  private java.util.function.Supplier<java.util.Optional<com.zw3rk.bean.consensus.peras.PerasRoundNo>>
-      perasLatestOnChainSource() {
-    if (perasCertEnforceInstance != null) {
-      return perasLatestOnChainInstance;
-    }
-    var instance = perasLatestOnChainInstance;
-    return instance != null ? instance : perasLatestOnChainBoot;
-  }
+  // R2 NEW C-1: there is deliberately NO latest-on-chain-round source here. Fetch-time
+  // validation runs BEFORE any fork rollback, so the adopted tip's round cannot judge a
+  // competing branch (it rejects honest forks and misses intra-branch regressions).
+  // Branch-scoped monotonicity is enforced at fold time by LedgerStateTracker, anchored at
+  // the fork point and threaded forward per folded block.
 
   /** The generation received blocks are judged under: the one set, else the armed one. */
   LeiosPrototype judgedGeneration() {
@@ -1024,8 +998,9 @@ public final class BlockValidator {
           + cert.roundNo().unsignedValue()
           + " (PerasCertValidationFailed)";
     }
-    // C-2 round/expiry/monotonicity gate (fail closed, before the crypto verdict counts):
-    // a cryptographically valid cert can still be future-dated, expired, or regressing.
+    // C-2 round/expiry gate (fail closed, before the crypto verdict counts): a
+    // cryptographically valid cert can still be future-dated or expired. Monotonicity is
+    // branch-scoped and enforced at fold time (R2 NEW C-1), never against the live tip here.
     var context = found.context();
     long headerSlot = view.header().slot();
     long certRoundStart;
@@ -1063,22 +1038,6 @@ public final class BlockValidator {
           + ", certMaxRounds "
           + verifier.params().certMaxRounds()
           + ") (PerasCertValidationFailed)";
-    }
-    var latestSource = perasLatestOnChainSource();
-    if (latestSource != null) {
-      java.util.Optional<com.zw3rk.bean.consensus.peras.PerasRoundNo> latest;
-      try {
-        latest = latestSource.get();
-      } catch (RuntimeException sourceFailure) {
-        latest = null; // unwired/failing source: monotonicity check skipped (record path still guards)
-      }
-      if (latest != null && latest.isPresent() && cert.roundNo().compareTo(latest.get()) <= 0) {
-        return "block carries a regressing peras_certificate (cert round "
-            + cert.roundNo().unsignedValue()
-            + " <= latest on-chain round "
-            + latest.get().unsignedValue()
-            + ") (PerasCertValidationFailed)";
-      }
     }
     var result = verifier.verify(context, cert);
     return result.valid()
@@ -2408,7 +2367,6 @@ public final class BlockValidator {
     fork.perasCertEnforceInstance = perasCertEnforceInstance;
     fork.perasResolverInstance = perasResolverInstance;
     fork.perasVerifierInstance = perasVerifierInstance;
-    fork.perasLatestOnChainInstance = perasLatestOnChainInstance;
     fork.rewardAccounts = accounts;
     fork.govStateSource = govState == null ? null : () -> govState;
     fork.govStateRequired = govStateRequired;
@@ -4538,7 +4496,9 @@ public final class BlockValidator {
     return out;
   }
 
-  /** A decoded transaction whose inputs phase 2 resolves: it has Plutus, or (W42+) is_valid=false. */
+  /**
+   * A decoded transaction whose inputs phase 2 resolves: it has Plutus, or (W42+) is_valid=false.
+   */
   private static boolean isPhase2Relevant(
       ConwayBlockBody.BlockTransaction bt, LeiosPrototype generation) {
     return bt.witnessSet().hasPlutus()

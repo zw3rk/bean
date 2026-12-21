@@ -4361,13 +4361,13 @@ public final class ProducerWiring {
   }
 
   /**
-   * Peras Wave P5: the boot-installed forge inclusion supplier ({@code --peras} boots only;
-   * {@code null} forever otherwise). The pack budget consults it so a forged block carrying BOTH
-   * a Leios cert and a cooldown Peras cert reserves the encoded Peras cert's real length (up to
-   * ~20 KB) BEFORE transactions are packed — never {@code WrongBlockBodySizeBBODY}. Steady state
-   * supplies empty ⇒ reserves the 1-byte absent segment, identical to the pre-Peras budget.
-   * Installed by the composition root from the boot session's {@code forgeCertSupplier()} and
-   * cleared on session close; the same supplier feeds each pool's {@code ForgeLoop} via {@link
+   * Peras Wave P5: the boot-installed forge inclusion supplier ({@code --peras} boots only; {@code
+   * null} forever otherwise). The pack budget consults it so a forged block carrying BOTH a Leios
+   * cert and a cooldown Peras cert reserves the encoded Peras cert's real length (up to ~20 KB)
+   * BEFORE transactions are packed — never {@code WrongBlockBodySizeBBODY}. Steady state supplies
+   * empty ⇒ reserves the 1-byte absent segment, identical to the pre-Peras budget. Installed by the
+   * composition root from the boot session's {@code forgeCertSupplier()} and cleared on session
+   * close; the same supplier feeds each pool's {@code ForgeLoop} via {@link
    * #perasCertForgeSource()}.
    */
   private static volatile java.util.function.Supplier<
@@ -4381,34 +4381,50 @@ public final class ProducerWiring {
     perasCertSupplierForForge = supplier;
     // C-3: clearing/installing the supplier invalidates any pinned slot latch.
     synchronized (PERAS_SLOT_LATCH) {
-      PERAS_LATCH_SLOT = Long.MIN_VALUE;
-      PERAS_LATCH_SUPPLIER = null;
-      PERAS_LATCH_CERT = java.util.Optional.empty();
+      PERAS_LATCH_CACHE.clear();
     }
   }
 
   /**
-   * C-3 slot latch: the Peras cert decision pinned ONCE per slot, shared by the pack budget
-   * ({@link #extraBodyBytesForForge}) and {@link ForgeLoop} (via {@link #perasCertForgeSource}).
-   * The first caller for a slot computes the segment from the live supplier; every later caller
-   * for the SAME slot returns the identical pinned bytes — no TOCTOU, no {@code
-   * BLOCK_TOO_LARGE}/{@code WrongBlockBodySizeBBODY} from a state change between packing and
-   * splicing. Invalidated when the slot advances or the installed supplier identity changes.
-   * Guarded by synchronized(PERAS_SLOT_LATCH).
+   * C-3 slot latch: the Peras cert decision pinned ONCE per slot, shared by the pack budget ({@link
+   * #extraBodyBytesForForge}) and {@link ForgeLoop} (via {@link #perasCertForgeSource}). The first
+   * caller for a slot computes the segment from the live supplier; every later caller for the SAME
+   * slot returns the identical pinned bytes — no TOCTOU, no {@code BLOCK_TOO_LARGE}/{@code
+   * WrongBlockBodySizeBBODY} from a state change between packing and splicing. R2 NEW L-1: a
+   * bounded 4-entry cache keyed by {@code (slot, supplier identity)} (was single-entry), so
+   * overlapping multi-slot prebuild/rearm still pins each slot consistently. Guarded by
+   * synchronized(PERAS_SLOT_LATCH).
    */
   private static final Object PERAS_SLOT_LATCH = new Object();
-  private static long PERAS_LATCH_SLOT = Long.MIN_VALUE;
-  private static java.util.function.Supplier<
-          java.util.Optional<com.zw3rk.bean.consensus.peras.PerasCert>>
-      PERAS_LATCH_SUPPLIER;
-  private static java.util.Optional<com.zw3rk.bean.consensus.peras.PerasCert> PERAS_LATCH_CERT =
-      java.util.Optional.empty();
+
+  /** Latch cache key: slot + supplier IDENTITY (suppliers have no meaningful equals). */
+  private record PerasLatchKey(
+      long slot,
+      java.util.function.Supplier<java.util.Optional<com.zw3rk.bean.consensus.peras.PerasCert>>
+          supplier) {
+    @Override
+    public boolean equals(Object other) {
+      return other instanceof PerasLatchKey that && slot == that.slot && supplier == that.supplier;
+    }
+
+    @Override
+    public int hashCode() {
+      return Long.hashCode(slot) * 31 + System.identityHashCode(supplier);
+    }
+  }
+
+  private static final int PERAS_LATCH_CACHE_CAPACITY = 4;
+
+  /** Access-ordered so the eldest (least recently pinned/read) entry evicts first. */
+  private static final java.util.LinkedHashMap<
+          PerasLatchKey, java.util.Optional<com.zw3rk.bean.consensus.peras.PerasCert>>
+      PERAS_LATCH_CACHE = new java.util.LinkedHashMap<>(PERAS_LATCH_CACHE_CAPACITY, 0.75f, true);
 
   /**
-   * The pinned cert for {@code slot} from {@code supplier} (C-3): computes once per (slot,
-   * supplier identity), then serves the pinned value. A {@code RuntimeException} from the
-   * supplier (e.g. a store closed during shutdown) resolves to empty — the same fail-safe
-   * {@code ForgeLoop} applies — and that empty resolution is pinned for the slot.
+   * The pinned cert for {@code slot} from {@code supplier} (C-3): computes once per (slot, supplier
+   * identity), then serves the pinned value. A {@code RuntimeException} from the supplier (e.g. a
+   * store closed during shutdown) resolves to empty — the same fail-safe {@code ForgeLoop} applies
+   * — and that empty resolution is pinned for the slot.
    */
   static java.util.Optional<com.zw3rk.bean.consensus.peras.PerasCert> pinnedPerasCertForSlot(
       long slot,
@@ -4418,8 +4434,10 @@ public final class ProducerWiring {
       return java.util.Optional.empty();
     }
     synchronized (PERAS_SLOT_LATCH) {
-      if (slot == PERAS_LATCH_SLOT && supplier == PERAS_LATCH_SUPPLIER) {
-        return PERAS_LATCH_CERT;
+      var key = new PerasLatchKey(slot, supplier);
+      var pinned = PERAS_LATCH_CACHE.get(key);
+      if (pinned != null) {
+        return pinned;
       }
       java.util.Optional<com.zw3rk.bean.consensus.peras.PerasCert> resolved;
       try {
@@ -4428,9 +4446,10 @@ public final class ProducerWiring {
       } catch (RuntimeException supplierFailure) {
         resolved = java.util.Optional.empty();
       }
-      PERAS_LATCH_SLOT = slot;
-      PERAS_LATCH_SUPPLIER = supplier;
-      PERAS_LATCH_CERT = resolved;
+      PERAS_LATCH_CACHE.put(key, resolved);
+      while (PERAS_LATCH_CACHE.size() > PERAS_LATCH_CACHE_CAPACITY) {
+        PERAS_LATCH_CACHE.remove(PERAS_LATCH_CACHE.keySet().iterator().next());
+      }
       return resolved;
     }
   }
@@ -4438,9 +4457,7 @@ public final class ProducerWiring {
   /** Clear the slot latch (tests/shutdown): the next slot resolves fresh. */
   static void clearPerasSlotLatch() {
     synchronized (PERAS_SLOT_LATCH) {
-      PERAS_LATCH_SLOT = Long.MIN_VALUE;
-      PERAS_LATCH_SUPPLIER = null;
-      PERAS_LATCH_CERT = java.util.Optional.empty();
+      PERAS_LATCH_CACHE.clear();
     }
   }
 
@@ -4451,10 +4468,10 @@ public final class ProducerWiring {
   }
 
   /**
-   * The in-body {@code peras_certificate} segment for {@code cert}: the cert's CBOR encoding as
-   * a CBOR byte string — the ledger slot form {@code DijkstraCertificateSlots.readPeras}
-   * requires (a bare CBOR array item is refused by the Haskell decoder). This segment is what
-   * {@code ForgeLoop} splices as the body's third field and what the pack budget reserves.
+   * The in-body {@code peras_certificate} segment for {@code cert}: the cert's CBOR encoding as a
+   * CBOR byte string — the ledger slot form {@code DijkstraCertificateSlots.readPeras} requires (a
+   * bare CBOR array item is refused by the Haskell decoder). This segment is what {@code ForgeLoop}
+   * splices as the body's third field and what the pack budget reserves.
    */
   static byte[] perasCertSegment(com.zw3rk.bean.consensus.peras.PerasCert cert) {
     return new com.zw3rk.bean.cbor.CborWriter()
@@ -4463,9 +4480,9 @@ public final class ProducerWiring {
   }
 
   /**
-   * The slot-keyed encoded-cert source for {@link ForgeLoop#setPerasCertSource}, adapted from
-   * the boot inclusion supplier; {@code null} when Peras is off (the loop keeps its
-   * always-empty default, byte-identical forged bodies).
+   * The slot-keyed encoded-cert source for {@link ForgeLoop#setPerasCertSource}, adapted from the
+   * boot inclusion supplier; {@code null} when Peras is off (the loop keeps its always-empty
+   * default, byte-identical forged bodies).
    */
   public static java.util.function.LongFunction<java.util.Optional<byte[]>> perasCertForgeSource() {
     var supplier = perasCertSupplierForForge;
@@ -4485,10 +4502,10 @@ public final class ProducerWiring {
   }
 
   /**
-   * As {@link #extraBodyBytesForForge(int, java.util.function.LongFunction, long)} with an
-   * explicit Peras inclusion supplier: reserves {@code leiosCertSegment.length +
-   * encodedPerasCert.length} when the supplier fires (cooldown), else the absent 1-byte Peras
-   * segment. A {@code null} supplier is the pre-Peras budget, byte-identical.
+   * As {@link #extraBodyBytesForForge(int, java.util.function.LongFunction, long)} with an explicit
+   * Peras inclusion supplier: reserves {@code leiosCertSegment.length + encodedPerasCert.length}
+   * when the supplier fires (cooldown), else the absent 1-byte Peras segment. A {@code null}
+   * supplier is the pre-Peras budget, byte-identical.
    */
   static long extraBodyBytesForForge(
       int protocolMajor,
@@ -4801,11 +4818,11 @@ public final class ProducerWiring {
    * started after that publish, so a live forge always routes through the async drain.
    */
   /**
-   * Peras Wave P2: the weighted monitor verdict — MONITOR must log the ENFORCE-equivalent
-   * verdict, and ENFORCE is weighted (see the spinner overload), so the height-only +
-   * equal-height-only refinement here is audited and replaced when boosts are active. The
-   * snapshot overload below is the production form (BLOCKER-3); this separate-supplier form is
-   * the legacy test seam and delegates to it with one adapted snapshot read per deferred task.
+   * Peras Wave P2: the weighted monitor verdict — MONITOR must log the ENFORCE-equivalent verdict,
+   * and ENFORCE is weighted (see the spinner overload), so the height-only + equal-height-only
+   * refinement here is audited and replaced when boosts are active. The snapshot overload below is
+   * the production form (BLOCKER-3); this separate-supplier form is the legacy test seam and
+   * delegates to it with one adapted snapshot read per deferred task.
    */
   static ForgeLoop.Verdict monitorForgeVetoVerdict(
       long leaderSlot,
@@ -4847,8 +4864,8 @@ public final class ProducerWiring {
 
   /**
    * Peras Wave P2 BLOCKER-3: as the weighted overload, but best candidate + boosts come from ONE
-   * atomic {@link ForgeSyncGate.ForgeGateSnapshot} read inside the deferred task — eliminating
-   * both the torn {@code (best, boosts)} pair and the double-{@code get()} TOCTOU NPE in the
+   * atomic {@link ForgeSyncGate.ForgeGateSnapshot} read inside the deferred task — eliminating both
+   * the torn {@code (best, boosts)} pair and the double-{@code get()} TOCTOU NPE in the
    * weighted-ahead computation below.
    */
   static ForgeLoop.Verdict monitorForgeVetoVerdict(

@@ -51,7 +51,6 @@ import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveRunner;
 import com.zw3rk.bean.network.protocols.keepalive.RttTracker;
 import com.zw3rk.bean.network.protocols.leios.LeiosBlockNotifyServer;
-import com.zw3rk.bean.network.protocols.objectdiffusion.PerasSessionRegistry;
 import com.zw3rk.bean.network.protocols.leios.LeiosFetchServer;
 import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;
 import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration;
@@ -61,11 +60,11 @@ import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetchServer;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotifyServer;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower;
+import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosVoteMalformedException;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosVoteUncompressedSignatureException;
-import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
+import com.zw3rk.bean.network.protocols.objectdiffusion.PerasSessionRegistry;
 import com.zw3rk.bean.node.bench.StageTimer;
-import com.zw3rk.bean.observability.trace.TraceEvents;
 import com.zw3rk.bean.node.leios.LeiosFollow;
 import com.zw3rk.bean.node.leios.LeiosFollowSink;
 import com.zw3rk.bean.node.perf.jfr.BlockEvents;
@@ -74,6 +73,7 @@ import com.zw3rk.bean.node.relay.LoggingChainReader;
 import com.zw3rk.bean.node.relay.MempoolTxConsumer;
 import com.zw3rk.bean.node.relay.MempoolTxProvider;
 import com.zw3rk.bean.node.relay.N2nDuplex;
+import com.zw3rk.bean.observability.trace.TraceEvents;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ChainExtension;
 import com.zw3rk.bean.storage.ImmutableDb;
@@ -127,11 +127,11 @@ public final class NodeFollower {
    * {@code chainSync.receiveNext()}; a peer that <em>keepalive-masks</em> a ChainSync freeze (it
    * keeps the mux alive — the KeepAlive mini-protocol, id 8 — but stops rolling headers forward)
    * leaves the follow blocked with a chronically stale tip, because the mux read timeout ({@link
-   * com.zw3rk.bean.network.mux.Mux#DEFAULT_READ_TIMEOUT_MILLIS 135 s}) never fires while
-   * KeepAlive traffic flows. For a block producer that is fatal — every forge then lands on a stale
-   * parent and is orphaned (166 orphaned / 0 adopted on magic-164). The multi-peer follow already
-   * has {@link FollowStallWatchdog} ({@code MultiPeerFollower}); this ports it to the {@code
-   * --target} path.
+   * com.zw3rk.bean.network.mux.Mux#DEFAULT_READ_TIMEOUT_MILLIS 135 s}) never fires while KeepAlive
+   * traffic flows. For a block producer that is fatal — every forge then lands on a stale parent
+   * and is orphaned (166 orphaned / 0 adopted on magic-164). The multi-peer follow already has
+   * {@link FollowStallWatchdog} ({@code MultiPeerFollower}); this ports it to the {@code --target}
+   * path.
    *
    * <p>12&nbsp;s sits in the producer 10–15&nbsp;s band — deliberately <b>not</b> the multi-peer
    * 150&nbsp;s {@code STALL_RECOVERY_MILLIS} backstop, which {@code
@@ -312,8 +312,8 @@ public final class NodeFollower {
    * upstream does (rc-2026w47 {@code throwIO LeiosNotifyMalformedVote}, {@code
    * NodeToNode.hs:745-751} at d91b35575) and as bean's standing follower and offer intake do: an
    * in-window vote whose signature is not a G1 point ({@link LeiosVoteMalformedException}), a vote
-   * signature without the compression flag ({@link LeiosVoteUncompressedSignatureException}), and
-   * a message out of the W41 discipline or an EB body that fails its check ({@link
+   * signature without the compression flag ({@link LeiosVoteUncompressedSignatureException}), and a
+   * message out of the W41 discipline or an EB body that fails its check ({@link
    * ProtocolException}). Other decoder failures (a wrong field length or arity, a CBOR error) are
    * plain {@code IllegalStateException}s that cannot be told from a local fault here; they keep the
    * old behaviour on this path (upstream would close for them too).
@@ -369,6 +369,29 @@ public final class NodeFollower {
    * refactor only — the follow-loop migration (step (2)) stays owner-gated behind the
    * synthetic-soak gate.
    */
+  /**
+   * R2 NEW M-1: the fork reorg for a single-peer follow — the shared producer instance when given,
+   * else a private strict-Praos one carrying the boot Peras session's live weight snapshot (a
+   * single-peer non-producer relay is a fork-choice participant too; with no boot session it is
+   * exactly the legacy empty-snapshot reorg). Package-visible for the regression.
+   */
+  static SinglePeerForkReorg newForkReorg(
+      com.zw3rk.bean.storage.ChainDb chainDb,
+      com.zw3rk.bean.consensus.runtime.BlockSink ledger,
+      SinglePeerForkReorg sharedForkReorg,
+      SinglePeerValidationWindow forkValidationWindow) {
+    if (sharedForkReorg != null) {
+      return sharedForkReorg;
+    }
+    var bootSession = PerasDiffusionWiring.bootSession();
+    return new SinglePeerForkReorg(
+        chainDb,
+        ledger,
+        false,
+        forkValidationWindow,
+        bootSession != null ? bootSession.certStore()::weightSnapshot : null);
+  }
+
   public static void follow(FollowParams p) {
     String host = p.host();
     int port = p.port();
@@ -437,9 +460,7 @@ public final class NodeFollower {
     // (null) gets its own private strict-Praos instance, exactly as in #170. Either way ALL reorg /
     // sink mutation happens here, on this one follow thread.
     SinglePeerForkReorg forkReorg =
-        sharedForkReorg != null
-            ? sharedForkReorg
-            : new SinglePeerForkReorg(chainDb, ledger, false, forkValidationWindow);
+        newForkReorg(chainDb, ledger, sharedForkReorg, forkValidationWindow);
     // PERF-14: one bounded, single-consumer FIFO drain (a virtual thread) carries the
     // per-adopted-block follow log for this follow's whole lifetime, so the follow thread never
     // blocks on a synchronized System.out.printf per block — the forge path moved the identical
@@ -1323,70 +1344,69 @@ public final class NodeFollower {
     Point badPoint = null;
     byte[] badRaw = null;
     try {
-    // Outside the attempt loop: a later retry must not complete an index that already emitted.
-    boolean[] emitted = new boolean[batch.size()];
-    for (int attempt = 1; attempt <= BLOCK_FETCH_ATTEMPTS && decoded == null; attempt++) {
-      fetchTrace.arm(headers, headAlreadyStored, remote);
-      // R4-S5-1: pass the known batch size, not the slot span — a batch containing a Byron EBB
-      // holds more blocks than slots (the EBB shares its successor's slot), which the slot-span
-      // heuristic would trip on.
-      List<FetchedBlock> detailed = blockFetch.fetchRangeDetailed(from, to, batch.size());
-      if (detailed == null) {
-        lastError = new ProtocolException("block-fetch returned no batch");
-        continue;
-      }
-      if (detailed.size() != batch.size()) {
-        lastError =
-            new ProtocolException(
-                "block-fetch returned "
-                    + detailed.size()
-                    + " block(s) for a range of "
-                    + batch.size()
-                    + " header(s)");
-        continue; // short/empty reply — re-fetch the range
-      }
-      List<byte[]> blocks = new ArrayList<>(detailed.size());
-      Instant[] arrived = new Instant[detailed.size()];
-      for (int i = 0; i < detailed.size(); i++) {
-        FetchedBlock fetched = detailed.get(i);
-        blocks.add(fetched.bytes());
-        arrived[i] = fetched.arrivedAt();
-      }
-      List<DecodedBlock> out = new ArrayList<>(batch.size());
-      boolean clean = true;
-      for (int i = 0; i < batch.size() && clean; i++) {
-        BufferedHeader bh = batch.get(i);
-        try {
-          // F-TARGETSIZE: pass the live ceiling, as the multi-peer path already does.
-          DecodedBlock checkedBlock =
-              fetchedBodyCheck.check(
-                  networkMagic, blocks.get(i), bh.header(), bh.point(), blockValidator);
-          // Plan item 3: the body is hash-verified and not yet adopted. Fire-and-forget.
-          PendingParentOffers.offerFetched(chainDb, bh.header(), checkedBlock.view());
-          out.add(checkedBlock);
-          if (!emitted[i]) {
-            // Locli keeps the first completion's envelope time. Emit this passing body now.
-            LocliBlockFetchTrace.completed(
-                bh.header(), arrived[i], remote, alreadyStored[i]);
-            emitted[i] = true;
+      // Outside the attempt loop: a later retry must not complete an index that already emitted.
+      boolean[] emitted = new boolean[batch.size()];
+      for (int attempt = 1; attempt <= BLOCK_FETCH_ATTEMPTS && decoded == null; attempt++) {
+        fetchTrace.arm(headers, headAlreadyStored, remote);
+        // R4-S5-1: pass the known batch size, not the slot span — a batch containing a Byron EBB
+        // holds more blocks than slots (the EBB shares its successor's slot), which the slot-span
+        // heuristic would trip on.
+        List<FetchedBlock> detailed = blockFetch.fetchRangeDetailed(from, to, batch.size());
+        if (detailed == null) {
+          lastError = new ProtocolException("block-fetch returned no batch");
+          continue;
+        }
+        if (detailed.size() != batch.size()) {
+          lastError =
+              new ProtocolException(
+                  "block-fetch returned "
+                      + detailed.size()
+                      + " block(s) for a range of "
+                      + batch.size()
+                      + " header(s)");
+          continue; // short/empty reply — re-fetch the range
+        }
+        List<byte[]> blocks = new ArrayList<>(detailed.size());
+        Instant[] arrived = new Instant[detailed.size()];
+        for (int i = 0; i < detailed.size(); i++) {
+          FetchedBlock fetched = detailed.get(i);
+          blocks.add(fetched.bytes());
+          arrived[i] = fetched.arrivedAt();
+        }
+        List<DecodedBlock> out = new ArrayList<>(batch.size());
+        boolean clean = true;
+        for (int i = 0; i < batch.size() && clean; i++) {
+          BufferedHeader bh = batch.get(i);
+          try {
+            // F-TARGETSIZE: pass the live ceiling, as the multi-peer path already does.
+            DecodedBlock checkedBlock =
+                fetchedBodyCheck.check(
+                    networkMagic, blocks.get(i), bh.header(), bh.point(), blockValidator);
+            // Plan item 3: the body is hash-verified and not yet adopted. Fire-and-forget.
+            PendingParentOffers.offerFetched(chainDb, bh.header(), checkedBlock.view());
+            out.add(checkedBlock);
+            if (!emitted[i]) {
+              // Locli keeps the first completion's envelope time. Emit this passing body now.
+              LocliBlockFetchTrace.completed(bh.header(), arrived[i], remote, alreadyStored[i]);
+              emitted[i] = true;
+            }
+          } catch (RuntimeException corrupt) {
+            lastError = corrupt; // a corrupt block in the run — re-fetch the whole range
+            badPoint = bh.point();
+            badRaw = blocks.get(i);
+            clean = false;
+          } catch (Error checkFailed) {
+            // WS81 item 1: the body check is per-connection work (upstream: the BlockFetch client,
+            // Client.hs:257-258). An Error in it ends this peer's connection at once — the follow
+            // loop counts it and reconnects — instead of escaping the follow, which halts the node.
+            throw new FetchedBodyRejected(
+                "block-fetch body check failed at " + bh.point() + ": " + checkFailed, checkFailed);
           }
-        } catch (RuntimeException corrupt) {
-          lastError = corrupt; // a corrupt block in the run — re-fetch the whole range
-          badPoint = bh.point();
-          badRaw = blocks.get(i);
-          clean = false;
-        } catch (Error checkFailed) {
-          // WS81 item 1: the body check is per-connection work (upstream: the BlockFetch client,
-          // Client.hs:257-258). An Error in it ends this peer's connection at once — the follow
-          // loop counts it and reconnects — instead of escaping the follow, which halts the node.
-          throw new FetchedBodyRejected(
-              "block-fetch body check failed at " + bh.point() + ": " + checkFailed, checkFailed);
+        }
+        if (clean) {
+          decoded = out; // every block decoded + matched its header hash (CONS-3)
         }
       }
-      if (clean) {
-        decoded = out; // every block decoded + matched its header hash (CONS-3)
-      }
-    }
     } finally {
       fetchTrace.disarm();
     }
@@ -1670,8 +1690,8 @@ public final class NodeFollower {
 
   /**
    * A fetched block decoded once: the era/header/segment view plus its parsed transactions. Public
-   * so the replay benchmark ({@code com.zw3rk.bean.node.bench}) can hand a corpus-decoded
-   * block to {@link #adoptDecodedBlock}.
+   * so the replay benchmark ({@code com.zw3rk.bean.node.bench}) can hand a corpus-decoded block to
+   * {@link #adoptDecodedBlock}.
    */
   public record DecodedBlock(BlockView view, ConwayBlockBody body) {}
 

@@ -243,10 +243,10 @@ public final class FullNodeMain {
    * ((maxBlockBodySize − 1024) + maxEndorserBlockTxsSize)}. Upstream recomputes it from the ledger
    * state ({@code Mempool/Capacity.hs:41-93}, {@code computeMempoolCapacity}: "2x what one forging
    * opportunity can take from the mempool: the current ledger's maximum transaction capacity of a
-   * block plus, under Leios, of an endorser block"). On today's magic-164 parameters that is
-   * 2 178 176 B. The owner ruled (b140/LF1) "default = what stock cardano-node does", so the old
-   * 24 MiB floor ({@link #LEIOS_MEMPOOL_BYTES}) is no longer applied here: an operator who wants a
-   * larger budget sets it explicitly ({@code --mempool-capacity-bytes} or {@code
+   * block plus, under Leios, of an endorser block"). On today's magic-164 parameters that is 2 178
+   * 176 B. The owner ruled (b140/LF1) "default = what stock cardano-node does", so the old 24 MiB
+   * floor ({@link #LEIOS_MEMPOOL_BYTES}) is no longer applied here: an operator who wants a larger
+   * budget sets it explicitly ({@code --mempool-capacity-bytes} or {@code
    * -Dcardano.bean.mempool.bytes}, which win over this default). The live Leios producer on
    * darwin-2 runs exactly such an explicit override ({@code mempool.bytes=134217728}), so this
    * default does not touch it. This is the boot value; w45a recomputes it on a parameter or quorum
@@ -327,9 +327,9 @@ public final class FullNodeMain {
    * tx-count budget exceeded (10000); no non-local transaction available to shed"} at ~420/s,
    * 181,330 rejects and 0 accepts in one window. RELAYED transactions were rejected by the same
    * rule, so the node stopped accepting anything at all and stopped pulling over N2N. With {@link
-   * com.zw3rk.bean.ledger.conway.Mempool#setMaxAgeSlots(long)} defaulting to 0 (disabled —
-   * "keeps all") nothing aged out either: the pool sat at {@code kept=10000 dropped=0}
-   * indefinitely, drainable only by the node forging its own blocks.
+   * com.zw3rk.bean.ledger.conway.Mempool#setMaxAgeSlots(long)} defaulting to 0 (disabled — "keeps
+   * all") nothing aged out either: the pool sat at {@code kept=10000 dropped=0} indefinitely,
+   * drainable only by the node forging its own blocks.
    *
    * <p>This wires that existing setter, which had no production caller. It is a BACKSTOP against
    * the wedge, not a fix for the shed policy itself.
@@ -361,12 +361,12 @@ public final class FullNodeMain {
 
   /**
    * F4 system property (opt-in admission back-pressure): when {@code true} a full mempool never
-   * evicts and never refuses for space — an admission that would exceed capacity waits until
-   * space frees (block drain or revalidation removal) and then re-judges. Default OFF
-   * (today's evict/refuse behaviour byte for byte). Wired into the mempool at boot (see {@code
+   * evicts and never refuses for space — an admission that would exceed capacity waits until space
+   * frees (block drain or revalidation removal) and then re-judges. Default OFF (today's
+   * evict/refuse behaviour byte for byte). Wired into the mempool at boot (see {@code
    * MempoolBoot}); the N2N ingest gate ({@link
-   * com.zw3rk.bean.node.relay.MempoolTxConsumer#configuredCapacityBackpressure()}) and the
-   * N2C submit path both honour it by waiting rather than shedding.
+   * com.zw3rk.bean.node.relay.MempoolTxConsumer#configuredCapacityBackpressure()}) and the N2C
+   * submit path both honour it by waiting rather than shedding.
    */
   static final String MEMPOOL_CAPACITY_BACKPRESSURE_PROP =
       "cardano.bean.mempool.capacityBackpressure";
@@ -374,9 +374,9 @@ public final class FullNodeMain {
   /**
    * Resolve the F4 capacity-back-pressure flag, honoring {@link
    * #MEMPOOL_CAPACITY_BACKPRESSURE_PROP}. Returns {@code false} (today's evict/refuse behaviour,
-   * byte for byte) when the property is unset/blank; otherwise parses it as a boolean. Pure
-   * (no logging): the single resolver both the boot path and the per-tx N2N ingest gate call —
-   * L2 — with the boot log owned by {@code MempoolBoot}.
+   * byte for byte) when the property is unset/blank; otherwise parses it as a boolean. Pure (no
+   * logging): the single resolver both the boot path and the per-tx N2N ingest gate call — L2 —
+   * with the boot log owned by {@code MempoolBoot}.
    */
   public static boolean overriddenMempoolCapacityBackpressure() {
     String override = System.getProperty(MEMPOOL_CAPACITY_BACKPRESSURE_PROP);
@@ -387,19 +387,19 @@ public final class FullNodeMain {
   }
 
   /**
-   * M3 system property (back-pressure park budget): how long one parked admission waits for
-   * space in total, across wakes. {@code 0} (the default: unset, blank, or explicit) means no
-   * time limit — the park ends only on a wake (re-judge) or shutdown, which matches upstream's
-   * blocking {@code addTxs}. Wired into the mempool at boot (see {@code MempoolBoot}); a set
-   * budget ends the park with a {@code RESOURCE} reject naming the timeout.
+   * M3 system property (back-pressure park budget): how long one parked admission waits for space
+   * in total, across wakes. {@code 0} (the default: unset, blank, or explicit) means no time limit
+   * — the park ends only on a wake (re-judge) or shutdown, which matches upstream's blocking {@code
+   * addTxs}. Wired into the mempool at boot (see {@code MempoolBoot}); a set budget ends the park
+   * with a {@code RESOURCE} reject naming the timeout.
    */
   static final String MEMPOOL_BACKPRESSURE_WAIT_MILLIS_PROP =
       "cardano.bean.mempool.backpressureWaitMillis";
 
   /**
    * Resolve the F4 back-pressure park budget, honoring {@link
-   * #MEMPOOL_BACKPRESSURE_WAIT_MILLIS_PROP}. Returns {@code 0} (no time limit) when the property
-   * is unset/blank or explicitly {@code 0}; otherwise parses it as millis, failing loudly on a
+   * #MEMPOOL_BACKPRESSURE_WAIT_MILLIS_PROP}. Returns {@code 0} (no time limit) when the property is
+   * unset/blank or explicitly {@code 0}; otherwise parses it as millis, failing loudly on a
    * negative or non-numeric value.
    */
   static long overriddenMempoolBackpressureWaitMillis() {
@@ -517,19 +517,19 @@ public final class FullNodeMain {
    *
    * <p>A timed-out worker is interrupted exactly once, and the interrupt flag is its abandonment
    * signal: an interrupt does not free a worker parked on an intrinsic-monitor entry, so it lingers
-   * as a daemon until the monitor frees. {@link SettledNonceCheckpointer#sealAtSettledTip} reads that
-   * flag and abandons its late η write instead of rewriting the third file after the overlay/ledger
-   * steps already ran past it (round-2 A). The hook thread itself never blocks past one bound, which
-   * is what honours SIGINT.
+   * as a daemon until the monitor frees. {@link SettledNonceCheckpointer#sealAtSettledTip} reads
+   * that flag and abandons its late η write instead of rewriting the third file after the
+   * overlay/ledger steps already ran past it (round-2 A). The hook thread itself never blocks past
+   * one bound, which is what honours SIGINT.
    *
-   * <p>Worst case against the 180 s grace (round-2 C): all six bounded steps can each take the
-   * full 30 s bound — 6 × 30 s = 180 s in the pathological case where every step times out, before
-   * the unbounded store closes even start. In practice the three checkpoint re-writes (seal,
-   * overlay, ledger) are the ones that can take the full bound (90 s), while the signer/metrics
-   * pre-steps are non-blocking stop/close calls that return at once. The unbounded store closes
-   * follow: they are durability and the admitted residual risk — a mainnet SIGINT that hangs past
-   * 90 s with no {@code shutdown step timed out} WARN is in the close phase (entry/exit lines from
-   * {@link #runIsolatedShutdownSteps} name the stuck close), not the checkpoint phase, provided the
+   * <p>Worst case against the 180 s grace (round-2 C): all six bounded steps can each take the full
+   * 30 s bound — 6 × 30 s = 180 s in the pathological case where every step times out, before the
+   * unbounded store closes even start. In practice the three checkpoint re-writes (seal, overlay,
+   * ledger) are the ones that can take the full bound (90 s), while the signer/metrics pre-steps
+   * are non-blocking stop/close calls that return at once. The unbounded store closes follow: they
+   * are durability and the admitted residual risk — a mainnet SIGINT that hangs past 90 s with no
+   * {@code shutdown step timed out} WARN is in the close phase (entry/exit lines from {@link
+   * #runIsolatedShutdownSteps} name the stuck close), not the checkpoint phase, provided the
    * pre-steps returned at once as usual.
    *
    * @param perStepTimeout how long one step may run; must be positive.
@@ -639,10 +639,10 @@ public final class FullNodeMain {
   }
 
   /**
-   * True after {@link StorageStage} has attempted the locli install, before
-   * {@code RelayClientWiring.startRelayClients}. Reset at the start of {@code run}. Stays true
-   * when {@code BEAN_LOCLI_TRACE} is unset: that install no-ops, but the call has happened. A
-   * boot test reads this at {@code onStage("serve")}, which is after that call.
+   * True after {@link StorageStage} has attempted the locli install, before {@code
+   * RelayClientWiring.startRelayClients}. Reset at the start of {@code run}. Stays true when {@code
+   * BEAN_LOCLI_TRACE} is unset: that install no-ops, but the call has happened. A boot test reads
+   * this at {@code onStage("serve")}, which is after that call.
    */
   static volatile boolean locliInstallAttemptedBeforeServers;
 
@@ -673,10 +673,10 @@ public final class FullNodeMain {
   /**
    * Env-gated locli trace install. Production calls {@link #maybeInstallLocliTrace(Mempool)} from
    * {@link StorageStage} before relay clients dial; {@code onWired} calls this overload only when
-   * that has not already happened. The sink is {@code BEAN_LOCLI_TRACE}; the result is
-   * {@code null} when the gate is off or an emitter is already live. Never throws: a bad sink logs
-   * a warning and the boot continues without the trace, so enabling the trace can never fail
-   * startup. Package-visible so the gated-off default is pinned by test.
+   * that has not already happened. The sink is {@code BEAN_LOCLI_TRACE}; the result is {@code null}
+   * when the gate is off or an emitter is already live. Never throws: a bad sink logs a warning and
+   * the boot continues without the trace, so enabling the trace can never fail startup.
+   * Package-visible so the gated-off default is pinned by test.
    */
   static LocliTraceHookup.Installation maybeInstallLocliTrace(BootProbe probe) {
     return maybeInstallLocliTrace(probe == null ? null : probe.mempool());
@@ -717,10 +717,10 @@ public final class FullNodeMain {
 
   /**
    * Arm the node-wide halt ({@link NodeFatal}) and register what is node-wide wherever it occurs: a
-   * storage failure (WS81 item 3, {@link com.zw3rk.bean.storage.StorageFailures}), as
-   * upstream's {@code consensusRethrowPolicy} shuts the node down for one even on a peer's thread
-   * ({@code release-ouroboros-consensus-4.2.0.0} {@code Node/RethrowPolicy.hs:55-90}).
-   * Package-visible so a test arms a recording halter through the same call {@code main} makes.
+   * storage failure (WS81 item 3, {@link com.zw3rk.bean.storage.StorageFailures}), as upstream's
+   * {@code consensusRethrowPolicy} shuts the node down for one even on a peer's thread ({@code
+   * release-ouroboros-consensus-4.2.0.0} {@code Node/RethrowPolicy.hs:55-90}). Package-visible so a
+   * test arms a recording halter through the same call {@code main} makes.
    */
   static void armNodeFatal(NodeFatal.Halter halter) {
     NodeFatal.classifyNodeWide(com.zw3rk.bean.storage.StorageFailures::isStorageFailure);
@@ -1700,11 +1700,11 @@ public final class FullNodeMain {
   }
 
   /**
-   * Refuse to derive a schedule for an unrecognised label paired with a public Cardano magic —
-   * that combination is a mistyped public network name (e.g. {@code mainet} with the mainnet
-   * genesis), never a workbench devnet (those use non-public magics). Deriving a Byron-prefix-less
-   * schedule for it would silently boot the wrong posture instead of refusing fail-closed. Known
-   * labels and non-public magics pass through untouched.
+   * Refuse to derive a schedule for an unrecognised label paired with a public Cardano magic — that
+   * combination is a mistyped public network name (e.g. {@code mainet} with the mainnet genesis),
+   * never a workbench devnet (those use non-public magics). Deriving a Byron-prefix-less schedule
+   * for it would silently boot the wrong posture instead of refusing fail-closed. Known labels and
+   * non-public magics pass through untouched.
    */
   static void refuseUnknownLabelOnPublicMagic(String network, ShelleyGenesis genesis) {
     if (isUnknownNetwork(network) && NetworkTarget.isPublicCardanoMagic(genesis.networkMagic())) {
@@ -1759,9 +1759,9 @@ public final class FullNodeMain {
    * no Byron segment, so we anchor it 86,400 seconds (= the 86,400 prefix slots × 1s = exactly one
    * day) <em>earlier</em>, at 2022-06-20, making {@code slotAt(2022-06-21) == 86,400} and every
    * Shelley-era wall-clock slot the true absolute slot — matching {@link
-   * com.zw3rk.bean.ledger.conway.SlotTime#forNetwork} (preprod shelleyFirstSlot=86,400) and
-   * {@code EpochSchedule}. (A virtual pre-Shelley anchor, NOT preprod's real genesis 2022-06-01;
-   * valid only for slots ≥ 86,400, which is all the forge/mempool/leadership loops ever evaluate.)
+   * com.zw3rk.bean.ledger.conway.SlotTime#forNetwork} (preprod shelleyFirstSlot=86,400) and {@code
+   * EpochSchedule}. (A virtual pre-Shelley anchor, NOT preprod's real genesis 2022-06-01; valid
+   * only for slots ≥ 86,400, which is all the forge/mempool/leadership loops ever evaluate.)
    * Mainnet folds its 208-epoch Byron prefix (208 × 21,600 = 4,492,800 slots at 20s) the same way:
    * the Shelley transition 2020-07-29T21:44:51Z (posix 1,596,059,091) is absolute slot 4,492,800,
    * so the virtual anchor is 1,596,059,091 − 4,492,800 = 1,591,566,291 (2020-06-07T21:44:51Z).
@@ -1828,9 +1828,9 @@ public final class FullNodeMain {
 
   /**
    * WP6: arm a snapshot-less (from-genesis) node's mempool with full phase-1 validation — the
-   * genesis-seeded {@link com.zw3rk.bean.ledger.conway.ProtocolParams} over the live folded
-   * UTxO view, with {@link SlotTime} anchored at the loaded genesis {@code systemStart} (1 s slots,
-   * no Byron prefix — the Leios-net shape). Public for the regression test (the regression package
+   * genesis-seeded {@link com.zw3rk.bean.ledger.conway.ProtocolParams} over the live folded UTxO
+   * view, with {@link SlotTime} anchored at the loaded genesis {@code systemStart} (1 s slots, no
+   * Byron prefix — the Leios-net shape). Public for the regression test (the regression package
    * sits outside this one); a no-op returning {@code false} when any collaborator is missing.
    */
   public static boolean armFromGenesisMempool(
@@ -1902,10 +1902,10 @@ public final class FullNodeMain {
    *       every <em>present</em> derived component is also empty. A component sitting at {@link
    *       LedgerPoint#GENESIS} counts as empty: on a snapshot-less boot the live UTxO LSM reports
    *       its construction base (slot 0, zero hash) having folded nothing, while a resumed overlay
-   *       that folded anything has advanced past that base. Derived state that has folded
-   *       something the chain store does not have is a disagreement, not a fresh node. ORIGIN
-   *       rather than {@code null} because the gate reads {@code null} as "unknown" and would keep
-   *       a genesis producer gated forever.
+   *       that folded anything has advanced past that base. Derived state that has folded something
+   *       the chain store does not have is a disagreement, not a fresh node. ORIGIN rather than
+   *       {@code null} because the gate reads {@code null} as "unknown" and would keep a genesis
+   *       producer gated forever.
    *   <li><b>Non-empty chain</b> → the tip, but only when every present component reports exactly
    *       that point (slot <em>and</em> hash), and at least one is present.
    * </ul>
@@ -1937,12 +1937,13 @@ public final class FullNodeMain {
   }
 
   /**
-   * Whether to open the bean-local CIP Leios split mini-protocols (ids 0x4C01..0x4C04; 16/17 are Peras, 18/19 demo) on a follow link: only
-   * when a Leios producer is active AND the wire is {@code CIP}. Opening the CIP ids against a
-   * demo-wire peer — the magic-164 prototype implements only ids 18/19 (demo semantics) — makes its
-   * mux tear down the whole bearer on the first unassigned-id SDU (bean sends on id 0x4C01 right after
-   * the handshake), which silently stops the follow so the staking ledger never advances and σ
-   * stays 0 (#115). {@code NONE} ⇒ forge plain Dijkstra RBs with no Leios mini-protocol opened.
+   * Whether to open the bean-local CIP Leios split mini-protocols (ids 0x4C01..0x4C04; 16/17 are
+   * Peras, 18/19 demo) on a follow link: only when a Leios producer is active AND the wire is
+   * {@code CIP}. Opening the CIP ids against a demo-wire peer — the magic-164 prototype implements
+   * only ids 18/19 (demo semantics) — makes its mux tear down the whole bearer on the first
+   * unassigned-id SDU (bean sends on id 0x4C01 right after the handshake), which silently stops the
+   * follow so the staking ledger never advances and σ stays 0 (#115). {@code NONE} ⇒ forge plain
+   * Dijkstra RBs with no Leios mini-protocol opened.
    */
   public static boolean shouldOpenCipLeios(NodeConfig.LeiosWire wire, boolean leiosProducerActive) {
     return leiosProducerActive && wire == NodeConfig.LeiosWire.CIP;
@@ -2174,6 +2175,12 @@ public final class FullNodeMain {
       var perasSession = PerasDiffusionWiring.bootSession();
       if (perasSession != null) {
         tracker.setPerasTrackingEnabled(true);
+        // R2 NEW H-2: a TRUST LedgerCheckpoint resume restores the latest on-chain round from
+        // the checkpoint itself (codec v18 in the restored LedgerState) — settled blocks are
+        // not refolded, so without this the baseline resets to Origin.
+        if (resume.isPresent()) {
+          seedPerasCertBaselineFromCheckpoint(tracker);
+        }
         if (snapshotStateBytes != null && resume.isEmpty()) {
           try {
             SnapshotLoader.loadPerasState(snapshotStateBytes)
@@ -2195,6 +2202,24 @@ public final class FullNodeMain {
       }
     }
     return tracker;
+  }
+
+  /**
+   * R2 NEW H-2: seed the tracker's settled Peras baseline from the restored checkpoint state
+   * ({@link com.zw3rk.bean.ledger.conway.LedgerState#perasLatestCertOnChainRoundForCheckpoint} —
+   * codec v18). No-op when the checkpoint carries Origin. Package-visible for the regression test.
+   */
+  static void seedPerasCertBaselineFromCheckpoint(LedgerStateTracker tracker) {
+    if (tracker == null || tracker.ledgerState() == null) {
+      return;
+    }
+    tracker
+        .ledgerState()
+        .perasLatestCertOnChainRoundForCheckpoint()
+        .ifPresent(
+            round ->
+                tracker.seedSettledPerasCertOnChainRound(
+                    new com.zw3rk.bean.consensus.peras.PerasRoundNo(round)));
   }
 
   /**

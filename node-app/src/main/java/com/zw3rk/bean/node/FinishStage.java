@@ -119,6 +119,23 @@ final class FinishStage {
             producerMode,
             shelleyGenesis,
             reader);
+    // R2 NEW C-2: hand the topology-appropriate nonce view to the Peras session (late-bound;
+    // LedgerStage's boot provisioning ran before this view existed) and re-provision now that
+    // it is available — covers --peers (LiveEpochNonce) and from-genesis (FromGenesisEpochNonce
+    // / SeedEpochNonceView) boots the old HeaderMonitor-only wiring silently missed.
+    var perasBootSession = PerasDiffusionWiring.bootSession();
+    if (perasBootSession != null) {
+      perasBootSession.setEpochNonceView(nonceView);
+      if (ledgerStateTracker != null) {
+        LedgerStage.provisionPerasEpochContexts(
+            perasBootSession,
+            ledgerStateTracker,
+            ledgerContext.govWiring() != null ? ledgerContext.govWiring().govEpochs() : null,
+            snapshotStateBytes,
+            nonceView,
+            ledgerStateTracker.appliedPointLockFree().map(p -> p.slot()).orElse(0L));
+      }
+    }
     startLeadershipScheduleEmitter(
         leadershipIcal,
         producerMode,

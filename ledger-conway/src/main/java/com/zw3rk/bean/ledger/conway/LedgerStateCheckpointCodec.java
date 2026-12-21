@@ -196,21 +196,21 @@ public final class LedgerStateCheckpointCodec {
    * plus {@link LedgerState.Snapshot#pointerStakeActive()}): the {@code Ptr(slot, txIx, certIx)} →
    * credential map a resume needs to resolve pointer-address UTxO the same way the fold did, and
    * the flag that says whether that coin counts toward the frozen stake snapshots. Unlike the
-   * v9–v14 bumps, v15 is gated on the <em>flag</em>, not on the map: unless v16/v17 is needed, a state with {@code
-   * pointerStakeActive == false} — every Conway/Dijkstra state today — keeps its exact v8–v14
-   * bytes, while a state with the flag set writes v15 even when the map is empty. A v15 stream
-   * carries the v9–v14 fields even when they are empty. A v2–v14 checkpoint decodes with an empty
-   * map and a cleared flag, which is the pre-bump behaviour (pointer stake ignored).
+   * v9–v14 bumps, v15 is gated on the <em>flag</em>, not on the map: unless v16/v17 is needed, a
+   * state with {@code pointerStakeActive == false} — every Conway/Dijkstra state today — keeps its
+   * exact v8–v14 bytes, while a state with the flag set writes v15 even when the map is empty. A
+   * v15 stream carries the v9–v14 fields even when they are empty. A v2–v14 checkpoint decodes with
+   * an empty map and a cleared flag, which is the pre-bump behaviour (pointer stake ignored).
    *
-   * <p>v16 appends the recorded DRep anchors. A v16 stream carries the v9–v15 fields even when
-   * they are empty; an empty anchor map keeps the v8–v15 bytes, and a v2–v15 checkpoint decodes
-   * with no anchors (every DRep reads as anchor-unknown — the pre-bump behaviour).
+   * <p>v16 appends the recorded DRep anchors. A v16 stream carries the v9–v15 fields even when they
+   * are empty; an empty anchor map keeps the v8–v15 bytes, and a v2–v15 checkpoint decodes with no
+   * anchors (every DRep reads as anchor-unknown — the pre-bump behaviour).
    *
    * <p>v17 appends the exact current DRep account pointers. PV9 reverse memberships can retain
-   * stale entries and cannot reconstruct those pointers. Presence of this field, including an
-   * empty map, disables legacy reconstruction. States without pointers or reverse memberships
-   * retain the older layouts; v2–v16 checkpoints retain the historical restore fallback. A v17
-   * stream carries the v16 anchors even when they are empty.
+   * stale entries and cannot reconstruct those pointers. Presence of this field, including an empty
+   * map, disables legacy reconstruction. States without pointers or reverse memberships retain the
+   * older layouts; v2–v16 checkpoints retain the historical restore fallback. A v17 stream carries
+   * the v16 anchors even when they are empty.
    *
    * <p>Note this bump is deliberately NOT coupled to the deferred {@code Segment} per-record CRC
    * (AR4-06(a)), despite both being called "a format revision". They are different formats with
@@ -244,13 +244,13 @@ public final class LedgerStateCheckpointCodec {
 
   /**
    * v16 (DEBUG-EPOCHSTATE gate 1) appends the recorded DRep anchors ({@link
-   * LedgerState.Snapshot#drepAnchors()} — upstream's {@code DRepState.drepAnchor} verbatim
-   * item bytes per registered DRep) as a new trailing top-level field (arity 30 → 31): the
-   * version/arity pair check keeps a v16 stream from being read as a v15 one. A v15 checkpoint decodes with no
-   * anchors (every DRep reads as anchor-unknown — the pre-bump behaviour), and a producer
-   * restart loses no anchor it had, since a state with anchors always writes v16. A state
-   * with no anchor still writes its older version byte-identically (the minimal-encoding
-   * rule), so an empty anchor map does not force v16.
+   * LedgerState.Snapshot#drepAnchors()} — upstream's {@code DRepState.drepAnchor} verbatim item
+   * bytes per registered DRep) as a new trailing top-level field (arity 30 → 31): the version/arity
+   * pair check keeps a v16 stream from being read as a v15 one. A v15 checkpoint decodes with no
+   * anchors (every DRep reads as anchor-unknown — the pre-bump behaviour), and a producer restart
+   * loses no anchor it had, since a state with anchors always writes v16. A state with no anchor
+   * still writes its older version byte-identically (the minimal-encoding rule), so an empty anchor
+   * map does not force v16.
    */
   public static final int FORMAT_VERSION_V16 = 16;
 
@@ -259,6 +259,17 @@ public final class LedgerStateCheckpointCodec {
 
   /** The v17 top-level arity: v16's plus the exact DRep account pointers. */
   private static final int TOP_ARITY_V17 = 32;
+
+  /**
+   * Layout that carries {@link LedgerState.Snapshot#latestPerasCertOnChainRound()} (R2 NEW H-2):
+   * upstream ExtLedgerState's PerasState StrictMaybe round, mirrored by the consensus tracker.
+   * Written ONLY when a round is present (Origin keeps the exact older bytes, minimal-encoding
+   * rule); a v2–v17 checkpoint decodes with Origin — the pre-bump reset behaviour.
+   */
+  public static final int FORMAT_VERSION_V18 = 18;
+
+  /** The v18 top-level arity: v17's plus the latest Peras cert round. */
+  private static final int TOP_ARITY_V18 = 33;
 
   /** {@link LedgerState.Snapshot#keyDeposit()} when the parameter is unknown. */
   private static final long KEY_DEPOSIT_UNKNOWN = -1L;
@@ -325,6 +336,7 @@ public final class LedgerStateCheckpointCodec {
    */
   private static long expectedArity(int version) {
     return switch (version) {
+      case FORMAT_VERSION_V18 -> TOP_ARITY_V18;
       case FORMAT_VERSION_V17 -> TOP_ARITY_V17;
       case FORMAT_VERSION_V16 -> TOP_ARITY_V16;
       case FORMAT_VERSION_V15 -> TOP_ARITY_V15;
@@ -379,7 +391,8 @@ public final class LedgerStateCheckpointCodec {
     // or when v14 needs the field present. v12 only when a stored pool deposit has to travel. v11
     // only when a future-pool re-registration has to travel. Otherwise v10, v9, or v8 as before.
     // An empty new map does not change those bytes.
-    boolean v17 = s.stakeDRep().isPresent();
+    boolean v18 = s.latestPerasCertOnChainRound().isPresent();
+    boolean v17 = v18 || s.stakeDRep().isPresent();
     boolean v16 = v17 || !s.drepAnchors().isEmpty();
     boolean v15 = v16 || s.pointerStakeActive();
     boolean v14 = v15 || !s.w42BlsStamps().isEmpty();
@@ -389,41 +402,43 @@ public final class LedgerStateCheckpointCodec {
     boolean v10 = v11 || !s.poolRegistrationEpochs().isEmpty() || !s.drepDelegators().isEmpty();
     boolean v9 = v10 || !s.drepDeposits().isEmpty();
     int version =
-        v17
-            ? FORMAT_VERSION_V17
-            : v16
-                ? FORMAT_VERSION_V16
-                : v15
-                    ? FORMAT_VERSION_V15
-                    : v14
-                        ? FORMAT_VERSION_V14
-                        : v13
-                            ? FORMAT_VERSION_V13
-                            : v12
-                                ? FORMAT_VERSION_V12
-                                : v11
-                                    ? FORMAT_VERSION_V11
-                                    : v10
-                                        ? FORMAT_VERSION
-                                        : v9 ? FORMAT_VERSION_V9 : FORMAT_VERSION_V8;
+        v18
+            ? FORMAT_VERSION_V18
+            : v17
+                ? FORMAT_VERSION_V17
+                : v16
+                    ? FORMAT_VERSION_V16
+                    : v15
+                        ? FORMAT_VERSION_V15
+                        : v14
+                            ? FORMAT_VERSION_V14
+                            : v13
+                                ? FORMAT_VERSION_V13
+                                : v12
+                                    ? FORMAT_VERSION_V12
+                                    : v11
+                                        ? FORMAT_VERSION_V11
+                                        : v10
+                                            ? FORMAT_VERSION
+                                            : v9 ? FORMAT_VERSION_V9 : FORMAT_VERSION_V8;
     int arity =
-        v17
-            ? TOP_ARITY_V17
-            : v16
-                ? TOP_ARITY_V16
-                : v15
-                    ? TOP_ARITY_V15
-                    : v14
-                        ? TOP_ARITY_V14
-                        : v13
-                            ? TOP_ARITY_V13
-                            : v12
-                                ? TOP_ARITY_V12
-                                : v11
-                                    ? TOP_ARITY_V11
-                                    : v10
-                                        ? TOP_ARITY_V10
-                                        : v9 ? TOP_ARITY_V9 : TOP_ARITY_V8;
+        v18
+            ? TOP_ARITY_V18
+            : v17
+                ? TOP_ARITY_V17
+                : v16
+                    ? TOP_ARITY_V16
+                    : v15
+                        ? TOP_ARITY_V15
+                        : v14
+                            ? TOP_ARITY_V14
+                            : v13
+                                ? TOP_ARITY_V13
+                                : v12
+                                    ? TOP_ARITY_V12
+                                    : v11
+                                        ? TOP_ARITY_V11
+                                        : v10 ? TOP_ARITY_V10 : v9 ? TOP_ARITY_V9 : TOP_ARITY_V8;
     w.writeArrayHeader(arity).writeText(MAGIC).writeUInt(version);
     writeSnapshots(w, s.snapshots());
     writeCredLongMap(w, s.rewardBalances());
@@ -478,7 +493,11 @@ public final class LedgerStateCheckpointCodec {
       writeCredBytesMap(w, s.drepAnchors());
     }
     if (v17) {
-      writeDrepPointers(w, s.stakeDRep().orElseThrow());
+      writeDrepPointers(w, s.stakeDRep().orElse(Map.of()));
+    }
+    if (v18) {
+      // Latest on-chain Peras cert round (present by the v18 gate): [present, round].
+      w.writeBool(true).writeUInt(s.latestPerasCertOnChainRound().getAsLong());
     }
     return w.toByteArray();
   }
@@ -858,7 +877,8 @@ public final class LedgerStateCheckpointCodec {
   public static LedgerState.Snapshot decode(byte[] bytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(bytes));
     long topArity = r.readArrayHeader();
-    if (topArity != TOP_ARITY_V17
+    if (topArity != TOP_ARITY_V18
+        && topArity != TOP_ARITY_V17
         && topArity != TOP_ARITY_V16
         && topArity != TOP_ARITY_V15
         && topArity != TOP_ARITY_V14
@@ -872,6 +892,8 @@ public final class LedgerStateCheckpointCodec {
         && topArity != TOP_ARITY_LEGACY) {
       throw new IllegalStateException(
           "ledger checkpoint expected "
+              + TOP_ARITY_V18
+              + " / "
               + TOP_ARITY_V17
               + " (or the older "
               + TOP_ARITY_V16
@@ -903,7 +925,8 @@ public final class LedgerStateCheckpointCodec {
       throw new IllegalStateException("unsupported ledger checkpoint magic: " + magic);
     }
     int version = Math.toIntExact(r.readUInt());
-    if (version != FORMAT_VERSION_V17
+    if (version != FORMAT_VERSION_V18
+        && version != FORMAT_VERSION_V17
         && version != FORMAT_VERSION_V16
         && version != FORMAT_VERSION_V15
         && version != FORMAT_VERSION_V14
@@ -1020,6 +1043,11 @@ public final class LedgerStateCheckpointCodec {
       drepAnchors = Map.of();
       stakeDRep = Optional.empty();
     }
+    // v18 (R2 H-2): the latest on-chain Peras cert round; Origin before v18.
+    OptionalLong latestPerasCertOnChainRound =
+        version >= FORMAT_VERSION_V18 && r.readBool()
+            ? OptionalLong.of(r.readUInt())
+            : OptionalLong.empty();
     requireConsumed(r);
     return new LedgerState.Snapshot(
         snapshots,
@@ -1053,7 +1081,8 @@ public final class LedgerStateCheckpointCodec {
         stakePointers,
         pointerStakeActive,
         stakeDRep,
-        drepAnchors);
+        drepAnchors,
+        latestPerasCertOnChainRound);
   }
 
   private static Map<Addresses.StakePointer, Credential> readStakePointers(CborReader r) {
