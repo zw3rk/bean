@@ -95,6 +95,149 @@ final class SinglePeerValidationWindowTest {
     }
   }
 
+  // ---- R3 C-1: pre-commit branch-scoped Peras cert monotonicity in the validation window ------
+
+  private static final com.zw3rk.bean.consensus.peras.PerasParams PERAS_PARAMS =
+      new com.zw3rk.bean.consensus.peras.PerasParams(
+          2,
+          3,
+          90,
+          487,
+          30,
+          new com.zw3rk.bean.consensus.peras.PerasWeight(15),
+          com.zw3rk.bean.consensus.peras.PerasRational.of(3, 4),
+          com.zw3rk.bean.consensus.peras.PerasRational.of(2, 100),
+          5);
+
+  private static com.zw3rk.bean.consensus.peras.PerasCommittee perasCommittee() {
+    Nonce nonce = new Nonce(SyntheticConwayChain.filled(32, 0x5A));
+    java.util.List<com.zw3rk.bean.consensus.peras.PerasWfa.Entry> entries = new java.util.ArrayList<>();
+    long[] stakes = {400, 350, 150, 60, 40};
+    for (int i = 0; i < stakes.length; i++) {
+      byte[] pool = new byte[28];
+      java.util.Arrays.fill(pool, (byte) (i + 1));
+      entries.add(
+          new com.zw3rk.bean.consensus.peras.PerasWfa.Entry(
+              pool,
+              java.math.BigInteger.valueOf(stakes[i]),
+              com.zw3rk.bean.crypto.BlsVote.publicKey(perasSecret(i))));
+    }
+    return com.zw3rk.bean.consensus.peras.PerasCommittee.of(0, nonce, entries, 5);
+  }
+
+  private static java.math.BigInteger perasSecret(int i) {
+    return com.zw3rk.bean.crypto.BlsVote.secretKeyFromSeed(
+        ("peras-window-key-" + i).getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+  }
+
+  /** A cryptographically valid cert for {@code round} (seats 0,1,2 = 90% quorum, Origin boosted). */
+  private static com.zw3rk.bean.consensus.peras.PerasCert validPerasCert(long round) {
+    var committee = perasCommittee();
+    java.util.List<com.zw3rk.bean.consensus.peras.PerasVote> votes = new java.util.ArrayList<>();
+    for (int pool : new int[] {0, 1, 2}) {
+      votes.add(
+          com.zw3rk.bean.consensus.peras.PerasVoteVerifier.forgeVoteIfEligible(
+                  committee,
+                  pool,
+                  perasSecret(pool),
+                  new com.zw3rk.bean.consensus.peras.PerasRoundNo(round),
+                  com.zw3rk.bean.consensus.peras.PerasBoostedBlock.origin())
+              .orElseThrow());
+    }
+    var cert = com.zw3rk.bean.consensus.peras.PerasCertVerifier.forgeCert(votes);
+    assertTrue(new com.zw3rk.bean.consensus.peras.PerasCertVerifier(PERAS_PARAMS)
+        .verify(committee, cert)
+        .valid());
+    return cert;
+  }
+
+  /** A Dijkstra block wrapped in this suite's BuiltBlock shape (stored header rebuilt from fields). */
+  private static BuiltBlock dijkstraBlock(
+      long blockNo, long slot, byte[] prevHash, long certRound, boolean carriesCert) {
+    byte[] segment =
+        carriesCert
+            ? new CborWriter().writeBytes(validPerasCert(certRound).encode()).toByteArray()
+            : null;
+    var built =
+        SyntheticLeiosBlocks.v2Block(blockNo, slot, prevHash, null, false, null, List.of(), segment);
+    return built(new byte[0], built.block());
+  }
+
+  @Test
+  void regressingPerasForkIsRejectedPreCommitLeavingCanonicalChainIntact(@TempDir Path dir) {
+    try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 8)) {
+      HeaderMonitor monitor = acceptingMonitor();
+      HeaderMonitor expected = acceptingMonitor();
+      MemorySettled settled = new MemorySettled();
+      MultiForkUtxoSink sink = sink(settled, null);
+      // Canonical chain: b0(1900) -> A1(2000, cert 20) -> A2(2100, cert 22). Rounds sit inside
+      // the BBODY expiry window of their slots (90-slot rounds, certMaxRounds 5), so only the
+      // branch-monotonicity gate can reject the adversarial fork below.
+      BuiltBlock b0 = emptyBlock(0, 1900, new byte[0], 1);
+      BuiltBlock a1 = emptyBlock(1, 2000, b0.hash(), 2);
+      BuiltBlock a2 = emptyBlock(2, 2100, a1.hash(), 3);
+      adopt(db, sink, monitor, b0, a1, a2);
+      adoptHeaders(expected, b0, a1, a2);
+
+      var tracker =
+          new LedgerStateTracker(
+              new com.zw3rk.bean.ledger.conway.LedgerState(), EpochSchedule.forNetwork("preview"));
+      tracker.setPerasTrackingEnabled(true);
+      tracker.recordPerasCertOnChain(a1.point(), new com.zw3rk.bean.consensus.peras.PerasRoundNo(20));
+      tracker.recordPerasCertOnChain(a2.point(), new com.zw3rk.bean.consensus.peras.PerasRoundNo(22));
+
+      var validator = new BlockValidator(new HashMap<>(), new ProtocolParams(0, 0), 0);
+      var resolver =
+          new com.zw3rk.bean.consensus.peras.PerasEpochContextResolver(
+              new com.zw3rk.bean.consensus.peras.PerasEpochContextResolver.BoundedContext(
+                  0,
+                  com.zw3rk.bean.consensus.peras.PerasRoundNo.ZERO,
+                  new com.zw3rk.bean.consensus.peras.PerasRoundNo(100_000),
+                  perasCommittee(),
+                  0L,
+                  90L));
+      validator.setPerasCertEnforcement(
+          true, resolver, new com.zw3rk.bean.consensus.peras.PerasCertVerifier(PERAS_PARAMS));
+      var window =
+          new SinglePeerValidationWindow(monitor, sink, validator, tracker, null);
+
+      // Adversarial fork anchored at A1 (branch latest 20): B1 cert 22 passes the anchor, B2
+      // cert 21 regresses against B1 — the whole branch must be refused pre-commit.
+      BuiltBlock fb1 = dijkstraBlock(2, 2050, a1.hash(), 22, true);
+      BuiltBlock fb2 = dijkstraBlock(3, 2150, fb1.hash(), 21, true);
+      BuiltBlock fb3 = dijkstraBlock(4, 2200, fb2.hash(), 0, false);
+      var prepared =
+          window.prepare(
+              a1.point(),
+              a1.header().blockNo(),
+              List.of(
+                  new SinglePeerValidationWindow.CandidateBlock(fb1.forkBlock(), fb1.header()),
+                  new SinglePeerValidationWindow.CandidateBlock(fb2.forkBlock(), fb2.header()),
+                  new SinglePeerValidationWindow.CandidateBlock(fb3.forkBlock(), fb3.header())));
+      assertEquals(
+          SinglePeerValidationWindow.Verdict.INVALID,
+          prepared.verdict(),
+          "regressing in-branch cert (21 <= 22) is refused before any commit");
+      assertArrayEquals(a2.hash(), db.tip().orElseThrow().hash(), "canonical tip is untouched");
+      assertEquals(a2.point(), sink.appliedPoint().orElseThrow(), "sink applied point untouched");
+      assertEquals(expected.nonces(), monitor.nonces(), "HeaderMonitor live state untouched");
+
+      // Contrast: a fork whose certs strictly increase from the ANCHOR (21 > 20, even though
+      // 21 <= adopted tip A2's 22) passes the pre-commit monotonicity gate — branch-scoped,
+      // never judged against the live tip.
+      BuiltBlock fc1 = dijkstraBlock(2, 2050, a1.hash(), 21, true);
+      var validPrepared =
+          window.prepare(
+              a1.point(),
+              a1.header().blockNo(),
+              List.of(new SinglePeerValidationWindow.CandidateBlock(fc1.forkBlock(), fc1.header())));
+      assertEquals(
+          SinglePeerValidationWindow.Verdict.VALID,
+          validPrepared.verdict(),
+          "cert 21 anchored at A1 (latest 20) is branch-valid though below the tip's 22");
+    }
+  }
+
   @Test
   void validBoundedBranchSwitchesAndNextHeaderUsesCandidateNonce(@TempDir Path dir) {
     try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 8)) {

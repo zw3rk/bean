@@ -184,6 +184,15 @@ public final class AnchoredBranchLedger {
   }
 
   /**
+   * R3 C-1: the reward/cert tracker this judge reads ancestor state from (null when unwired), so
+   * the multi-peer gate can run branch-scoped Peras cert monotonicity pre-commit against the
+   * ANCESTOR's on-chain round before any candidate reaches ReorgCoordinator.
+   */
+  LedgerStateTracker tracker() {
+    return accounts;
+  }
+
+  /**
    * Whether the live UTxO has applied this exact parent.
    * ChainDb publishes before derived sinks finish, so its tip alone cannot establish this.
    */

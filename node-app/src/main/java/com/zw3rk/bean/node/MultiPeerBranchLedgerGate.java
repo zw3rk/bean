@@ -1150,6 +1150,15 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
       return unavailableVerdict(undecodable.getMessage(), async);
     }
 
+    // R3 C-1: branch-scoped Peras cert monotonicity, PRE-COMMIT — before either judging path
+    // below and long before ReorgCoordinator can switch ChainDb/sinks. Anchored at the branch's
+    // common ancestor (never the adopted tip): a cert at or below the running branch latest
+    // refuses the branch here, leaving canonical state and HeaderMonitor untouched. The folded
+    // check in LedgerStateTracker remains defense-in-depth.
+    Verdict monotonicity = perasBranchMonotonicityVerdict(ancestor, forwardExtend, branch, async);
+    if (monotonicity != null) {
+      return monotonicity;
+    }
     if (!forwardExtend) {
       return judgeFromAncestor(ancestor, branch.get(0).stored().prevHash(), blocks, async);
     }
@@ -1220,6 +1229,64 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
    * point a snapshot-less live UTxO reports before its first block). Needs the reconstruction to
    * read the applied point; without it the branch stays unjudgeable, as before.
    */
+  /**
+   * R3 C-1: the pre-commit branch-scoped cert-monotonicity verdict, or null when the branch passes
+   * (or no tracker is wired / tracking is off — the folded check then remains the only guard, as
+   * before R3). The running latest is anchored at the branch ancestor: for a fork below the tip
+   * that is {@code ancestor} (or the applied bootstrap point, or Origin); for a forward extension
+   * it is the ancestor point when given, else the live tip's latest. Each candidate block's
+   * in-body Peras cert (in branch order) must be strictly greater; on a pass the cert becomes the
+   * running latest for the next block of the SAME branch.
+   */
+  private Verdict perasBranchMonotonicityVerdict(
+      LedgerPoint ancestor,
+      boolean forwardExtend,
+      List<ReorgCoordinator.ForkBlock> branch,
+      boolean async) {
+    if (ancestors == null || ancestors.tracker() == null) {
+      return null;
+    }
+    var tracker = ancestors.tracker();
+    if (!tracker.perasTrackingEnabled()) {
+      return null;
+    }
+    java.util.Optional<com.zw3rk.bean.consensus.peras.PerasRoundNo> branchLatest;
+    if (ancestor != null) {
+      branchLatest = tracker.latestPerasCertRoundNoAt(ancestor);
+    } else if (forwardExtend) {
+      branchLatest = tracker.latestPerasCertOnChainRound();
+    } else {
+      LedgerPoint anchor = ancestors.appliedPoint().orElse(LedgerPoint.ORIGIN);
+      branchLatest = tracker.latestPerasCertRoundNoAt(anchor);
+    }
+    for (ReorgCoordinator.ForkBlock forkBlock : branch) {
+      java.util.Optional<com.zw3rk.bean.consensus.peras.PerasRoundNo> cert;
+      try {
+        cert =
+            com.zw3rk.bean.consensus.runtime.LedgerStateTracker.perasCertRoundOfBlock(
+                BlockView.decode(forkBlock.rawBlock()));
+      } catch (RuntimeException undecodable) {
+        return null; // decodeBranch already passed shape checks; an extraction failure abstains
+      }
+      if (cert.isPresent()
+          && branchLatest.isPresent()
+          && cert.get().compareTo(branchLatest.get()) <= 0) {
+        return invalidVerdict(
+            "Peras branch cert monotonicity violated pre-commit: cert round "
+                + cert.get().unsignedValue()
+                + " <= branch latest on-chain round "
+                + branchLatest.get().unsignedValue()
+                + " at the branch ancestor (PerasCertValidationFailed)",
+            true,
+            async);
+      }
+      if (cert.isPresent()) {
+        branchLatest = cert;
+      }
+    }
+    return null;
+  }
+
   private boolean extendsUnappliedOrigin(List<ReorgCoordinator.ForkBlock> branch) {
     if (ancestors == null || branch.get(0).stored().prevHash().length != 0) {
       return false;

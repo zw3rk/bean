@@ -18,6 +18,7 @@ package com.zw3rk.bean.ledger.conway;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -842,5 +843,75 @@ final class LedgerStateCheckpointCodecTest {
         java.util.OptionalLong.empty(),
         LedgerStateCheckpointCodec.decode(cbor).latestPerasCertOnChainRound(),
         "pre-v18 checkpoints decode as Origin (pre-bump behaviour)");
+  }
+
+  // ---- R3 H-1/L-3: strict v18 arity (one item for item 33) and absent stakeDRep -----------------
+
+  @Test
+  void v18EncodingHasStrictArity33AndNoTrailingItems() {
+    LedgerState withRound = buildRich();
+    withRound.setPerasLatestCertOnChainRoundForCheckpoint(java.util.OptionalLong.of(42L));
+    byte[] cbor = LedgerStateCheckpointCodec.encode(withRound.snapshot());
+    com.zw3rk.bean.cbor.CborReader r =
+        new com.zw3rk.bean.cbor.CborReader(java.lang.foreign.MemorySegment.ofArray(cbor));
+    long arity = r.readArrayHeader();
+    assertEquals(33, arity, "v18 top-level array declares exactly 33 items");
+    for (int i = 0; i < arity; i++) {
+      r.skipValue();
+    }
+    assertFalse(r.hasRemaining(), "no dangling CBOR item after the 33 declared v18 items");
+  }
+
+  @Test
+  void v18AbsentStakeDRepWithDelegatorsRoundTripsLosslessly() {
+    LedgerState.Snapshot base = buildRich().snapshot();
+    LedgerState.Snapshot absent =
+        new LedgerState.Snapshot(
+            base.snapshots(),
+            base.rewardBalances(),
+            base.pots(),
+            base.rewardParams(),
+            base.poolParams(),
+            base.registeredPools(),
+            base.delegations(),
+            base.registeredStake(),
+            base.blocksThisEpoch(),
+            base.blocksPrevEpoch(),
+            base.pendingRetirements(),
+            base.stakeDeposits(),
+            base.bootstrapStakeDeposits(),
+            base.currentPoolParams(),
+            base.poolDeposit(),
+            base.govActionLifetime(),
+            base.proposalDeposits(),
+            base.poolLeiosKeys(),
+            base.pendingTreasuryDonation(),
+            base.rewardFeeSnapshot(),
+            base.stagedRewardParams(),
+            base.drepDeposits(),
+            base.poolRegistrationEpochs(),
+            Map.of(key(0x44), java.util.Set.of(key(0x55))),
+            base.futureStakePools(),
+            base.poolDeposits(),
+            base.keyDeposit(),
+            base.w42BlsStamps(),
+            base.stakePointers(),
+            base.pointerStakeActive(),
+            java.util.Optional.empty(),
+            base.drepAnchors(),
+            java.util.OptionalLong.of(42L));
+    byte[] cbor = LedgerStateCheckpointCodec.encode(absent);
+    assertEquals(
+        LedgerStateCheckpointCodec.FORMAT_VERSION_V18,
+        checkpointVersion(cbor),
+        "a present Peras round writes v18 even with absent stakeDRep");
+    LedgerState.Snapshot decoded = LedgerStateCheckpointCodec.decode(cbor);
+    assertEquals(
+        java.util.Optional.empty(),
+        decoded.stakeDRep(),
+        "absent stakeDRep must not become an authoritative-empty map under v18");
+    assertEquals(
+        Map.of(key(0x44), java.util.Set.of(key(0x55))), decoded.drepDelegators());
+    assertEquals(java.util.OptionalLong.of(42L), decoded.latestPerasCertOnChainRound());
   }
 }

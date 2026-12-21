@@ -38,9 +38,14 @@ import com.zw3rk.bean.consensus.peras.PerasVoteVerifier;
 import com.zw3rk.bean.consensus.peras.PerasWeight;
 import com.zw3rk.bean.consensus.peras.PerasWfa;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
+import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.crypto.BlsVote;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Nonce;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.storage.ImmutableDb;
+import java.lang.foreign.MemorySegment;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -140,18 +145,50 @@ class PerasMultiNodeLeiosSoakTest {
     return cert;
   }
 
+  /** The stored ChainDb.Block for a synthetic block, with its real NS8 header bytes. */
+  private static ChainDb.Block storedOf(long blockNo, long slot, byte[] prevHash, SyntheticLeiosBlocks.Built built) {
+    CborReader r = new CborReader(MemorySegment.ofArray(built.block()));
+    r.readArrayHeader();
+    r.readUInt();
+    r.readArrayHeader();
+    byte[] rawHeader = r.readRawItem().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
+    // ChainDb stored headers are NS8: [era, [headerBody, kesSig]] (BlockHeader.decode shape).
+    byte[] headerBytes =
+        new com.zw3rk.bean.cbor.CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(
+                com.zw3rk.bean.network.protocols.chainsync.BlockHeader.DIJKSTRA_ERA)
+            .writeEncoded(rawHeader)
+            .toByteArray();
+    return new ChainDb.Block(
+        blockNo, slot, built.headerHash(), prevHash, headerBytes, built.block());
+  }
+
+  private static ReorgCoordinator.ForkBlock forkOf(ChainDb.Block stored, SyntheticLeiosBlocks.Built built) {
+    return new ReorgCoordinator.ForkBlock(
+        stored, new LedgerPoint(stored.slotNo(), stored.hash()), built.block());
+  }
+
   /**
-   * R2 NEW H-3: drive announcer -> CertRB through a REAL {@link EbFoldingBlockSink} whose EB
-   * closure starts withheld, with {@code snapshots} genuinely consulted at drive time by BOTH
-   * fork-choice ({@link PerasChainOrder#evaluate} over the snapshot — the order the reorg
-   * coordinators apply) and the boost read. The boosted CertRB must PARK body-only while its EB is
-   * unacquired (no certified fold), and only certified-fold once the EB is delivered and the CertRB
-   * re-presented (the follower's park/retry shape). Returns {bodyOnlyCallsBeforeDelivery,
-   * certifiedFoldsBeforeDelivery, boostObserved, preferCandidate(1/0) before delivery,
-   * certifiedFoldsAfterDelivery}.
+   * R3 H-3: drive the withheld CertRB through a REAL {@link SinglePeerForkReorg} (with {@code
+   * perasSnapshots = certs::weightSnapshot} when armed, EMPTY in the control) over a real {@link
+   * ChainDb}, whose ledger is a real {@link EbFoldingBlockSink} withholding the EB. Our chain is
+   * [announcer(100), ours2(105), ours3(108)]; the competing branch is the boosted CertRB(111)
+   * forked at the announcer — shorter, so ONLY the Peras boost can make SinglePeerForkReorg
+   * prefer it. With the boost, the reorg genuinely switches (ReorgCoordinator folds the CertRB
+   * through the EB sink) yet the sink parks it body-only with ZERO certified folds while the EB
+   * is unacquired; once the EB is delivered and the CertRB re-presented to the sink
+   * (park/retry), it certified-folds. Without the boost the offer merely BUFFERs and the CertRB
+   * is never applied at all. A regression letting a Peras boost bypass EB-withholding in the
+   * reorg path fails the zero-certified-folds assertion here.
+   *
+   * <p>Returns {switched(1/0), certifiedFoldsBeforeDelivery, boostObserved,
+   * bodyOnlyCalls2BeforeDelivery, certifiedFoldsAfterDelivery}.
    */
   private static int[] driveWithheldCertRb(
-      java.util.function.Supplier<com.zw3rk.bean.consensus.peras.PerasWeightSnapshot> snapshots) {
+      java.util.function.Supplier<com.zw3rk.bean.consensus.peras.PerasWeightSnapshot> snapshots,
+      Path dir)
+      throws Exception {
     Recording rec = new Recording();
     var ebClosure =
         new java.util.concurrent.atomic.AtomicReference<Optional<List<byte[]>>>(Optional.empty());
@@ -162,41 +199,51 @@ class PerasMultiNodeLeiosSoakTest {
         SyntheticLeiosBlocks.v2Block(
             1, 100, filled32(1), SyntheticLeiosBlocks.announcement(filled32(0x0E), 1082), false, null,
             List.of());
-    sink.applyBlock(new LedgerPoint(100, announcer.headerHash()), announcer.block());
+    SyntheticLeiosBlocks.Built ours2 =
+        SyntheticLeiosBlocks.v2Block(
+            2, 105, announcer.headerHash(), null, false, null, List.of());
+    SyntheticLeiosBlocks.Built ours3 =
+        SyntheticLeiosBlocks.v2Block(
+            3, 108, ours2.headerHash(), null, false, null, List.of());
     SyntheticLeiosBlocks.Built certRb =
         SyntheticLeiosBlocks.v2Block(
             2, 111, announcer.headerHash(), null, true, SyntheticLeiosBlocks.wellFormedCertificate(),
             List.of());
-    var snapshot = snapshots.get();
     int boostObserved =
-        (int) snapshot.weightOf(PerasBoostedBlock.ofPoint(111, certRb.headerHash()));
-    // Fork-choice genuinely observes the snapshot: ours is one block longer than the boosted
-    // candidate within k, so only the boost can prefer the candidate.
-    var order = new PerasChainOrder(ChainOrder.conway());
-    FragmentPoint anchor = new FragmentPoint(100, announcer.headerHash(), 1);
-    var ours =
-        AnchoredFragmentView.genesisAnchored(
-            List.of(
-                anchor,
-                new FragmentPoint(105, filled32(21), 2),
-                new FragmentPoint(108, filled32(22), 3)),
-            new SelectView(3, 108, filled32(3), 0, filled32(4)));
-    var candidate =
-        AnchoredFragmentView.genesisAnchored(
-            List.of(anchor, new FragmentPoint(111, certRb.headerHash(), 2)),
-            new SelectView(2, 111, filled32(3), 0, filled32(4)));
-    int preferCandidate =
-        order.evaluate(snapshot, ours, candidate, 3)
-                == PerasChainOrder.FragmentDecision.PREFER_CANDIDATE
-            ? 1
-            : 0;
-    // EB withheld: the CertRB applies body-only and NEVER certified-folds.
-    sink.applyBlock(new LedgerPoint(111, certRb.headerHash()), certRb.block());
-    int[] before = {rec.calls2, rec.certifiedCalls + rec.calls3, boostObserved, preferCandidate};
-    // Deliver the EB and re-present the CertRB (park/retry): now it certified-folds.
-    ebClosure.set(Optional.of(List.of(new byte[] {0x01})));
-    sink.applyBlock(new LedgerPoint(111, certRb.headerHash()), certRb.block());
-    return new int[] {before[0], before[1], before[2], before[3], rec.certifiedCalls + rec.calls3};
+        (int)
+            snapshots
+                .get()
+                .weightOf(PerasBoostedBlock.ofPoint(111, certRb.headerHash()));
+
+    try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 100)) {
+      // Seed our chain into ChainDb + the EB-folding sink (the announcer registers its EB).
+      var seedAnnouncer = storedOf(1, 100, filled32(1), announcer);
+      var seedOurs2 = storedOf(2, 105, announcer.headerHash(), ours2);
+      var seedOurs3 = storedOf(3, 108, ours2.headerHash(), ours3);
+      for (var seed : List.of(seedAnnouncer, seedOurs2, seedOurs3)) {
+        db.addBlock(seed);
+        sink.applyBlock(new LedgerPoint(seed.slotNo(), seed.hash()), seed.body());
+      }
+      int seededCalls2 = rec.calls2;
+      // The REAL single-peer fork reorg: boost comes from certs::weightSnapshot (or EMPTY).
+      SinglePeerForkReorg reorg = new SinglePeerForkReorg(db, sink, false, null, snapshots);
+      var certRbStored = storedOf(2, 111, announcer.headerHash(), certRb);
+      var result =
+          reorg.offer(
+              forkOf(certRbStored, certRb), BlockView.decode(certRb.block()).header());
+      int switched = result == SinglePeerForkReorg.Result.SWITCHED ? 1 : 0;
+      int[] before = {
+        switched, rec.certifiedCalls + rec.calls3, boostObserved, rec.calls2 - seededCalls2
+      };
+      // Deliver the EB and re-present the CertRB to the sink (the follower's park/retry shape):
+      // now it certified-folds.
+      ebClosure.set(Optional.of(List.of(new byte[] {0x01})));
+      sink.rollbackTo(new LedgerPoint(100, announcer.headerHash()));
+      sink.applyBlock(new LedgerPoint(111, certRb.headerHash()), certRb.block());
+      return new int[] {
+        before[0], before[1], before[2], before[3], rec.certifiedCalls + rec.calls3
+      };
+    }
   }
 
   @Test
@@ -233,25 +280,28 @@ class PerasMultiNodeLeiosSoakTest {
           boostedView.get().compareTotalWeightTo(plainView.get()) > 0,
           "boosted view outweighs plain view at selection level");
 
-      // WITH the boost armed, fork-choice genuinely PREFERS the boosted CertRB branch over
-      // ours (drive element 3 = 1) — yet the withheld CertRB still never certified-folds:
-      // announcer + body-only CertRB, zero certified folds until the EB is delivered, then
-      // exactly one certified fold on re-presentation. EB-parking is not bypassed by a boost.
-      int[] withBoost = driveWithheldCertRb(certs::weightSnapshot);
+      // WITH the boost armed, the REAL SinglePeerForkReorg genuinely SWITCHES onto the boosted
+      // (shorter) CertRB branch — yet the withheld CertRB still never certified-folds through
+      // the EB sink: zero certified folds while withheld, exactly one body-only apply during
+      // the reorg, then exactly one certified fold once the EB is delivered and re-presented.
+      // EB-parking is not bypassed by a boost.
+      int[] withBoost = driveWithheldCertRb(certs::weightSnapshot, tmp.resolve("boosted"));
       assertEquals(15, withBoost[2], "drive observed the armed boost for the CertRB point");
-      assertEquals(1, withBoost[3], "fork-choice prefers the boosted CertRB branch");
+      assertEquals(1, withBoost[0], "SinglePeerForkReorg switches onto the boosted CertRB branch");
       assertEquals(0, withBoost[1], "boosted CertRB must not fold its withheld EB");
-      assertEquals(2, withBoost[0], "announcer + body-only CertRB");
+      assertEquals(1, withBoost[3], "CertRB applied body-only exactly once during the reorg");
       assertEquals(1, withBoost[4], "certified fold happens only once the EB is delivered");
-      // Control: EMPTY snapshot — fork-choice keeps ours (element 3 = 0), parking posture
-      // identical, certified fold after delivery identical. The boost changes ONLY selection.
+      // Control: EMPTY snapshot — the reorg keeps ours (BUFFERED, CertRB never applied), and
+      // the sink-level parking posture after delivery is identical. The boost changes ONLY
+      // selection (the switch), never the certified-fold withholding.
       int[] withoutBoost =
-          driveWithheldCertRb(() -> com.zw3rk.bean.consensus.peras.PerasWeightSnapshot.EMPTY);
+          driveWithheldCertRb(
+              () -> com.zw3rk.bean.consensus.peras.PerasWeightSnapshot.EMPTY,
+              tmp.resolve("control"));
       assertEquals(0, withoutBoost[2], "control drive observed no boost");
-      assertEquals(0, withoutBoost[3], "without the boost fork-choice keeps ours");
-      assertEquals(withoutBoost[0], withBoost[0], "body-only posture identical without the boost");
-      assertEquals(
-          withoutBoost[1], withBoost[1], "certified-fold posture identical without the boost");
+      assertEquals(0, withoutBoost[0], "without the boost SinglePeerForkReorg keeps ours");
+      assertEquals(0, withoutBoost[3], "without the boost the CertRB is never applied");
+      assertEquals(0, withoutBoost[1], "control: no certified fold while withheld");
       assertEquals(withoutBoost[4], withBoost[4], "post-delivery fold identical without the boost");
 
       // VR-1B: the boosted-but-unacquired CertRB satisfies nothing until it is actually on a

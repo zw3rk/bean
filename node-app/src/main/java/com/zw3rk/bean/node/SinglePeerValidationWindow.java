@@ -75,6 +75,8 @@ public final class SinglePeerValidationWindow {
   private final MultiForkUtxoSink utxo;
   private final BlockValidator blocks;
   private final AnchoredBranchLedger ledger;
+  /** R3 C-1: the cert tracker whose ANCESTOR-point round anchors pre-commit monotonicity. */
+  private final LedgerStateTracker accounts;
 
   public SinglePeerValidationWindow(
       HeaderMonitor headers,
@@ -99,6 +101,7 @@ public final class SinglePeerValidationWindow {
     this.headers = headers;
     this.utxo = utxo;
     this.blocks = blocks;
+    this.accounts = accounts;
     this.ledger =
         new AnchoredBranchLedger(utxo, blocks, accounts, governance).withClosures(closures);
   }
@@ -130,6 +133,27 @@ public final class SinglePeerValidationWindow {
       bodies = views.stream().map(ConwayShapedBody::of).toList();
     } catch (RuntimeException malformed) {
       return Prepared.invalid();
+    }
+
+    // R3 C-1: branch-scoped Peras cert monotonicity, PRE-COMMIT — before the ledger judge and
+    // before prepare can return VALID (i.e. before ReorgCoordinator touches ChainDb, the sinks
+    // or HeaderMonitor). The running latest anchors at the branch ANCESTOR's on-chain round and
+    // threads forward per candidate block; a cert at or below it rejects the whole branch here,
+    // leaving the canonical chain exactly as it was. The folded check in LedgerStateTracker
+    // remains defense-in-depth.
+    if (accounts != null && accounts.perasTrackingEnabled()) {
+      var branchLatest = accounts.latestPerasCertRoundNoAt(anchor);
+      for (BlockView view : views) {
+        var cert = LedgerStateTracker.perasCertRoundOfBlock(view);
+        if (cert.isPresent()
+            && branchLatest.isPresent()
+            && cert.get().compareTo(branchLatest.get()) <= 0) {
+          return Prepared.invalid();
+        }
+        if (cert.isPresent()) {
+          branchLatest = cert;
+        }
+      }
     }
 
     List<BlockValidator.BranchBlock> ledgerBranch = new ArrayList<>(bodies.size());

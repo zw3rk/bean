@@ -17,6 +17,7 @@
 package com.zw3rk.bean.consensus.runtime;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
@@ -181,7 +182,6 @@ class LedgerStateTrackerPerasTest {
     var request =
         new TickedLedgerView.Request(100L, false, List.of(), List.of(), List.of(), List.of());
     tracker.tickedView(request);
-    tracker.flushPendingPerasEpochTransition();
     assertTrue(!fired.get(), "tickedView dry run must never provision live Peras contexts");
     assertEquals(0L, tracker.ledgerState().currentEpoch(), "dry transition undone");
   }
@@ -197,10 +197,10 @@ class LedgerStateTrackerPerasTest {
               seen.add(snap);
               heldLock.set(Thread.holdsLock(tracker));
             });
-    tracker.advanceEpochTo(100L);
+    // R3 C-2: the snapshot is captured as a local after commitBlock and fired by applyBlock
+    // after the monitor exits — no pending-field drain step remains.
+    tracker.applyBlock(point(100), conwayBlock());
     assertEquals(1L, tracker.ledgerState().currentEpoch());
-    assertTrue(seen.isEmpty(), "hook captured, not run under the monitor");
-    tracker.flushPendingPerasEpochTransition();
     assertEquals(1, seen.size());
     assertEquals(1L, seen.get(0).epoch());
     assertTrue(!heldLock.get(), "provisioning runs outside LedgerStateTracker monitor");
@@ -219,6 +219,102 @@ class LedgerStateTrackerPerasTest {
     tracker.rollbackTo(point(50));
     assertEquals(0L, tracker.ledgerState().currentEpoch());
     assertEquals(List.of(1L, 0L), epochs, "cross-epoch rollback re-provisions epoch 0");
+  }
+
+  // ---- R3 C-1: ancestor-scoped latest-round query ---------------------------------------------
+
+  @Test
+  void latestPerasCertOnChainRoundAtIsAncestorScoped() {
+    var tracker = tracker();
+    tracker.setPerasTrackingEnabled(true);
+    tracker.seedSettledPerasCertOnChainRound(new PerasRoundNo(3));
+    tracker.recordPerasCertOnChain(point(500), new PerasRoundNo(5));
+    tracker.recordPerasCertOnChain(point(700), new PerasRoundNo(7));
+    // At/below the anchor: max(settled, entries at slots <= anchor).
+    assertEquals(Optional.of(5L), tracker.latestPerasCertOnChainRoundAt(point(600)));
+    assertEquals(Optional.of(7L), tracker.latestPerasCertOnChainRoundAt(point(700)));
+    assertEquals(Optional.of(7L), tracker.latestPerasCertOnChainRoundAt(point(900)));
+    // Origin: only the settled baseline (no block at or before Origin carries a cert).
+    assertEquals(Optional.of(3L), tracker.latestPerasCertOnChainRoundAt(LedgerPoint.ORIGIN));
+    assertEquals(Optional.of(3L), tracker.latestPerasCertOnChainRoundAt(point(400)));
+    // Tracking off: always empty, whatever was recorded.
+    var off = tracker();
+    off.recordPerasCertOnChain(point(500), new PerasRoundNo(5));
+    assertEquals(Optional.empty(), off.latestPerasCertOnChainRoundAt(point(600)));
+  }
+
+  /** A minimal Dijkstra (non-segregated) block carrying a Peras cert for {@code round}. */
+  private static byte[] dijkstraCertBlock(long blockNo, long slot, long round) {
+    var cert =
+        new com.zw3rk.bean.consensus.peras.PerasCert(
+            new PerasRoundNo(round),
+            com.zw3rk.bean.consensus.peras.PerasBoostedBlock.origin(),
+            new com.zw3rk.bean.consensus.peras.PerasCertVoters(
+                Map.of(
+                    0,
+                    com.zw3rk.bean.consensus.peras.PerasVoteEligibilityProof.nonPersistent(
+                        new byte[48]))),
+            new byte[48]);
+    byte[] segment = new CborWriter().writeBytes(cert.encode()).toByteArray();
+    byte[] body =
+        com.zw3rk.bean.consensus.NonSegregatedBlockBody.assemble(
+            Optional.empty(), List.of(), Optional.empty(), Optional.of(segment));
+    byte[] headerBody =
+        com.zw3rk.bean.consensus.BlockForge.headerBodyV2(
+            blockNo,
+            slot,
+            new byte[32],
+            new byte[32],
+            new byte[32],
+            new com.zw3rk.bean.consensus.BlockForge.VrfCert(new byte[64], new byte[80]),
+            body.length,
+            com.zw3rk.bean.crypto.Blake2b.hash256(body),
+            new com.zw3rk.bean.crypto.OperationalCert(new byte[32], 0, 0, new byte[64]),
+            12,
+            0,
+            false,
+            Optional.empty());
+    byte[] header =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeEncoded(headerBody)
+            .writeBytes(new byte[448])
+            .toByteArray();
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeUInt(8) // Dijkstra arm
+        .writeArrayHeader(2)
+        .writeEncoded(header)
+        .writeEncoded(body)
+        .toByteArray();
+  }
+
+  // ---- R3 C-2/M-2: a rejected cross-epoch block must not leak an epoch transition ---------------
+
+  @Test
+  void rejectedCrossEpochBlockNeverFiresPerasHook() {
+    var tracker = epochTracker();
+    tracker.seedSettledPerasCertOnChainRound(new PerasRoundNo(10));
+    var epochs = new ArrayList<Long>();
+    tracker.setPerasEpochTransitionHook(
+        (java.util.function.Consumer<LedgerStateTracker.PerasEpochSnapshot>)
+            snap -> epochs.add(snap.epoch()));
+    tracker.applyBlock(point(50), conwayBlock());
+    assertTrue(epochs.isEmpty(), "epoch-0 block fires no transition");
+    // Cross-epoch block at slot 100 (epoch 1) carrying a regressing cert (9 <= settled 10):
+    // advanceEpochTo ticks to epoch 1 mid-fold, then the monotonicity check throws.
+    assertThrows(
+        IllegalStateException.class, () -> tracker.applyBlock(point(100), dijkstraCertBlock(2, 100, 9)));
+    assertEquals(0L, tracker.ledgerState().currentEpoch(), "rejected block rolled back to epoch 0");
+    assertTrue(epochs.isEmpty(), "rejected cross-epoch block must never provision epoch 1");
+    // The compensating rollback / next epoch-0 block must not flush any leaked epoch-1 snapshot.
+    tracker.rollbackTo(point(50));
+    tracker.applyBlock(point(60), conwayBlock());
+    assertTrue(epochs.isEmpty(), "no leaked pending epoch fires on rollback or the next block");
+    assertEquals(Optional.of(10L), tracker.latestPerasCertOnChainRoundAt(point(1000)));
+    // A VALID cross-epoch block still fires exactly epoch 1.
+    tracker.applyBlock(point(100), conwayBlock());
+    assertEquals(List.of(1L), epochs, "valid cross-epoch block provisions epoch 1 exactly once");
   }
 
   @Test

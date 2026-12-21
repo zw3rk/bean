@@ -378,10 +378,15 @@ final class LedgerStage {
         prevNonce = new com.zw3rk.bean.ledger.conway.Nonce(prevBytes.clone());
       }
     }
-    if (currNonce == null && snapshotStateBytes != null && currEpoch == snapshotEpoch) {
+    // R3 M-1: curr and prev fall back to the boot snapshot INDEPENDENTLY (both only at the
+    // snapshot epoch). FinishStage's nonce view serves E_boot but not E_boot-1; gating prev on
+    // currNonce == null skipped the snapshot prev fallback and wiped the boot-provisioned prev.
+    if (snapshotStateBytes != null && currEpoch == snapshotEpoch) {
       try {
         var nonces = com.zw3rk.bean.ledger.conway.SnapshotLoader.loadNonces(snapshotStateBytes);
-        currNonce = nonces.epoch();
+        if (currNonce == null) {
+          currNonce = nonces.epoch();
+        }
         if (prevNonce == null) {
           prevNonce = nonces.previousEpochNonce();
         }
@@ -622,12 +627,54 @@ final class LedgerStage {
       long tipSlot,
       long settledSlot,
       java.util.concurrent.atomic.AtomicLong lastPrunedSettledSlot) {
+    drivePerasLiveTick(session, tracker, tipSlot, settledSlot, lastPrunedSettledSlot, null, null);
+  }
+
+  /**
+   * As {@link #drivePerasLiveTick(PerasDiffusionWiring.Session, LedgerStateTracker, long, long,
+   * java.util.concurrent.atomic.AtomicLong)} plus the R3 H-2 re-provision retry: on {@code --peers}
+   * the tracker's epoch hook fires inside the reorg BEFORE {@code LiveEpochNonce.set} publishes the
+   * new epoch's nonce, so provisioning silently no-ops for the rest of the epoch. Whenever the
+   * resolver's curr epoch lags the tracker's folded epoch (forward crossing OR cross-epoch
+   * rollback), capture a fresh snapshot from the tracker and re-run provisioning — idempotent and
+   * zero-work once converged (resolver curr == tracker epoch).
+   */
+  static void drivePerasLiveTick(
+      PerasDiffusionWiring.Session session,
+      LedgerStateTracker tracker,
+      long tipSlot,
+      long settledSlot,
+      java.util.concurrent.atomic.AtomicLong lastPrunedSettledSlot,
+      EpochSchedule epochs,
+      byte[] snapshotStateBytes) {
     session.advanceVoteRoundForSlot(tipSlot);
     session.advanceVoteRoundFromClock();
     if (settledSlot > lastPrunedSettledSlot.get()) {
       session.pruneSettledBefore(settledSlot);
       tracker.compactPerasCertRoundsBefore(settledSlot);
       lastPrunedSettledSlot.set(settledSlot);
+    }
+    // R3 H-2: re-provision when the resolver lags the tracker's epoch (nonce published late).
+    if (epochs != null && tracker.perasTrackingEnabled() && tracker.ledgerState() != null) {
+      long trackerEpoch = tracker.ledgerState().currentEpoch();
+      var resolverCurr =
+          session
+              .resolver()
+              .snapshot()
+              .curr()
+              .map(com.zw3rk.bean.consensus.peras.PerasEpochContextResolver.BoundedContext::epoch);
+      if (trackerEpoch >= 0 && resolverCurr.map(e -> e != trackerEpoch).orElse(true)) {
+        var snap = tracker.capturePerasEpochSnapshotAt(tipSlot);
+        if (snap != null && snap.epoch() == trackerEpoch) {
+          provisionPerasEpochContextsFromSnapshot(
+              session,
+              snap,
+              epochs,
+              snapshotStateBytes,
+              session.perasSnapshotEpoch(),
+              session.epochNonceView());
+        }
+      }
     }
   }
 
@@ -641,12 +688,24 @@ final class LedgerStage {
       LedgerStateTracker tracker,
       ChainDb chainDb,
       long baseSlot) {
+    startPerasLiveDriver(session, tracker, chainDb, baseSlot, null, null);
+  }
+
+  /** As above, with the epoch schedule + boot snapshot bytes for the R3 H-2 re-provision retry. */
+  static void startPerasLiveDriver(
+      PerasDiffusionWiring.Session session,
+      LedgerStateTracker tracker,
+      ChainDb chainDb,
+      long baseSlot,
+      EpochSchedule epochs,
+      byte[] snapshotStateBytes) {
     var lastPruned = new java.util.concurrent.atomic.AtomicLong(-1L);
-    Thread.ofPlatform()
-        .daemon(true)
-        .name("peras-live-clock")
-        .uncaughtExceptionHandler(com.zw3rk.bean.network.mux.NodeFatal.HANDLER)
-        .start(
+    Thread clockThread =
+        Thread.ofPlatform()
+            .daemon(true)
+            .name("peras-live-clock")
+            .uncaughtExceptionHandler(com.zw3rk.bean.network.mux.NodeFatal.HANDLER)
+            .start(
             () -> {
               while (!session.isClosed() && !Thread.currentThread().isInterrupted()) {
                 try {
@@ -656,7 +715,8 @@ final class LedgerStage {
                           .map(com.zw3rk.bean.ledger.conway.LedgerPoint::slot)
                           .orElse(baseSlot);
                   long settledSlot = chainDb.settledTip().map(b -> b.slotNo()).orElse(-1L);
-                  drivePerasLiveTick(session, tracker, tipSlot, settledSlot, lastPruned);
+                  drivePerasLiveTick(
+                      session, tracker, tipSlot, settledSlot, lastPruned, epochs, snapshotStateBytes);
                 } catch (RuntimeException tickFailed) {
                   LOG.log(
                       System.Logger.Level.WARNING,
@@ -670,6 +730,8 @@ final class LedgerStage {
                 }
               }
             });
+    // R3 L-1: register the thread on the session so Session.close() interrupts it immediately.
+    session.registerLiveClockThread(clockThread);
   }
 
   static SettledArm armSettledPair(
@@ -1201,10 +1263,20 @@ final class LedgerStage {
           perasSnapshotEpoch,
           perasBootSession.epochNonceView(),
           basePoint != null ? basePoint.slot() : 0L);
+      // R3 L-2: the wall-clock round advance honors the genesis slot length, not a hardcoded 1s.
+      perasBootSession.setSlotLengthMillis(
+          shelleyGenesis.map(ShelleyGenesis::slotLengthMillis).orElse(1000L));
       // R2 NEW C-3: live round clock + settled-tip GC driver (independent of
-      // ledgerCheckpointMode, which stays default-OFF).
+      // ledgerCheckpointMode, which stays default-OFF). R3 H-2: carries the epoch schedule +
+      // boot snapshot bytes so the tick can re-provision when the resolver lags the tracker
+      // epoch (the --peers LiveEpochNonce publication lag).
       startPerasLiveDriver(
-          perasBootSession, ledgerStateTracker, chainDb, basePoint != null ? basePoint.slot() : 0L);
+          perasBootSession,
+          ledgerStateTracker,
+          chainDb,
+          basePoint != null ? basePoint.slot() : 0L,
+          govEpochs,
+          snapshotStateBytes);
     }
     // Mithril boot stall (2026-11-18): a snapshot-seeded tracker IS the ledger state at the
     // snapshot point until it folds a block. Say so, so the branch ledger gate can judge the first

@@ -493,11 +493,19 @@ public final class LedgerStateCheckpointCodec {
       writeCredBytesMap(w, s.drepAnchors());
     }
     if (v17) {
-      writeDrepPointers(w, s.stakeDRep().orElse(Map.of()));
+      // R3 L-3: under v18 an ABSENT stakeDRep travels as CBOR null (one item), never as an
+      // authoritative-empty v17 map — a Snapshot with Optional.empty() stakeDRep and a non-empty
+      // drepDelegators map must round-trip losslessly. v17-only encoding is unchanged.
+      if (v18 && s.stakeDRep().isEmpty()) {
+        w.writeNull();
+      } else {
+        writeDrepPointers(w, s.stakeDRep().orElse(Map.of()));
+      }
     }
     if (v18) {
-      // Latest on-chain Peras cert round (present by the v18 gate): [present, round].
-      w.writeBool(true).writeUInt(s.latestPerasCertOnChainRound().getAsLong());
+      // R3 H-1: item 33 is a SINGLE CBOR item (nullable uint; present by the v18 gate) matching
+      // TOP_ARITY_V18 = 33 — the R2 [bool, uint] pair put 34 items inside an arity-33 array.
+      w.writeUInt(s.latestPerasCertOnChainRound().getAsLong());
     }
     return w.toByteArray();
   }
@@ -1013,7 +1021,15 @@ public final class LedgerStateCheckpointCodec {
     Optional<Map<Credential, Credential>> stakeDRep;
     if (version >= FORMAT_VERSION_V17) {
       drepAnchors = readCredBytesMap(r);
-      stakeDRep = Optional.of(readDrepPointers(r));
+      // R3 L-3: under v18 an absent stakeDRep is CBOR null (major 7, not a bool) — restore
+      // Optional.empty() instead of an authoritative-empty map. v17-only streams always carry
+      // the map, so this branch is v18-only.
+      if (version >= FORMAT_VERSION_V18 && !r.atBool() && r.peekMajorType() == 7) {
+        r.readNull();
+        stakeDRep = Optional.empty();
+      } else {
+        stakeDRep = Optional.of(readDrepPointers(r));
+      }
     } else if (version == FORMAT_VERSION_V16) {
       long n = requireMap(r, "drep anchors or account pointers");
       if (n == 0) {
@@ -1043,11 +1059,21 @@ public final class LedgerStateCheckpointCodec {
       drepAnchors = Map.of();
       stakeDRep = Optional.empty();
     }
-    // v18 (R2 H-2): the latest on-chain Peras cert round; Origin before v18.
-    OptionalLong latestPerasCertOnChainRound =
-        version >= FORMAT_VERSION_V18 && r.readBool()
-            ? OptionalLong.of(r.readUInt())
-            : OptionalLong.empty();
+    // v18 (R2 H-2/R3 H-1): item 33 is a single nullable uint; Origin before v18. A legacy R2
+    // stream wrote [bool, uint] (two items in an arity-33 array) — tolerate its bool-true +
+    // uint tail so checkpoints written by the R2 binary still restore.
+    OptionalLong latestPerasCertOnChainRound = OptionalLong.empty();
+    if (version >= FORMAT_VERSION_V18) {
+      if (r.atBool()) {
+        if (r.readBool()) {
+          latestPerasCertOnChainRound = OptionalLong.of(r.readUInt());
+        }
+      } else if (r.peekMajorType() == 7) {
+        r.readNull();
+      } else {
+        latestPerasCertOnChainRound = OptionalLong.of(r.readUInt());
+      }
+    }
     requireConsumed(r);
     return new LedgerState.Snapshot(
         snapshots,

@@ -408,6 +408,168 @@ class PerasWaveP5R2Test {
     }
   }
 
+  // ---- R3 M-1: re-provisioning the same curr epoch must preserve boot-provisioned prev ---------
+
+  @Test
+  void r3ReprovisionAtBootEpochPreservesPrevContext(@TempDir Path dir) throws Exception {
+    var resolver = new PerasEpochContextResolver();
+    var session = PerasDiffusionWiring.openSession(dir, resolver, PARAMS);
+    try {
+      var ctxPrev =
+          new PerasEpochContextResolver.BoundedContext(
+              3, new PerasRoundNo(3000), new PerasRoundNo(4000), committee(3), 270_000L, 90L);
+      var ctxBoot =
+          new PerasEpochContextResolver.BoundedContext(
+              4, new PerasRoundNo(4000), new PerasRoundNo(5000), committee(4), 360_000L, 90L);
+      // Snapshot boot at E_boot=4 provisions (curr=4, prev=3).
+      session.provisionEpochContexts(ctxBoot, ctxPrev);
+      assertEquals(3L, resolver.snapshot().prev().orElseThrow().epoch());
+      // FinishStage re-provisions at E_boot with a nonce view serving 4 but not 3: prev is null
+      // in the re-provision call — the boot-provisioned prev must survive, not be wiped.
+      session.provisionEpochContexts(ctxBoot, null);
+      var snap = resolver.snapshot();
+      assertEquals(4L, snap.curr().orElseThrow().epoch());
+      assertEquals(
+          3L, snap.prev().orElseThrow().epoch(), "boot-provisioned prev survives re-provisioning");
+    } finally {
+      session.close();
+    }
+  }
+
+  // ---- R3 H-2: --peers live-tick re-provision retry after the nonce publishes -------------------
+
+  @Test
+  void r3LiveTickReprovisionsWhenPeersNoncePublishesLate(@TempDir Path dir) throws Exception {
+    var epochs = EpochSchedule.fromGenesis(100L);
+    var state = new LedgerState();
+    // Five stake pools (the Peras target committee size is 5) with BLS Leios keys.
+    var stake = new java.util.HashMap<com.zw3rk.bean.ledger.conway.Credential, Long>();
+    var delegations = new java.util.HashMap<com.zw3rk.bean.ledger.conway.Credential, byte[]>();
+    var poolVrfs = new java.util.HashMap<String, byte[]>();
+    var leiosKeys = new java.util.HashMap<String, LedgerState.LeiosKeyState>();
+    long[] stakes = {400, 350, 150, 60, 40};
+    for (int i = 0; i < 5; i++) {
+      byte[] pool = new byte[28];
+      Arrays.fill(pool, (byte) (0xA0 + i));
+      String poolHex = java.util.HexFormat.of().formatHex(pool);
+      var cred =
+          com.zw3rk.bean.ledger.conway.Credential.keyHash(Arrays.copyOf(hash32(i + 1), 28));
+      stake.put(cred, stakes[i]);
+      delegations.put(cred, pool);
+      poolVrfs.put(poolHex, hash32(0xB0 + i));
+      leiosKeys.put(
+          poolHex,
+          new LedgerState.LeiosKeyState(BlsVote.publicKey(secretKey(i)), new byte[48], 0L));
+    }
+    var snap0 =
+        new com.zw3rk.bean.ledger.conway.StakeSnapshot(stake, delegations, poolVrfs, null);
+    state.seedSnapshots(snap0, snap0, snap0, 0L);
+    state.seedPoolLeiosKeys(leiosKeys);
+    var tracker = new LedgerStateTracker(state, epochs);
+    tracker.setPerasTrackingEnabled(true);
+    var session =
+        PerasDiffusionWiring.openSession(dir, new PerasEpochContextResolver(), PARAMS);
+    try {
+      // --peers ordering: the tracker crosses into epoch 1 while LiveEpochNonce (here the mutable
+      // fake view) has published nothing for epoch 1 yet — the first provisioning no-ops.
+      var nonces = new java.util.HashMap<Long, byte[]>();
+      nonces.put(0L, hash32(0x0A));
+      session.setEpochNonceView(fakeNonceView(nonces));
+      var announcer =
+          SyntheticLeiosBlocks.v2Block(1, 50, hash32(1), null, false, null, List.of());
+      tracker.applyBlock(new LedgerPoint(50, announcer.headerHash()), announcer.block());
+      var lastPruned = new AtomicLong(-1L);
+      // Boot provisioning at epoch 0 (nonce already published) converges the resolver to 0.
+      LedgerStage.drivePerasLiveTick(session, tracker, 50L, -1L, lastPruned, epochs, null);
+      assertEquals(0L, session.resolver().snapshot().curr().orElseThrow().epoch());
+      var crosser =
+          SyntheticLeiosBlocks.v2Block(
+              2, 100, announcer.headerHash(), null, false, null, List.of());
+      tracker.applyBlock(new LedgerPoint(100, crosser.headerHash()), crosser.block());
+      assertEquals(1L, state.currentEpoch());
+      LedgerStage.drivePerasLiveTick(session, tracker, 100L, -1L, lastPruned, epochs, null);
+      assertEquals(
+          0L,
+          session.resolver().snapshot().curr().orElseThrow().epoch(),
+          "no nonce for epoch 1 yet: provisioning defers, resolver stays on epoch 0");
+      // Publish epoch 1's nonce (MultiPeerFollower's liveEpochNonce.set), then tick again.
+      nonces.put(1L, hash32(0x0B));
+      LedgerStage.drivePerasLiveTick(session, tracker, 100L, -1L, lastPruned, epochs, null);
+      var converged = session.resolver().snapshot();
+      assertEquals(1L, converged.curr().orElseThrow().epoch(), "resolver converges to epoch 1");
+      assertEquals(0L, converged.prev().orElseThrow().epoch(), "epoch 0 slides into prev");
+
+      // Cross-epoch rollback back to epoch 0 with epoch 0's nonce temporarily unpublished:
+      // the tick retries and converges only once the nonce is published again.
+      tracker.rollbackTo(new LedgerPoint(50, announcer.headerHash()));
+      assertEquals(0L, state.currentEpoch());
+      nonces.remove(0L);
+      LedgerStage.drivePerasLiveTick(session, tracker, 50L, -1L, lastPruned, epochs, null);
+      assertEquals(
+          1L,
+          session.resolver().snapshot().curr().orElseThrow().epoch(),
+          "rollback re-provision defers while epoch 0 nonce is unpublished");
+      nonces.put(0L, hash32(0x0A));
+      LedgerStage.drivePerasLiveTick(session, tracker, 50L, -1L, lastPruned, epochs, null);
+      assertEquals(
+          0L,
+          session.resolver().snapshot().curr().orElseThrow().epoch(),
+          "resolver converges back to the rolled-back epoch 0");
+    } finally {
+      session.close();
+    }
+  }
+
+  // ---- R3 L-1/L-2: live-clock thread registration + slot-length/metrics round advance ----------
+
+  @Test
+  void r3SessionCloseInterruptsLiveClockThread(@TempDir Path dir) throws Exception {
+    var session =
+        PerasDiffusionWiring.openSession(
+            dir, new PerasEpochContextResolver(), PARAMS);
+    Thread clock =
+        Thread.ofPlatform()
+            .daemon(true)
+            .name("peras-live-clock")
+            .start(
+                () -> {
+                  try {
+                    Thread.sleep(60_000L);
+                  } catch (InterruptedException interrupted) {
+                    // expected: Session.close() interrupts the registered thread
+                  }
+                });
+    session.registerLiveClockThread(clock);
+    assertEquals(clock, session.liveClockThread());
+    session.close();
+    clock.join(2_000L);
+    assertFalse(clock.isAlive(), "close() interrupts the live-clock thread immediately");
+  }
+
+  @Test
+  void r3AdvanceVoteRoundForSlotGuardsNegativeAndHonorsSlotLength(@TempDir Path dir)
+      throws Exception {
+    var session =
+        PerasDiffusionWiring.openSession(
+            dir, new PerasEpochContextResolver(), PARAMS);
+    try {
+      assertEquals(1000L, session.slotLengthMillis(), "default slot length is 1s");
+      session.setSlotLengthMillis(2000L);
+      // 540s of chain time at 2s slots = slot 270 → round 270/90 = 3 under PARAMS.
+      session.setArrivalRelativeNanos(() -> 540_000_000_000L);
+      session.advanceVoteRoundFromClock();
+      assertEquals(new PerasRoundNo(3), session.voteStore().currentRound());
+      assertEquals(
+          new PerasRoundNo(3), session.metrics().currentRound(), "metrics track the round");
+      // A negative slot sentinel is a no-op, never an unsigned jump to ~2^63/90.
+      session.advanceVoteRoundForSlot(-1L);
+      assertEquals(new PerasRoundNo(3), session.voteStore().currentRound());
+      assertEquals(new PerasRoundNo(3), session.metrics().currentRound());
+    } finally {
+      session.close();
+    }
+  }
+
   // ---- NEW L-1: bounded 4-entry slot latch
   // -------------------------------------------------------
 

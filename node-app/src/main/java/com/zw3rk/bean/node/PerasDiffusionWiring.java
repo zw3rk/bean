@@ -122,6 +122,33 @@ public final class PerasDiffusionWiring {
     private volatile EpochNonceView epochNonceView;
     private volatile boolean closed;
 
+    /** R3 L-1: the "peras-live-clock" daemon thread, registered so close() interrupts it at once. */
+    private volatile Thread liveClockThread;
+
+    /** R3 L-2: genesis slot length in millis for the wall-clock round advance (default 1s). */
+    private volatile long slotLengthMillis = 1000L;
+
+    /** R3 L-1: register the live-clock thread LedgerStage started, for interrupt-on-close. */
+    public void registerLiveClockThread(Thread thread) {
+      this.liveClockThread = thread;
+    }
+
+    /** The registered live-clock thread, or null before LedgerStage starts it. */
+    public Thread liveClockThread() {
+      return liveClockThread;
+    }
+
+    /** R3 L-2: wire the genesis slot length (ShelleyGenesis.slotLengthMillis); non-positive ignored. */
+    public void setSlotLengthMillis(long slotLengthMillis) {
+      if (slotLengthMillis > 0) {
+        this.slotLengthMillis = slotLengthMillis;
+      }
+    }
+
+    public long slotLengthMillis() {
+      return slotLengthMillis;
+    }
+
     /** The chain-relative arrival-nanos supplier admission reads (C-4/R2 H-1: live-ref view). */
     public java.util.function.LongSupplier arrivalRelativeNanos() {
       return () -> arrivalClockRef.get().getAsLong();
@@ -283,12 +310,23 @@ public final class PerasDiffusionWiring {
         com.zw3rk.bean.consensus.peras.PerasEpochContextResolver.BoundedContext prev) {
       // R2 NEW C-2: on a forward +1 transition with no authored prev, SLIDE curr -> prev via
       // advanceTo instead of replace(curr, empty) wiping the previous epoch's context.
+      var existing = resolver.snapshot();
       boolean slide =
           curr != null
               && prev == null
-              && resolver.snapshot().curr().map(c -> c.epoch() == curr.epoch() - 1).orElse(false);
+              && existing.curr().map(c -> c.epoch() == curr.epoch() - 1).orElse(false);
+      // R3 M-1: re-provisioning the SAME curr epoch with no authored prev (FinishStage's nonce
+      // view lacks E_boot-1) must not wipe the boot-provisioned prev context — preserve it.
+      boolean preservePrev =
+          !slide
+              && curr != null
+              && prev == null
+              && existing.prev().isPresent()
+              && existing.curr().map(c -> c.epoch() == curr.epoch()).orElse(false);
       if (slide) {
         resolver.advanceTo(curr);
+      } else if (preservePrev) {
+        resolver.replace(java.util.Optional.of(curr), existing.prev());
       } else {
         resolver.replace(java.util.Optional.ofNullable(curr), java.util.Optional.ofNullable(prev));
       }
@@ -318,6 +356,7 @@ public final class PerasDiffusionWiring {
     /** C-4 round-clock tick: advance the vote store's current round (monotonic in the store). */
     public void advanceVoteRound(com.zw3rk.bean.consensus.peras.PerasRoundNo round) {
       voteStore.advanceCurrentRound(round);
+      metrics().setCurrentRound(voteStore.currentRound());
     }
 
     /**
@@ -326,12 +365,16 @@ public final class PerasDiffusionWiring {
      * slot / roundLength}, unsigned) the bounded contexts are built with.
      */
     public void advanceVoteRoundForSlot(long slot) {
+      if (slot < 0L) {
+        return; // R3 L-2: a negative sentinel must never unsigned-jump the round to ~2^63/len
+      }
       long len = params.roundLength();
       if (len <= 0) {
         return;
       }
       long round = Long.divideUnsigned(slot, len);
       voteStore.advanceCurrentRound(new com.zw3rk.bean.consensus.peras.PerasRoundNo(round));
+      metrics().setCurrentRound(voteStore.currentRound()); // R3 L-2
     }
 
     /**
@@ -344,7 +387,8 @@ public final class PerasDiffusionWiring {
       if (nanos <= 0) {
         return;
       }
-      advanceVoteRoundForSlot(nanos / 1_000_000_000L);
+      // R3 L-2: honor the genesis slot length (non-1s devnets), not a hardcoded 1s.
+      advanceVoteRoundForSlot(nanos / (slotLengthMillis * 1_000_000L));
     }
 
     /** Install the follower fingerprint wakeup fired after every cert-store snapshot change. */
@@ -405,6 +449,11 @@ public final class PerasDiffusionWiring {
      */
     public void close() {
       closed = true;
+      // R3 L-1: interrupt the live-clock daemon so shutdown is immediate (no up-to-1s poll wait).
+      Thread clock = liveClockThread;
+      if (clock != null) {
+        clock.interrupt();
+      }
       voteStore.close();
       try {
         certStore.close();
