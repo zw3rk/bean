@@ -68,6 +68,9 @@ public final class PerasBls {
   private static final int HASH_LEN = 32;
   private static final int INFINITY_FLAG = 0x40;
 
+  /** Thread-safe CSPRNG reused for fresh per-call batch challenge scalars (C-1). */
+  private static final SecureRandom BATCH_RNG = new SecureRandom();
+
   private PerasBls() {}
 
   // ---- canonical hash preimages (upstream Peras/Crypto/BLS.hs) --------------------------------
@@ -421,12 +424,11 @@ public final class PerasBls {
 
   /** Fresh per-call CSPRNG challenge scalars in {@code [2, 2^128)} (C-1). */
   private static BigInteger[] randomChallengeScalars(int count) {
-    SecureRandom random = new SecureRandom();
     BigInteger[] scalars = new BigInteger[count];
     for (int i = 0; i < count; i++) {
-      BigInteger scalar = new BigInteger(128, random);
+      BigInteger scalar = new BigInteger(128, BATCH_RNG);
       while (scalar.compareTo(BigInteger.TWO) < 0) {
-        scalar = new BigInteger(128, random);
+        scalar = new BigInteger(128, BATCH_RNG);
       }
       scalars[i] = scalar;
     }

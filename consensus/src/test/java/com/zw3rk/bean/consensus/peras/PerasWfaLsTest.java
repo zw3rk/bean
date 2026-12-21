@@ -219,7 +219,7 @@ final class PerasWfaLsTest {
   @Test
   void lsSeatsAreMonotoneNonIncreasingInNormalizedOutput() {
     long previous = Long.MAX_VALUE;
-    for (int percent = 1; percent <= 99; percent++) {
+    for (int percent = 0; percent <= 99; percent++) {
       long seats =
           PerasLs.localSortitionNumSeats(
               10,
@@ -264,20 +264,58 @@ final class PerasWfaLsTest {
   }
 
   @Test
-  void lsAtLambda50WithZeroOutputGrantsNoSeats() {
-    // H-1 regression: in floating-point BigDecimal(MC_34) the alternating Taylor sum for
-    // e^-50 drowns in ~1e-13 rounding noise (true value ~1.9e-22) and could grant bogus seats.
-    // In FixedPoint E34 a zero normalized output can never be above e^-lambda: 0 seats.
-    long actual =
+  void lsWithZeroOutputMatchesUpstreamCapBehavior() {
+    // H-1 regression: upstream LS.hs has an infinite order list, so fromMaybe 0 never triggers.
+    // For u = 0 every order is 0 (below e^-lambda) until the shared Taylor budget reaches
+    // maxN=1000, where decideOne stops and returns the current index: 998 at lambda=1 and 802
+    // at lambda=50. (The exact-math oracle has no first-non-below order for u = 0, so these
+    // cap-determined values are asserted literally, not via the oracle.)
+    assertEquals(
+        998,
         PerasLs.localSortitionNumSeats(
-            50, BigInteger.valueOf(100), BigInteger.valueOf(100), BigDecimal.ZERO);
-    assertEquals(0, actual);
-    assertEquals(exactExpectedSeats(new BigDecimal("50"), BigDecimal.ZERO), actual);
+            1, BigInteger.ONE, BigInteger.ONE, BigDecimal.ZERO));
+    assertEquals(
+        802,
+        PerasLs.localSortitionNumSeats(
+            50, BigInteger.valueOf(100), BigInteger.valueOf(100), BigDecimal.ZERO));
     // A small positive output at lambda=50 is still far above e^-50 at the first order: 0 seats.
     long small =
         PerasLs.localSortitionNumSeats(
             50, BigInteger.valueOf(100), BigInteger.valueOf(100), new BigDecimal("0.001"));
     assertEquals(exactExpectedSeats(new BigDecimal("50"), new BigDecimal("0.001")), small);
+  }
+
+  @Test
+  void lsAtLambda50CancellationBandStraddlesThreshold() {
+    // The real lambda=50 cancellation band: the first order o_1 = u/50 crosses e^-50 at
+    // u = 50 * e^-50 ~= 9.64e-21. Above it the first order is already not below (0 seats);
+    // below it some later order is the first non-below (> 0 seats). This is the regime where
+    // floating-point BigDecimal(MC_34) drowned e^-50 (~1.9e-22) in ~1e-13 rounding noise.
+    BigInteger hundred = BigInteger.valueOf(100);
+    assertEquals(
+        0,
+        PerasLs.localSortitionNumSeats(50, hundred, hundred, new BigDecimal("1e-15")));
+    assertEquals(
+        0,
+        PerasLs.localSortitionNumSeats(50, hundred, hundred, new BigDecimal("9.7e-21")));
+    long belowThreshold =
+        PerasLs.localSortitionNumSeats(50, hundred, hundred, new BigDecimal("9e-21"));
+    assertTrue(belowThreshold > 0, "u = 9e-21 is below 50*e^-50, so later orders win seats");
+    assertEquals(
+        exactExpectedSeats(new BigDecimal("50"), new BigDecimal("9.7e-21")),
+        PerasLs.localSortitionNumSeats(50, hundred, hundred, new BigDecimal("9.7e-21")));
+  }
+
+  @Test
+  void lsBigDecimalOverloadRejectsOutputAboveOneBeforeFlooring() {
+    // 1 + 10^-35 floors to exactly 1 in FixedPoint E34; the BigDecimal overload must reject it
+    // on the unconverted decimal instead of silently flooring.
+    BigDecimal justAboveOne = BigDecimal.ONE.add(new BigDecimal("1e-35"));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            PerasLs.localSortitionNumSeats(
+                1, BigInteger.ONE, BigInteger.ONE, justAboveOne));
   }
 
   @Test
@@ -318,7 +356,13 @@ final class PerasWfaLsTest {
       }
       order = order.multiply(BigDecimal.valueOf(k + 1), mc).divide(lambda, mc);
     }
-    return 0;
+    // No first-non-below order exists (e.g. normalized = 0): the exact oracle cannot produce
+    // upstream's cap-determined count, so fail loudly instead of masking it as 0 seats.
+    throw new AssertionError(
+        "oracle found no first-non-below order for lambda="
+            + lambda
+            + ", normalized="
+            + normalized);
   }
 
   private static byte[] concat(byte[] a, byte[] b) {

@@ -43,9 +43,12 @@ import java.util.TreeMap;
  *       (rogue-key/cancellation defence in depth on top of the ledger-side proof of
  *       possession);</li>
  *   <li>each non-persistent VRF output wins at least one sortition seat, and all VRF outputs
- *       batch-verify in one linearized G1/G2 MSM equation whose challenge scalars are hashed
- *       from this certificate's transcript — swapping two voters' VRF outputs changes both
- *       linearized sums and fails;</li>
+ *       batch-verify in one linearized G1/G2 MSM equation whose challenge scalars are drawn
+ *       fresh per verification from a {@code SecureRandom} (Bellare–Garay–Rabin batch
+ *       verification, error {@code <= 2^-128} independent of offline grinding) — not hashed from
+ *       this certificate's transcript, which {@code batchVerify} retains only for API
+ *       compatibility; swapping two voters' VRF outputs changes both linearized sums and fails
+ *       except with negligible probability;</li>
  *   <li>the aggregate vote signature verifies against the aggregate of the voters' keys over
  *       this certificate's round and boosted block (a signature made for another round or block
  *       fails here);</li>
@@ -209,12 +212,16 @@ public final class PerasCertVerifier {
   }
 
   /**
-   * The transcript hashed into the VRF batch challenge scalars: the shared vote preimage of this
-   * certificate, its canonical voters bitmap, its aggregate signature, the committee's epoch
-   * nonce, <b>and every VRF output in ascending-seat order</b> (C-1: without the outputs the
-   * transcript could be fixed before grinding forged outputs). Any change to who voted, for
+   * The VRF batch transcript (the deterministic challenge-scalar input): the shared vote
+   * preimage of this certificate, its canonical voters bitmap, its aggregate signature,
+   * the committee's epoch nonce, <b>and every VRF output in ascending-seat order</b> (C-1:
+   * without the outputs the transcript could be fixed before grinding forged outputs). Any
+   * change to who voted, for
    * what, in which epoch, or to any single VRF output changes the transcript (and, through
-   * {@link PerasBls#challengeScalars}' batch root, every deterministic scalar).
+   * {@link PerasBls#challengeScalars}' batch root, every deterministic scalar). Production
+   * batch verification draws fresh {@code SecureRandom} scalars instead (see {@link
+   * PerasBls#batchVerify}); this transcript is retained for API compatibility and deterministic
+   * test scalars, and does not seed the production scalars.
    */
   public static byte[] vrfBatchTranscript(PerasCommittee committee, PerasCert cert) {
     Objects.requireNonNull(committee, "committee");

@@ -49,9 +49,9 @@ import java.util.Objects;
  * boundX|} then understates the true remainder, so a comparison can be decided BELOW too early
  * for large {@code lambda}. This implementation uses {@code boundX = 3} only for {@code lambda
  * <= 1} (where {@code e^lambda <= e < 3}, so 3 safely overestimates the bound — and every {@code
- * PerasWfa.split} output satisfies {@code lambda <= 1} anyway), and {@code boundX = exp(lambda)
- * + 1} via {@link NonIntegral#exp} (scaling-and-squaring, never under-converged, no unscaled
- * Taylor loop) for {@code lambda > 1}, so {@code lambda > ln(3)} is handled soundly, still
+ * PerasWfa.split} output satisfies {@code lambda <= 1} anyway), and {@code boundX = 2 *
+ * exp(lambda)} via {@link NonIntegral#exp} (scaling-and-squaring, never under-converged, no
+ * unscaled Taylor loop) for {@code lambda > 1}, so {@code lambda > ln(3)} is handled soundly, still
  * capped at upstream's 1000 shared iterations, after which the current order is treated as
  * not-below, exactly as upstream's {@code maxN} stop does.
  */
@@ -140,6 +140,12 @@ public final class PerasLs {
       BigInteger voterStake,
       BigDecimal normalizedVrfOutput) {
     Objects.requireNonNull(normalizedVrfOutput, "normalizedVrfOutput");
+    // Validate before conversion: fromBigDecimal floors, so 1 + 10^-35 would silently become 1.
+    if (normalizedVrfOutput.compareTo(BigDecimal.ZERO) < 0
+        || normalizedVrfOutput.compareTo(BigDecimal.ONE) > 0) {
+      throw new IllegalArgumentException(
+          "normalized VRF output must lie in [0, 1]: " + normalizedVrfOutput);
+    }
     return localSortitionNumSeats(
         nonPersistentCommitteeSize,
         totalNonPersistentStake,
@@ -159,18 +165,14 @@ public final class PerasLs {
   /**
    * The Poisson expected-seat count (upstream {@code expectedSeats}): walk the orders
    * {@code o_1 = n/lambda}, {@code o_k = k * o_{k-1} / lambda} against {@code e^-lambda} and
-   * return the 0-based index of the first order not certainly below it, or {@code 0} when every
-   * order is below (upstream's {@code fromMaybe 0}).
+   * return the 0-based index of the first order not certainly below it. Upstream's order list
+   * is infinite, so its {@code fromMaybe 0} never triggers: when the shared Taylor budget is
+   * exhausted at {@code maxN}, {@code decideOne} stops and the current index is returned. Hence
+   * {@code normalizedVrf = 0} (every order {@code 0}, all below {@code e^-lambda}) yields the
+   * cap-determined count (998 at {@code lambda = 1}, 802 at {@code lambda = 50}), exactly as
+   * upstream {@code LS.hs} — not 0.
    */
   static long expectedSeats(FixedPoint lambda, FixedPoint normalizedVrf) {
-    // A zero normalized output makes every order o_k = 0, all below e^-lambda (which is
-    // positive mathematically, and at worst FixedPoint-zero, where o_1 = 0 stops at index 0
-    // anyway): no first-non-below order exists, so upstream's fromMaybe yields 0. Without this
-    // guard the shared Taylor state converges (acc > 0, error 0) and every subsequent order is
-    // Below until the iteration budget drains — at lambda=50 that bogusly returned ~802.
-    if (normalizedVrf.signum() == 0) {
-      return 0;
-    }
     FixedPoint boundX = boundXFor(lambda); // >= e^{|x|} for x = -lambda; the tweag#234-safe bound
     TaylorState state =
         new TaylorState(0, lambda.negate(), lambda.negate(), FixedPoint.ONE, FixedPoint.ONE);
@@ -186,12 +188,6 @@ public final class PerasLs {
       // o_{k+1} = (k+1) * o_k / lambda, with k = index (1-based count so far) + 1.
       FixedPoint kPlusOne = FixedPoint.ofInteger(index + 1);
       order = kPlusOne.multiply(order).divide(lambda);
-      if (index > MAX_TAYLOR_ITERATIONS) {
-        // Defensive: every order examined so far was soundly Below and the shared budget is
-        // exhausted, so there is no first-non-below order in reach — upstream's fromMaybe 0.
-        // (Returning the raw index here was the lambda=50/normalized=0 bogus-seats bug.)
-        return 0;
-      }
     }
   }
 
@@ -202,13 +198,15 @@ public final class PerasLs {
 
   /**
    * The Taylor error bound: {@code 3} for {@code lambda <= 1} (safely {@code >= e^lambda} since
-   * {@code e < 3}), else {@code exp(lambda) + 1} from {@link NonIntegral#exp}'s
-   * scaling-and-squaring (strictly {@code >= e^lambda}, never under-converged).
+   * {@code e < 3}), else {@code 2 * exp(lambda)} from {@link NonIntegral#exp}'s
+   * scaling-and-squaring. The factor {@code 2} (not {@code + 1}) keeps the bound strictly
+   * {@code > e^lambda} for every {@code lambda > 1}: {@code exp}'s truncation error, magnified
+   * by {@code ipow}, exceeds {@code 1} already at {@code lambda >= 55}.
    */
   static FixedPoint boundXFor(FixedPoint lambda) {
     return lambda.compareTo(FixedPoint.ONE) <= 0
         ? FixedPoint.ofInteger(3)
-        : NonIntegral.exp(lambda).add(FixedPoint.ONE);
+        : NonIntegral.exp(lambda).multiply(FixedPoint.ofInteger(2));
   }
 
   /**
