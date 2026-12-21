@@ -293,6 +293,16 @@ final class EgressScheduler {
     }
   }
 
+  /** Number of PERAS_CERT writers currently blocked in {@link #begin} (Wave P4 test seam). */
+  int waitingPerasCertForTest() {
+    lock.lock();
+    try {
+      return waitingByOrdinal[EgressPriority.PERAS_CERT.ordinal()];
+    } finally {
+      lock.unlock();
+    }
+  }
+
   /** Number of ELEVATED (Peras) writers currently blocked in {@link #begin}. */
   int waitingElevatedForTest() {
     lock.lock();

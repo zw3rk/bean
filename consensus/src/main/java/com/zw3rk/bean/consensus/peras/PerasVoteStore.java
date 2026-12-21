@@ -99,6 +99,13 @@ public final class PerasVoteStore {
   private PerasRoundNo currentRound;
   private long lastImmTipSlot = 0L;
   private int totalVotes;
+  /**
+   * ObjectDiffusion ticket index (Wave P4): monotonic arrival ticket per admitted vote,
+   * dropped when its round is GC'd. All access is under this store's monitor (the synchronized
+   * methods below), which is also the wait/notify monitor for {@link #awaitVotesAfter}.
+   */
+  private final NavigableMap<Long, SeatKey> ticketIndex = new TreeMap<>();
+  private long lastTicketNo;
 
   /**
    * @param retainedRounds rounds kept behind the current round ({@code > 0})
@@ -233,6 +240,8 @@ public final class PerasVoteStore {
     roundVotes.put(vote.seatIndex(), vote);
     bySeat.put(seatKey, vote);
     totalVotes++;
+    ticketIndex.put(++lastTicketNo, seatKey);
+    notifyAll(); // release awaitVotesAfter waiters
     return Admission.ADMITTED;
   }
 
@@ -292,6 +301,10 @@ public final class PerasVoteStore {
       // Expired round: its equivocation detail/dedup state goes with it.
       equivocations.removeIf(e -> e.roundNo().equals(round));
       equivocatedSeats.removeIf(k -> k.roundNo().equals(round));
+    }
+    if (!dropRounds.isEmpty()) {
+      java.util.Set<PerasRoundNo> dropped = new java.util.HashSet<>(dropRounds);
+      ticketIndex.values().removeIf(k -> dropped.contains(k.roundNo()));
     }
   }
 
@@ -372,6 +385,57 @@ public final class PerasVoteStore {
 
   public synchronized int size() {
     return totalVotes;
+  }
+
+  /** Whether a vote for {@code (roundNo, seatIndex)} is stored (ObjectDiffusion pool check). */
+  public synchronized boolean containsVote(PerasRoundNo roundNo, int seatIndex) {
+    Objects.requireNonNull(roundNo, "roundNo");
+    return bySeat.containsKey(new SeatKey(roundNo, seatIndex));
+  }
+
+  // ---- ObjectDiffusion ticket cursor (Wave P4) -----------------------------------------------------
+
+  /** The highest ticket assigned so far (0 = none yet, upstream's zero ticket). */
+  public synchronized long nextTicket() {
+    return lastTicketNo;
+  }
+
+  /**
+   * Non-blocking ticket read (upstream {@code getVotesAfter} / {@code oprObjectsAfter}): up to
+   * {@code max} stored votes with ticket strictly greater than {@code ticket}, keyed by ticket
+   * in ascending (arrival) order. GC'd rounds are absent.
+   */
+  public synchronized NavigableMap<Long, PerasVote> getVotesAfter(long ticket, int max) {
+    NavigableMap<Long, PerasVote> out = new TreeMap<>();
+    if (max <= 0) {
+      return out;
+    }
+    for (Map.Entry<Long, SeatKey> entry : ticketIndex.tailMap(ticket, false).entrySet()) {
+      PerasVote vote = bySeat.get(entry.getValue());
+      if (vote != null) {
+        out.put(entry.getKey(), vote);
+        if (out.size() >= max) {
+          break;
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Blocking ticket read (upstream outbound STM {@code retry}): wait until at least one vote
+   * after {@code ticket} exists. Interruptible; a {@code gc} never wakes it with phantom
+   * content (the loop re-checks under the monitor).
+   */
+  public synchronized NavigableMap<Long, PerasVote> awaitVotesAfter(long ticket, int max)
+      throws InterruptedException {
+    while (true) {
+      NavigableMap<Long, PerasVote> ready = getVotesAfter(ticket, max);
+      if (!ready.isEmpty()) {
+        return ready;
+      }
+      wait();
+    }
   }
 
   public synchronized int sizeForRound(PerasRoundNo roundNo) {

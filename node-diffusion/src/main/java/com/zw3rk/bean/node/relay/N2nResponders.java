@@ -217,6 +217,28 @@ public final class N2nResponders {
     }
   }
 
+  /**
+   * Wave P4 spawn point for the Peras ObjectDiffusion responders (PERAS_CERT 16 / PERAS_VOTE 17)
+   * on {@code mux}: runs {@code perasStarter} <b>only</b> when the handshake on this connection
+   * negotiated {@code perasSupport} ({@code mux.acceptedPerasSupport()}, i.e. local {@code
+   * --peras} && remote support on a field-carrying version). With negotiation absent — the
+   * default with {@code --peras} off — nothing is spawned and the bundle is byte-identical to
+   * before Peras existed; an SDU on 16/17 in that state still tears the connection down at the
+   * mux. The starter itself (node-app's {@code PerasDiffusionWiring}) owns the responder
+   * threads and their teardown with the mux.
+   *
+   * @return {@code true} iff the starter ran
+   */
+  public static boolean startPeras(Mux mux, Runnable perasStarter) {
+    java.util.Objects.requireNonNull(mux, "mux");
+    java.util.Objects.requireNonNull(perasStarter, "perasStarter");
+    if (!mux.acceptedPerasSupport()) {
+      return false;
+    }
+    perasStarter.run();
+    return true;
+  }
+
   /** Start only the KeepAlive responder on an already-negotiated duplex session. */
   public static void startKeepAlive(Mux mux) {
     Thread.ofVirtual()

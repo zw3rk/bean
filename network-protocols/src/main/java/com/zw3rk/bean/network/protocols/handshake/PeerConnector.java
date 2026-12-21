@@ -57,6 +57,24 @@ public final class PeerConnector {
   }
 
   /**
+   * As above, also declaring our {@code perasSupport} offer (Wave P4): negotiated support is
+   * {@code local && remote} on a version carrying the field; declaring it ({@code --peras} only)
+   * is what admits SDUs on PERAS_CERT(16)/PERAS_VOTE(17) on the connection. The default
+   * {@code false} keeps every existing dial byte-identical.
+   */
+  public static Connected connect(
+      String host,
+      int port,
+      int connectTimeoutMillis,
+      long networkMagic,
+      boolean initiatorOnly,
+      int peerSharing,
+      boolean perasSupport) {
+    Mux mux = Mux.connectTcp(host, port, connectTimeoutMillis);
+    return negotiate(mux, host, port, networkMagic, initiatorOnly, peerSharing, perasSupport);
+  }
+
+  /**
    * As above, also requesting {@code peerSharing} (1 to ask the peer to share its known relays).
    */
   public static Connected connect(
@@ -106,11 +124,26 @@ public final class PeerConnector {
 
   private static Connected negotiate(
       Mux mux, String host, int port, long networkMagic, boolean initiatorOnly, int peerSharing) {
+    return negotiate(mux, host, port, networkMagic, initiatorOnly, peerSharing, false);
+  }
+
+  private static Connected negotiate(
+      Mux mux,
+      String host,
+      int port,
+      long networkMagic,
+      boolean initiatorOnly,
+      int peerSharing,
+      boolean perasSupport) {
     HandshakeResult hs;
     try {
       hs =
           HandshakeClient.negotiate(
-              mux.channel(MiniProtocolId.HANDSHAKE), networkMagic, initiatorOnly, peerSharing);
+              mux.channel(MiniProtocolId.HANDSHAKE),
+              networkMagic,
+              initiatorOnly,
+              peerSharing,
+              perasSupport);
     } catch (RuntimeException e) {
       mux.close(); // the peer never answered / the channel died mid-negotiate — don't leak the mux
       throw e;

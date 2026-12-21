@@ -232,6 +232,15 @@ public final class PerasCertStore implements AutoCloseable {
   private FileChannel dataChannel; // guarded by stateLock
   private final NavigableMap<PerasRoundNo, StoredCert> byRound = new TreeMap<>();
   /**
+   * ObjectDiffusion ticket index (Wave P4): maps each monotonic arrival ticket to the round of
+   * the canonical cert that received it, for certs currently in {@link #byRound}. Tickets are
+   * assigned in admission order (replay order after a restart, so the cursor is stable), start
+   * at 1 (ticket 0 is the upstream zero ticket, before the first object), and are dropped when
+   * their cert is pruned. Guarded by {@code stateLock}.
+   */
+  private final NavigableMap<Long, PerasRoundNo> ticketToRound = new TreeMap<>();
+  private long lastTicketNo; // guarded by stateLock
+  /**
    * Bounded summaries of pruned canonical certs (full certs dropped), keyed by round in unsigned
    * order so overflow evicts the minimum round — never the oldest-inserted (e.g. an {@code
    * Origin} cert for a high round), which would poison {@link #prunedFloorRound} past live
@@ -557,6 +566,9 @@ public final class PerasCertStore implements AutoCloseable {
       return false;
     }
     byRound.put(round, stored);
+    long ticket = ++lastTicketNo;
+    ticketToRound.put(ticket, round);
+    stateLock.notifyAll(); // release awaitCertsAfter waiters (guarded by stateLock)
     return true;
   }
 
@@ -584,6 +596,8 @@ public final class PerasCertStore implements AutoCloseable {
       var entry = it.next();
       if (isSettledBelowSlot(entry.getValue().cert(), slot)) {
         recordPrunedSummaryLocked(entry.getKey(), summaryOf(entry.getValue()));
+        PerasRoundNo prunedRound = entry.getKey();
+        ticketToRound.values().removeIf(prunedRound::equals);
         it.remove();
       }
     }
@@ -981,6 +995,83 @@ public final class PerasCertStore implements AutoCloseable {
     return false;
   }
 
+  // ---- ObjectDiffusion ticket cursor (Wave P4) -----------------------------------------------------
+
+  /**
+   * The highest ticket assigned so far (0 = none yet, upstream's zero ticket): pass the result
+   * of a previous call (or the cursor of an outbound session) to {@link #getCertsAfter}.
+   */
+  public long nextTicket() {
+    synchronized (stateLock) {
+      ensureOpenLocked();
+      return lastTicketNo;
+    }
+  }
+
+  /**
+   * Non-blocking ticket read (upstream {@code getCertsAfter} / {@code oprObjectsAfter}): up to
+   * {@code max} canonical certs with ticket strictly greater than {@code ticket}, keyed by
+   * ticket in ascending order. Pruned certs are absent (their tickets were dropped at prune
+   * time); a cursor behind the prune front simply resumes at the first surviving ticket.
+   */
+  public java.util.NavigableMap<Long, StoredCert> getCertsAfter(long ticket, int max) {
+    synchronized (stateLock) {
+      ensureOpenLocked();
+      return getCertsAfterLocked(ticket, max);
+    }
+  }
+
+  private java.util.NavigableMap<Long, StoredCert> getCertsAfterLocked(long ticket, int max) {
+    java.util.NavigableMap<Long, StoredCert> out = new TreeMap<>();
+    if (max <= 0) {
+      return out;
+    }
+    for (Map.Entry<Long, PerasRoundNo> entry : ticketToRound.tailMap(ticket, false).entrySet()) {
+      StoredCert stored = byRound.get(entry.getValue());
+      if (stored != null) {
+        out.put(entry.getKey(), stored);
+        if (out.size() >= max) {
+          break;
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Blocking ticket read (upstream outbound STM {@code retry}): wait until at least one cert
+   * after {@code ticket} exists, then return up to {@code max} of them. Returns empty only when
+   * the store is closed while waiting. Interruptible.
+   */
+  public java.util.NavigableMap<Long, StoredCert> awaitCertsAfter(long ticket, int max)
+      throws InterruptedException {
+    synchronized (stateLock) {
+      ensureOpenLocked();
+      while (true) {
+        java.util.NavigableMap<Long, StoredCert> ready = getCertsAfterLocked(ticket, max);
+        if (!ready.isEmpty() || closed) {
+          return ready;
+        }
+        stateLock.wait();
+      }
+    }
+  }
+
+  /**
+   * Read-only admission preview (Wave P4 pre-crypto dedup): the {@link AddOutcome} {@link
+   * #addCert} would return for {@code cert}, without mutating anything — {@code ADDED} when the
+   * cert is new, {@code DUPLICATE_IDENTICAL}/{@code DUPLICATE_WINNER}/{@code PRUNED_HISTORICAL}
+   * otherwise (arrival time is irrelevant to the check and not recorded).
+   */
+  public AddOutcome previewAddCert(PerasCert cert) {
+    Objects.requireNonNull(cert, "cert");
+    synchronized (stateLock) {
+      ensureOpenLocked();
+      AddOutcome preview = checkAddLocked(new StoredCert(cert, 0L));
+      return preview != null ? preview : new AddOutcome(AddOutcome.Status.ADDED, cert, false);
+    }
+  }
+
   @Override
   public void close() throws IOException {
     FileChannel dataToClose;
@@ -989,6 +1080,7 @@ public final class PerasCertStore implements AutoCloseable {
         return;
       }
       closed = true;
+      stateLock.notifyAll(); // release awaitCertsAfter waiters so they observe the close
       dataToClose = dataChannel;
     }
     IOException failure = null;
