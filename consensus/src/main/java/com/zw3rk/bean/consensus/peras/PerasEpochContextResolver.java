@@ -17,6 +17,7 @@
 package com.zw3rk.bean.consensus.peras;
 
 import com.zw3rk.bean.ledger.conway.HardForkBound;
+import java.math.BigInteger;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
@@ -46,18 +47,31 @@ public final class PerasEpochContextResolver {
   /**
    * One epoch's bounded context.
    *
-   * @param epoch the epoch this context serves
+   * @param epoch the epoch this context serves (non-negative; an unsigned {@code Word64} word)
    * @param startRoundNo inclusive first round of the epoch
    * @param endRoundNo exclusive first round of the next epoch
    * @param committee the epoch's voting committee (built from its Praos epoch nonce)
+   * @param startRoundSlot the slot at which {@code startRoundNo} begins (unsigned slot word)
+   * @param roundLength slots per Peras round in this epoch (positive)
    */
   public record BoundedContext(
-      long epoch, PerasRoundNo startRoundNo, PerasRoundNo endRoundNo, PerasCommittee committee) {
+      long epoch,
+      PerasRoundNo startRoundNo,
+      PerasRoundNo endRoundNo,
+      PerasCommittee committee,
+      long startRoundSlot,
+      long roundLength) {
 
     public BoundedContext {
       Objects.requireNonNull(startRoundNo, "startRoundNo");
       Objects.requireNonNull(endRoundNo, "endRoundNo");
       Objects.requireNonNull(committee, "committee");
+      if (epoch < 0) {
+        throw new IllegalArgumentException("bounded Peras context epoch must be non-negative");
+      }
+      if (roundLength <= 0) {
+        throw new IllegalArgumentException("Peras round length must be positive");
+      }
       if (startRoundNo.compareTo(endRoundNo) >= 0) {
         throw new IllegalArgumentException(
             "bounded Peras context must cover a non-empty round range: ["
@@ -75,10 +89,49 @@ public final class PerasEpochContextResolver {
       }
     }
 
+    /**
+     * Legacy 4-component construction: no explicit round-slot anchor. The start round is taken
+     * to begin at slot {@code 0} with the Dijkstra round length, so {@link #roundStartSlot}
+     * results are only meaningful relative to that anchor; prefer the canonical constructor or
+     * {@link PerasEpochContextResolver#boundedContext}.
+     */
+    public BoundedContext(
+        long epoch, PerasRoundNo startRoundNo, PerasRoundNo endRoundNo, PerasCommittee committee) {
+      this(epoch, startRoundNo, endRoundNo, committee, 0L, PerasParams.DIJKSTRA_ROUND_LENGTH);
+    }
+
     /** Whether {@code roundNo} lies in {@code [startRoundNo, endRoundNo)}. */
     public boolean contains(PerasRoundNo roundNo) {
       Objects.requireNonNull(roundNo, "roundNo");
       return roundNo.compareTo(startRoundNo) >= 0 && roundNo.compareTo(endRoundNo) < 0;
+    }
+
+    /**
+     * The first slot of {@code roundNo}: {@code startRoundSlot + (roundNo - startRoundNo) *
+     * roundLength} in unsigned arithmetic (H-2). A boosted block claiming a slot after this
+     * point is from the future relative to its round and must be refused by vote/certificate
+     * verification.
+     *
+     * @throws IllegalArgumentException when {@code roundNo} precedes {@code startRoundNo}
+     * @throws ArithmeticException when the computed slot overflows an unsigned 64-bit word
+     */
+    public long roundStartSlot(PerasRoundNo roundNo) {
+      Objects.requireNonNull(roundNo, "roundNo");
+      if (roundNo.compareTo(startRoundNo) < 0) {
+        throw new IllegalArgumentException(
+            "round " + roundNo.unsignedValue() + " precedes this context's start round "
+                + startRoundNo.unsignedValue());
+      }
+      java.math.BigInteger deltaRounds =
+          new java.math.BigInteger(1, java.nio.ByteBuffer.allocate(8).putLong(
+              (roundNo.value() - startRoundNo.value())).array());
+      java.math.BigInteger slot =
+          new java.math.BigInteger(1, java.nio.ByteBuffer.allocate(8).putLong(startRoundSlot).array())
+              .add(deltaRounds.multiply(java.math.BigInteger.valueOf(roundLength)));
+      if (slot.compareTo(BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE)) > 0) {
+        throw new ArithmeticException("round start slot overflows an unsigned 64-bit slot word");
+      }
+      return slot.longValue();
     }
   }
 
@@ -122,15 +175,29 @@ public final class PerasEpochContextResolver {
         return new Snapshot(Optional.of(newCurr), Optional.empty(), Optional.empty());
       }
       BoundedContext current = curr.get();
-      if (newCurr.epoch() == current.epoch() + 1) {
-        return new Snapshot(Optional.of(newCurr), Optional.of(current), Optional.empty());
-      }
-      if (newCurr.epoch() > current.epoch() + 1) {
+      // Unsigned epoch arithmetic (epochs are Word64 words; negative epochs are refused at
+      // BoundedContext construction, and comparisons stay unsigned-consistent).
+      long forward = Long.compareUnsigned(newCurr.epoch(), current.epoch());
+      if (forward > 0) {
+        long unsignedStep = (newCurr.epoch() - current.epoch());
+        if (unsignedStep == 1L) {
+          return new Snapshot(Optional.of(newCurr), Optional.of(current), Optional.empty());
+        }
         // A gap: the skipped epoch's context was never built, so prev stays empty rather than
-        // silently mislabelling the current epoch as the previous one.
+        // silently mislabelling the current epoch as the previous one. A later out-of-order
+        // arrival of the skipped epoch backfills prev (below).
         return new Snapshot(Optional.of(newCurr), Optional.empty(), Optional.empty());
       }
-      // Same or older epoch: not an advance. Callers compare by identity against the input.
+      if (forward < 0
+          && prev.isEmpty()
+          && (current.epoch() - newCurr.epoch()) == 1L) {
+        // Out-of-order concurrent refresh lost the race (M-4): curr already jumped past this
+        // epoch (e.g. curr=E+2 after a gap from E) and prev is empty. Backfill prev with this
+        // epoch instead of discarding it, so its votes/certs still resolve this epoch.
+        return new Snapshot(Optional.of(current), Optional.of(newCurr), Optional.empty());
+      }
+      // Same or older epoch (or a backfill that is no longer needed): not an advance. Callers
+      // compare by identity against the input.
       return this;
     }
   }
@@ -276,10 +343,15 @@ public final class PerasEpochContextResolver {
     Objects.requireNonNull(newCurr, "newCurr");
     while (true) {
       Snapshot current = snapshot.get();
-      if (current.error().isEmpty()
-          && current.curr().isPresent()
-          && newCurr.epoch() <= current.curr().get().epoch()) {
-        return false;
+      if (current.error().isEmpty() && current.curr().isPresent()) {
+        long cmp = Long.compareUnsigned(newCurr.epoch(), current.curr().get().epoch());
+        boolean backfill =
+            cmp < 0
+                && current.prev().isEmpty()
+                && (current.curr().get().epoch() - newCurr.epoch()) == 1L;
+        if (cmp <= 0 && !backfill) {
+          return false;
+        }
       }
       Snapshot next = current.advancedTo(newCurr);
       if (next == current) {
@@ -287,6 +359,28 @@ public final class PerasEpochContextResolver {
       }
       if (snapshot.compareAndSet(current, next)) {
         return true;
+      }
+    }
+  }
+
+  /**
+   * Atomically replace the whole {@code (curr, prev)} window (lock-free CAS), clearing any error
+   * state. This is the chain-rollback / reorg synchronization entry point (M-4): a fork switch
+   * that reverts an epoch boundary or replaces the current epoch's nonce/committee installs the
+   * rolled-back window here without a transient {@link #fail} outage and without losing {@code
+   * prev} unless the caller says so. Either side may be empty (Peras disabled there).
+   */
+  public void replace(Optional<BoundedContext> curr, Optional<BoundedContext> prev) {
+    Objects.requireNonNull(curr, "curr");
+    Objects.requireNonNull(prev, "prev");
+    Snapshot next = new Snapshot(curr, prev, Optional.empty());
+    while (true) {
+      Snapshot current = snapshot.get();
+      if (current.equals(next)) {
+        return;
+      }
+      if (snapshot.compareAndSet(current, next)) {
+        return;
       }
     }
   }
@@ -339,8 +433,16 @@ public final class PerasEpochContextResolver {
           "slot " + Long.toUnsignedString(slot) + " precedes the Peras era bound slot "
               + Long.toUnsignedString(boundSlot));
     }
-    long elapsedRounds = Long.divideUnsigned(slot - boundSlot, roundLength);
-    return new PerasRoundNo(boundNextPerasRound + elapsedRounds);
+    long elapsedRounds =
+        Long.divideUnsigned((slot - boundSlot), roundLength);
+    long sum = (boundNextPerasRound + elapsedRounds);
+    if (Long.compareUnsigned(sum, boundNextPerasRound) < 0) {
+      // Unsigned Word64 wraparound (M-4): refuse rather than silently wrapping to a small round.
+      throw new ArithmeticException(
+          "Peras round for slot " + Long.toUnsignedString(slot) + " overflows an unsigned"
+              + " 64-bit round word");
+    }
+    return new PerasRoundNo(sum);
   }
 
   /** {@link #roundForSlot} taking the era's {@link HardForkBound} ({@code boundNextPerasRound}). */
@@ -363,7 +465,23 @@ public final class PerasEpochContextResolver {
     Objects.requireNonNull(eraBound, "eraBound");
     PerasRoundNo start = roundForSlot(epochStartSlot, eraBound, roundLength);
     PerasRoundNo end = roundForSlot(epochEndSlotExclusive, eraBound, roundLength);
-    return new BoundedContext(epoch, start, end, committee);
+    // The slot at which the start round begins: boundSlot + (start - boundNext)*roundLength,
+    // in unsigned arithmetic with an overflow refusal (H-2 anchor for roundStartSlot).
+    long startDeltaRounds =
+        (start.value() - eraBound.boundNextPerasRound());
+    BigInteger startSlot =
+        new BigInteger(
+                1,
+                java.nio.ByteBuffer.allocate(8).putLong(eraBound.boundSlot()).array())
+            .add(
+                new BigInteger(
+                        1,
+                        java.nio.ByteBuffer.allocate(8).putLong(startDeltaRounds).array())
+                    .multiply(BigInteger.valueOf(roundLength)));
+    if (startSlot.compareTo(BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE)) > 0) {
+      throw new ArithmeticException("Peras start round slot overflows an unsigned 64-bit word");
+    }
+    return new BoundedContext(epoch, start, end, committee, startSlot.longValue(), roundLength);
   }
 
   /** An immutable resolver value with the given window, for snapshot (de)serialisation seams. */

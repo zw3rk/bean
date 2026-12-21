@@ -18,6 +18,7 @@ package com.zw3rk.bean.consensus.peras;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -333,6 +334,54 @@ final class PerasVoteCertTest {
     String hex = HEX.formatHex(cert.encode());
     assertTrue(hex.contains("9fff"), "empty non-persistent sigs encode as 9f ff: " + hex);
     assertEquals(cert, PerasCert.decode(cert.encode()));
+  }
+
+  @Test
+  void certWithOverPaddedBitmapMaxIxIsRejected() {
+    // L-1: wire maxIx=65535 with 8192 bytes whose only set bit is seat 0. The highest voter
+    // seat is 0, so maxIx sits above every set bit — non-canonical zero padding (8 KB bloat)
+    // that upstream toCompactRepr never emits. Refused at decode.
+    byte[] padded = new byte[8192];
+    padded[0] = 0x01;
+    byte[] rebuilt =
+        new CborWriter()
+            .writeArrayHeader(4)
+            .writeUInt(7)
+            .writeArrayHeader(0)
+            .writeArrayHeader(2)
+            .writeArrayHeader(2)
+            .writeUInt(65535)
+            .writeBytes(padded)
+            .beginIndefiniteArray()
+            .writeBreak()
+            .writeBytes(filled(0xEE))
+            .toByteArray();
+    assertThrows(RuntimeException.class, () -> PerasCert.decode(rebuilt));
+  }
+
+  @Test
+  void certWithTooFewVrfSigsShiftsThePersistentBoundary() {
+    // L-1/L-3 wire shape: bitmap seats {3,4} but only ONE VRF sig on the wire. Decode assigns
+    // the sig to the LAST seat (4) and treats seat 3 as persistent — the compact boundary
+    // rule. (Too many sigs is refused in certWithMoreVrfSigsThanVotersIsRejected.)
+    byte[] wire =
+        new CborWriter()
+            .writeArrayHeader(4)
+            .writeUInt(7)
+            .writeArrayHeader(0)
+            .writeArrayHeader(2)
+            .writeArrayHeader(2)
+            .writeUInt(4)
+            .writeBytes(new byte[] {0x18})
+            .beginIndefiniteArray()
+            .writeBytes(filled(0xCC))
+            .writeBreak()
+            .writeBytes(filled(0xEE))
+            .toByteArray();
+    PerasCert decoded = PerasCert.decode(wire);
+    assertEquals(List.of(3, 4), decoded.voters().seatIndices());
+    assertTrue(decoded.voters().voters().get(3).isPersistent());
+    assertFalse(decoded.voters().voters().get(4).isPersistent());
   }
 
   @Test

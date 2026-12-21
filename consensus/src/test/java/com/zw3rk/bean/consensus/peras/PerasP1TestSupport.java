@@ -17,12 +17,14 @@
 package com.zw3rk.bean.consensus.peras;
 
 import com.zw3rk.bean.crypto.BlsVote;
+import com.zw3rk.bean.crypto.sodium.Bls12381;
 import com.zw3rk.bean.ledger.conway.Nonce;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Random;
 
 /** Shared deterministic fixtures for the Wave P1 Peras tests. */
 final class PerasP1TestSupport {
@@ -70,6 +72,73 @@ final class PerasP1TestSupport {
 
   static PerasCommittee committee() {
     return committee(NonPersistentWeightMode.SPEC_MODEL);
+  }
+
+  // ---- genuine finite off-subgroup / torsion points (M-2; DemoVoteKeyringDifferentialTest) -----
+
+  private static final BigInteger FIELD_P =
+      new BigInteger(
+          "1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9fe"
+              + "ffffffffaaab",
+          16);
+
+  /** A compressed G1 encoding that is on the curve but NOT in the prime-order subgroup. */
+  static byte[] offSubgroupG1(Random rnd) {
+    for (int tries = 0; tries < 100_000; tries++) {
+      byte[] b = new byte[48];
+      rnd.nextBytes(b);
+      b[0] = (byte) (0x80 | (b[0] & 0x3f & ~0x40));
+      byte[] x = b.clone();
+      x[0] &= 0x1f;
+      if (new BigInteger(1, x).compareTo(FIELD_P) >= 0) {
+        continue;
+      }
+      try {
+        Bls12381.g1Uncompress(b);
+      } catch (RuntimeException failure) {
+        if (String.valueOf(failure.getMessage()).contains("not in subgroup G1")) {
+          return b;
+        }
+      }
+    }
+    throw new IllegalStateException("no off-subgroup G1 point found");
+  }
+
+  /** A compressed G2 encoding that is on the curve but NOT in the prime-order subgroup. */
+  static byte[] offSubgroupG2(Random rnd) {
+    for (int tries = 0; tries < 100_000; tries++) {
+      byte[] b = new byte[96];
+      rnd.nextBytes(b);
+      b[0] = (byte) (0x80 | (b[0] & 0x3f & ~0x40));
+      b[48] &= 0x1f;
+      byte[] c1 = Arrays.copyOfRange(b, 0, 48);
+      c1[0] &= 0x1f;
+      byte[] c0 = Arrays.copyOfRange(b, 48, 96);
+      if (new BigInteger(1, c1).compareTo(FIELD_P) >= 0
+          || new BigInteger(1, c0).compareTo(FIELD_P) >= 0) {
+        continue;
+      }
+      try {
+        Bls12381.g2Uncompress(b);
+      } catch (RuntimeException failure) {
+        if (String.valueOf(failure.getMessage()).contains("not in subgroup G2")) {
+          return b;
+        }
+      }
+    }
+    throw new IllegalStateException("no off-subgroup G2 point found");
+  }
+
+  /** Cofactor torsion {@code T1 = [r](offG1)} (finite, on-curve, off-subgroup). */
+  static byte[] torsionG1(byte[] offG1) {
+    BigInteger r = BlsVote.GROUP_ORDER;
+    return Bls12381.g1Add(Bls12381.g1ScalarMul(offG1, r.subtract(BigInteger.ONE)), offG1);
+  }
+
+  /** Cofactor torsion {@code T2 = [r](offG2)} (finite, on-curve, off-subgroup). */
+  static byte[] torsionG2(byte[] offG2) {
+    BigInteger r = BlsVote.GROUP_ORDER;
+    return Bls12381.g2Add(Bls12381.g2ScalarMul(offG2, r.subtract(BigInteger.ONE)), offG2);
   }
 
   static PerasBoostedBlock boostedBlock() {

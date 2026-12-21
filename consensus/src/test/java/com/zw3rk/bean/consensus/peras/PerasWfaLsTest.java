@@ -120,7 +120,7 @@ final class PerasWfaLsTest {
       long positive = entries.stream().filter(e -> e.stake().signum() > 0).count();
       BigInteger total = entries.stream().map(PerasWfa.Entry::stake).reduce(BigInteger.ZERO, BigInteger::add);
       Nonce nonce = rng.nextBoolean() ? Nonce.NEUTRAL : PerasP1TestSupport.epochNonce();
-      for (long target = 0; target <= positive; target++) {
+      for (long target = 1; target <= positive; target++) {
         PerasWfa.Split split = PerasWfa.split(entries, nonce, target);
         assertEquals(target, split.persistentCount() + split.nonPersistentCount(), "seat conservation");
         assertEquals(
@@ -157,6 +157,15 @@ final class PerasWfaLsTest {
   @Test
   void splitRejectsEmptyAndUnderSizedDistributions() {
     assertThrows(IllegalArgumentException.class, () -> PerasWfa.split(List.of(), Nonce.NEUTRAL, 1));
+    // L-3: a zero target committee size is refused, as is a non-descending input order.
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> PerasWfa.split(PerasP1TestSupport.entries(), Nonce.NEUTRAL, 0));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            PerasWfa.split(
+                List.of(entry(2, 100), entry(0, 900), entry(1, 500)), 2));
     List<PerasWfa.Entry> onePositive = List.of(entry(0, 100), entry(1, 0));
     assertThrows(
         IllegalArgumentException.class, () -> PerasWfa.split(onePositive, Nonce.NEUTRAL, 2));
@@ -252,6 +261,37 @@ final class PerasWfaLsTest {
             BigInteger.valueOf(1000),
             new BigDecimal("0.001"));
     assertEquals(0, largeLambda);
+  }
+
+  @Test
+  void lsAtLambda50WithZeroOutputGrantsNoSeats() {
+    // H-1 regression: in floating-point BigDecimal(MC_34) the alternating Taylor sum for
+    // e^-50 drowns in ~1e-13 rounding noise (true value ~1.9e-22) and could grant bogus seats.
+    // In FixedPoint E34 a zero normalized output can never be above e^-lambda: 0 seats.
+    long actual =
+        PerasLs.localSortitionNumSeats(
+            50, BigInteger.valueOf(100), BigInteger.valueOf(100), BigDecimal.ZERO);
+    assertEquals(0, actual);
+    assertEquals(exactExpectedSeats(new BigDecimal("50"), BigDecimal.ZERO), actual);
+    // A small positive output at lambda=50 is still far above e^-50 at the first order: 0 seats.
+    long small =
+        PerasLs.localSortitionNumSeats(
+            50, BigInteger.valueOf(100), BigInteger.valueOf(100), new BigDecimal("0.001"));
+    assertEquals(exactExpectedSeats(new BigDecimal("50"), new BigDecimal("0.001")), small);
+  }
+
+  @Test
+  void lsDustLambdaUnderflowsToZeroInFixedPoint() {
+    // H-1: lambda = 1 * 1 / 10^35 = 10^-35 < 10^-34 underflows to FixedPoint ZERO (upstream
+    // fromRational behaviour), so the voter wins no seats regardless of the output.
+    long actual =
+        PerasLs.localSortitionNumSeats(
+            1, BigInteger.TEN.pow(35), BigInteger.ONE, BigDecimal.ZERO);
+    assertEquals(0, actual);
+    long actualLargeOutput =
+        PerasLs.localSortitionNumSeats(
+            1, BigInteger.TEN.pow(35), BigInteger.ONE, BigDecimal.ONE);
+    assertEquals(0, actualLargeOutput);
   }
 
   /**

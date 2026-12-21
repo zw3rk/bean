@@ -540,11 +540,6 @@ public final class Bls12381 {
   }
 
   /**
-   * Compressed (48-byte) G1 generator. Mithril's min_sig proof-of-possession needs {@code k2 =
-   * g1_generator · sk} ({@code scalar_to_pk_in_g1}); this exposes the base point the same way
-   * {@link #g2Generator()} exposes the G2 generator.
-   */
-  /**
    * Whether {@code bytes} is a 96-byte compressed G2 point in the prime-order subgroup: the G2
    * twin of {@link #g1IsSubgroupPoint}. The identity is accepted, as there; callers that must refuse
    * it check the infinity flag first. No exception on the reject path.
@@ -566,6 +561,11 @@ public final class Bls12381 {
     }
   }
 
+  /**
+   * Compressed (48-byte) G1 generator. Mithril's min_sig proof-of-possession needs {@code k2 =
+   * g1_generator · sk} ({@code scalar_to_pk_in_g1}); this exposes the base point the same way
+   * {@link #g2Generator()} exposes the G2 generator.
+   */
   public static byte[] g1Generator() {
     try (Arena arena = Arena.ofConfined()) {
       MemorySegment gen = (MemorySegment) P1_GENERATOR.invokeExact();

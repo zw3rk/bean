@@ -493,14 +493,32 @@ public final class SodiumBlsVote implements BlsVote.Backend {
     return Bls12381.g2IsSubgroupPoint(publicKey);
   }
 
+  /**
+   * Validating G1 MSM routed through the single-arena {@code transformedSumValidG1} (M-1): every
+   * point is uncompressed + subgroup-checked and refused at the identity in the same pass that
+   * consumes it — never the unchecked Plutus {@code Bls12381.g1MultiScalarMul}, whose decode
+   * skips subgroup checks and writes decoded points into the affine caches. Returns {@code null}
+   * when the sum cancels to the identity (see {@link com.zw3rk.bean.crypto.BlsVote}).
+   */
   @Override
   public byte[] g1MultiScalarMul(BigInteger[] scalars, byte[][] points) {
-    return Bls12381.g1MultiScalarMul(scalars, points);
+    Objects.requireNonNull(scalars, "scalars");
+    Objects.requireNonNull(points, "points");
+    if (scalars.length != points.length) {
+      throw new IllegalArgumentException("G1 multi-scalar multiplication needs equal counts");
+    }
+    return transformedSumG1(java.util.Arrays.asList(points), scalars);
   }
 
+  /** Validating G2 MSM; see {@link #g1MultiScalarMul}. */
   @Override
   public byte[] g2MultiScalarMul(BigInteger[] scalars, byte[][] points) {
-    return Bls12381.g2MultiScalarMul(scalars, points);
+    Objects.requireNonNull(scalars, "scalars");
+    Objects.requireNonNull(points, "points");
+    if (scalars.length != points.length) {
+      throw new IllegalArgumentException("G2 multi-scalar multiplication needs equal counts");
+    }
+    return transformedSumG2(java.util.Arrays.asList(points), scalars);
   }
 
   /**

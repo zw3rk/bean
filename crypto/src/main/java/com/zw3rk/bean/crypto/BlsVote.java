@@ -303,8 +303,13 @@ public final class BlsVote {
     }
 
     /**
-     * Multi-scalar multiplication over G1: {@code Σ scalars[i]·points[i]} (48-byte compressed
-     * points in and out). Default throws: a backend without curve arithmetic cannot answer.
+     * Validating multi-scalar multiplication over G1: {@code Σ scalars[i]·points[i]} (48-byte
+     * compressed points in and out). Exact contract (M-1): <b>every</b> input point is
+     * uncompressed and subgroup-checked and refused at the identity by the backend — an
+     * off-subgroup, torsion, identity, undecodable, or wrong-length point throws (unchecked)
+     * rather than being folded into the sum unchecked. Returns {@code null} when the sum cancels
+     * to the identity point (never the compressed infinity encoding). Default throws: a backend
+     * without curve arithmetic cannot answer.
      */
     default byte[] g1MultiScalarMul(BigInteger[] scalars, byte[][] points) {
       throw new UnsupportedOperationException(
@@ -312,8 +317,11 @@ public final class BlsVote {
     }
 
     /**
-     * Multi-scalar multiplication over G2: {@code Σ scalars[i]·points[i]} (96-byte compressed
-     * points in and out). Default throws: a backend without curve arithmetic cannot answer.
+     * Validating multi-scalar multiplication over G2: {@code Σ scalars[i]·points[i]} (96-byte
+     * compressed points in and out). Same contract as {@link #g1MultiScalarMul}: every point
+     * subgroup-checked and refused at the identity (throwing on violation), {@code null} iff the
+     * sum cancels to the identity. Default throws: a backend without curve arithmetic cannot
+     * answer.
      */
     default byte[] g2MultiScalarMul(BigInteger[] scalars, byte[][] points) {
       throw new UnsupportedOperationException(
@@ -1137,9 +1145,11 @@ public final class BlsVote {
   }
 
   /**
-   * Multi-scalar multiplication over G1, {@code Σ scalars[i]·points[i]}: the arrays must have
-   * equal non-zero length, every point must decode, and every scalar is reduced mod the group
-   * order by the backend. Returns the 48-byte compressed point, possibly the identity.
+   * Validating multi-scalar multiplication over G1, {@code Σ scalars[i]·points[i]}: the arrays
+   * must have equal non-zero length, every scalar is reduced mod the group order by the backend,
+   * and <b>every point is subgroup-checked and refused at the identity</b> (an invalid point
+   * throws unchecked). Returns the 48-byte compressed point, or {@code null} when the sum
+   * cancels to the identity (M-1 contract; never the compressed infinity encoding).
    */
   public static byte[] g1MultiScalarMul(BigInteger[] scalars, byte[][] points) {
     Objects.requireNonNull(scalars, "scalars");
@@ -1152,9 +1162,10 @@ public final class BlsVote {
   }
 
   /**
-   * Multi-scalar multiplication over G2, {@code Σ scalars[i]·points[i]}: the arrays must have
-   * equal non-zero length, every point must decode, and every scalar is reduced mod the group
-   * order by the backend. Returns the 96-byte compressed point, possibly the identity.
+   * Validating multi-scalar multiplication over G2, {@code Σ scalars[i]·points[i]}: same
+   * contract as {@link #g1MultiScalarMul} (equal non-zero lengths, every point subgroup-checked
+   * and refused at the identity, scalars reduced mod the group order). Returns the 96-byte
+   * compressed point, or {@code null} when the sum cancels to the identity (M-1).
    */
   public static byte[] g2MultiScalarMul(BigInteger[] scalars, byte[][] points) {
     Objects.requireNonNull(scalars, "scalars");

@@ -16,6 +16,8 @@
  */
 package com.zw3rk.bean.consensus.peras;
 
+import com.zw3rk.bean.consensus.FixedPoint;
+import com.zw3rk.bean.consensus.NonIntegral;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.math.MathContext;
@@ -27,26 +29,41 @@ import java.util.Objects;
  * the weighted Fait-Accompli scheme, verified against upstream {@code Committee/LS.hs} (FAIT
  * ACCOMPLI, CCS '23 §2.3).
  *
- * <p>Arithmetic is 34-digit fixed point, Cardano's {@code FixedPoint = Digits34}: {@link
- * MathContext} {@code (34, HALF_EVEN)} applied to every operation, mirroring upstream's
- * per-operation {@code Digits34} rounding. A voter's expected seat count is the Poisson mean
- * {@code lambda = nonPersistentCommitteeSize * voterStake / totalNonPersistentStake}; the
- * normalized VRF output is compared against the Poisson orders {@code n*k!/lambda^k} and the
- * seat count is the index of the first order that is not certainly below {@code e^-lambda}
- * (upstream {@code taylorExpCmpFirstNonLower} over the shared Taylor state for {@code e^-lambda}).
+ * <p>Arithmetic is Cardano's {@code FixedPoint = Fixed E34} substrate ({@link FixedPoint} /
+ * {@link NonIntegral}, the same types the leader-election threshold math uses): a fixed-point
+ * number at resolution {@code 10^-34} with floored {@code *}/{@code /} toward {@code -∞},
+ * matching upstream {@code Data.Fixed}. {@code normalizedVrf} and {@code lambda} are built with
+ * {@link FixedPoint#ofRational}, so dust with {@code 0 < lambda < 10^-34} underflows cleanly to
+ * {@code 0} exactly as upstream's {@code fromRational} does, and the unbounded {@code BigInteger}
+ * integer part makes the alternating Taylor sum for {@code e^-lambda} immune to the catastrophic
+ * cancellation a 34-significant-digit floating-point {@code BigDecimal} suffers at large
+ * {@code lambda} (intermediate terms peak far above the final sum). A voter's expected seat
+ * count is the Poisson mean {@code lambda = nonPersistentCommitteeSize * voterStake /
+ * totalNonPersistentStake}; the normalized VRF output is compared against the Poisson orders
+ * {@code n*k!/lambda^k} and the seat count is the index of the first order that is not certainly
+ * below {@code e^-lambda} (upstream {@code taylorExpCmpFirstNonLower} over the shared Taylor
+ * state for {@code e^-lambda}).
  *
  * <p><b>tweag#234 fix.</b> Upstream passes the constant {@code boundX = 3} as the Taylor error
  * bound, which is only sound for {@code lambda <= ln(3) ≈ 1.0986}: the error term {@code |term *
  * boundX|} then understates the true remainder, so a comparison can be decided BELOW too early
- * for large {@code lambda}. This implementation computes the exact safe bound {@code boundX =
- * e^lambda} itself (the value the upstream helper's own contract demands: "boundX must be
- * e^{|x|}"), so {@code lambda > ln(3)} is handled soundly, at the cost of more Taylor iterations
- * — still capped at upstream's 1000 shared iterations, after which the current order is treated
- * as not-below, exactly as upstream's {@code maxN} stop does.
+ * for large {@code lambda}. This implementation uses {@code boundX = 3} only for {@code lambda
+ * <= 1} (where {@code e^lambda <= e < 3}, so 3 safely overestimates the bound — and every {@code
+ * PerasWfa.split} output satisfies {@code lambda <= 1} anyway), and {@code boundX = exp(lambda)
+ * + 1} via {@link NonIntegral#exp} (scaling-and-squaring, never under-converged, no unscaled
+ * Taylor loop) for {@code lambda > 1}, so {@code lambda > ln(3)} is handled soundly, still
+ * capped at upstream's 1000 shared iterations, after which the current order is treated as
+ * not-below, exactly as upstream's {@code maxN} stop does.
  */
 public final class PerasLs {
 
-  /** 34 significant decimal digits, the {@code Digits34} precision. */
+  /**
+   * Legacy 34-significant-digit context, retained for API compatibility only. The sortition math
+   * no longer computes in floating point: it runs entirely in the {@link FixedPoint} substrate.
+   *
+   * @deprecated sortition arithmetic is {@code FixedPoint} ({@code Fixed E34}) since H-1.
+   */
+  @Deprecated
   public static final MathContext MC_34 = new MathContext(34, RoundingMode.HALF_EVEN);
 
   /** Upstream's shared Taylor iteration cap. */
@@ -70,20 +87,21 @@ public final class PerasLs {
       byte[] vrfSignature) {
     Objects.requireNonNull(vrfSignature, "vrfSignature");
     BigInteger natural = PerasBls.signatureNatural(vrfSignature);
-    BigDecimal normalized =
-        new BigDecimal(natural).divide(new BigDecimal(PerasBls.SIGNATURE_NATURAL_MAX), MC_34);
+    FixedPoint normalized =
+        FixedPoint.ofRational(natural, PerasBls.SIGNATURE_NATURAL_MAX);
     return localSortitionNumSeats(
         nonPersistentCommitteeSize, totalNonPersistentStake, voterStake, normalized);
   }
 
   /**
-   * The number of non-persistent seats for an already-normalized VRF output in {@code [0, 1]}.
+   * The number of non-persistent seats for an already-normalized VRF output in {@code [0, 1]},
+   * in the {@link FixedPoint} substrate.
    */
   public static long localSortitionNumSeats(
       long nonPersistentCommitteeSize,
       BigInteger totalNonPersistentStake,
       BigInteger voterStake,
-      BigDecimal normalizedVrfOutput) {
+      FixedPoint normalizedVrfOutput) {
     Objects.requireNonNull(totalNonPersistentStake, "totalNonPersistentStake");
     Objects.requireNonNull(voterStake, "voterStake");
     Objects.requireNonNull(normalizedVrfOutput, "normalizedVrfOutput");
@@ -92,22 +110,50 @@ public final class PerasLs {
         || voterStake.signum() < 0) {
       throw new IllegalArgumentException("local sortition sizes and stakes must be non-negative");
     }
-    if (normalizedVrfOutput.signum() < 0 || normalizedVrfOutput.compareTo(BigDecimal.ONE) > 0) {
+    if (normalizedVrfOutput.signum() < 0
+        || normalizedVrfOutput.compareTo(FixedPoint.ONE) > 0) {
       throw new IllegalArgumentException(
-          "normalized VRF output must lie in [0, 1]: " + normalizedVrfOutput);
+          "normalized VRF output must lie in [0, 1]: " + normalizedVrfOutput.raw());
     }
     // No stake, no seats (upstream's first guard; also avoids a zero denominator).
     if (voterStake.signum() == 0 || totalNonPersistentStake.signum() == 0) {
       return 0;
     }
-    BigDecimal lambda =
-        new BigDecimal(nonPersistentCommitteeSize)
-            .multiply(new BigDecimal(voterStake), MC_34)
-            .divide(new BigDecimal(totalNonPersistentStake), MC_34);
+    FixedPoint lambda =
+        FixedPoint.ofRational(
+            BigInteger.valueOf(nonPersistentCommitteeSize).multiply(voterStake),
+            totalNonPersistentStake);
     if (lambda.signum() <= 0) {
       return 0;
     }
     return expectedSeats(lambda, normalizedVrfOutput);
+  }
+
+  /**
+   * The number of non-persistent seats for an already-normalized VRF output in {@code [0, 1]}.
+   * The decimal is converted exactly to the {@link FixedPoint} substrate and the computation runs
+   * there (H-1); retained for callers holding a {@link BigDecimal}.
+   */
+  public static long localSortitionNumSeats(
+      long nonPersistentCommitteeSize,
+      BigInteger totalNonPersistentStake,
+      BigInteger voterStake,
+      BigDecimal normalizedVrfOutput) {
+    Objects.requireNonNull(normalizedVrfOutput, "normalizedVrfOutput");
+    return localSortitionNumSeats(
+        nonPersistentCommitteeSize,
+        totalNonPersistentStake,
+        voterStake,
+        fromBigDecimal(normalizedVrfOutput));
+  }
+
+  /** Exact {@link BigDecimal} to {@link FixedPoint} conversion (floored, as {@code fromRational}). */
+  static FixedPoint fromBigDecimal(BigDecimal value) {
+    int scale = value.scale();
+    if (scale >= 0) {
+      return FixedPoint.ofRational(value.unscaledValue(), BigInteger.TEN.pow(scale));
+    }
+    return FixedPoint.ofInteger(value.unscaledValue().multiply(BigInteger.TEN.pow(-scale)));
   }
 
   /**
@@ -116,11 +162,19 @@ public final class PerasLs {
    * return the 0-based index of the first order not certainly below it, or {@code 0} when every
    * order is below (upstream's {@code fromMaybe 0}).
    */
-  static long expectedSeats(BigDecimal lambda, BigDecimal normalizedVrf) {
-    BigDecimal boundX = exp(lambda); // e^{|x|} for x = -lambda; the tweag#234-safe bound
+  static long expectedSeats(FixedPoint lambda, FixedPoint normalizedVrf) {
+    // A zero normalized output makes every order o_k = 0, all below e^-lambda (which is
+    // positive mathematically, and at worst FixedPoint-zero, where o_1 = 0 stops at index 0
+    // anyway): no first-non-below order exists, so upstream's fromMaybe yields 0. Without this
+    // guard the shared Taylor state converges (acc > 0, error 0) and every subsequent order is
+    // Below until the iteration budget drains — at lambda=50 that bogusly returned ~802.
+    if (normalizedVrf.signum() == 0) {
+      return 0;
+    }
+    FixedPoint boundX = boundXFor(lambda); // >= e^{|x|} for x = -lambda; the tweag#234-safe bound
     TaylorState state =
-        new TaylorState(0, lambda.negate(), lambda.negate(), BigDecimal.ONE, BigDecimal.ONE);
-    BigDecimal order = normalizedVrf.divide(lambda, MC_34);
+        new TaylorState(0, lambda.negate(), lambda.negate(), FixedPoint.ONE, FixedPoint.ONE);
+    FixedPoint order = normalizedVrf.divide(lambda);
     long index = 0;
     while (true) {
       TaylorStep step = decideOne(state, order, boundX);
@@ -130,14 +184,31 @@ public final class PerasLs {
       state = ((TaylorStep.Below) step).state();
       index++;
       // o_{k+1} = (k+1) * o_k / lambda, with k = index (1-based count so far) + 1.
-      BigDecimal kPlusOne = BigDecimal.valueOf(index + 1);
-      order = kPlusOne.multiply(order, MC_34).divide(lambda, MC_34);
+      FixedPoint kPlusOne = FixedPoint.ofInteger(index + 1);
+      order = kPlusOne.multiply(order).divide(lambda);
       if (index > MAX_TAYLOR_ITERATIONS) {
-        // Defensive: the shared Taylor state stops by itself at MAX_TAYLOR_ITERATIONS, so this
-        // is unreachable in practice; never loop unboundedly on adversarial inputs.
-        return index;
+        // Defensive: every order examined so far was soundly Below and the shared budget is
+        // exhausted, so there is no first-non-below order in reach — upstream's fromMaybe 0.
+        // (Returning the raw index here was the lambda=50/normalized=0 bogus-seats bug.)
+        return 0;
       }
     }
+  }
+
+  /** {@link BigDecimal} façade over {@link #expectedSeats(FixedPoint, FixedPoint)} (H-1 substrate). */
+  static long expectedSeats(BigDecimal lambda, BigDecimal normalizedVrf) {
+    return expectedSeats(fromBigDecimal(lambda), fromBigDecimal(normalizedVrf));
+  }
+
+  /**
+   * The Taylor error bound: {@code 3} for {@code lambda <= 1} (safely {@code >= e^lambda} since
+   * {@code e < 3}), else {@code exp(lambda) + 1} from {@link NonIntegral#exp}'s
+   * scaling-and-squaring (strictly {@code >= e^lambda}, never under-converged).
+   */
+  static FixedPoint boundXFor(FixedPoint lambda) {
+    return lambda.compareTo(FixedPoint.ONE) <= 0
+        ? FixedPoint.ofInteger(3)
+        : NonIntegral.exp(lambda).add(FixedPoint.ONE);
   }
 
   /**
@@ -145,7 +216,7 @@ public final class PerasLs {
    * iteration {@code n}, the fixed {@code x}, the current term {@code err}, the partial sum
    * {@code acc} and the {@code divisor} of the next term.
    */
-  record TaylorState(int n, BigDecimal x, BigDecimal err, BigDecimal acc, BigDecimal divisor) {}
+  record TaylorState(int n, FixedPoint x, FixedPoint err, FixedPoint acc, FixedPoint divisor) {}
 
   sealed interface TaylorStep permits TaylorStep.Stop, TaylorStep.Below {
 
@@ -158,50 +229,26 @@ public final class PerasLs {
    * Decide one comparison {@code cmp} against {@code e^x}, advancing the shared Taylor state
    * term by term (upstream {@code decideOne}). Returns {@code Stop} when {@code cmp} is above
    * the expansion (or the iteration cap is reached), else {@code Below} with the advanced state.
+   * All arithmetic is floored {@link FixedPoint} arithmetic.
    */
-  static TaylorStep decideOne(TaylorState state, BigDecimal cmp, BigDecimal boundX) {
+  static TaylorStep decideOne(TaylorState state, FixedPoint cmp, FixedPoint boundX) {
     TaylorState current = state;
     while (true) {
       if (current.n() >= MAX_TAYLOR_ITERATIONS) {
         return new TaylorStep.Stop();
       }
-      BigDecimal divisorNext = current.divisor().add(BigDecimal.ONE, MC_34);
-      BigDecimal accNext = current.acc().add(current.err(), MC_34);
-      BigDecimal errNext =
-          current.err().multiply(current.x(), MC_34).divide(divisorNext, MC_34);
-      BigDecimal errorTerm = errNext.multiply(boundX, MC_34).abs();
-      if (cmp.compareTo(accNext.add(errorTerm, MC_34)) >= 0) {
+      FixedPoint divisorNext = current.divisor().add(FixedPoint.ONE);
+      FixedPoint accNext = current.acc().add(current.err());
+      FixedPoint errNext = current.err().multiply(current.x()).divide(divisorNext);
+      FixedPoint errorTerm = errNext.multiply(boundX).abs();
+      if (cmp.compareTo(accNext.add(errorTerm)) >= 0) {
         return new TaylorStep.Stop();
       }
-      if (cmp.compareTo(accNext.subtract(errorTerm, MC_34)) < 0) {
+      if (cmp.compareTo(accNext.subtract(errorTerm)) < 0) {
         return new TaylorStep.Below(
             new TaylorState(current.n() + 1, current.x(), errNext, accNext, divisorNext));
       }
       current = new TaylorState(current.n() + 1, current.x(), errNext, accNext, divisorNext);
     }
-  }
-
-  /**
-   * {@code e^v} for {@code v >= 0} by its Taylor series in 34-digit arithmetic, stopping when a
-   * term drops below {@code 10^-40} relative to the sum (or at a hard iteration cap). Used for
-   * the exact error bound {@code e^lambda}; {@code lambda} is at most the non-persistent
-   * committee size, so the series converges comfortably.
-   */
-  static BigDecimal exp(BigDecimal v) {
-    Objects.requireNonNull(v, "v");
-    if (v.signum() < 0) {
-      throw new IllegalArgumentException("exp helper only supports v >= 0");
-    }
-    BigDecimal sum = BigDecimal.ONE;
-    BigDecimal term = BigDecimal.ONE;
-    BigDecimal epsilon = new BigDecimal("1e-40");
-    for (int k = 1; k <= 10000; k++) {
-      term = term.multiply(v, MC_34).divide(BigDecimal.valueOf(k), MC_34);
-      sum = sum.add(term, MC_34);
-      if (term.abs().compareTo(sum.abs().multiply(epsilon, MC_34)) < 0) {
-        break;
-      }
-    }
-    return sum;
   }
 }

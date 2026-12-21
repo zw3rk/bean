@@ -163,12 +163,17 @@ final class PerasBlsTest {
     byte[] pk = PerasP1TestSupport.publicKey(0);
     byte[] sig = PerasBls.signVote(PerasP1TestSupport.secretKey(0), ROUND, PerasBoostedBlock.origin());
 
+    // Canonical ZCash compressed infinity: 0xC0 00... (compression flag 0x80 | infinity 0x40).
     byte[] g1Infinity = new byte[48];
-    g1Infinity[0] = 0x40;
+    g1Infinity[0] = (byte) 0xC0;
     byte[] g2Infinity = new byte[96];
-    g2Infinity[0] = 0x40;
+    g2Infinity[0] = (byte) 0xC0;
     assertTrue(PerasBls.isG1Infinity(g1Infinity));
     assertTrue(PerasBls.isG2Infinity(g2Infinity));
+    // The raw subgroup predicates ACCEPT the identity (it is in the prime-order subgroup);
+    // PerasBls must still refuse it as a signature/key (M-2).
+    assertTrue(Bls12381.g1IsSubgroupPoint(g1Infinity), "identity is in-subgroup G1");
+    assertTrue(Bls12381.g2IsSubgroupPoint(g2Infinity), "identity is in-subgroup G2");
     assertFalse(PerasBls.isValidSignaturePoint(g1Infinity));
     assertFalse(PerasBls.isValidPublicKey(g2Infinity));
     assertFalse(PerasBls.verifyVote(pk, ROUND, PerasBoostedBlock.origin(), g1Infinity));
@@ -187,6 +192,80 @@ final class PerasBlsTest {
     assertFalse(Bls12381.g2IsSubgroupPoint(garbageG2));
     assertTrue(PerasBls.isValidPublicKey(pk));
     assertTrue(PerasBls.isValidSignaturePoint(sig));
+  }
+
+  @Test
+  void genuineOffSubgroupAndTorsionPointsAreRejectedEverywhere() {
+    // M-2: finite on-curve off-subgroup points and cofactor-malleated sig+T / pk+T — the exact
+    // inputs a raw blst pairing would accept if the subgroup guard ever dropped.
+    java.util.Random rnd = new java.util.Random(2026_09_25);
+    byte[] pk = PerasP1TestSupport.publicKey(0);
+    byte[] sig = PerasBls.signVote(PerasP1TestSupport.secretKey(0), ROUND, PerasBoostedBlock.origin());
+    byte[] offG1 = PerasP1TestSupport.offSubgroupG1(rnd);
+    byte[] offG2 = PerasP1TestSupport.offSubgroupG2(rnd);
+    byte[] t1 = PerasP1TestSupport.torsionG1(offG1);
+    byte[] t2 = PerasP1TestSupport.torsionG2(offG2);
+    byte[] malleatedSig = Bls12381.g1Add(sig, t1); // sig + T1
+    byte[] malleatedKey = Bls12381.g2Add(pk, t2); // pk + T2
+
+    // Genuinely finite and on-curve (not infinity-flagged), yet refused by every Peras check.
+    assertTrue((offG1[0] & 0x40) == 0 && (t1[0] & 0x40) == 0 && (malleatedSig[0] & 0x40) == 0);
+    assertTrue((offG2[0] & 0x40) == 0 && (t2[0] & 0x40) == 0 && (malleatedKey[0] & 0x40) == 0);
+    for (byte[] badSig : List.of(offG1, t1, malleatedSig)) {
+      assertFalse(Bls12381.g1IsSubgroupPoint(badSig));
+      assertFalse(PerasBls.isValidSignaturePoint(badSig));
+      assertFalse(PerasBls.verifyVote(pk, ROUND, PerasBoostedBlock.origin(), badSig));
+      assertFalse(PerasBls.verifyVrf(pk, ROUND, Nonce.NEUTRAL, badSig));
+    }
+    for (byte[] badKey : List.of(offG2, t2, malleatedKey)) {
+      assertFalse(Bls12381.g2IsSubgroupPoint(badKey));
+      assertFalse(PerasBls.isValidPublicKey(badKey));
+      assertFalse(PerasBls.verifyVote(badKey, ROUND, PerasBoostedBlock.origin(), sig));
+    }
+    // And through the batch path (validating MSM must refuse them in-pass).
+    byte[] transcript = Blake2b.hash256("m2-transcript".getBytes(StandardCharsets.US_ASCII));
+    assertFalse(
+        PerasBls.batchVerifyVotes(
+            List.of(pk), ROUND, PerasBoostedBlock.origin(), List.of(malleatedSig), transcript));
+    assertFalse(
+        PerasBls.batchVerifyVotes(
+            List.of(malleatedKey), ROUND, PerasBoostedBlock.origin(), List.of(sig), transcript));
+    assertFalse(
+        PerasBls.batchVerifyVrf(
+            List.of(pk, PerasP1TestSupport.publicKey(1)),
+            ROUND,
+            Nonce.NEUTRAL,
+            List.of(sig, offG1),
+            transcript));
+  }
+
+  @Test
+  void mutatingAnySingleSignatureChangesEveryChallengeScalar() {
+    // C-1: challengeScalars commits to the whole batch (batchRoot) first, so one mutated sig_i
+    // re-randomizes EVERY c_j — no independently solvable per-element scalar.
+    PerasBoostedBlock boosted = PerasP1TestSupport.boostedBlock();
+    List<byte[]> pks =
+        List.of(PerasP1TestSupport.publicKey(0), PerasP1TestSupport.publicKey(1), PerasP1TestSupport.publicKey(2));
+    List<byte[]> sigs =
+        List.of(
+            PerasBls.signVote(PerasP1TestSupport.secretKey(0), ROUND, boosted),
+            PerasBls.signVote(PerasP1TestSupport.secretKey(1), ROUND, boosted),
+            PerasBls.signVote(PerasP1TestSupport.secretKey(2), ROUND, boosted));
+    byte[] transcript = Blake2b.hash256("c1-transcript".getBytes(StandardCharsets.US_ASCII));
+    BigInteger[] base = PerasBls.challengeScalars(transcript, sigs, pks);
+    assertArrayEquals(base, PerasBls.challengeScalars(transcript, sigs, pks), "deterministic");
+    for (int i = 0; i < sigs.size(); i++) {
+      byte[] mutated = sigs.get(i).clone();
+      mutated[mutated.length - 1] ^= 0x01;
+      List<byte[]> mutatedSigs = new java.util.ArrayList<>(sigs);
+      mutatedSigs.set(i, mutated);
+      BigInteger[] after = PerasBls.challengeScalars(transcript, mutatedSigs, pks);
+      for (int j = 0; j < after.length; j++) {
+        assertFalse(
+            after[j].equals(base[j]),
+            "mutating sig_" + i + " must change scalar c_" + j + " as well");
+      }
+    }
   }
 
   @Test

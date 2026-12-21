@@ -49,7 +49,9 @@ import java.util.TreeMap;
  *   <li>the aggregate vote signature verifies against the aggregate of the voters' keys over
  *       this certificate's round and boosted block (a signature made for another round or block
  *       fails here);</li>
- *   <li>the exact total vote weight meets {@code PerasParams.quorumWeightThreshold}.</li>
+ *   <li>the exact total vote weight meets {@code quorumWeightThreshold +
+ *       quorumWeightThresholdSafetyMargin} (upstream {@code weightAboveThreshold}; checked
+ *       <em>before</em> any batch/aggregate pairing so a sub-quorum flood costs no pairings).</li>
  * </ol>
  *
  * <p>Verification returns a typed {@link CertResult} and never throws on peer data.
@@ -109,16 +111,15 @@ public final class PerasCertVerifier {
     PerasRational totalWeight = PerasRational.ZERO;
 
     for (Integer seatIndex : seats) {
-      PerasCommittee.Seat seat = committee.seat(seatIndex).orElse(null);
-      if (seat == null) {
-        return CertResult.invalid("seat-out-of-range");
-      }
+      // In range by the bitmap maxIx check above (every seat index <= maxIx < committee size),
+      // so no seat-out-of-range branch is reachable here (L-1 dead code removed).
+      PerasCommittee.Seat seat = committee.seat(seatIndex).orElseThrow();
       PerasVoteEligibilityProof proof = voters.voters().get(seatIndex);
       if (seat.persistent() != proof.isPersistent()) {
         return CertResult.invalid(
             seat.persistent()
-                ? "not-a-persistent-member"
-                : "not-a-non-persistent-member");
+                ? "not-a-non-persistent-member"
+                : "not-a-persistent-member");
       }
       byte[] publicKey = seat.blsPublicKey();
       if (!PerasBls.isValidPublicKey(publicKey)) {
@@ -146,6 +147,16 @@ public final class PerasCertVerifier {
       }
     }
 
+    // Cheap exact quorum check BEFORE the batch/aggregate pairings (M-3): totalWeight is fully
+    // known above, so a sub-quorum certificate costs no MSM and no pairing. The required weight
+    // includes the safety margin (C-2): threshold + margin (0.75 + 0.02 = 0.77 under
+    // DEFAULT_CONSENSUS), matching upstream weightAboveThreshold.
+    PerasRational requiredQuorum =
+        add(params.quorumWeightThreshold(), params.quorumWeightThresholdSafetyMargin());
+    if (compare(totalWeight, requiredQuorum) < 0) {
+      return CertResult.invalid("quorum-not-met");
+    }
+
     if (!vrfOutputs.isEmpty()) {
       byte[] transcript = vrfBatchTranscript(committee, cert);
       if (!PerasBls.batchVerifyVrf(
@@ -159,9 +170,6 @@ public final class PerasCertVerifier {
       return CertResult.invalid("invalid-aggregate-signature");
     }
 
-    if (compare(totalWeight, params.quorumWeightThreshold()) < 0) {
-      return CertResult.invalid("quorum-not-met");
-    }
     return new CertResult(true, "", totalWeight, seats);
   }
 
@@ -172,13 +180,41 @@ public final class PerasCertVerifier {
     if (!context.contains(cert.roundNo())) {
       return CertResult.invalid("round-out-of-context");
     }
+    if (isBoostedBlockAfterRound(context, cert.roundNo(), cert.boostedBlock())) {
+      return CertResult.invalid("boosted-block-after-round");
+    }
     return verify(context.committee(), cert);
   }
 
   /**
+   * Whether {@code boostedBlock} names a non-Origin block at a slot after its round's first slot
+   * (H-2): a block from the future relative to the round can never legitimately be boosted by
+   * that round's votes/certificate. An overflowing round-start slot is beyond every
+   * representable slot, so it cannot be exceeded.
+   */
+  static boolean isBoostedBlockAfterRound(
+      PerasEpochContextResolver.BoundedContext context,
+      PerasRoundNo roundNo,
+      PerasBoostedBlock boostedBlock) {
+    if (boostedBlock.point().isEmpty()) {
+      return false;
+    }
+    long roundStartSlot;
+    try {
+      roundStartSlot = context.roundStartSlot(roundNo);
+    } catch (ArithmeticException overflow) {
+      return false;
+    }
+    return Long.compareUnsigned(boostedBlock.point().get().slot(), roundStartSlot) > 0;
+  }
+
+  /**
    * The transcript hashed into the VRF batch challenge scalars: the shared vote preimage of this
-   * certificate, its canonical voters bitmap, its aggregate signature, and the committee's
-   * epoch nonce. Any change to who voted, for what, or in which epoch changes every scalar.
+   * certificate, its canonical voters bitmap, its aggregate signature, the committee's epoch
+   * nonce, <b>and every VRF output in ascending-seat order</b> (C-1: without the outputs the
+   * transcript could be fixed before grinding forged outputs). Any change to who voted, for
+   * what, in which epoch, or to any single VRF output changes the transcript (and, through
+   * {@link PerasBls#challengeScalars}' batch root, every deterministic scalar).
    */
   public static byte[] vrfBatchTranscript(PerasCommittee committee, PerasCert cert) {
     Objects.requireNonNull(committee, "committee");
@@ -194,7 +230,21 @@ public final class PerasCertVerifier {
     out.write(signature, 0, signature.length);
     byte[] nonce = committee.epochNonce().value();
     out.write(nonce, 0, nonce.length);
+    List<byte[]> vrfOutputs = cert.voters().nonPersistentSigs();
+    byte[] count = u32BE(vrfOutputs.size());
+    out.write(count, 0, count.length);
+    for (byte[] vrfOutput : vrfOutputs) {
+      byte[] len = u32BE(vrfOutput.length);
+      out.write(len, 0, len.length);
+      out.write(vrfOutput, 0, vrfOutput.length);
+    }
     return Blake2b.hash256(out.toByteArray());
+  }
+
+  private static byte[] u32BE(int value) {
+    return new byte[] {
+      (byte) (value >>> 24), (byte) (value >>> 16), (byte) (value >>> 8), (byte) value
+    };
   }
 
   // ---- forging (aggregator path; separate from verification) ---------------------------------------

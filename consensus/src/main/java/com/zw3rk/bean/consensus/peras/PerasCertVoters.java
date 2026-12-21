@@ -132,6 +132,15 @@ public final class PerasCertVoters {
     if (seats.isEmpty()) {
       throw new CborException("Invalid Peras certificate: empty voters bitmap");
     }
+    // Canonical compact form (L-1): upstream toCompactRepr always sets maxIx to the highest
+    // voter seat, so a wire maxIx above the highest set bit is zero-padded bloat (up to 8 KB)
+    // that re-encodes non-identically. Reject it at decode rather than discarding wire maxIx.
+    if (bitmap.maxIx() != seats.get(seats.size() - 1)) {
+      throw new CborException(
+          "Invalid Peras certificate: bitmap maxIx " + bitmap.maxIx()
+              + " exceeds highest voter seat " + seats.get(seats.size() - 1)
+              + " (non-canonical zero padding)");
+    }
     long sigHeader = r.readArrayHeader();
     if (sigHeader >= 0) {
       throw new CborException(

@@ -90,6 +90,69 @@ final class PerasEpochContextResolverTest {
   }
 
   @Test
+  void outOfOrderRefreshBackfillsPrevious() {
+    // M-4: curr=E jumps to E+2 over a gap (prev empty); the late arrival of E+1 must backfill
+    // prev instead of being discarded, so epoch E+1 rounds keep resolving.
+    PerasEpochContextResolver resolver =
+        new PerasEpochContextResolver(context(10, 100, 200));
+    assertTrue(resolver.advanceTo(context(12, 300, 400)), "gap advance moves curr");
+    assertTrue(resolver.snapshot().prev().isEmpty(), "gap leaves prev empty");
+    assertTrue(
+        resolver.advanceTo(context(11, 200, 300)), "late E+1 backfills prev");
+    assertEquals(12, resolver.snapshot().curr().get().epoch(), "curr unchanged by backfill");
+    assertEquals(
+        11, resolver.snapshot().prev().get().epoch(), "prev backfilled with the skipped epoch");
+    assertEquals(11, resolver.resolve(250).resolvedContext().get().epoch());
+    assertEquals(12, resolver.resolve(350).resolvedContext().get().epoch());
+    // A second arrival of the same epoch is now a no-op (prev already present).
+    assertFalse(resolver.advanceTo(context(11, 200, 300)));
+  }
+
+  @Test
+  void replaceRollsBackWindowAtomically() {
+    // M-4: chain rollback / reorg — replace the whole window without a fail() outage.
+    PerasEpochContextResolver resolver =
+        new PerasEpochContextResolver(context(10, 100, 200));
+    assertTrue(resolver.advanceTo(context(11, 200, 300)));
+    assertEquals(10, resolver.resolve(150).resolvedContext().get().epoch());
+    // Roll back to epoch 10 as curr with no prev (fork reverted the epoch boundary).
+    resolver.replace(
+        java.util.Optional.of(context(10, 100, 200)), java.util.Optional.empty());
+    assertEquals(10, resolver.resolve(150).resolvedContext().get().epoch());
+    assertTrue(resolver.resolve(250) instanceof PerasEpochContextResolver.ResolveResult.Missing);
+    // Replace also clears an error state and can install both sides at once.
+    resolver.fail("boom");
+    assertTrue(resolver.resolve(150) instanceof PerasEpochContextResolver.ResolveResult.Missing);
+    resolver.replace(
+        java.util.Optional.of(context(11, 200, 300)),
+        java.util.Optional.of(context(10, 100, 200)));
+    assertEquals(11, resolver.resolve(250).resolvedContext().get().epoch());
+    assertEquals(10, resolver.resolve(150).resolvedContext().get().epoch());
+  }
+
+  @Test
+  void roundForSlotRefusesUnsignedOverflowAndNegativeEpochs() {
+    // boundNext = 2^64-1 (unsigned MAX as -1L); one elapsed round wraps the sum to 0.
+    assertThrows(
+        ArithmeticException.class,
+        () -> PerasEpochContextResolver.roundForSlot(1L, 0L, -1L, 1L));
+    // No overflow at the exact boundary: 0 + (2^64-1) rounds lands on MAX itself.
+    assertEquals(
+        new PerasRoundNo(-1L),
+        PerasEpochContextResolver.roundForSlot(-1L, 0L, 0L, 1L));
+    // Negative epochs are refused at BoundedContext construction.
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new PerasEpochContextResolver.BoundedContext(
+                -1,
+                new PerasRoundNo(0),
+                new PerasRoundNo(90),
+                PerasCommittee.of(
+                    -1, PerasP1TestSupport.epochNonce(), PerasP1TestSupport.entries(), 5)));
+  }
+
+  @Test
   void errorStateMissesEverythingAndAdvanceRecoversWithoutPrevious() {
     PerasEpochContextResolver resolver =
         new PerasEpochContextResolver(context(10, 100, 200));
@@ -239,5 +302,67 @@ final class PerasEpochContextResolverTest {
         writerEpochs,
         resolver.snapshot().curr().get().epoch(),
         "the highest supplied epoch wins the window");
+  }
+
+  /**
+   * Explicit two-lock AB/BA inversion probe for CON4-3 (M-4/L-3): thread A runs {@code refresh}
+   * with a supplier that holds a test-side lock, signals thread B, and then re-enters the
+   * resolver (snapshot/resolve/nested refresh) before returning — the classic A-lock-then-
+   * resolver vs B-resolver-then-lock shape. Thread B drives {@code advanceTo}/{@code resolve}
+   * directly. Because the resolver holds no lock (lock-free CAS snapshot) there is no ordering
+   * to invert, and both sides must complete within the timeout.
+   */
+  @Test
+  void twoLockAbBaInversionProbeCompletesWithoutDeadlock() throws Exception {
+    PerasEpochContextResolver resolver =
+        new PerasEpochContextResolver(context(0, 0, 100));
+    java.util.concurrent.locks.ReentrantLock testLock = new java.util.concurrent.locks.ReentrantLock();
+    java.util.concurrent.CountDownLatch supplierHoldingLock =
+        new java.util.concurrent.CountDownLatch(1);
+    java.util.concurrent.CountDownLatch releaseSupplier =
+        new java.util.concurrent.CountDownLatch(1);
+    ExecutorService pool = Executors.newFixedThreadPool(2);
+    Future<?> threadA =
+        pool.submit(
+            () -> {
+              resolver.refresh(
+                  () -> {
+                    testLock.lock();
+                    try {
+                      supplierHoldingLock.countDown();
+                      assertTrue(
+                          releaseSupplier.await(10, TimeUnit.SECONDS),
+                          "probe choreography timed out");
+                      // Re-enter the resolver while holding the test-side lock (A-then-resolver).
+                      assertNotNull(resolver.snapshot());
+                      assertNotNull(resolver.resolve(new PerasRoundNo(50)));
+                      assertFalse(resolver.refresh(java.util.Optional::empty));
+                      return java.util.Optional.of(context(1, 100, 200));
+                    } catch (InterruptedException interrupted) {
+                      throw new AssertionError(interrupted);
+                    } finally {
+                      testLock.unlock();
+                    }
+                  });
+              return null;
+            });
+    Future<?> threadB =
+        pool.submit(
+            () -> {
+              assertTrue(supplierHoldingLock.await(10, TimeUnit.SECONDS));
+              // Resolver-side work while A holds its lock and is inside refresh (resolver-then-B).
+              assertNotNull(resolver.resolve(new PerasRoundNo(50)));
+              assertFalse(resolver.advanceTo(context(0, 0, 100)), "same epoch is not an advance");
+              releaseSupplier.countDown();
+              // Now take the test-side lock A held (B: resolver-then-lock ordering).
+              testLock.lock();
+              testLock.unlock();
+              return null;
+            });
+    pool.shutdown();
+    assertTrue(pool.awaitTermination(30, TimeUnit.SECONDS), "AB/BA probe deadlocked");
+    threadA.get(5, TimeUnit.SECONDS);
+    threadB.get(5, TimeUnit.SECONDS);
+    assertEquals(1, resolver.snapshot().curr().get().epoch());
   }
 }

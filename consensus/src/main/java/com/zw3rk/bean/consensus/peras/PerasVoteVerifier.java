@@ -76,7 +76,7 @@ public final class PerasVoteVerifier {
     boolean proofPersistent = vote.eligibilityProof().isPersistent();
     if (voter.persistent() != proofPersistent) {
       return VoteResult.invalid(
-          voter.persistent() ? "not-a-persistent-member" : "not-a-non-persistent-member",
+          voter.persistent() ? "not-a-non-persistent-member" : "not-a-persistent-member",
           vote.seatIndex(),
           voter.persistent());
     }
@@ -87,6 +87,20 @@ public final class PerasVoteVerifier {
     if (!PerasBls.isValidSignaturePoint(vote.signature())) {
       return VoteResult.invalid("invalid-signature-point", vote.seatIndex(), voter.persistent());
     }
+    // Cheap VRF checks BEFORE either pairing (M-3): a non-persistent vote whose output is not a
+    // valid point or wins no sortition seat is refused without paying for two pairings.
+    long numSeats = 0;
+    byte[] vrfOutput = null;
+    if (!voter.persistent()) {
+      vrfOutput = vote.eligibilityProof().vrfOutputOrNull();
+      if (!PerasBls.isValidSignaturePoint(vrfOutput)) {
+        return VoteResult.invalid("invalid-vrf-point", vote.seatIndex(), false);
+      }
+      numSeats = committee.localSortitionNumSeats(vote.seatIndex(), vrfOutput);
+      if (numSeats == 0) {
+        return VoteResult.invalid("zero-non-persistent-seats", vote.seatIndex(), false);
+      }
+    }
     if (!PerasBls.verifyVote(publicKey, vote.roundNo(), vote.boostedBlock(), vote.signature())) {
       return VoteResult.invalid("invalid-vote-signature", vote.seatIndex(), voter.persistent());
     }
@@ -94,16 +108,8 @@ public final class PerasVoteVerifier {
       return new VoteResult(
           true, "", vote.seatIndex(), committee.persistentWeight(vote.seatIndex()), true, 0);
     }
-    byte[] vrfOutput = vote.eligibilityProof().vrfOutputOrNull();
-    if (!PerasBls.isValidSignaturePoint(vrfOutput)) {
-      return VoteResult.invalid("invalid-vrf-point", vote.seatIndex(), false);
-    }
     if (!PerasBls.verifyVrf(publicKey, vote.roundNo(), committee.epochNonce(), vrfOutput)) {
       return VoteResult.invalid("invalid-vrf-signature", vote.seatIndex(), false);
-    }
-    long numSeats = committee.localSortitionNumSeats(vote.seatIndex(), vrfOutput);
-    if (numSeats == 0) {
-      return VoteResult.invalid("zero-non-persistent-seats", vote.seatIndex(), false);
     }
     return new VoteResult(
         true,
@@ -124,6 +130,9 @@ public final class PerasVoteVerifier {
     Objects.requireNonNull(vote, "vote");
     if (!context.contains(vote.roundNo())) {
       return VoteResult.invalid("round-out-of-context", vote.seatIndex(), false);
+    }
+    if (PerasCertVerifier.isBoostedBlockAfterRound(context, vote.roundNo(), vote.boostedBlock())) {
+      return VoteResult.invalid("boosted-block-after-round", vote.seatIndex(), false);
     }
     return verify(context.committee(), vote);
   }

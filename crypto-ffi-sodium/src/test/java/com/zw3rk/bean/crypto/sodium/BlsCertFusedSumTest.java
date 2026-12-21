@@ -150,6 +150,50 @@ final class BlsCertFusedSumTest {
         "a malformed eligibility sig must not verify");
   }
 
+  @Test
+  void publicMsmRoutesThroughValidatingSum() {
+    // M-1: BlsVote.g{1,2}MultiScalarMul (SodiumBlsVote) must validate through
+    // transformedSumValidG{1,2}: off-subgroup/torsion/identity inputs throw instead of being
+    // folded unchecked, and a cancelling sum returns null (never compressed infinity).
+    byte[] eid = eid(21);
+    byte[] sig = BlsVote.signEligibility(sk("m1"), eid);
+    byte[] pk = BlsVote.publicKey(sk("m1"));
+    BigInteger negOne = BlsVote.GROUP_ORDER.subtract(BigInteger.ONE);
+
+    // Valid inputs agree with the raw MSM and with transformedSumValid.
+    assertArrayEquals(
+        Bls12381.g1MultiScalarMul(
+            new BigInteger[] {BigInteger.valueOf(7)}, new byte[][] {sig}),
+        BlsVote.g1MultiScalarMul(new BigInteger[] {BigInteger.valueOf(7)}, new byte[][] {sig}));
+    assertArrayEquals(
+        pk,
+        BlsVote.g2MultiScalarMul(new BigInteger[] {BigInteger.ONE}, new byte[][] {pk}));
+
+    // Cancellation to the identity surfaces as null on the public seam.
+    assertNull(
+        BlsVote.g1MultiScalarMul(
+            new BigInteger[] {BigInteger.ONE, negOne}, new byte[][] {sig, sig}));
+    assertNull(
+        BlsVote.g2MultiScalarMul(
+            new BigInteger[] {BigInteger.ONE, negOne}, new byte[][] {pk, pk}));
+
+    // Identity inputs are refused (checkedG1AffineInto rejects the identity), never folded.
+    byte[] identityG1 = new byte[48];
+    identityG1[0] = (byte) 0xC0;
+    byte[] identityG2 = new byte[96];
+    identityG2[0] = (byte) 0xC0;
+    assertThrows(
+        RuntimeException.class,
+        () ->
+            BlsVote.g1MultiScalarMul(
+                new BigInteger[] {BigInteger.ONE}, new byte[][] {identityG1}));
+    assertThrows(
+        RuntimeException.class,
+        () ->
+            BlsVote.g2MultiScalarMul(
+                new BigInteger[] {BigInteger.ONE}, new byte[][] {identityG2}));
+  }
+
   private static java.security.MessageDigest newSha256() {
     try {
       return java.security.MessageDigest.getInstance("SHA-256");

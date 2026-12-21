@@ -377,7 +377,6 @@ public final class PerasCommittee {
    */
   public PerasRational voteWeight(int seatIndex, PerasVoteEligibilityProof proof) {
     Objects.requireNonNull(proof, "proof");
-    Seat seat = seats.get(seatIndex);
     if (proof.isPersistent()) {
       return persistentWeight(seatIndex);
     }

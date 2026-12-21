@@ -120,14 +120,18 @@ public final class PerasWfa {
     Objects.requireNonNull(entries, "entries");
     Objects.requireNonNull(epochNonce, "epochNonce");
     byte[] nonceBytes = epochNonce.value();
+    // Precompute each tie-break hash ONCE (L-3): the comparator must not re-hash O(N log N) times.
+    java.util.IdentityHashMap<Entry, byte[]> tieBreakHashes = new java.util.IdentityHashMap<>();
     List<Entry> sorted = new ArrayList<>(entries);
+    for (Entry entry : sorted) {
+      tieBreakHashes.put(entry, tieBreakHash(nonceBytes, entry.poolId()));
+    }
     sorted.sort(
         Comparator.<Entry, BigInteger>comparing(Entry::stake, Comparator.reverseOrder())
             .thenComparing(
                 (a, b) -> {
                   int byHash =
-                      compareUnsignedBytes(
-                          tieBreakHash(nonceBytes, a.poolId()), tieBreakHash(nonceBytes, b.poolId()));
+                      compareUnsignedBytes(tieBreakHashes.get(a), tieBreakHashes.get(b));
                   return byHash != 0 ? byHash : compareUnsignedBytes(a.poolId(), b.poolId());
                 }));
     return List.copyOf(sorted);
@@ -192,8 +196,19 @@ public final class PerasWfa {
     if (sorted.isEmpty()) {
       throw new IllegalArgumentException("empty stake distribution");
     }
-    if (targetCommitteeSize < 0) {
-      throw new IllegalArgumentException("target committee size must be non-negative");
+    if (targetCommitteeSize <= 0) {
+      throw new IllegalArgumentException("target committee size must be positive");
+    }
+    // The input must already be in descending-stake seat order (L-3): a non-descending list
+    // would silently assign persistent seats to the wrong pools. Use split(entries, nonce, ...)
+    // or sortDescending first.
+    for (int i = 1; i < sorted.size(); i++) {
+      if (sorted.get(i - 1).stake().compareTo(sorted.get(i).stake()) < 0) {
+        throw new IllegalArgumentException(
+            "PerasWfa.split requires descending stake order (seat " + (i - 1) + " stake "
+                + sorted.get(i - 1).stake() + " < seat " + i + " stake " + sorted.get(i).stake()
+                + ")");
+      }
     }
     long positiveStakePools = sorted.stream().filter(e -> e.stake().signum() > 0).count();
     if (positiveStakePools < targetCommitteeSize) {

@@ -22,6 +22,7 @@ import com.zw3rk.bean.ledger.conway.Nonce;
 import java.io.ByteArrayOutputStream;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
 import java.util.List;
 import java.util.Objects;
 
@@ -291,11 +292,9 @@ public final class PerasBls {
     if (publicKeys == null || publicKeys.isEmpty() || !isValidSignaturePoint(aggregateSignature)) {
       return false;
     }
-    for (byte[] publicKey : publicKeys) {
-      if (!isValidPublicKey(publicKey)) {
-        return false;
-      }
-    }
+    // No per-key pre-pass (M-3): aggregatePublicKeys folds through the single-arena validating
+    // foldValidG2 pass, which uncompresses and subgroup-checks each key exactly once as it
+    // consumes it (and refuses the identity / a cancelling sum).
     byte[] aggregateKey;
     try {
       aggregateKey = aggregatePublicKeys(publicKeys);
@@ -308,13 +307,15 @@ public final class PerasBls {
   // ---- linearized MSM batch verification -------------------------------------------------------------
 
   /**
-   * The deterministic batch challenge scalars for a transcript: {@code c_i = Blake2b-256(
-   * transcript || u32BE(i) || sig_i || pk_i) mod r}, re-hashed while zero or one. The scalars
-   * bind every signature to its own key and position in this certificate transcript, so swapping
-   * two VRF outputs (or two vote signatures) between voters changes both linearized sums and
-   * fails the pairing. They are never the constant scalar {@code 1}: a cancellation/rogue-key
-   * contribution that sums to zero under unit scalars does not sum to zero under independently
-   * hashed scalars except with negligible probability.
+   * The deterministic batch challenge scalars for a transcript (retained for deterministic
+   * testing/API; production batch verification in {@link #batchVerify} uses fresh CSPRNG scalars
+   * instead). The <b>entire</b> batch is committed to first: {@code batchRoot = Blake2b-256(
+   * "PERAS-BATCH-ROOT:V0" || u32BE(transcript.length) || transcript || u32BE(n) || pk_0 ||
+   * sig_0 || ... || pk_{n-1} || sig_{n-1})}, then {@code c_i = Blake2b-256(batchRoot ||
+   * u32BE(i)) mod r}, re-hashed while the result is zero or one. Because every {@code c_j}
+   * derives from {@code batchRoot}, mutating any single {@code sig_i} (or {@code pk_i}) changes
+   * <b>every</b> scalar simultaneously, so the scalars cannot be solved for independently
+   * (no Wagner k-sum forgery against this deterministic derivation).
    */
   public static BigInteger[] challengeScalars(
       byte[] transcript, List<byte[]> signatures, List<byte[]> publicKeys) {
@@ -324,14 +325,10 @@ public final class PerasBls {
     if (signatures.size() != publicKeys.size() || signatures.isEmpty()) {
       throw new IllegalArgumentException("challenge scalars need equal non-empty lists");
     }
+    byte[] batchRoot = batchRoot(transcript, signatures, publicKeys);
     BigInteger[] scalars = new BigInteger[signatures.size()];
     for (int i = 0; i < scalars.length; i++) {
-      byte[] index = new byte[4];
-      index[0] = (byte) (i >>> 24);
-      index[1] = (byte) (i >>> 16);
-      index[2] = (byte) (i >>> 8);
-      index[3] = (byte) i;
-      byte[] material = concat(transcript, index, signatures.get(i), publicKeys.get(i));
+      byte[] material = concat(batchRoot, u32BE(i));
       BigInteger scalar = BigInteger.ZERO;
       int attempt = 0;
       while (scalar.signum() == 0 || scalar.equals(BigInteger.ONE)) {
@@ -345,12 +342,50 @@ public final class PerasBls {
     return scalars;
   }
 
+  /** {@code Blake2b-256("PERAS-BATCH-ROOT:V0" || u32BE(transcript.length) || transcript ||
+   * u32BE(n) || pk_0 || sig_0 || ...)} committing to the whole batch before any scalar. */
+  private static byte[] batchRoot(
+      byte[] transcript, List<byte[]> signatures, List<byte[]> publicKeys) {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    byte[] domain = "PERAS-BATCH-ROOT:V0".getBytes(StandardCharsets.US_ASCII);
+    out.write(domain, 0, domain.length);
+    byte[] transcriptLen = u32BE(transcript.length);
+    out.write(transcriptLen, 0, transcriptLen.length);
+    out.write(transcript, 0, transcript.length);
+    byte[] count = u32BE(signatures.size());
+    out.write(count, 0, count.length);
+    for (int i = 0; i < signatures.size(); i++) {
+      byte[] pk = publicKeys.get(i);
+      byte[] sig = signatures.get(i);
+      out.write(pk, 0, pk.length);
+      out.write(sig, 0, sig.length);
+    }
+    return Blake2b.hash256(out.toByteArray());
+  }
+
+  private static byte[] u32BE(int value) {
+    return new byte[] {
+      (byte) (value >>> 24), (byte) (value >>> 16), (byte) (value >>> 8), (byte) value
+    };
+  }
+
   /**
    * Batch-verify same-message signatures {@code sig_i} under keys {@code pk_i} with one linearized
-   * MSM equation {@code e(Σ c_i·sig_i, g2) == e(H(message), Σ c_i·pk_i)}, where the {@code c_i}
-   * are {@link #challengeScalars} over {@code transcript}. Every point is subgroup- and
-   * infinity-checked before any MSM runs, and a linearized sum at infinity is refused.
-   * {@code false} on any malformed input.
+   * MSM equation {@code e(Σ c_i·sig_i, g2) == e(H(message), Σ c_i·pk_i)}.
+   *
+   * <p>The challenge scalars {@code c_i} are drawn <b>fresh per call</b> from a {@link
+   * SecureRandom} in {@code [2, 2^128)} (Bellare–Garay–Rabin batch verification: unconditionally
+   * sound with error {@code <= 2^-128} regardless of any offline grinding an adversary did before
+   * presenting the batch). Deterministic scalars ({@link #challengeScalars}) are never used here:
+   * predictable per-element scalars would let an adversary solve a Wagner k-sum over forged
+   * outputs offline (C-1). The {@code transcript} argument is retained for API compatibility and
+   * is only null-checked.
+   *
+   * <p>Point validation is deliberately <b>not</b> repeated here: the single-arena validating MSM
+   * behind {@link BlsVote#g1MultiScalarMul} / {@link BlsVote#g2MultiScalarMul} uncompresses and
+   * subgroup-checks every point (and refuses the identity) in the same pass that consumes it, so
+   * a separate pre-pass would only decompress each point twice (M-3). A linearized sum that
+   * cancels to the identity (null from the MSM) is refused. {@code false} on any malformed input.
    */
   public static boolean batchVerify(
       List<byte[]> publicKeys, byte[] message, List<byte[]> signatures, byte[] transcript) {
@@ -362,15 +397,19 @@ public final class PerasBls {
         || publicKeys.size() != signatures.size()) {
       return false;
     }
-    for (int i = 0; i < publicKeys.size(); i++) {
-      if (!isValidPublicKey(publicKeys.get(i)) || !isValidSignaturePoint(signatures.get(i))) {
-        return false;
-      }
+    BigInteger[] scalars = randomChallengeScalars(publicKeys.size());
+    byte[] linearizedKey;
+    byte[] linearizedSig;
+    try {
+      linearizedKey = BlsVote.g2MultiScalarMul(scalars, publicKeys.toArray(new byte[0][]));
+      linearizedSig = BlsVote.g1MultiScalarMul(scalars, signatures.toArray(new byte[0][]));
+    } catch (RuntimeException malformed) {
+      return false;
     }
-    BigInteger[] scalars = challengeScalars(transcript, signatures, publicKeys);
-    byte[] linearizedKey = BlsVote.g2MultiScalarMul(scalars, publicKeys.toArray(new byte[0][]));
-    byte[] linearizedSig = BlsVote.g1MultiScalarMul(scalars, signatures.toArray(new byte[0][]));
-    if (isG2Infinity(linearizedKey) || isG1Infinity(linearizedSig)) {
+    if (linearizedKey == null
+        || linearizedSig == null
+        || isG2Infinity(linearizedKey)
+        || isG1Infinity(linearizedSig)) {
       return false;
     }
     try {
@@ -378,6 +417,20 @@ public final class PerasBls {
     } catch (RuntimeException malformed) {
       return false;
     }
+  }
+
+  /** Fresh per-call CSPRNG challenge scalars in {@code [2, 2^128)} (C-1). */
+  private static BigInteger[] randomChallengeScalars(int count) {
+    SecureRandom random = new SecureRandom();
+    BigInteger[] scalars = new BigInteger[count];
+    for (int i = 0; i < count; i++) {
+      BigInteger scalar = new BigInteger(128, random);
+      while (scalar.compareTo(BigInteger.TWO) < 0) {
+        scalar = new BigInteger(128, random);
+      }
+      scalars[i] = scalar;
+    }
+    return scalars;
   }
 
   /** {@link #batchVerify} over the Peras VRF message for {@code (roundNo, epochNonce)}. */
