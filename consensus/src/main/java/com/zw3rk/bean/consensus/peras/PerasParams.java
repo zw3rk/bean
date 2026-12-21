@@ -105,6 +105,14 @@ public record PerasParams(
     if (roundLength <= 0) {
       throw new IllegalArgumentException("peras round length must be positive");
     }
+    if (ignoranceRounds == 0L) {
+      throw new IllegalArgumentException(
+          "peras ignorance rounds R must be positive (degenerate R == 0 refused at ingestion)");
+    }
+    if (blockMinSlots == 0L) {
+      throw new IllegalArgumentException(
+          "peras block min slots L must be positive (degenerate L == 0 refused at ingestion)");
+    }
     if (bootstrapRound.isPresent()
         && (bootstrapRound.getAsLong() < 0
             || bootstrapRound.getAsLong() > 0xFFFF_FFFFL)) {

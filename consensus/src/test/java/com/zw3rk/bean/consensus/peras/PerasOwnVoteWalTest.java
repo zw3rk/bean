@@ -144,16 +144,22 @@ class PerasOwnVoteWalTest {
       wal.compact(new PerasRoundNo(4));
       assertEquals(2, wal.size());
       assertEquals(2, wal.activeOwnVotes(new PerasRoundNo(0)).size());
-      // Retained rounds still anti-equivocate; pruned rounds may be recorded afresh.
+      // Retained rounds still anti-equivocate; pruned rounds are REFUSED by the durable
+      // compactedFloorRound watermark (C-2) — recording afresh below the floor would equivocate.
       assertThrows(
           PerasOwnVoteWal.EquivocationPreventedException.class,
           () -> wal.recordOwnVote(
               PerasP3TestSupport.poolId(5), PerasP3TestSupport.vote(4, 999, 2, 99)));
-      wal.recordOwnVote(PerasP3TestSupport.poolId(5), PerasP3TestSupport.vote(3, 999, 2, 98));
-      assertEquals(3, wal.size());
+      assertThrows(
+          PerasOwnVoteWal.EquivocationPreventedException.class,
+          () -> wal.recordOwnVote(
+              PerasP3TestSupport.poolId(5), PerasP3TestSupport.vote(3, 999, 2, 98)));
+      assertEquals(2, wal.size());
+      assertEquals(new PerasRoundNo(4), wal.compactedFloorRound());
     }
     try (var wal = PerasOwnVoteWal.open(dir)) {
-      assertEquals(3, wal.size());
+      assertEquals(2, wal.size());
+      assertEquals(new PerasRoundNo(4), wal.compactedFloorRound());
     }
   }
 

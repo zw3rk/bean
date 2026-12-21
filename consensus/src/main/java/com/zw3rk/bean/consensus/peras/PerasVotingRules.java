@@ -182,11 +182,22 @@ public final class PerasVotingRules {
     return roundStartSlot - params.blockMinSlots();
   }
 
-  /** VR-1A: previous-round cert seen in time (round-0 + Origin-seen also satisfies sub-rule 1). */
+  /**
+   * VR-1A: previous-round cert seen in time (round-0 + Origin-seen also satisfies sub-rule 1).
+   * The round-0/Origin sub-case is additionally gated by an explicit bootstrap round: when
+   * {@code bootstrapRound > 0} is configured and {@code currRound < bootstrapRound} (unsigned),
+   * VR-1A is false even at round 0 (OC PR #2444 consistency with VR-2B's bootstrap gate).
+   */
   public static boolean vr1a(View view) {
     Objects.requireNonNull(view, "view");
     if (view.latestCertSeen().isEmpty()) {
-      return view.currRoundNo().equals(PerasRoundNo.ZERO);
+      if (!view.currRoundNo().equals(PerasRoundNo.ZERO)) {
+        return false;
+      }
+      return view.params().bootstrapRound().isEmpty()
+          || Long.compareUnsigned(
+                  view.currRoundNo().value(), view.params().bootstrapRound().getAsLong())
+              >= 0;
     }
     LatestCertSeen seen = view.latestCertSeen().get();
     boolean previousRound =
@@ -261,9 +272,14 @@ public final class PerasVotingRules {
     return vr1a(view) && vr1b(view);
   }
 
-  /** VR-2 cooldown-exit path: VR-2A && VR-2B. */
+  /** VR-2 cooldown-exit path under the params-derived bootstrap policy: VR-2A && VR-2B. */
   public static boolean vr2(View view) {
-    return vr2b(view) && vr2a(view);
+    return vr2(view, PerasBootstrapPolicy.fromParams(view.params()));
+  }
+
+  /** VR-2 cooldown-exit path under an explicit bootstrap policy: VR-2A && VR-2B. */
+  public static boolean vr2(View view, PerasBootstrapPolicy bootstrapPolicy) {
+    return vr2b(view, bootstrapPolicy) && vr2a(view);
   }
 
   /** Evaluate the rules under the params-derived bootstrap policy (upstream model). */

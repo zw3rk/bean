@@ -20,7 +20,6 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -33,6 +32,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Crash-safe anti-equivocation WAL for this node's own Peras votes, keyed by {@code (roundNo,
@@ -54,14 +54,17 @@ import java.util.Optional;
  * run a single active voter or an external fencing mechanism; the WAL guarantees anti-
  * equivocation only within one lock domain.
  *
- * <p><b>Recovery.</b> Opening scans the log, verifies every CRC32C, truncates a torn/corrupt
- * tail (a mid-write crash), and reloads all retained own votes, so a restarted voter re-diffuses
+ * <p><b>Recovery.</b> Opening scans the log, verifies every CRC32C, truncates only a strictly
+ * final torn tail (a mid-write crash), and fails closed with {@link IOException} — without
+ * truncating — on mid-file corruption. It reloads all retained own votes, so a restarted voter re-diffuses
  * active-round votes via {@link #activeOwnVotes(PerasRoundNo)} instead of silently withholding
  * (which could itself force a cooldown) — and can never sign a conflicting second vote.
  *
  * <p><b>Compaction.</b> {@link #compact(PerasRoundNo)} atomically rewrites survivors
  * ({@code round >= minRetainedRound}) through a temp file + {@code force(true)} + {@code
- * ATOMIC_MOVE} + parent-directory fsync.
+ * ATOMIC_MOVE} + parent-directory fsync, persisting a monotonic {@code compactedFloorRound}
+ * watermark at the head of the rewritten log; {@link #recordOwnVote} refuses any vote below
+ * that floor with {@link EquivocationPreventedException}.
  */
 public final class PerasOwnVoteWal implements AutoCloseable {
 
@@ -125,18 +128,29 @@ public final class PerasOwnVoteWal implements AutoCloseable {
   private static final int MAGIC = 0x504F5657; // "POVW"
   private static final int POOL_ID_LEN = 28;
 
+  private static final byte TYPE_WATERMARK = (byte) 0xFE;
+
   private final Path dir;
   private final Path dataPath;
   private final FileChannel lockChannel;
+  private final Path lockCanonicalPath;
   private final FileLock lock;
   private FileChannel dataChannel;
   private final Map<Key, StoredOwnVote> byKey = new LinkedHashMap<>();
+  private final AtomicBoolean tainted = new AtomicBoolean();
+  private PerasRoundNo compactedFloorRound = PerasRoundNo.ZERO;
   private boolean closed;
 
-  private PerasOwnVoteWal(Path dir, FileChannel lockChannel, FileLock lock, FileChannel dataChannel) {
+  private PerasOwnVoteWal(
+      Path dir,
+      FileChannel lockChannel,
+      Path lockCanonicalPath,
+      FileLock lock,
+      FileChannel dataChannel) {
     this.dir = dir;
     this.dataPath = dir.resolve(DATA_FILE);
     this.lockChannel = lockChannel;
+    this.lockCanonicalPath = lockCanonicalPath;
     this.lock = lock;
     this.dataChannel = dataChannel;
   }
@@ -163,30 +177,41 @@ public final class PerasOwnVoteWal implements AutoCloseable {
   public static PerasOwnVoteWal open(Path dir) throws IOException {
     Objects.requireNonNull(dir, "dir");
     Files.createDirectories(dir);
-    FileChannel lockChannel = PerasWalSupport.openLockChannel(dir, LOCK_FILE);
+    PerasWalSupport.LockRegistration registration = PerasWalSupport.openLockChannel(dir, LOCK_FILE);
+    FileChannel lockChannel = registration.channel();
     FileLock lock;
     try {
       lock = PerasWalSupport.acquireLock(lockChannel, dir.resolve(LOCK_FILE));
     } catch (IOException | RuntimeException e) {
-      lockChannel.close();
+      try {
+        lockChannel.close();
+      } catch (IOException closeFailure) {
+        e.addSuppressed(closeFailure);
+      } finally {
+        PerasWalSupport.releaseLockRegistration(registration.canonicalPath());
+      }
       throw e;
     }
     Path dataPath = dir.resolve(DATA_FILE);
-    boolean created = Files.notExists(dataPath);
     FileChannel dataChannel =
         FileChannel.open(
             dataPath, StandardOpenOption.CREATE, StandardOpenOption.READ, StandardOpenOption.WRITE);
     try {
-      PerasOwnVoteWal wal = new PerasOwnVoteWal(dir, lockChannel, lock, dataChannel);
-      if (created) {
-        PerasWalSupport.syncDir(dir);
-      }
+      PerasOwnVoteWal wal =
+          new PerasOwnVoteWal(dir, lockChannel, registration.canonicalPath(), lock, dataChannel);
+      // Unconditional once on open: fsyncs a directory entry a prior crash may have left unsynced.
+      PerasWalSupport.syncDir(dir);
       PerasWalSupport.Scan scan = PerasWalSupport.scan(dataChannel, MAGIC);
       if (scan.lastGoodOffset() < dataChannel.size()) {
         dataChannel.truncate(scan.lastGoodOffset());
         dataChannel.force(true);
       }
       for (byte[] payload : scan.payloads()) {
+        if (isWatermarkPayload(payload)) {
+          wal.compactedFloorRound =
+              maxUnsigned(wal.compactedFloorRound, new PerasRoundNo(decodeWatermark(payload)));
+          continue;
+        }
         StoredOwnVote stored;
         try {
           stored = decodePayload(payload);
@@ -195,15 +220,54 @@ public final class PerasOwnVoteWal implements AutoCloseable {
           // silently dropped into equivocation risk: fail closed at open.
           throw new IOException("peras own-vote WAL record undecodable", malformed);
         }
-        // First committed record wins; our writer never appends a conflicting second record.
-        wal.byKey.putIfAbsent(new Key(stored.roundNo(), hex(stored.poolId())), stored);
+        StoredOwnVote prev = wal.byKey.putIfAbsent(new Key(stored.roundNo(), hex(stored.poolId())), stored);
+        if (prev != null && !prev.vote().equals(stored.vote())) {
+          throw new IOException(
+              "peras own-vote WAL contains conflicting duplicate records for (round="
+                  + stored.roundNo().unsignedValue()
+                  + ", poolId=" + hex(stored.poolId()) + "); refusing to open");
+        }
       }
       return wal;
     } catch (IOException | RuntimeException e) {
-      dataChannel.close();
-      lock.close();
-      lockChannel.close();
+      closeSuppressing(e, dataChannel);
+      closeSuppressing(e, lock);
+      closeSuppressing(e, lockChannel);
+      PerasWalSupport.releaseLockRegistration(registration.canonicalPath());
       throw e;
+    }
+  }
+
+  private static void closeSuppressing(Throwable primary, AutoCloseable resource) {
+    try {
+      resource.close();
+    } catch (Exception closeFailure) {
+      primary.addSuppressed(closeFailure);
+    }
+  }
+
+  private static PerasRoundNo maxUnsigned(PerasRoundNo a, PerasRoundNo b) {
+    return a.compareTo(b) >= 0 ? a : b;
+  }
+
+  private static boolean isWatermarkPayload(byte[] payload) {
+    // Vote payloads are at least 8+1+28+voteBytes long; a 9-byte payload headed by
+    // TYPE_WATERMARK is unambiguously the compaction-floor watermark frame.
+    return payload.length == 9 && payload[0] == TYPE_WATERMARK;
+  }
+
+  private static byte[] encodeWatermark(PerasRoundNo floor) {
+    return ByteBuffer.allocate(9).put(TYPE_WATERMARK).putLong(floor.value()).array();
+  }
+
+  private static long decodeWatermark(byte[] payload) {
+    return ByteBuffer.wrap(payload, 1, 8).getLong();
+  }
+
+  private void ensureNotTainted() throws IOException {
+    if (tainted.get()) {
+      throw new IOException(
+          "peras own-vote WAL is tainted by a failed append; reopen/recovery required before further mutation");
     }
   }
 
@@ -248,7 +312,14 @@ public final class PerasOwnVoteWal implements AutoCloseable {
    */
   public synchronized StoredOwnVote recordOwnVote(byte[] poolId, PerasVote vote) throws IOException {
     ensureOpen();
+    ensureNotTainted();
     Objects.requireNonNull(vote, "vote");
+    if (vote.roundNo().compareTo(compactedFloorRound) < 0) {
+      throw new EquivocationPreventedException(
+          "refusing to record own vote for compacted round " + vote.roundNo().unsignedValue()
+              + " below durable compactedFloorRound " + compactedFloorRound.unsignedValue()
+              + ": anti-equivocation WAL");
+    }
     byte[] pool = requirePoolId(poolId);
     Key key = new Key(vote.roundNo(), hex(pool));
     StoredOwnVote existing = byKey.get(key);
@@ -263,7 +334,7 @@ public final class PerasOwnVoteWal implements AutoCloseable {
     }
     StoredOwnVote stored = new StoredOwnVote(vote.roundNo(), pool, vote);
     // Durable BEFORE visible: append + fsync, then publish. Never publish first.
-    PerasWalSupport.appendFramed(dataChannel, MAGIC, encodePayload(stored));
+    PerasWalSupport.appendFramed(dataChannel, MAGIC, encodePayload(stored), tainted);
     byKey.put(key, stored);
     return stored;
   }
@@ -295,47 +366,93 @@ public final class PerasOwnVoteWal implements AutoCloseable {
     return byKey.size();
   }
 
+  /** Durable compaction floor: own votes for rounds below it are refused (unsigned). */
+  public synchronized PerasRoundNo compactedFloorRound() {
+    ensureOpen();
+    return compactedFloorRound;
+  }
+
   /**
    * Atomically rewrite the log keeping only rounds {@code >= minRetainedRound}: temp file +
    * {@code force(true)} + atomic move + parent-directory fsync, then reopen the append channel.
+   * The rewritten log starts with a watermark frame carrying the new monotonic floor; {@code
+   * byKey} and the floor are published only after the move and directory fsync succeed.
    */
   public synchronized void compact(PerasRoundNo minRetainedRound) throws IOException {
     ensureOpen();
+    ensureNotTainted();
     Objects.requireNonNull(minRetainedRound, "minRetainedRound");
     Path tmp = dir.resolve(DATA_FILE + ".compacting");
+    PerasRoundNo newFloor = maxUnsigned(compactedFloorRound, minRetainedRound);
     List<StoredOwnVote> survivors = activeOwnVotes(minRetainedRound);
-    try (FileChannel tmpChannel =
-        FileChannel.open(
-            tmp,
-            StandardOpenOption.CREATE,
-            StandardOpenOption.TRUNCATE_EXISTING,
-            StandardOpenOption.WRITE)) {
-      for (StoredOwnVote stored : survivors) {
-        byte[] framed = PerasWalSupport.frame(MAGIC, encodePayload(stored));
-        ByteBuffer buf = ByteBuffer.wrap(framed);
-        long pos = tmpChannel.size();
-        while (buf.hasRemaining()) {
-          pos += tmpChannel.write(buf, pos);
-        }
-      }
-      tmpChannel.force(true);
-    }
-    dataChannel.close();
+    boolean moved = false;
     try {
-      try {
-        Files.move(tmp, dataPath, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-      } catch (AtomicMoveNotSupportedException notSupported) {
-        Files.move(tmp, dataPath, StandardCopyOption.REPLACE_EXISTING);
+      try (FileChannel tmpChannel =
+          FileChannel.open(
+              tmp,
+              StandardOpenOption.CREATE,
+              StandardOpenOption.TRUNCATE_EXISTING,
+              StandardOpenOption.WRITE)) {
+        long pos = 0L;
+        byte[] watermark = PerasWalSupport.frame(MAGIC, encodeWatermark(newFloor));
+        ByteBuffer wbuf = ByteBuffer.wrap(watermark);
+        while (wbuf.hasRemaining()) {
+          int written = tmpChannel.write(wbuf, pos);
+          if (written <= 0) {
+            throw new IOException("peras WAL compaction write made no progress at offset " + pos);
+          }
+          pos += written;
+        }
+        for (StoredOwnVote stored : survivors) {
+          byte[] framed = PerasWalSupport.frame(MAGIC, encodePayload(stored));
+          ByteBuffer buf = ByteBuffer.wrap(framed);
+          while (buf.hasRemaining()) {
+            int written = tmpChannel.write(buf, pos);
+            if (written <= 0) {
+              throw new IOException("peras WAL compaction write made no progress at offset " + pos);
+            }
+            pos += written;
+          }
+        }
+        tmpChannel.force(true);
       }
+      dataChannel.close();
+      // Fail closed on AtomicMoveNotSupportedException: a non-atomic fallback move can unlink
+      // the live WAL before copying, erasing all anti-equivocation history on a crash.
+      Files.move(tmp, dataPath, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+      moved = true;
       PerasWalSupport.syncDir(dir);
-    } finally {
       dataChannel =
           FileChannel.open(
               dataPath, StandardOpenOption.CREATE, StandardOpenOption.READ, StandardOpenOption.WRITE);
+      // Publish strictly after move + directory fsync succeeded.
       byKey.clear();
       for (StoredOwnVote stored : survivors) {
         byKey.put(new Key(stored.roundNo(), hex(stored.poolId())), stored);
       }
+      compactedFloorRound = newFloor;
+    } catch (IOException | RuntimeException e) {
+      if (!moved) {
+        try {
+          Files.deleteIfExists(tmp);
+        } catch (IOException cleanupFailure) {
+          e.addSuppressed(cleanupFailure);
+        }
+      }
+      if (!dataChannel.isOpen()) {
+        try {
+          dataChannel =
+              FileChannel.open(
+                  dataPath,
+                  StandardOpenOption.CREATE,
+                  StandardOpenOption.READ,
+                  StandardOpenOption.WRITE);
+        } catch (IOException reopenFailure) {
+          e.addSuppressed(reopenFailure);
+          tainted.set(true);
+        }
+      }
+      throw e;
     }
   }
 
@@ -363,7 +480,11 @@ public final class PerasOwnVoteWal implements AutoCloseable {
     } catch (IOException e) {
       if (failure == null) {
         failure = e;
+      } else {
+        failure.addSuppressed(e);
       }
+    } finally {
+      PerasWalSupport.releaseLockRegistration(lockCanonicalPath);
     }
     if (failure != null) {
       throw failure;

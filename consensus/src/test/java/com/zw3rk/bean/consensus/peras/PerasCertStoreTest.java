@@ -44,7 +44,7 @@ class PerasCertStoreTest {
       assertEquals(PerasCertStore.AddOutcome.Status.DUPLICATE_IDENTICAL, dup.status());
       assertFalse(dup.multipleWinnersInRound());
       var stored = store.cert(new PerasRoundNo(9)).orElseThrow();
-      assertEquals(4242L, stored.arrivalNanos());
+      assertEquals(4242L, stored.arrivalRelativeNanos());
       assertEquals(1, store.size());
       assertEquals(Set.of(new PerasRoundNo(9)), store.certIds());
       assertEquals(9L, store.latestCertSeen().orElseThrow().roundNo().value());
@@ -127,8 +127,8 @@ class PerasCertStoreTest {
       assertEquals(before, store.weightSnapshot());
       assertEquals(before.fingerprint(), store.weightSnapshot().fingerprint());
       assertEquals(Set.of(new PerasRoundNo(1), new PerasRoundNo(2)), store.certIds());
-      assertEquals(111L, store.cert(new PerasRoundNo(1)).orElseThrow().arrivalNanos());
-      assertEquals(222L, store.cert(new PerasRoundNo(2)).orElseThrow().arrivalNanos());
+      assertEquals(111L, store.cert(new PerasRoundNo(1)).orElseThrow().arrivalRelativeNanos());
+      assertEquals(222L, store.cert(new PerasRoundNo(2)).orElseThrow().arrivalRelativeNanos());
       assertTrue(store.immTipKnown());
       assertEquals(50L, store.immTipSlot());
     }

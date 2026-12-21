@@ -158,16 +158,19 @@ class PerasVoteStoreTest {
   }
 
   @Test
-  void immTipGcDropsSettledPointsInRetainedRounds() {
+  void immTipGcEvictsWholeRoundsOnly() {
+    // H-5 whole-round eviction (upstream PerasVoteDB/Impl.hs): a partial immTip prune must NOT
+    // drop individual votes inside a live round (that erased equivocation memory).
     var store = store(100, 100, 1000, 20);
     assertEquals(PerasVoteStore.Admission.ADMITTED,
         store.admit(PerasP3TestSupport.vote(20, 500, 1, 121)));
     assertEquals(PerasVoteStore.Admission.ADMITTED,
         store.admit(PerasP3TestSupport.vote(20, 900, 2, 122)));
-    store.pruneStrictlyBefore(501L); // 500 < 501 dropped; 900 kept
-    assertEquals(1, store.size());
-    assertEquals(1, store.votesForRound(new PerasRoundNo(20)).size());
-    assertEquals(2, store.votesForRound(new PerasRoundNo(20)).get(0).seatIndex());
+    store.pruneStrictlyBefore(501L); // 500 < 501 but max targeted 900 >= 501: round retained whole
+    assertEquals(2, store.size());
+    assertEquals(2, store.votesForRound(new PerasRoundNo(20)).size());
+    store.pruneStrictlyBefore(901L); // max targeted 900 < 901: whole round evicted
+    assertEquals(0, store.size());
   }
 
   @Test

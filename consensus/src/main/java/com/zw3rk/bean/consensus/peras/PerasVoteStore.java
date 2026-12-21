@@ -16,14 +16,19 @@
  */
 package com.zw3rk.bean.consensus.peras;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.NavigableMap;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 
 /**
@@ -37,16 +42,21 @@ import java.util.function.Function;
  *       [minAdmissibleRound, currentRound + 1]} — a peer can therefore never pin a vote at a slot
  *       ({@code Long.MAX_VALUE} included) that immTip-based GC would wait forever to reach.</li>
  *   <li><b>GC is by round age AND immTip.</b> {@link #gc(PerasRoundNo, long)} drops rounds older
- *       than {@code currentRound - retainedRounds} regardless of immTip progress, plus points
- *       strictly below {@code immTipSlot}.</li>
+ *       than {@code currentRound - retainedRounds} regardless of immTip progress, plus whole
+ *       rounds whose maximum targeted slot is strictly below the (monotonic) {@code immTipSlot}
+ *       — upstream {@code PerasVoteDB/Impl.hs} parity; never individual votes inside a live
+ *       round, which would erase that round's equivocation memory.</li>
  *   <li><b>Hard caps.</b> Per-round and total vote caps refuse excess admissions instead of
  *       growing without bound under a peer flood.</li>
  * </ol>
  *
  * <p>Cryptographic validation is the caller's job before admission (Wave P4 pipeline); this store
  * owns the pre-crypto admission bounds, dedup, and equivocation bookkeeping. An equivocating peer
- * (same {@code (round, seat)}, different vote) is recorded in {@link #equivocations()} and the
- * later vote is refused from quorum — never an exception, never a crash.
+ * (same {@code (round, seat)}, different vote) is recorded in {@link #equivocations()} (deduplicated
+ * by {@code (round, seat)}, detail list bounded to {@value #MAX_RETAINED_EQUIVOCATIONS} entries,
+ * exact total in {@link #equivocationCount()}) and the later vote is refused from quorum — never
+ * an exception, never a crash. {@link #preCheck(PerasVote)} exposes the same admission decision
+ * read-only, for Wave P4 pre-crypto filtering.
  */
 public final class PerasVoteStore {
 
@@ -78,9 +88,14 @@ public final class PerasVoteStore {
   private final long retainedRounds;
   private final int maxVotesPerRound;
   private final int maxTotalVotes;
+  /** Maximum retained equivocation details (exact total is counted separately). */
+  static final int MAX_RETAINED_EQUIVOCATIONS = 256;
+
   private final NavigableMap<PerasRoundNo, Map<Integer, PerasVote>> byRound = new TreeMap<>();
   private final Map<SeatKey, PerasVote> bySeat = new LinkedHashMap<>();
-  private final List<Equivocation> equivocations = new ArrayList<>();
+  private final Deque<Equivocation> equivocations = new ArrayDeque<>();
+  private final Set<SeatKey> equivocatedSeats = new HashSet<>();
+  private final AtomicLong equivocationCount = new AtomicLong();
   private PerasRoundNo currentRound;
   private long lastImmTipSlot = 0L;
   private int totalVotes;
@@ -144,14 +159,28 @@ public final class PerasVoteStore {
    */
   public synchronized Admission admit(PerasVote vote) {
     Objects.requireNonNull(vote, "vote");
+    return evaluateLocked(vote, true);
+  }
+
+  /**
+   * Read-only admission preview (window + context + future-slot + dedup/equivocation + caps)
+   * without mutating any state — the Wave P4 pre-crypto filter: spam is refused before BLS
+   * pairings without risking unauthenticated cap exhaustion or equivocation-record growth.
+   */
+  public synchronized Admission preCheck(PerasVote vote) {
+    Objects.requireNonNull(vote, "vote");
+    return evaluateLocked(vote, false);
+  }
+
+  private Admission evaluateLocked(PerasVote vote, boolean mutate) {
     PerasRoundNo round = vote.roundNo();
-    // Round window first (cheap, pre-crypto order): [minAdmissible, current + 1].
-    long nextRound = currentRound.value() == Long.MAX_VALUE ? Long.MAX_VALUE : currentRound.value() + 1;
-    // Unsigned +1: values >= 2^63 wrap in signed terms; compare via PerasRoundNo ordering.
+    // Round window first (cheap, pre-crypto order): [minAdmissible, current + 1], unsigned.
+    // At currentRound == 2^64-1 (-1L) no next round exists; otherwise current+1 wraps in
+    // signed terms at Long.MAX_VALUE (2^63-1 -> Long.MIN_VALUE == 2^63), which is the correct
+    // unsigned successor — no clamping.
     boolean afterNext =
-        currentRound.value() == -1L // 2^64-1: no admissible next round exists
-            ? true
-            : round.compareTo(new PerasRoundNo(nextRound)) > 0;
+        currentRound.value() != -1L
+            && round.compareTo(new PerasRoundNo(currentRound.value() + 1L)) > 0;
     if (round.compareTo(minAdmissibleRound()) < 0 || afterNext) {
       return Admission.REJECTED_ROUND_OUT_OF_WINDOW;
     }
@@ -160,6 +189,9 @@ public final class PerasVoteStore {
       return Admission.REJECTED_NO_CONTEXT;
     }
     PerasEpochContextResolver.BoundedContext context = contextOpt.get();
+    if (!context.contains(round)) {
+      return Admission.REJECTED_NO_CONTEXT;
+    }
     if (vote.boostedBlock().point().isPresent()) {
       long boostedSlot = vote.boostedBlock().point().get().slot();
       long roundStart;
@@ -178,7 +210,9 @@ public final class PerasVoteStore {
       if (existing.equals(vote)) {
         return Admission.DUPLICATE_IDENTICAL;
       }
-      equivocations.add(new Equivocation(round, vote.seatIndex(), existing, vote));
+      if (mutate) {
+        recordEquivocationLocked(new Equivocation(round, vote.seatIndex(), existing, vote));
+      }
       return Admission.EQUIVOCATION_RECORDED;
     }
     Map<Integer, PerasVote> roundVotes = byRound.get(round);
@@ -188,6 +222,9 @@ public final class PerasVoteStore {
     }
     if (totalVotes >= maxTotalVotes) {
       return Admission.REJECTED_TOTAL_CAP;
+    }
+    if (!mutate) {
+      return Admission.ADMITTED; // preview only: would be admitted, nothing stored
     }
     if (roundVotes == null) {
       roundVotes = new LinkedHashMap<>();
@@ -199,8 +236,24 @@ public final class PerasVoteStore {
     return Admission.ADMITTED;
   }
 
+  private void recordEquivocationLocked(Equivocation equivocation) {
+    SeatKey seatKey = new SeatKey(equivocation.roundNo(), equivocation.seatIndex());
+    if (!equivocatedSeats.add(seatKey)) {
+      return; // dedup by (round, seat): replays do not grow the list or the counter
+    }
+    equivocationCount.incrementAndGet();
+    equivocations.addLast(equivocation);
+    while (equivocations.size() > MAX_RETAINED_EQUIVOCATIONS) {
+      equivocations.pollFirst();
+    }
+  }
+
   private void gcLocked(long immTipSlot) {
-    lastImmTipSlot = immTipSlot;
+    // Monotonic immTip: stale/regressing calls never move the settled tip backwards.
+    if (Long.compareUnsigned(immTipSlot, lastImmTipSlot) > 0) {
+      lastImmTipSlot = immTipSlot;
+    }
+    long effectiveImmTip = lastImmTipSlot;
     PerasRoundNo minRound = minAdmissibleRound();
     List<PerasRoundNo> dropRounds = new ArrayList<>();
     for (Map.Entry<PerasRoundNo, Map<Integer, PerasVote>> entry : byRound.entrySet()) {
@@ -210,21 +263,21 @@ public final class PerasVoteStore {
         dropRounds.add(round);
         continue;
       }
-      // immTip arm: drop points strictly below the settled tip within retained rounds.
-      List<Integer> dropSeats = new ArrayList<>();
-      for (Map.Entry<Integer, PerasVote> voteEntry : entry.getValue().entrySet()) {
-        PerasBoostedBlock boosted = voteEntry.getValue().boostedBlock();
-        if (boosted.point().isPresent()
-            && Long.compareUnsigned(boosted.point().get().slot(), immTipSlot) < 0) {
-          dropSeats.add(voteEntry.getKey());
+      // immTip arm (upstream PerasVoteDB/Impl.hs): evict the WHOLE round only when every
+      // targeted point in it is settled (max targeted slot < immTip). Partial eviction inside
+      // a live round would erase equivocation memory for seats settling at different slots.
+      boolean hasPoint = false;
+      long maxTargetedSlot = 0L;
+      for (PerasVote vote : entry.getValue().values()) {
+        if (vote.boostedBlock().point().isPresent()) {
+          long slot = vote.boostedBlock().point().get().slot();
+          if (!hasPoint || Long.compareUnsigned(slot, maxTargetedSlot) > 0) {
+            maxTargetedSlot = slot;
+          }
+          hasPoint = true;
         }
       }
-      for (int seat : dropSeats) {
-        entry.getValue().remove(seat);
-        bySeat.remove(new SeatKey(round, seat));
-        totalVotes--;
-      }
-      if (entry.getValue().isEmpty()) {
+      if (hasPoint && Long.compareUnsigned(maxTargetedSlot, effectiveImmTip) < 0) {
         dropRounds.add(round);
       }
     }
@@ -236,12 +289,16 @@ public final class PerasVoteStore {
           bySeat.remove(new SeatKey(round, seat));
         }
       }
+      // Expired round: its equivocation detail/dedup state goes with it.
+      equivocations.removeIf(e -> e.roundNo().equals(round));
+      equivocatedSeats.removeIf(k -> k.roundNo().equals(round));
     }
   }
 
   /**
-   * GC by BOTH round age ({@code round < currentRound - retainedRounds}) and immTip ({@code
-   * boosted slot < immTipSlot}). Round-age eviction fires even when immTip does not advance.
+   * GC by BOTH round age ({@code round < currentRound - retainedRounds}) and immTip (whole
+   * rounds whose max targeted slot is {@code < immTipSlot}). Round-age eviction fires even
+   * when immTip does not advance.
    */
   public synchronized void gc(PerasRoundNo currentRoundArg, long immTipSlot) {
     Objects.requireNonNull(currentRoundArg, "currentRoundArg");
@@ -280,12 +337,15 @@ public final class PerasVoteStore {
    * Accumulated vote weight for {@code (round, boostedBlock)} under a caller-supplied weighting
    * (e.g. {@code vote -> committeeWeight} from the verified vote results — the Wave P4/P5 seam).
    */
-  public synchronized PerasRational accumulatedWeight(
+  public PerasRational accumulatedWeight(
       PerasRoundNo roundNo, PerasBoostedBlock boostedBlock, Function<PerasVote, PerasRational> weightOf) {
     Objects.requireNonNull(weightOf, "weightOf");
+    // Snapshot under lock (votesFor is synchronized), then apply the caller's weightOf
+    // strictly OUTSIDE the lock — never run foreign code holding the store lock.
+    List<PerasVote> votes = votesFor(roundNo, boostedBlock);
     java.math.BigInteger num = java.math.BigInteger.ZERO;
     java.math.BigInteger den = java.math.BigInteger.ONE;
-    for (PerasVote vote : votesFor(roundNo, boostedBlock)) {
+    for (PerasVote vote : votes) {
       PerasRational w = weightOf.apply(vote);
       if (w != null) {
         num = num.multiply(w.denominator()).add(w.numerator().multiply(den));
@@ -300,9 +360,14 @@ public final class PerasVoteStore {
     return new PerasRational(num, den);
   }
 
-  /** Recorded peer equivocations (first vote kept in quorum, conflicting vote refused). */
+  /** Recorded peer equivocations (bounded detail ring; first vote kept in quorum). */
   public synchronized List<Equivocation> equivocations() {
     return List.copyOf(equivocations);
+  }
+
+  /** Exact total distinct {@code (round, seat)} equivocations observed (metric surface). */
+  public long equivocationCount() {
+    return equivocationCount.get();
   }
 
   public synchronized int size() {
