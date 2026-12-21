@@ -194,10 +194,15 @@ public final class ObjectDiffusionInbound<I, O> {
     while (true) {
       if (terminateRequested.getAsBoolean()) {
         drain();
-        try {
-          send(new ObjectDiffusion.Done<>());
-        } catch (MuxException peerGone) {
-          // Nothing left to notify.
+        // NEW HIGH-1: never send MsgDone while the server still holds agency. If drain()
+        // timed out on shortWait, receiveFor closed the mux and the channel is no longer
+        // open — sending [5] then would be an out-of-state message on a dead agency.
+        if (channel.isOpen()) {
+          try {
+            send(new ObjectDiffusion.Done<>());
+          } catch (MuxException peerGone) {
+            // Nothing left to notify.
+          }
         }
         return;
       }
@@ -440,9 +445,20 @@ public final class ObjectDiffusionInbound<I, O> {
    * replies, so a peer that goes silent on 16/17 while answering KeepAlive cannot park us.
    */
   private ObjectDiffusion<I, O> receiveFor(Expected<I> head) {
-    if (head instanceof Expected.Ids<?> ids && ids.blocking()) {
-      return channel.receive(codec::decode);
+    try {
+      if (head instanceof Expected.Ids<?> ids && ids.blocking()) {
+        return channel.receive(codec::decode);
+      }
+      return channel.receive(codec::decode, shortWaitNanos);
+    } catch (MuxException e) {
+      // NEW HIGH-1 (mirroring TxSubmission2Server): a shortWait timeout leaves the channel
+      // and mux OPEN with an unread, pinned channel. If we are still open it was a timeout
+      // rather than teardown — close the mux so the unresponsive peer is torn down instead
+      // of leaking the channel on a live bearer.
+      if (channel.isOpen()) {
+        channel.mux().close();
+      }
+      throw e;
     }
-    return channel.receive(codec::decode, shortWaitNanos);
   }
 }

@@ -184,4 +184,39 @@ class PerasVoteStoreTest {
         new PerasRoundNo(20), boostedBlock, v -> PerasRational.of(1, 3));
     assertEquals(PerasRational.of(2, 3), total);
   }
+
+  @Test
+  void closeWakesBlockedAwaitVotesAfterCleanly() throws Exception {
+    var store = store(10, 100, 1000, 20);
+    java.util.concurrent.atomic.AtomicReference<Object> result =
+        new java.util.concurrent.atomic.AtomicReference<>();
+    java.util.concurrent.atomic.AtomicReference<Throwable> failure =
+        new java.util.concurrent.atomic.AtomicReference<>();
+    Thread waiter =
+        Thread.ofVirtual()
+            .name("vote-close-waiter")
+            .uncaughtExceptionHandler((th, e) -> failure.compareAndSet(null, e))
+            .start(
+                () -> {
+                  try {
+                    result.set(store.awaitVotesAfter(0, 10));
+                  } catch (InterruptedException interrupted) {
+                    failure.compareAndSet(null, interrupted);
+                  }
+                });
+    // Give the waiter time to park inside awaitVotesAfter.
+    long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+    while (waiter.getState() != Thread.State.WAITING && System.nanoTime() < deadline) {
+      Thread.sleep(5);
+    }
+    store.close();
+    waiter.join(java.util.concurrent.TimeUnit.SECONDS.toMillis(5));
+    assertEquals(Thread.State.TERMINATED, waiter.getState(), "close must wake the waiter");
+    assertEquals(null, failure.get(), "close wakeup must be clean, never a throw");
+    assertTrue(
+        result.get() instanceof java.util.NavigableMap<?, ?>
+            && ((java.util.NavigableMap<?, ?>) result.get()).isEmpty(),
+        "woken waiter returns empty, got: " + result.get());
+    assertTrue(store.awaitVotesAfter(0, 10).isEmpty(), "post-close await returns promptly");
+  }
 }

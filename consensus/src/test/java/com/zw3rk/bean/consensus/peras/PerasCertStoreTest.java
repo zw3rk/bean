@@ -26,6 +26,7 @@ import java.nio.file.StandardOpenOption;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 class PerasCertStoreTest {
@@ -169,6 +170,35 @@ class PerasCertStoreTest {
       var failure = org.junit.jupiter.api.Assertions.assertThrows(
           PerasOwnVoteWal.SingleWriterLockException.class, () -> PerasCertStore.open(dir, PARAMS));
       assertTrue(failure.getMessage().contains("peras-cert-store.lock"));
+    }
+  }
+
+  @Test
+  @Timeout(60)
+  void hasKnownRoundCoversPrunedSummaryAndFloorRounds(@TempDir Path dir) throws Exception {
+    try (var store = PerasCertStore.open(dir, PARAMS)) {
+      // M-6: live round is known.
+      store.addCert(PerasP3TestSupport.cert(1, 100, 61), 1L);
+      store.addCert(PerasP3TestSupport.cert(2, 200, 62), 2L);
+      assertTrue(store.hasKnownRound(new PerasRoundNo(1)));
+      assertFalse(store.hasKnownRound(new PerasRoundNo(99)));
+      // Prune round 1 into the retained summary window: still known (summary).
+      store.pruneStrictlyBefore(150L);
+      assertTrue(store.hasKnownRound(new PerasRoundNo(1)), "pruned summary round is known");
+      assertTrue(store.hasKnownRound(new PerasRoundNo(2)), "live round is known");
+      assertFalse(store.hasKnownRound(new PerasRoundNo(99)), "never-seen round stays unknown");
+    }
+    // Floor: overflow the 256-entry summary window so the evicted minimum rounds are
+    // covered only by the pruned floor watermark — still known.
+    try (var store = PerasCertStore.open(dir.resolve("floor"), PARAMS)) {
+      for (long round = 1; round <= 300; round++) {
+        store.addCert(PerasP3TestSupport.cert(round, 99 + round, (byte) round), round);
+      }
+      store.pruneStrictlyBefore(1000L); // every slot < 1000 pruned to summaries, window overflows
+      assertTrue(store.hasKnownRound(new PerasRoundNo(1)), "floor-covered round is known");
+      assertTrue(store.hasKnownRound(new PerasRoundNo(150)), "summary/floor round is known");
+      assertTrue(store.hasKnownRound(new PerasRoundNo(300)), "latest pruned round is known");
+      assertFalse(store.hasKnownRound(new PerasRoundNo(301)), "round above everything is unknown");
     }
   }
 }

@@ -28,6 +28,7 @@ import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.StreamBearer;
 import com.zw3rk.bean.network.protocols.ProtocolViolation;
+import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.ProtocolViolationType;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -473,5 +474,91 @@ final class ObjectDiffusionProtocolErrorsTest {
     client.join(TimeUnit.SECONDS.toMillis(5));
     assertEquals(Thread.State.TERMINATED, client.getState(), "shortWait must end the wait");
     assertEquals(null, error.get(), "a shortWait timeout is a clean mux end, not a violation");
+    // NEW HIGH-1: the timeout must tear the connection down (no pinned unread channel).
+    assertTrue(clientMux.isClosed(), "shortWait timeout must close the client mux");
+  }
+
+  @Test
+  @Timeout(20)
+  void drainShortWaitTimeoutSendsNoMsgDone() throws Exception {
+    connect();
+    AtomicReference<Throwable> error = new AtomicReference<>();
+    java.util.concurrent.atomic.AtomicBoolean terminate =
+        new java.util.concurrent.atomic.AtomicBoolean(false);
+    ObjectDiffusionInbound<Long, Long> inbound =
+        new ObjectDiffusionInbound<Long, Long>(
+            clientChannel(),
+            CODEC,
+            new ObjectDiffusion.Caps(10, 10, 10),
+            sink(),
+            "rogue-server",
+            violations,
+            terminate::get,
+            300_000_000L);
+    Thread client =
+        Thread.ofVirtual()
+            .name("rogue-test-inbound-drain-timeout")
+            .uncaughtExceptionHandler((th, e) -> error.compareAndSet(null, e))
+            .start(inbound::run);
+    assertInstanceOf(ObjectDiffusion.Init.class, recvServer());
+    recvServer(); // blocking ids request
+    sendServer(new ObjectDiffusion.ReplyObjectIds<>(List.of(1L)));
+    assertInstanceOf(ObjectDiffusion.RequestObjects.class, recvServer()); // [1]
+    recvServer(); // pipelined ids request — its reply is now owed during drain()
+    terminate.set(true);
+    sendServer(new ObjectDiffusion.ReplyObjects<>(List.of(1L))); // collected, then drain() waits
+    client.join(TimeUnit.SECONDS.toMillis(5));
+    assertEquals(Thread.State.TERMINATED, client.getState(), "drain timeout must end the driver");
+    assertTrue(clientMux.isClosed(), "drain shortWait timeout must close the mux (NEW HIGH-1)");
+    // Zero MsgDone ([5]): the server must observe teardown, never a Done message, because
+    // the server still held agency (the drained ids reply never arrived).
+    try {
+      ObjectDiffusion<Long, Long> stray =
+          serverChannel().receive(CODEC::decode, 500_000_000L);
+      fail("expected teardown during drain, got stray message (MsgDone?): " + stray);
+    } catch (com.zw3rk.bean.network.mux.MuxException expected) {
+      // teardown observed — no MsgDone was sent
+    }
+  }
+
+  @Test
+  @Timeout(20)
+  void drainRejectsOutOfStateReply() throws Exception {
+    connect();
+    AtomicReference<Throwable> error = new AtomicReference<>();
+    java.util.concurrent.atomic.AtomicBoolean terminate =
+        new java.util.concurrent.atomic.AtomicBoolean(false);
+    ObjectDiffusionInbound<Long, Long> inbound =
+        new ObjectDiffusionInbound<Long, Long>(
+            clientChannel(),
+            CODEC,
+            new ObjectDiffusion.Caps(10, 10, 10),
+            sink(),
+            "rogue-server",
+            violations,
+            terminate::get,
+            5_000_000_000L);
+    Thread client =
+        Thread.ofVirtual()
+            .name("rogue-test-inbound-drain-outofstate")
+            .uncaughtExceptionHandler((th, e) -> error.compareAndSet(null, e))
+            .start(inbound::run);
+    assertInstanceOf(ObjectDiffusion.Init.class, recvServer());
+    recvServer(); // blocking ids request
+    sendServer(new ObjectDiffusion.ReplyObjectIds<>(List.of(1L)));
+    assertInstanceOf(ObjectDiffusion.RequestObjects.class, recvServer()); // [1]
+    recvServer(); // pipelined ids request
+    terminate.set(true);
+    sendServer(new ObjectDiffusion.ReplyObjects<>(List.of(1L))); // collected -> drain() next
+    // drain() owes MsgReplyObjectIds for the pipelined ids request; a second
+    // MsgReplyObjects is out of state and must be rejected (M-5).
+    sendServer(new ObjectDiffusion.ReplyObjects<>(List.of(1L)));
+    client.join(TimeUnit.SECONDS.toMillis(10));
+    assertEquals(Thread.State.TERMINATED, client.getState());
+    Throwable thrown = error.get();
+    assertInstanceOf(ProtocolException.class, thrown, "driver threw: " + thrown);
+    assertEquals(1, violations.total(), "exactly one violation recorded: " + recordedViolations);
+    assertEquals(1, violations.count(ProtocolViolationType.PROTOCOL_STATE));
+    assertTrue(clientMux.isClosed(), "out-of-state drain reply tears the connection down");
   }
 }

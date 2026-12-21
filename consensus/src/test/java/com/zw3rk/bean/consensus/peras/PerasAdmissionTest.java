@@ -491,6 +491,58 @@ final class PerasAdmissionTest {
 
   @Test
   @Timeout(30)
+  void replayedCertConflictDedupesPreCryptoWithNoExtraMetric() throws Exception {
+    Harness h = harness(10, 0);
+    PerasCert canonical = certAt(5, (byte) 0x11);
+    PerasCert conflicting = certAt(5, (byte) 0x99);
+    assertEquals(PerasObjectAdmission.Outcome.ADMITTED_CERT, h.admission().admitCert("peer", canonical));
+    int cryptoAfterCanonical = h.certCrypto().get();
+    assertEquals(
+        PerasObjectAdmission.Outcome.DUPLICATE_WINNER, h.admission().admitCert("peer", conflicting));
+    assertEquals(1, h.metrics().duplicateWinnerAlerts(), "first valid conflict counted once");
+    assertEquals(cryptoAfterCanonical + 1, h.certCrypto().get(), "first conflict proves itself");
+    // M-3 / NEW LOW-2: replaying the SAME conflict is deduped pre-crypto (0 extra crypto),
+    // refused as a duplicate, and must not increment the metric again.
+    assertEquals(
+        PerasObjectAdmission.Outcome.REJECTED_DUPLICATE, h.admission().admitCert("peer", conflicting));
+    assertEquals(cryptoAfterCanonical + 1, h.certCrypto().get(), "replay must cost zero crypto");
+    assertEquals(1, h.metrics().duplicateWinnerAlerts(), "replay must not re-count the alert");
+    assertEquals(1, h.certs().duplicateWinnerCount());
+    // Store-level: a direct replay reports newlyRecorded=false.
+    PerasCertStore.AddOutcome replay = h.certs().addCert(conflicting, 7L);
+    assertEquals(PerasCertStore.AddOutcome.Status.DUPLICATE_WINNER, replay.status());
+    assertFalse(replay.newlyRecorded(), "replayed conflict is not newly recorded");
+  }
+
+  @Test
+  @Timeout(30)
+  void replayedVoteEquivocationDedupesPreCryptoWithNoExtraMetric() throws Exception {
+    Harness h = harness(10, 0);
+    PerasCommittee committee = PerasP1TestSupport.committee();
+    PerasVote first = persistentVote(committee, 0, 5, boostedAt(0));
+    byte[] otherHash = new byte[32];
+    java.util.Arrays.fill(otherHash, (byte) 0xCC);
+    PerasVote conflicting =
+        persistentVote(committee, 0, 5, PerasBoostedBlock.ofPoint(0, otherHash));
+    assertEquals(PerasObjectAdmission.Outcome.ADMITTED_VOTE, h.admission().admitVote("peer", first));
+    int cryptoAfterFirst = h.voteCrypto().get();
+    assertEquals(
+        PerasObjectAdmission.Outcome.EQUIVOCATION_RECORDED, h.admission().admitVote("peer", conflicting));
+    assertEquals(1, h.metrics().voteEquivocations(), "first equivocation counted once");
+    assertEquals(cryptoAfterFirst + 1, h.voteCrypto().get());
+    // M-3 / NEW LOW-2: replay dedupes pre-crypto with no extra metric increment.
+    assertEquals(
+        PerasObjectAdmission.Outcome.REJECTED_DUPLICATE, h.admission().admitVote("peer", conflicting));
+    assertEquals(cryptoAfterFirst + 1, h.voteCrypto().get(), "replay must cost zero crypto");
+    assertEquals(1, h.metrics().voteEquivocations(), "replay must not re-count");
+    assertEquals(1, h.votes().equivocationCount());
+    PerasVoteStore.AdmitOutcome replay = h.votes().admitOutcome(conflicting);
+    assertEquals(PerasVoteStore.Admission.EQUIVOCATION_RECORDED, replay.admission());
+    assertFalse(replay.newlyRecorded(), "replayed equivocation is not newly recorded");
+  }
+
+  @Test
+  @Timeout(30)
   void closedCertStoreRejectsAsStoreOutcomeNeverThrows() throws Exception {
     Harness h = harness(10, 0);
     h.certs().close();

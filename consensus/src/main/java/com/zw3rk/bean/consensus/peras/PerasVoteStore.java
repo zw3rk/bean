@@ -82,6 +82,18 @@ public final class PerasVoteStore {
     REJECTED_TOTAL_CAP
   }
 
+  /**
+   * Outcome of {@link #admitOutcome(PerasVote)}: the {@link Admission} plus, for {@code
+   * EQUIVOCATION_RECORDED}, whether THIS call newly recorded the equivocation (NEW LOW-2) —
+   * a deduped replay returns {@code newlyRecorded=false} so callers count metrics exactly
+   * once per store-recorded equivocation, with no cross-thread count comparison.
+   */
+  public record AdmitOutcome(Admission admission, boolean newlyRecorded) {
+    public AdmitOutcome {
+      Objects.requireNonNull(admission, "admission");
+    }
+  }
+
   private record SeatKey(PerasRoundNo roundNo, int seatIndex) {}
 
   private final ContextResolver contextResolver;
@@ -168,6 +180,12 @@ public final class PerasVoteStore {
    */
   public synchronized Admission admit(PerasVote vote) {
     Objects.requireNonNull(vote, "vote");
+    return evaluateLocked(vote, true).admission();
+  }
+
+  /** As {@link #admit(PerasVote)} but also reporting whether an equivocation was newly recorded. */
+  public synchronized AdmitOutcome admitOutcome(PerasVote vote) {
+    Objects.requireNonNull(vote, "vote");
     return evaluateLocked(vote, true);
   }
 
@@ -188,7 +206,7 @@ public final class PerasVoteStore {
         return Admission.DUPLICATE_IDENTICAL;
       }
     }
-    return evaluateLocked(vote, false);
+    return evaluateLocked(vote, false).admission();
   }
 
   /** Close the store: wake every {@link #awaitVotesAfter} waiter (they return empty). Idempotent. */
@@ -202,7 +220,7 @@ public final class PerasVoteStore {
     return closed;
   }
 
-  private Admission evaluateLocked(PerasVote vote, boolean mutate) {
+  private AdmitOutcome evaluateLocked(PerasVote vote, boolean mutate) {
     PerasRoundNo round = vote.roundNo();
     // Round window first (cheap, pre-crypto order): [minAdmissible, current + 1], unsigned.
     // At currentRound == 2^64-1 (-1L) no next round exists; otherwise current+1 wraps in
@@ -212,15 +230,15 @@ public final class PerasVoteStore {
         currentRound.value() != -1L
             && round.compareTo(new PerasRoundNo(currentRound.value() + 1L)) > 0;
     if (round.compareTo(minAdmissibleRound()) < 0 || afterNext) {
-      return Admission.REJECTED_ROUND_OUT_OF_WINDOW;
+      return new AdmitOutcome(Admission.REJECTED_ROUND_OUT_OF_WINDOW, false);
     }
     Optional<PerasEpochContextResolver.BoundedContext> contextOpt = contextResolver.resolve(round);
     if (contextOpt.isEmpty()) {
-      return Admission.REJECTED_NO_CONTEXT;
+      return new AdmitOutcome(Admission.REJECTED_NO_CONTEXT, false);
     }
     PerasEpochContextResolver.BoundedContext context = contextOpt.get();
     if (!context.contains(round)) {
-      return Admission.REJECTED_NO_CONTEXT;
+      return new AdmitOutcome(Admission.REJECTED_NO_CONTEXT, false);
     }
     if (vote.boostedBlock().point().isPresent()) {
       long boostedSlot = vote.boostedBlock().point().get().slot();
@@ -230,33 +248,34 @@ public final class PerasVoteStore {
       } catch (RuntimeException uncomputable) {
         // L-3 alignment: an uncomputable round-start (unsigned overflow or out-of-context) is
         // fail-closed future-slot in the vote store, admission and cert verifier alike.
-        return Admission.REJECTED_FUTURE_SLOT;
+        return new AdmitOutcome(Admission.REJECTED_FUTURE_SLOT, false);
       }
       if (Long.compareUnsigned(boostedSlot, roundStart) > 0) {
-        return Admission.REJECTED_FUTURE_SLOT;
+        return new AdmitOutcome(Admission.REJECTED_FUTURE_SLOT, false);
       }
     }
     SeatKey seatKey = new SeatKey(round, vote.seatIndex());
     PerasVote existing = bySeat.get(seatKey);
     if (existing != null) {
       if (existing.equals(vote)) {
-        return Admission.DUPLICATE_IDENTICAL;
+        return new AdmitOutcome(Admission.DUPLICATE_IDENTICAL, false);
       }
+      boolean newly = false;
       if (mutate) {
-        recordEquivocationLocked(new Equivocation(round, vote.seatIndex(), existing, vote));
+        newly = recordEquivocationLocked(new Equivocation(round, vote.seatIndex(), existing, vote));
       }
-      return Admission.EQUIVOCATION_RECORDED;
+      return new AdmitOutcome(Admission.EQUIVOCATION_RECORDED, newly);
     }
     Map<Integer, PerasVote> roundVotes = byRound.get(round);
     int inRound = roundVotes == null ? 0 : roundVotes.size();
     if (inRound >= maxVotesPerRound) {
-      return Admission.REJECTED_PER_ROUND_CAP;
+      return new AdmitOutcome(Admission.REJECTED_PER_ROUND_CAP, false);
     }
     if (totalVotes >= maxTotalVotes) {
-      return Admission.REJECTED_TOTAL_CAP;
+      return new AdmitOutcome(Admission.REJECTED_TOTAL_CAP, false);
     }
     if (!mutate) {
-      return Admission.ADMITTED; // preview only: would be admitted, nothing stored
+      return new AdmitOutcome(Admission.ADMITTED, false); // preview only
     }
     if (roundVotes == null) {
       roundVotes = new LinkedHashMap<>();
@@ -267,19 +286,21 @@ public final class PerasVoteStore {
     totalVotes++;
     ticketIndex.put(++lastTicketNo, seatKey);
     notifyAll(); // release awaitVotesAfter waiters
-    return Admission.ADMITTED;
+    return new AdmitOutcome(Admission.ADMITTED, false);
   }
 
-  private void recordEquivocationLocked(Equivocation equivocation) {
+  /** @return {@code true} iff newly recorded (NEW LOW-2). */
+  private boolean recordEquivocationLocked(Equivocation equivocation) {
     SeatKey seatKey = new SeatKey(equivocation.roundNo(), equivocation.seatIndex());
     if (!equivocatedSeats.add(seatKey)) {
-      return; // dedup by (round, seat): replays do not grow the list or the counter
+      return false; // dedup by (round, seat): replays do not grow the list or the counter
     }
     equivocationCount.incrementAndGet();
     equivocations.addLast(equivocation);
     while (equivocations.size() > MAX_RETAINED_EQUIVOCATIONS) {
       equivocations.pollFirst();
     }
+    return true;
   }
 
   private void gcLocked(long immTipSlot) {

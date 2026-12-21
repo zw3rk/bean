@@ -144,7 +144,7 @@ public final class ObjectDiffusionOutbound<I, O> {
    */
   public void run() {
     // C-3: peer/mux disconnect closes the channel -> interrupt this thread out of the pool
-    // await (the store monitors cannot be woken by channel close alone alone). Unregistered on exit.
+    // await (the store monitors cannot be woken by channel close alone). Unregistered on exit.
     AutoCloseable closeHandle = channel.onClose(Thread.currentThread()::interrupt);
     try {
       runLoop();

@@ -129,7 +129,13 @@ public final class PerasCertStore implements AutoCloseable {
    * the pruned floor, <em>beyond</em> the retained summary window (only the floor watermark
    * survives, so {@code null}).
    */
-  public record AddOutcome(Status status, PerasCert canonicalCert, boolean multipleWinnersInRound) {
+  public record AddOutcome(
+      Status status, PerasCert canonicalCert, boolean multipleWinnersInRound, boolean newlyRecorded) {
+    /** Compatibility form: {@code newlyRecorded=false} (preview/non-mutating outcomes). */
+    public AddOutcome(Status status, PerasCert canonicalCert, boolean multipleWinnersInRound) {
+      this(status, canonicalCert, multipleWinnersInRound, false);
+    }
+
     public enum Status {
       ADDED,
       DUPLICATE_IDENTICAL,
@@ -532,11 +538,12 @@ public final class PerasCertStore implements AutoCloseable {
    * entries regardless of live vs. pruned rounds. {@code canonical} may be null when it was
    * pruned to a summary (see {@link PrunedCertSummary}).
    */
-  private void recordDuplicateWinnerLocked(PerasCert canonical, StoredCert rejected) {
+  /** @return {@code true} iff this call newly recorded (and counted) the alert (NEW LOW-2). */
+  private boolean recordDuplicateWinnerLocked(PerasCert canonical, StoredCert rejected) {
     AlertKey key =
         new AlertKey(rejected.roundNo(), Blake2b.hash256(rejected.cert().encode()));
     if (duplicateAlerts.containsKey(key)) {
-      return; // exact replay of a known conflict: counted once, retained once
+      return false; // exact replay of a known conflict: counted once, retained once
     }
     duplicateWinnerCount.incrementAndGet();
     if (duplicateAlerts.size() >= MAX_RETAINED_DUPLICATE_ALERTS) {
@@ -548,6 +555,7 @@ public final class PerasCertStore implements AutoCloseable {
         key,
         new DuplicateWinnerAlert(
             rejected.roundNo(), canonical, rejected.cert(), rejected.arrivalRelativeNanos()));
+    return true;
   }
 
   /**
@@ -577,7 +585,9 @@ public final class PerasCertStore implements AutoCloseable {
     AddOutcome preview = checkAddLocked(stored);
     if (preview != null) {
       if (preview.status() == AddOutcome.Status.DUPLICATE_WINNER) {
-        recordDuplicateWinnerLocked(preview.canonicalCert(), stored);
+        boolean newly = recordDuplicateWinnerLocked(preview.canonicalCert(), stored);
+        return new AddOutcome(
+            preview.status(), preview.canonicalCert(), preview.multipleWinnersInRound(), newly);
       }
       return preview;
     }
@@ -667,9 +677,16 @@ public final class PerasCertStore implements AutoCloseable {
       AddOutcome preview = checkAddLocked(stored);
       if (preview != null) {
         if (preview.status() == AddOutcome.Status.DUPLICATE_WINNER) {
-          recordDuplicateWinnerLocked(preview.canonicalCert(), stored);
+          boolean newly = recordDuplicateWinnerLocked(preview.canonicalCert(), stored);
+          outcome =
+              new AddOutcome(
+                  preview.status(),
+                  preview.canonicalCert(),
+                  preview.multipleWinnersInRound(),
+                  newly);
+        } else {
+          outcome = preview;
         }
-        outcome = preview;
       } else {
         byte[] certBytes = cert.encode();
         ByteBuffer payload = ByteBuffer.allocate(1 + 8 + certBytes.length);
@@ -1107,10 +1124,14 @@ public final class PerasCertStore implements AutoCloseable {
       // M-3: a replay of an already-recorded conflict (round, digest) is a known duplicate —
       // refuse it pre-crypto as DUPLICATE_IDENTICAL instead of re-verifying/re-counting. The
       // mutating addCert path keeps DUPLICATE_WINNER semantics (store tests pin that).
-      AlertKey alertKey = new AlertKey(cert.roundNo(), Blake2b.hash256(cert.encode()));
-      DuplicateWinnerAlert known = duplicateAlerts.get(alertKey);
-      if (known != null) {
-        return new AddOutcome(AddOutcome.Status.DUPLICATE_IDENTICAL, known.canonical(), false);
+      // NEW LOW-1: only encode+hash when there ARE recorded alerts to dedup against — the
+      // 99.999% normal path (no alerts yet) does zero throwaway CBOR under stateLock.
+      if (!duplicateAlerts.isEmpty()) {
+        AlertKey alertKey = new AlertKey(cert.roundNo(), Blake2b.hash256(cert.encode()));
+        DuplicateWinnerAlert known = duplicateAlerts.get(alertKey);
+        if (known != null) {
+          return new AddOutcome(AddOutcome.Status.DUPLICATE_IDENTICAL, known.canonical(), false);
+        }
       }
       AddOutcome preview = checkAddLocked(new StoredCert(cert, 0L));
       return preview != null ? preview : new AddOutcome(AddOutcome.Status.ADDED, cert, false);

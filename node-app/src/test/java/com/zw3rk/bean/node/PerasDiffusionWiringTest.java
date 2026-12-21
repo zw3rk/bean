@@ -36,6 +36,10 @@ import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.MuxBearer;
 import com.zw3rk.bean.network.mux.MuxException;
 import com.zw3rk.bean.network.mux.StreamBearer;
+import com.zw3rk.bean.consensus.peras.PerasCertDiffusion;
+import com.zw3rk.bean.consensus.peras.PerasVoteDiffusion;
+import com.zw3rk.bean.network.mux.MiniProtocolId;
+import com.zw3rk.bean.network.protocols.objectdiffusion.ObjectDiffusion;
 import com.zw3rk.bean.network.protocols.objectdiffusion.PerasSessionRegistry;
 import com.zw3rk.bean.node.perf.MetricsSections;
 import java.io.PipedInputStream;
@@ -206,9 +210,122 @@ final class PerasDiffusionWiringTest {
       assertFalse(unknownA.equals("?"), "unknown label must not collapse peers");
       assertFalse(unknownA.equals(unknownB), "distinct unknown peers need distinct keys");
       assertEquals(unknownA, PerasDiffusionWiring.canonicalPeerKey("?", a), "same mux, same key");
+      // NEW LOW-3: bare portless IPv6 must not be mangled; bracketed [ipv6]:port strips.
+      assertEquals("2001:db8::1", PerasDiffusionWiring.canonicalPeerKey("2001:db8::1", a));
+      assertEquals(
+          "2001:db8:85a3::8a2e:370:7334",
+          PerasDiffusionWiring.canonicalPeerKey("2001:db8:85a3::8a2e:370:7334", a));
+      assertEquals("[2001:db8::1]", PerasDiffusionWiring.canonicalPeerKey("[2001:db8::1]:3001", a));
+      assertEquals("[2001:db8::1]", PerasDiffusionWiring.canonicalPeerKey("[2001:db8::1]", a));
     } finally {
       a.close();
       b.close();
+    }
+  }
+
+  private static void awaitCondition(java.util.function.BooleanSupplier cond, String what)
+      throws Exception {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    while (!cond.getAsBoolean() && System.nanoTime() < deadline) {
+      Thread.sleep(10);
+    }
+    assertTrue(cond.getAsBoolean(), "timed out waiting for: " + what);
+  }
+
+  /**
+   * NEW CRITICAL-1/HIGH-2: a duplicate {@code startResponder} on the same mux (the {@code
+   * N2nDuplex.start} + explicit-starter double-start shape) is an atomic no-op returning
+   * false; the cert responder exiting (MsgDone on 16) while the vote responder (17) is
+   * still live keeps {@code activePeers == 1} and the driver count at 1, dropping to 0
+   * only when protocol 17 also exits.
+   */
+  @Test
+  void duplicateResponderIsNoOpAndSingleProtocolExitKeepsPeer() throws Exception {
+    PerasDiffusionWiring.Session serverSession =
+        PerasDiffusionWiring.openSession(dir.resolve("dup-server"));
+    Mux clientMux = null;
+    Mux serverMux = null;
+    try {
+      PipedInputStream aIn = new PipedInputStream(1 << 16);
+      PipedInputStream bIn = new PipedInputStream(1 << 16);
+      PipedOutputStream aOut = new PipedOutputStream(bIn);
+      PipedOutputStream bOut = new PipedOutputStream(aIn);
+      clientMux = new Mux(new StreamBearer(aIn, aOut));
+      serverMux = new Mux(new StreamBearer(bIn, bOut));
+      clientMux.acceptedPerasSupport(true);
+      serverMux.acceptedPerasSupport(true);
+      clientMux.start();
+      serverMux.start();
+
+      final Mux serverMuxFinal = serverMux;
+      assertTrue(PerasDiffusionWiring.startResponder(serverMux, serverSession));
+      assertFalse(
+          PerasDiffusionWiring.startResponder(serverMux, serverSession),
+          "duplicate responder start on same mux must be a no-op");
+      assertEquals(2, PerasDiffusionWiring.activeDriverCount(serverMux), "simplex = 2 drivers");
+      assertEquals(1, serverSession.metrics().activePeers(), "one peerConnected only");
+
+      // Protocol 16: Init then Done -> cert responder exits; vote responder stays live.
+      var certCodec = PerasCertDiffusion.codec();
+      clientMux.channel(MiniProtocolId.PERAS_CERT).send(certCodec.encode(new ObjectDiffusion.Init<>()));
+      clientMux.channel(MiniProtocolId.PERAS_CERT).send(certCodec.encode(new ObjectDiffusion.Done<>()));
+      awaitCondition(
+          () -> PerasDiffusionWiring.activeDriverCount(serverMuxFinal) == 1, "cert driver exit");
+      assertEquals(
+          1, serverSession.metrics().activePeers(), "protocol 17 still live: peer stays counted");
+
+      // Protocol 17: Init then Done -> last driver exits, peer disconnects exactly once.
+      var voteCodec = PerasVoteDiffusion.codec();
+      clientMux.channel(MiniProtocolId.PERAS_VOTE).send(voteCodec.encode(new ObjectDiffusion.Init<>()));
+      clientMux.channel(MiniProtocolId.PERAS_VOTE).send(voteCodec.encode(new ObjectDiffusion.Done<>()));
+      awaitCondition(
+          () -> PerasDiffusionWiring.activeDriverCount(serverMuxFinal) == 0, "vote driver exit");
+      assertEquals(0, serverSession.metrics().activePeers(), "all drivers gone: peer drops to 0");
+    } finally {
+      if (clientMux != null) clientMux.close();
+      if (serverMux != null) serverMux.close();
+      serverSession.certStore().close();
+    }
+  }
+
+  /**
+   * NEW HIGH-2 duplex accounting: initiator+responder on one mux = 4 drivers, ONE active
+   * peer; duplicate claims in either direction are no-ops; the peer drops only when all
+   * four drivers have exited (here: mux close ends every driver).
+   */
+  @Test
+  void duplexCountsFourDriversAsOnePeerUntilAllExit() throws Exception {
+    PerasDiffusionWiring.Session session = PerasDiffusionWiring.openSession(dir.resolve("duplex"));
+    Mux clientMux = null;
+    Mux serverMux = null;
+    try {
+      PipedInputStream aIn = new PipedInputStream(1 << 16);
+      PipedInputStream bIn = new PipedInputStream(1 << 16);
+      PipedOutputStream aOut = new PipedOutputStream(bIn);
+      PipedOutputStream bOut = new PipedOutputStream(aIn);
+      clientMux = new Mux(new StreamBearer(aIn, aOut));
+      serverMux = new Mux(new StreamBearer(bIn, bOut));
+      clientMux.acceptedPerasSupport(true);
+      serverMux.acceptedPerasSupport(true);
+      clientMux.start();
+      serverMux.start();
+
+      final Mux serverMuxFinal = serverMux;
+      assertTrue(PerasDiffusionWiring.startResponder(serverMux, session));
+      assertTrue(PerasDiffusionWiring.startInitiator(serverMux, session, null));
+      assertFalse(PerasDiffusionWiring.startResponder(serverMux, session), "dup responder no-op");
+      assertFalse(PerasDiffusionWiring.startInitiator(serverMux, session, null), "dup initiator no-op");
+      assertEquals(4, PerasDiffusionWiring.activeDriverCount(serverMux), "duplex = 4 drivers");
+      assertEquals(1, session.metrics().activePeers(), "duplex counts as ONE peer");
+
+      serverMux.close();
+      awaitCondition(
+          () -> PerasDiffusionWiring.activeDriverCount(serverMuxFinal) == 0, "all duplex drivers exit");
+      assertEquals(0, session.metrics().activePeers(), "peer drops only after all 4 exit");
+    } finally {
+      if (clientMux != null) clientMux.close();
+      if (serverMux != null) serverMux.close();
+      session.certStore().close();
     }
   }
 }

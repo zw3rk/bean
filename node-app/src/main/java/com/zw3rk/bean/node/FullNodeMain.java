@@ -762,32 +762,35 @@ public final class FullNodeMain {
     hooks.onStage("config");
     BootConfigStage.BootConfig bootConfig = BootConfigStage.resolve(args);
     final NodeConfig cfg = bootConfig.cfg();
-    // A pruning node needs TRUST ledger checkpoints; set them before StorageStage reads them.
-    HistoryRetention.implyAndLogLedgerCheckpoints(cfg.historyRetention());
-    final NetworkTarget target = bootConfig.target();
-    // Install before StorageStage opens relay clients; close even if boot aborts.
-    // A peerless target has no host. List.of rejects null, and a null host is not an egress root.
-    java.util.List<String> targetHosts =
-        target.isPeerless() ? java.util.List.of() : java.util.List.of(target.host());
-    // H-2: the Peras session (if armed) closes on JVM shutdown AND on any boot/run failure via
-    // the finally below — stores' file locks and the registry must never leak into a later boot.
+    // NEW MEDIUM-1: EVERYTHING after resolve() runs inside this outer try, whose finally
+    // closes the Peras session and removes the shutdown hook — so a failure in
+    // HistoryRetention / EgressWiring.start / EgressSettings.resolve / localRootSpecs (i.e.
+    // anywhere before runWithEgress) still releases the cert store's file lock, unregisters
+    // the metrics section, and clears PerasSessionRegistry instead of leaking armed state.
     Thread perasShutdownHook = null;
-    if (bootConfig.perasSession().isPresent()) {
-      perasShutdownHook = new Thread(bootConfig::closePerasSession, "peras-session-close");
-      Runtime.getRuntime().addShutdownHook(perasShutdownHook);
-    }
-    try (com.zw3rk.bean.node.egress.EgressWiring egress =
-        com.zw3rk.bean.node.egress.EgressWiring.start(
-            com.zw3rk.bean.node.egress.EgressSettings.resolve(bootConfig.nodeConfig()),
-            localRootSpecs(cfg),
-            targetHosts,
-            egressUncharged(cfg.leiosWire()))) {
-      try {
+    try {
+      // A pruning node needs TRUST ledger checkpoints; set them before StorageStage reads them.
+      HistoryRetention.implyAndLogLedgerCheckpoints(cfg.historyRetention());
+      final NetworkTarget target = bootConfig.target();
+      // A peerless target has no host. List.of rejects null, and a null host is not an egress root.
+      java.util.List<String> targetHosts =
+          target.isPeerless() ? java.util.List.of() : java.util.List.of(target.host());
+      // H-2: the Peras session (if armed) closes on JVM shutdown AND on any boot/run failure
+      // via the outer finally below.
+      if (bootConfig.perasSession().isPresent()) {
+        perasShutdownHook = new Thread(bootConfig::closePerasSession, "peras-session-close");
+        Runtime.getRuntime().addShutdownHook(perasShutdownHook);
+      }
+      try (com.zw3rk.bean.node.egress.EgressWiring egress =
+          com.zw3rk.bean.node.egress.EgressWiring.start(
+              com.zw3rk.bean.node.egress.EgressSettings.resolve(bootConfig.nodeConfig()),
+              localRootSpecs(cfg),
+              targetHosts,
+              egressUncharged(cfg.leiosWire()))) {
         runWithEgress(bootConfig, hooks, egress);
-      } finally {
-        bootConfig.closePerasSession();
       }
     } finally {
+      bootConfig.closePerasSession();
       if (perasShutdownHook != null) {
         try {
           Runtime.getRuntime().removeShutdownHook(perasShutdownHook);

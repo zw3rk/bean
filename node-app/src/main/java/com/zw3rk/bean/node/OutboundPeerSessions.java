@@ -254,7 +254,11 @@ final class OutboundPeerSessions {
       }
       // C-2 path 4: pull Peras from the peer and answer its pull on this duplex (no-op flag-off).
       PerasSessionRegistry.startInitiator(mux);
-      PerasSessionRegistry.startResponder(mux);
+      // NEW CRITICAL-1: when reader != null, N2nDuplex.start above already started the
+      // Peras responders once; only the reader == null path still needs them here.
+      if (reader == null) {
+        PerasSessionRegistry.startResponder(mux);
+      }
       chainSync = ChainSyncClient.forPeer(mux.channel(MiniProtocolId.CHAIN_SYNC), trustable);
       blockFetch = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));
       // Keep the connection alive across a long catch-up: the relay resets a connection whose

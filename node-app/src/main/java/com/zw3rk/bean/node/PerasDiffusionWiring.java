@@ -30,7 +30,6 @@ import com.zw3rk.bean.network.mux.MuxChannel;
 import java.util.Collections;
 import java.util.Map;
 import java.util.WeakHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.node.perf.MetricsSections;
 import java.util.Objects;
@@ -62,12 +61,23 @@ public final class PerasDiffusionWiring {
   private PerasDiffusionWiring() {}
 
   /**
-   * Live Peras muxes and their Peras driver refcount (M-4): cert+vote × initiator+responder all
-   * share one slot count per mux, so a duplex connection counts as ONE active peer and
-   * {@code peerDisconnected} fires only when every Peras driver on that mux has exited.
+   * Live Peras muxes and their per-mux state (M-4 / NEW CRITICAL-1 / NEW HIGH-2): cert+vote x
+   * initiator+responder share one record per mux, so a duplex connection counts as ONE active
+   * peer and {@code peerDisconnected} fires only when every Peras driver on that mux has exited.
+   * The record also makes a duplicate {@code startInitiator}/{@code startResponder} on the same
+   * mux an atomic no-op (belt-and-suspenders against a caller that starts a direction twice,
+   * e.g. {@code N2nDuplex.start} plus an explicit starter at the call site).
    */
-  private static final Map<Mux, AtomicInteger> ACTIVE_PEERS =
+  private static final Map<Mux, PeerState> ACTIVE_PEERS =
       Collections.synchronizedMap(new WeakHashMap<>());
+
+  /** Per-mux Peras driver state; every field guarded by {@code synchronized (ACTIVE_PEERS)}. */
+  private static final class PeerState {
+    boolean initiatorStarted;
+    boolean responderStarted;
+    /** Exact number of drivers actually spawned and not yet exited (2 per direction). */
+    int activeDrivers;
+  }
 
   /** A live Peras diffusion session: the two stores plus the admission pipeline over them. */
   public record Session(
@@ -117,11 +127,24 @@ public final class PerasDiffusionWiring {
     if (slash >= 0) {
       label = label.substring(slash + 1);
     }
-    int colon = label.lastIndexOf(':');
-    if (colon > 0) {
-      String tail = label.substring(colon + 1);
+    // NEW LOW-3: strip a trailing :port only when it unambiguously IS a port — at most one
+    // colon (IPv4/hostname), or a bracketed [ipv6]:port. A bare portless IPv6 address
+    // (many colons, no brackets) must never be mangled by dropping its last hextet.
+    if (label.startsWith("[") && label.endsWith("]")) {
+      // bare bracketed IPv6 with no port: keep as-is
+    } else if (label.startsWith("[") && label.contains("]:")) {
+      int close = label.indexOf("]:");
+      String tail = label.substring(close + 2);
       if (!tail.isEmpty() && tail.chars().allMatch(Character::isDigit)) {
-        label = label.substring(0, colon);
+        label = label.substring(0, close + 1);
+      }
+    } else if (label.chars().filter(c -> c == ':').count() <= 1) {
+      int colon = label.lastIndexOf(':');
+      if (colon > 0) {
+        String tail = label.substring(colon + 1);
+        if (!tail.isEmpty() && tail.chars().allMatch(Character::isDigit)) {
+          label = label.substring(0, colon);
+        }
       }
     }
     label = label.trim();
@@ -131,30 +154,61 @@ public final class PerasDiffusionWiring {
     return label;
   }
 
-  /** Take one driver slot on {@code mux}; {@code true} iff this is the first (peerConnected). */
-  private static boolean registerPeer(Mux mux) {
+  /**
+   * Atomically claim one direction (initiator or responder) on {@code mux} and reserve {@code
+   * drivers} driver slots (exactly 2: cert + vote). Returns {@code true} iff the caller won the
+   * claim and must spawn the drivers; a duplicate claim on the same mux+direction is a no-op
+   * returning {@code false} (NEW CRITICAL-1). {@code true} is also returned iff this claim took
+   * {@code activeDrivers} from 0 to positive — encoded by the caller checking the pre-claim
+   * state via {@link Claim}.
+   */
+  private enum Claim { FIRST, SUBSEQUENT, DUPLICATE }
+
+  private static Claim claimDirection(Mux mux, boolean responder, int drivers) {
     synchronized (ACTIVE_PEERS) {
-      AtomicInteger count = ACTIVE_PEERS.get(mux);
-      if (count == null) {
-        count = new AtomicInteger();
-        ACTIVE_PEERS.put(mux, count);
+      PeerState state = ACTIVE_PEERS.get(mux);
+      if (state == null) {
+        state = new PeerState();
+        ACTIVE_PEERS.put(mux, state);
       }
-      return count.getAndIncrement() == 0;
+      if (responder) {
+        if (state.responderStarted) {
+          return Claim.DUPLICATE;
+        }
+        state.responderStarted = true;
+      } else {
+        if (state.initiatorStarted) {
+          return Claim.DUPLICATE;
+        }
+        state.initiatorStarted = true;
+      }
+      boolean first = state.activeDrivers == 0;
+      state.activeDrivers += drivers;
+      return first ? Claim.FIRST : Claim.SUBSEQUENT;
     }
   }
 
   /** Release one driver slot; {@code true} iff the last one went away (peerDisconnected). */
   private static boolean releasePeer(Mux mux) {
     synchronized (ACTIVE_PEERS) {
-      AtomicInteger count = ACTIVE_PEERS.get(mux);
-      if (count == null) {
+      PeerState state = ACTIVE_PEERS.get(mux);
+      if (state == null) {
         return false;
       }
-      if (count.decrementAndGet() <= 0) {
+      state.activeDrivers--;
+      if (state.activeDrivers <= 0) {
         ACTIVE_PEERS.remove(mux);
         return true;
       }
       return false;
+    }
+  }
+
+  /** Test/diagnostic visibility: drivers currently registered on {@code mux} (0 if none). */
+  static int activeDriverCount(Mux mux) {
+    synchronized (ACTIVE_PEERS) {
+      PeerState state = ACTIVE_PEERS.get(mux);
+      return state == null ? 0 : state.activeDrivers;
     }
   }
 
@@ -193,7 +247,13 @@ public final class PerasDiffusionWiring {
           .log(System.Logger.Level.WARNING, "Peras responder channel acquisition failed", channelFailure);
       return false;
     }
-    if (registerPeer(mux)) {
+    // NEW CRITICAL-1/HIGH-2: atomically claim the responder direction and reserve exactly
+    // 2 driver slots; a duplicate start on this mux is a no-op returning false.
+    Claim claim = claimDirection(mux, true, 2);
+    if (claim == Claim.DUPLICATE) {
+      return false;
+    }
+    if (claim == Claim.FIRST) {
       session.metrics().peerConnected();
     }
     Runnable onExit = peerExit(mux, session, rateKey);
@@ -240,7 +300,11 @@ public final class PerasDiffusionWiring {
           .log(System.Logger.Level.WARNING, "Peras initiator channel acquisition failed", channelFailure);
       return false;
     }
-    if (registerPeer(mux)) {
+    Claim claim = claimDirection(mux, false, 2);
+    if (claim == Claim.DUPLICATE) {
+      return false;
+    }
+    if (claim == Claim.FIRST) {
       session.metrics().peerConnected();
     }
     Runnable onExit = peerExit(mux, session, rateKey);

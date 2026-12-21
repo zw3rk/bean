@@ -607,6 +607,11 @@ final class BootConfigStage {
     // BootConfig so shutdown/boot-failure closes it. A --peras-OFF boot explicitly CLEARS any
     // armed registry state a previous --peras boot left in this JVM, so flag-off invariance can
     // never be inherited.
+    // NEW MEDIUM-1: compute SyncTimers BEFORE opening the Peras session, so a failure here
+    // (bad -D property) can never leak the opened session/metrics registration: nothing is
+    // open yet at this point.
+    com.zw3rk.bean.node.sync.SyncTimers syncTimers =
+        com.zw3rk.bean.node.sync.SyncTimers.fromSystemProperty();
     Optional<PerasDiffusionWiring.Session> perasSession = Optional.empty();
     Optional<com.zw3rk.bean.node.perf.MetricsSections.Registration> perasMetricsRegistration =
         Optional.empty();
@@ -680,7 +685,7 @@ final class BootConfigStage {
         target,
         warmPool,
         vrfKeyBinding,
-        com.zw3rk.bean.node.sync.SyncTimers.fromSystemProperty(),
+        syncTimers,
         nodeConfig,
         cfg.peras(),
         cfg.perasCertEnforce(),

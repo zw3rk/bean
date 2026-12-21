@@ -275,9 +275,9 @@ public final class NodeFollower {
       // Wave P4 (C-2 path 4): pull Peras certs/votes from this peer iff negotiated + a boot
       // session exists; a duplex (serving) connection also answers the peer's Peras pull.
       PerasSessionRegistry.startInitiator(connected.mux());
-      if (!initiatorOnly) {
-        PerasSessionRegistry.startResponder(connected.mux());
-      }
+      // NEW CRITICAL-1: do NOT startResponder here on the !initiatorOnly path — the sole
+      // such caller always runs N2nDuplex.start(mux, ...) below, which starts the Peras
+      // responders exactly once. (PerasDiffusionWiring also makes a duplicate a no-op.)
       return connected;
     } catch (PeerConnectionException e) {
       throw new ProtocolException("handshake refused: " + e.result());

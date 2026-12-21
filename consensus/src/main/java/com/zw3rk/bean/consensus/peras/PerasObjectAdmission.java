@@ -238,7 +238,6 @@ public final class PerasObjectAdmission {
     if (!valid) {
       return rejectCert(Outcome.REJECTED_CRYPTO, PerasMetrics.RejectReason.CRYPTO);
     }
-    long duplicateAlertsBefore = certStore.duplicateWinnerCount();
     PerasCertStore.AddOutcome outcome;
     try {
       outcome = certStore.addCert(cert, arrivalRelativeNanos.getAsLong());
@@ -258,9 +257,9 @@ public final class PerasObjectAdmission {
         yield Outcome.ADMITTED_CERT;
       }
       case DUPLICATE_WINNER -> {
-        // M-3: count only when the store actually recorded a NEW alert (a raced replay that
-        // the store deduped must not inflate the metric past the store count).
-        if (certStore.duplicateWinnerCount() > duplicateAlertsBefore) {
+        // NEW LOW-2: count only when THIS call newly recorded the alert — no global-count
+        // before/after comparison (which races across rounds/threads).
+        if (outcome.newlyRecorded()) {
           metrics.duplicateWinnerAlert();
         }
         yield Outcome.DUPLICATE_WINNER;
@@ -357,16 +356,15 @@ public final class PerasObjectAdmission {
     if (!valid) {
       return rejectVote(Outcome.REJECTED_CRYPTO, PerasMetrics.RejectReason.CRYPTO);
     }
-    long equivocationsBefore = voteStore.equivocationCount();
-    PerasVoteStore.Admission admitted = voteStore.admit(vote);
-    return switch (admitted) {
+    PerasVoteStore.AdmitOutcome outcome = voteStore.admitOutcome(vote);
+    return switch (outcome.admission()) {
       case ADMITTED -> {
         metrics.voteAdmitted();
         yield Outcome.ADMITTED_VOTE;
       }
       case EQUIVOCATION_RECORDED -> {
-        // M-3: count only a genuinely new equivocation record.
-        if (voteStore.equivocationCount() > equivocationsBefore) {
+        // NEW LOW-2: count only when THIS call newly recorded the equivocation.
+        if (outcome.newlyRecorded()) {
           metrics.voteEquivocation();
         }
         yield Outcome.EQUIVOCATION_RECORDED;
@@ -408,7 +406,8 @@ public final class PerasObjectAdmission {
 
   /**
    * tweag#218 future-slot bound, pre-crypto: a non-Origin boosted block must not sit after its
-   * round's first slot. A round-start slot that overflows the unsigned word cannot be exceeded.
+   * round's first slot. A round-start slot that is uncomputable (unsigned overflow or
+   * out-of-context) fails closed: the object is treated as a future slot and rejected.
    */
   private boolean isFutureSlot(
       PerasEpochContextResolver.BoundedContext context,

@@ -17,7 +17,9 @@
 package com.zw3rk.bean.consensus.peras;
 
 import java.util.Objects;
+import java.util.Iterator;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.function.LongSupplier;
 
 /**
@@ -34,6 +36,10 @@ public final class PerasPeerRateLimiter {
    * then arbitrary eldest entries — the map can never grow without bound under port churn. */
   public static final int MAX_TRACKED_PEERS = 4_096;
 
+  /** Bounded eviction sample (NEW MEDIUM-2): at most this many oldest buckets are lock-checked
+   * for refilled-to-full status per overflow; the rest of the work is FIFO-head eviction. */
+  private static final int EVICTION_SAMPLE = 32;
+
   private static final class Bucket {
     private double tokens;
     private long lastRefillNanos;
@@ -48,6 +54,10 @@ public final class PerasPeerRateLimiter {
   private final double refillPerSecond;
   private final LongSupplier nanoTime;
   private final ConcurrentHashMap<String, Bucket> buckets = new ConcurrentHashMap<>();
+  /** Insertion order of peer keys (NEW MEDIUM-2): oldest first. Entries for buckets removed
+   * via {@link #removePeer}/{@link #removePeerIfFull} become stale and are dropped lazily when
+   * eviction reaches them; a key re-added later gets a fresh tail entry. */
+  private final ConcurrentLinkedDeque<String> insertionOrder = new ConcurrentLinkedDeque<>();
 
   public PerasPeerRateLimiter(double capacity, double refillPerSecond, LongSupplier nanoTime) {
     if (!Double.isFinite(capacity) || capacity < 1 || !Double.isFinite(refillPerSecond)
@@ -72,7 +82,17 @@ public final class PerasPeerRateLimiter {
   public boolean tryAcquire(String peer) {
     Objects.requireNonNull(peer, "peer");
     long now = nanoTime.getAsLong();
-    Bucket bucket = buckets.computeIfAbsent(peer, p -> new Bucket(capacity, now));
+    Bucket bucket = buckets.get(peer);
+    if (bucket == null) {
+      Bucket fresh = new Bucket(capacity, now);
+      Bucket raced = buckets.putIfAbsent(peer, fresh);
+      if (raced == null) {
+        insertionOrder.addLast(peer);
+        bucket = fresh;
+      } else {
+        bucket = raced;
+      }
+    }
     if (buckets.size() > MAX_TRACKED_PEERS) {
       evictOverflow(peer, now);
     }
@@ -122,40 +142,62 @@ public final class PerasPeerRateLimiter {
     }
   }
 
-  /** Evict until within {@link #MAX_TRACKED_PEERS}: refilled-to-full buckets first (never the
-   * just-added peer), then arbitrary entries as a last resort. */
+  /**
+   * Evict until within {@link #MAX_TRACKED_PEERS} with BOUNDED work (NEW MEDIUM-2): first a
+   * bounded sample of at most {@link #EVICTION_SAMPLE} oldest buckets is lock-checked and any
+   * refilled-to-full one is dropped; if still over capacity, oldest (FIFO head) entries are
+   * evicted fairly until within bound (never the just-added peer). Stale insertion-order
+   * entries (already removed buckets) are discarded as they are passed. No full-map scan, no
+   * bin-0 bias: under a Sybil/IPv6-subnet flood each overflow costs O(32) locks maximum.
+   */
   private void evictOverflow(String justAdded, long now) {
-    for (String key : buckets.keySet()) {
+    // Phase 1: bounded sample of the oldest entries, full buckets first.
+    int sampled = 0;
+    Iterator<String> it = insertionOrder.iterator();
+    while (sampled < EVICTION_SAMPLE && it.hasNext()) {
       if (buckets.size() <= MAX_TRACKED_PEERS) {
         return;
+      }
+      String key = it.next();
+      Bucket candidate = buckets.get(key);
+      if (candidate == null) {
+        it.remove(); // stale queue entry
+        continue;
       }
       if (key.equals(justAdded)) {
         continue;
       }
-      Bucket candidate = buckets.get(key);
-      if (candidate == null) {
-        continue;
-      }
+      sampled++;
       synchronized (candidate) {
         refill(candidate, now);
-        if (candidate.tokens >= capacity) {
-          buckets.remove(key, candidate);
+        if (candidate.tokens >= capacity && buckets.remove(key, candidate)) {
+          it.remove();
         }
       }
     }
+    // Phase 2: FIFO eviction of the oldest entries until within bound.
     while (buckets.size() > MAX_TRACKED_PEERS) {
-      boolean removedAny = false;
-      for (String key : buckets.keySet()) {
-        if (key.equals(justAdded)) {
-          continue;
+      String head = insertionOrder.pollFirst();
+      if (head == null) {
+        // Queue exhausted (races): fall back to map keys, bounded by the excess only.
+        boolean removedAny = false;
+        for (String key : buckets.keySet()) {
+          if (buckets.size() <= MAX_TRACKED_PEERS) {
+            break;
+          }
+          if (!key.equals(justAdded) && buckets.remove(key) != null) {
+            removedAny = true;
+          }
         }
-        buckets.remove(key);
-        removedAny = true;
-        break;
+        if (!removedAny) {
+          return;
+        }
+        continue;
       }
-      if (!removedAny) {
-        return;
+      if (head.equals(justAdded)) {
+        continue; // never evict the just-added peer; it is the tail in normal operation
       }
+      buckets.remove(head);
     }
   }
 
