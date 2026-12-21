@@ -1918,7 +1918,7 @@ public final class FullNodeMain {
    * Whether to open the bean-local CIP Leios split mini-protocols (ids 0x4C01..0x4C04; 16/17 are Peras, 18/19 demo) on a follow link: only
    * when a Leios producer is active AND the wire is {@code CIP}. Opening the CIP ids against a
    * demo-wire peer — the magic-164 prototype implements only ids 18/19 (demo semantics) — makes its
-   * mux tear down the whole bearer on the first unassigned-id SDU (bean sends on id 16 right after
+   * mux tear down the whole bearer on the first unassigned-id SDU (bean sends on id 0x4C01 right after
    * the handshake), which silently stops the follow so the staking ledger never advances and σ
    * stays 0 (#115). {@code NONE} ⇒ forge plain Dijkstra RBs with no Leios mini-protocol opened.
    */

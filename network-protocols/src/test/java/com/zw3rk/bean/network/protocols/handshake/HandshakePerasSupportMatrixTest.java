@@ -26,13 +26,16 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
+import com.zw3rk.bean.network.mux.SduHeader;
 import com.zw3rk.bean.network.mux.StreamBearer;
 import java.io.IOException;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
 import java.lang.foreign.MemorySegment;
 import java.util.NavigableMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -218,6 +221,92 @@ final class HandshakePerasSupportMatrixTest {
                 HandshakeClient.DEFAULT_RESPONSE_TIMEOUT_NANOS),
         "pre-accept Peras SDU must be rejected at finalize");
     server.join(15_000);
+  }
+
+  private static byte[] rawFrame(int protocolId, boolean fromResponder, byte[] payload) {
+    byte[] header = new SduHeader(0, protocolId, fromResponder, payload.length).encode();
+    byte[] framed = new byte[header.length + payload.length];
+    System.arraycopy(header, 0, framed, 0, header.length);
+    System.arraycopy(payload, 0, framed, header.length, payload.length);
+    return framed;
+  }
+
+  private static void awaitTrue(String what, BooleanSupplier condition)
+      throws InterruptedException {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    while (!condition.getAsBoolean()) {
+      if (System.nanoTime() > deadline) {
+        throw new AssertionError("timed out waiting for: " + what);
+      }
+      Thread.sleep(5);
+    }
+  }
+
+  /**
+   * A client mux fed raw responder frames (handshake response + a Peras SDU) with the provisional
+   * window already open, demuxed before {@code negotiate} runs — so {@code
+   * perasSduDuringProvisional} is deterministically set when the handshake thread finalizes. {@code
+   * negotiate} is then called with {@code perasSupport=false} so it does not reset the window; the
+   * agreed support is false either way (remote false / refused).
+   */
+  private void connectRawProvisional(byte[] handshakeResponse) throws Exception {
+    useGate(16);
+    PipedInputStream clientIn = new PipedInputStream(1 << 16);
+    PipedInputStream serverIn = new PipedInputStream(1 << 16);
+    PipedOutputStream toClient = new PipedOutputStream(clientIn);
+    byte[] peras = new CborWriter().writeUInt(42).toByteArray();
+    toClient.write(rawFrame(0, true, handshakeResponse));
+    toClient.write(rawFrame(16, false, peras));
+    toClient.flush();
+    clientMux = new Mux(new StreamBearer(clientIn, new PipedOutputStream(serverIn)));
+    clientMux.provisionalPerasSupport(true);
+    clientMux.start();
+    awaitTrue("provisional Peras SDU demuxed", clientMux::perasSduDuringProvisional);
+  }
+
+  @Test
+  @Timeout(30)
+  void agreedFalseAfterProvisionalPerasSduFinalizeClosesAndThrows() throws Exception {
+    // HIGH-2 (5): agreed=false after a provisionally admitted Peras SDU — finalize reports
+    // the violation, the mux is closed, and negotiate throws instead of returning Accepted.
+    connectRawProvisional(
+        Handshake.acceptVersion(16, new VersionData(MAGIC, true, 0, false, false)));
+    assertThrows(
+        HandshakeException.class,
+        () ->
+            HandshakeClient.negotiate(
+                clientMux.channel(MiniProtocolId.HANDSHAKE),
+                MAGIC,
+                16,
+                16,
+                true,
+                0,
+                false,
+                10_000_000_000L),
+        "provisional Peras SDU with agreed=false must be rejected at finalize");
+    assertFalse(clientMux.acceptedPerasSupport());
+  }
+
+  @Test
+  @Timeout(30)
+  void refusedAfterProvisionalPerasSduFinalizeClosesAndThrows() throws Exception {
+    // HIGH-2 (4), Refused path: MsgRefuse followed by a provisional Peras SDU finalizes with
+    // agreed=false, reports the violation, closes the mux, and throws instead of returning.
+    connectRawProvisional(Handshake.refuseRefused(16, "no peras"));
+    assertThrows(
+        HandshakeException.class,
+        () ->
+            HandshakeClient.negotiate(
+                clientMux.channel(MiniProtocolId.HANDSHAKE),
+                MAGIC,
+                16,
+                16,
+                true,
+                0,
+                false,
+                10_000_000_000L),
+        "provisional Peras SDU after MsgRefuse must be rejected at finalize");
+    assertFalse(clientMux.acceptedPerasSupport());
   }
 
   /** Decode a one-version proposal for {@code version} carrying perasSupport when arity allows. */

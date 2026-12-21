@@ -325,6 +325,16 @@ public final class Mux implements AutoCloseable {
   // a write to closed does not happen-before a read of ingressWatch, so close and register can
   // each miss the other and leave the future pending (Dekker).
   private final Object ingressWatchLock = new Object();
+  // The Peras gate fields (acceptedPerasSupport / provisionalPerasSupport /
+  // handshakeResponseSeen / perasSduBeforeHandshakeAccept / perasSduDuringProvisional) are
+  // written by the handshake thread and read/written by the ingress thread. Two separate
+  // volatile reads are not enough: the ingress thread could read acceptedPerasSupport==false,
+  // get preempted while the handshake thread finalizes (accepted=true, provisional=false),
+  // then resume and tear down a valid connection — and the mirror-image Dekker race lets an
+  // unnegotiated 16/17 SDU slip through between the finalize check and the flag clear. Every
+  // access to these fields therefore happens under this lock (the ingressWatchLock pattern);
+  // the check-and-set in readSdu and finalizePerasSupport are atomic under it.
+  private final Object perasGateLock = new Object();
 
   private record IngressWatch(Set<Integer> excluded, CompletableFuture<Integer> seen) {}
 
@@ -370,49 +380,81 @@ public final class Mux implements AutoCloseable {
    * violation and no channel for 16/17 is ever created by the demuxer (fail-closed).
    */
   public Mux acceptedPerasSupport(boolean accepted) {
-    this.acceptedPerasSupport = accepted;
-    this.provisionalPerasSupport = false;
+    synchronized (perasGateLock) {
+      this.acceptedPerasSupport = accepted;
+      this.provisionalPerasSupport = false;
+    }
     return this;
   }
 
-  /** Whether this connection negotiated Peras support (see {@link #acceptedPerasSupport(boolean)}). */
+  /**
+   * Whether this connection negotiated Peras support (see {@link #acceptedPerasSupport(boolean)}).
+   */
   public boolean acceptedPerasSupport() {
-    return acceptedPerasSupport;
+    synchronized (perasGateLock) {
+      return acceptedPerasSupport;
+    }
+  }
+
+  /**
+   * Atomically finalize the provisional Peras window with the negotiated outcome (client side,
+   * HIGH-2): computes {@code violation = perasSduBeforeHandshakeAccept || (!agreed &&
+   * perasSduDuringProvisional)}, sets {@code acceptedPerasSupport = agreed && !violation}, clears
+   * {@code provisionalPerasSupport}, and returns whether any violation occurred. The whole
+   * check-and-set runs under {@code perasGateLock}, so a 16/17 SDU demuxed concurrently by the
+   * ingress thread is either fully before this call (and counted) or fully after it (and judged
+   * against the finalized {@code acceptedPerasSupport}) — never in between.
+   */
+  public boolean finalizePerasSupport(boolean agreed) {
+    synchronized (perasGateLock) {
+      boolean violation = perasSduBeforeHandshakeAccept || (!agreed && perasSduDuringProvisional);
+      acceptedPerasSupport = agreed && !violation;
+      provisionalPerasSupport = false;
+      return violation;
+    }
   }
 
   /**
    * Declare that a {@code perasSupport=true} handshake proposal is in flight on this connection
-   * (client side, HIGH-2): inbound Peras 16/17 SDUs are provisionally admitted until the
-   * handshake finalizes via {@link #acceptedPerasSupport(boolean)} — which clears this flag —
-   * because a responder's back-to-back {@code MsgAcceptVersion} + first Peras SDU would otherwise
-   * race the handshake thread and be torn down before it can record the negotiated support. A
-   * 16/17 SDU demuxed before any handshake response, or any such SDU when the final agreed
-   * support is false, is a protocol violation the handshake client enforces at finalize (see
-   * {@link #perasSduBeforeHandshakeAccept()} / {@link #perasSduDuringProvisional()}).
+   * (client side, HIGH-2): inbound Peras 16/17 SDUs are provisionally admitted until the handshake
+   * finalizes via {@link #finalizePerasSupport(boolean)} — which clears this flag — because a
+   * responder's back-to-back {@code MsgAcceptVersion} + first Peras SDU would otherwise race the
+   * handshake thread and be torn down before it can record the negotiated support. A 16/17 SDU
+   * demuxed before any handshake response, or any such SDU when the final agreed support is false,
+   * is a protocol violation the handshake client enforces at finalize (see {@link
+   * #perasSduBeforeHandshakeAccept()} / {@link #perasSduDuringProvisional()}).
    */
   public Mux provisionalPerasSupport(boolean proposed) {
-    this.provisionalPerasSupport = proposed;
-    if (proposed) {
-      this.handshakeResponseSeen = false;
-      this.perasSduBeforeHandshakeAccept = false;
-      this.perasSduDuringProvisional = false;
+    synchronized (perasGateLock) {
+      this.provisionalPerasSupport = proposed;
+      if (proposed) {
+        this.handshakeResponseSeen = false;
+        this.perasSduBeforeHandshakeAccept = false;
+        this.perasSduDuringProvisional = false;
+      }
     }
     return this;
   }
 
   /** Whether a Peras proposal is provisionally in flight (see {@link #provisionalPerasSupport}). */
   public boolean provisionalPerasSupport() {
-    return provisionalPerasSupport;
+    synchronized (perasGateLock) {
+      return provisionalPerasSupport;
+    }
   }
 
   /** Whether a 16/17 SDU arrived before any handshake response during a Peras proposal. */
   public boolean perasSduBeforeHandshakeAccept() {
-    return perasSduBeforeHandshakeAccept;
+    synchronized (perasGateLock) {
+      return perasSduBeforeHandshakeAccept;
+    }
   }
 
   /** Whether any 16/17 SDU arrived during the provisional Peras-proposal window. */
   public boolean perasSduDuringProvisional() {
-    return perasSduDuringProvisional;
+    synchronized (perasGateLock) {
+      return perasSduDuringProvisional;
+    }
   }
 
   /**
@@ -1343,23 +1385,38 @@ public final class Mux implements AutoCloseable {
       // a fatal framing violation: tear the whole connection down (propagates to the outer
       // catch). The trusted path (allowedProtocols == null) admits every assigned id plus the
       // 18/19 and bean-local Leios 0x4C01..0x4C04. Peras 16/17 require negotiated perasSupport.
-      if (protocolId == 0 && provisionalPerasSupport) {
-        // The handshake response is being demuxed now (wire order): a following 16/17 SDU
-        // arrived after MsgAcceptVersion/Refused, not before it.
-        handshakeResponseSeen = true;
-      }
-      if (isPerasProtocol(protocolId) && !acceptedPerasSupport) {
-        if (provisionalPerasSupport) {
-          // Provisional window (client handshake in flight): admit for now, record for the
-          // finalize-time enforcement in the handshake client.
-          perasSduDuringProvisional = true;
-          if (!handshakeResponseSeen) {
+      // HIGH-2: the whole Peras gate check-and-set is atomic under perasGateLock, against the
+      // handshake thread's finalizePerasSupport — no torn reads, no Dekker escape.
+      synchronized (perasGateLock) {
+        if (protocolId == 0 && fromResponder && provisionalPerasSupport) {
+          if (perasSduDuringProvisional) {
+            // A 16/17 SDU was interleaved between fragments of the handshake response: the
+            // first fragment flipped handshakeResponseSeen, but the response was not yet
+            // complete. Fail closed immediately.
             perasSduBeforeHandshakeAccept = true;
+            throw new MuxException(
+                "Peras mini-protocol SDU interleaved between fragments of the handshake"
+                    + " response (protocol violation; connection torn down)");
           }
-        } else {
-          throw new MuxException(
-              "SDU for Peras mini-protocol " + protocolId + " sent without negotiated perasSupport"
-                  + " (protocol violation; channels 16/17 are not registered on this connection)");
+          // The handshake response is being demuxed now (wire order): a following 16/17 SDU
+          // arrived after MsgAcceptVersion/Refused, not before it. Only a responder-direction
+          // (M=1) proto-0 SDU counts — an M=0 SDU is routed elsewhere and must not flip this.
+          handshakeResponseSeen = true;
+        }
+        if (isPerasProtocol(protocolId) && !acceptedPerasSupport) {
+          if (!provisionalPerasSupport || !handshakeResponseSeen) {
+            // Fail closed BEFORE channel creation / payload buffering: a conforming peer
+            // cannot send 16/17 before its own responder proto-0 SDU on this stream.
+            perasSduBeforeHandshakeAccept = true;
+            throw new MuxException(
+                "SDU for Peras mini-protocol "
+                    + protocolId
+                    + " sent without negotiated perasSupport (protocol violation; channels 16/17"
+                    + " are not registered on this connection)");
+          }
+          // Provisional window (client handshake in flight, response already seen): admit
+          // for now, record for the finalize-time enforcement in the handshake client.
+          perasSduDuringProvisional = true;
         }
       }
       boolean valid =

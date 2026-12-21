@@ -150,11 +150,29 @@ final class PerasWaveP05Test {
   }
 
   private static byte[] frame(int protocolId, byte[] payload) {
-    byte[] header = new SduHeader(0, protocolId, false, payload.length).encode();
+    return frame(protocolId, payload, false);
+  }
+
+  private static byte[] frame(int protocolId, byte[] payload, boolean fromResponder) {
+    byte[] header = new SduHeader(0, protocolId, fromResponder, payload.length).encode();
     byte[] framed = new byte[header.length + payload.length];
     System.arraycopy(header, 0, framed, 0, header.length);
     System.arraycopy(payload, 0, framed, header.length, payload.length);
     return framed;
+  }
+
+  private static byte[] concat(byte[]... parts) {
+    int length = 0;
+    for (byte[] part : parts) {
+      length += part.length;
+    }
+    byte[] joined = new byte[length];
+    int pos = 0;
+    for (byte[] part : parts) {
+      System.arraycopy(part, 0, joined, pos, part.length);
+      pos += part.length;
+    }
+    return joined;
   }
 
   private static Mux muxServing(byte[] framed, boolean perasAccepted) {
@@ -199,7 +217,8 @@ final class PerasWaveP05Test {
 
   @Test
   @Timeout(10)
-  void perasSduIsDeliveredOnDefaultMuxWhenNegotiatedAndRefusedWhenNot() {
+  void perasSduIsDeliveredOnDefaultMuxWhenNegotiatedAndRefusedWhenNot()
+      throws InterruptedException {
     // HIGH-1: a default new Mux(bearer) (allowedProtocols == null, the Mux.connectTcp path)
     // must deliver negotiated Peras 16/17 SDUs and refuse them fail-closed when unnegotiated.
     byte[] payload = new CborWriter().writeUInt(42).toByteArray();
@@ -212,6 +231,136 @@ final class PerasWaveP05Test {
       assertEquals(42L, received);
     } finally {
       negotiated.close();
+    }
+    FrameBearer refusedBearer = new FrameBearer(frame(17, payload));
+    Mux unnegotiated = new Mux(refusedBearer, 0);
+    try {
+      assertFalse(unnegotiated.acceptedPerasSupport(), "perasSupport defaults to not negotiated");
+      MuxChannel probe = unnegotiated.channel(MiniProtocolId.CHAIN_SYNC);
+      unnegotiated.start();
+      assertThrows(
+          MuxException.class,
+          () -> probe.receive(r -> r.readUInt()),
+          "unnegotiated Peras SDU on a default mux must disconnect");
+      assertTrue(refusedBearer.awaitClosed(5, TimeUnit.SECONDS), "teardown closes the bearer");
+    } finally {
+      unnegotiated.close();
+    }
+  }
+
+  @Test
+  @Timeout(10)
+  void provisionalPerasAdmittedAfterResponderHandshakeSduBackToBack() {
+    // HIGH-2 (1): back-to-back responder proto-0 + proto-16 SDUs during the provisional
+    // window are admitted and finalize cleanly when agreed (no false-positive teardown).
+    byte[] handshake = new CborWriter().writeUInt(1).toByteArray();
+    byte[] payload = new CborWriter().writeUInt(42).toByteArray();
+    FrameBearer bearer =
+        new FrameBearer(concat(frame(0, handshake, true), frame(16, payload, false)));
+    Mux mux = new Mux(bearer, 0, Mux.N2N_PROTOCOLS);
+    mux.provisionalPerasSupport(true);
+    try {
+      MuxChannel channel = mux.responderChannel(MiniProtocolId.PERAS_CERT);
+      mux.start();
+      long received = channel.receive(r -> r.readUInt());
+      assertEquals(42L, received);
+      awaitUntil("provisional Peras SDU recorded", mux::perasSduDuringProvisional);
+      assertFalse(mux.perasSduBeforeHandshakeAccept());
+      assertFalse(mux.finalizePerasSupport(true), "agreed=true after response: no violation");
+      assertTrue(mux.acceptedPerasSupport());
+      assertFalse(mux.provisionalPerasSupport());
+    } finally {
+      mux.close();
+    }
+  }
+
+  @Test
+  @Timeout(10)
+  void wrongDirectionHandshakeSduDoesNotArmProvisionalPeras() throws InterruptedException {
+    // HIGH-2 (2): an M=0 proto-0 SDU must not flip handshakeResponseSeen, so the following
+    // proto-16 SDU is rejected immediately instead of slipping into the provisional window.
+    byte[] handshake = new CborWriter().writeUInt(1).toByteArray();
+    byte[] payload = new CborWriter().writeUInt(42).toByteArray();
+    FrameBearer bearer =
+        new FrameBearer(concat(frame(0, handshake, false), frame(16, payload, false)));
+    Mux mux = new Mux(bearer, 0, Mux.N2N_PROTOCOLS);
+    mux.provisionalPerasSupport(true);
+    try {
+      MuxChannel probe = mux.channel(MiniProtocolId.CHAIN_SYNC);
+      mux.start();
+      assertThrows(MuxException.class, () -> probe.receive(r -> r.readUInt()));
+      assertTrue(mux.perasSduBeforeHandshakeAccept(), "pre-accept Peras SDU recorded");
+      assertTrue(bearer.awaitClosed(5, TimeUnit.SECONDS), "teardown closes the bearer");
+    } finally {
+      mux.close();
+    }
+  }
+
+  @Test
+  @Timeout(10)
+  void fragmentedHandshakeWithInterleavedPerasSduIsRejected() throws InterruptedException {
+    // HIGH-2 (3): fragment 1 flips handshakeResponseSeen, but a proto-17 SDU interleaved
+    // before fragment 2 is a violation — the second proto-0 SDU rejects immediately.
+    byte[] fragment = new CborWriter().writeUInt(1).toByteArray();
+    byte[] payload = new CborWriter().writeUInt(42).toByteArray();
+    FrameBearer bearer =
+        new FrameBearer(
+            concat(frame(0, fragment, true), frame(17, payload, false), frame(0, fragment, true)));
+    Mux mux = new Mux(bearer, 0, Mux.N2N_PROTOCOLS);
+    mux.provisionalPerasSupport(true);
+    try {
+      MuxChannel probe = mux.channel(MiniProtocolId.CHAIN_SYNC);
+      mux.start();
+      assertThrows(MuxException.class, () -> probe.receive(r -> r.readUInt()));
+      assertTrue(mux.perasSduBeforeHandshakeAccept(), "interleaved Peras SDU recorded");
+      assertTrue(bearer.awaitClosed(5, TimeUnit.SECONDS), "teardown closes the bearer");
+    } finally {
+      mux.close();
+    }
+  }
+
+  @Test
+  @Timeout(10)
+  void preAcceptPerasSduRejectedBeforeDeliveryDuringProvisional() throws InterruptedException {
+    // HIGH-2 (4): a proto-16 SDU before any responder proto-0 SDU is rejected in readSdu,
+    // before channel delivery — nothing is buffered for the Peras channel.
+    byte[] payload = new CborWriter().writeUInt(42).toByteArray();
+    FrameBearer bearer = new FrameBearer(frame(16, payload, false));
+    Mux mux = new Mux(bearer, 0, Mux.N2N_PROTOCOLS);
+    mux.provisionalPerasSupport(true);
+    try {
+      MuxChannel peras = mux.responderChannel(MiniProtocolId.PERAS_CERT);
+      mux.start();
+      assertThrows(
+          MuxException.class,
+          () -> peras.receive(r -> r.readUInt()),
+          "pre-accept Peras SDU must not be delivered");
+      assertTrue(mux.perasSduBeforeHandshakeAccept(), "pre-accept Peras SDU recorded");
+      assertTrue(bearer.awaitClosed(5, TimeUnit.SECONDS), "teardown closes the bearer");
+    } finally {
+      mux.close();
+    }
+  }
+
+  @Test
+  @Timeout(10)
+  void finalizeWithAgreedFalseAfterProvisionalSduReportsViolation() {
+    // HIGH-2 (5), mux half: a provisionally admitted SDU with agreed=false violates on
+    // finalize; the accepted flag stays false and the provisional window clears.
+    byte[] handshake = new CborWriter().writeUInt(1).toByteArray();
+    byte[] payload = new CborWriter().writeUInt(42).toByteArray();
+    FrameBearer bearer =
+        new FrameBearer(concat(frame(0, handshake, true), frame(16, payload, false)));
+    Mux mux = new Mux(bearer, 0, Mux.N2N_PROTOCOLS);
+    mux.provisionalPerasSupport(true);
+    try {
+      mux.start();
+      awaitUntil("provisional Peras SDU recorded", mux::perasSduDuringProvisional);
+      assertTrue(mux.finalizePerasSupport(false), "agreed=false after provisional SDU violates");
+      assertFalse(mux.acceptedPerasSupport());
+      assertFalse(mux.provisionalPerasSupport());
+    } finally {
+      mux.close();
     }
   }
 

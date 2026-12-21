@@ -1035,7 +1035,12 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
     CborReader r = new CborReader(MemorySegment.ofArray(blockBody));
     long fields = r.readArrayHeader();
     if (fields < 0) {
-      r = new CborReader(MemorySegment.ofArray(definiteOuter(r)));
+      byte[] definite = definiteOuter(r);
+      if (r.hasRemaining()) {
+        throw new IllegalStateException(
+            "extractPerasCert: trailing bytes after the block_body indefinite-length array");
+      }
+      r = new CborReader(MemorySegment.ofArray(definite));
       fields = r.readArrayHeader();
     }
     if (fields != W35_BODY_FIELDS && fields != W36_BODY_FIELDS) {

@@ -200,7 +200,9 @@ public final class HandshakeClient {
     // below: a 16/17 SDU that arrived before MsgAcceptVersion, or any such SDU when the final
     // agreed support is false, tears the connection down as a protocol violation.
     var mux = handshakeChannel.mux();
-    if (perasSupport && mux != null) {
+    // Provisional admission only when the negotiated version can actually carry perasSupport:
+    // below the gate version agreed support is always false, so a 16/17 SDU stays fail-closed.
+    if (perasSupport && maxVersion >= Handshake.perasSupportFromVersion() && mux != null) {
       mux.provisionalPerasSupport(true);
     }
     try {
@@ -215,30 +217,34 @@ public final class HandshakeClient {
               initiatorOnly,
               peerSharing,
               perasSupport);
-      if (negotiated instanceof HandshakeResult.Accepted accepted && mux != null) {
-        boolean agreed = accepted.acceptedPerasSupport();
-        boolean beforeAccept = mux.perasSduBeforeHandshakeAccept();
-        boolean duringProvisional = mux.perasSduDuringProvisional();
-        mux.acceptedPerasSupport(agreed);
-        if (beforeAccept) {
+      if (mux != null) {
+        boolean agreed =
+            negotiated instanceof HandshakeResult.Accepted accepted
+                && accepted.acceptedPerasSupport();
+        // Atomic finalize under the mux's gate lock (HIGH-2): a concurrently demuxed 16/17
+        // SDU is either counted here or judged against the finalized flag — never in between.
+        boolean violation = mux.finalizePerasSupport(agreed);
+        if (violation) {
           mux.close();
           throw new HandshakeException(
-              "Peras mini-protocol SDU arrived before MsgAcceptVersion (protocol violation;"
-                  + " connection torn down)");
+              "Peras mini-protocol SDU arrived before MsgAcceptVersion or perasSupport was"
+                  + " not negotiated (protocol violation; connection torn down)");
         }
-        if (!agreed && duringProvisional) {
-          mux.close();
-          throw new HandshakeException(
-              "Peras mini-protocol SDU received but perasSupport was not negotiated (protocol"
-                  + " violation; connection torn down)");
-        }
-      } else if (mux != null && perasSupport) {
-        mux.provisionalPerasSupport(false);
       }
       return negotiated;
     } catch (RuntimeException e) {
-      if (mux != null && perasSupport) {
-        mux.provisionalPerasSupport(false);
+      if (mux != null) {
+        boolean violation = mux.finalizePerasSupport(false);
+        if (violation) {
+          mux.close();
+          if (e instanceof HandshakeException) {
+            throw e;
+          }
+          throw new HandshakeException(
+              "Peras mini-protocol SDU arrived before MsgAcceptVersion or perasSupport was"
+                  + " not negotiated (protocol violation; connection torn down): "
+                  + e.getMessage());
+        }
       }
       throw e;
     }
