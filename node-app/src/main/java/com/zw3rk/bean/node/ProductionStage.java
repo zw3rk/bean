@@ -560,21 +560,15 @@ final class ProductionStage {
                 MultiPeerFollower f = followerRef.get();
                 return f != null ? f.bestCandidateBlockNo() : Long.MIN_VALUE;
               },
-              // P1.1 (#143): the VRF-aware fork-gate snapshot — the best validated candidate's tip
-              // view
-              // + hash, published TOGETHER by the follower (torn-free) so the gate can VRF-tiebreak
-              // an
-              // equal-height fork. Null on the single-peer path (no follower) ⇒ the gate fails
-              // open.
+              // BLOCKER-3: ONE atomic forge-gate snapshot supplier — the follower's
+              // forgeGateSnapshot() (best candidate + normalized boosts + our-tip hash in a
+              // single volatile publication). Every forge consumer reads it ONCE per evaluation,
+              // so (best, boosts) can never tear. Null on the single-peer path (no follower) ⇒
+              // the gates fail open; INACTIVE boosts until a --peras cert store feeds the
+              // snapshot (empty ⇒ legacy gates).
               () -> {
                 MultiPeerFollower f = followerRef.get();
-                return f != null ? f.bestCandidateView() : null;
-              },
-              // Peras Wave P2: follower-published normalized boosts for the weighted forge gates.
-              // INACTIVE until a --peras cert store feeds the snapshot (empty ⇒ legacy gates).
-              () -> {
-                MultiPeerFollower f = followerRef.get();
-                return f != null ? f.weightedBoosts() : ForgeSyncGate.WeightedBoosts.INACTIVE;
+                return f != null ? f.forgeGateSnapshot() : null;
               },
               // feat/partition-forge-veto: the follower's partition signal for the leader-only
               // forge

@@ -63,7 +63,9 @@ final class LateForgeSpinnerVrfTiebreakTest {
         true,
         new TipEvents(),
         () -> ours,
-        () -> best,
+        () ->
+            new ForgeSyncGate.ForgeGateSnapshot(
+                best, ForgeSyncGate.WeightedBoosts.INACTIVE, null),
         abandon,
         ORDER);
   }

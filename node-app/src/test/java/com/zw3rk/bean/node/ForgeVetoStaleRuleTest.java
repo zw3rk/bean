@@ -410,7 +410,9 @@ final class ForgeVetoStaleRuleTest {
           bestCandidate,
           /* following= */ true,
           () -> ours,
-          () -> best,
+          () ->
+              new ForgeSyncGate.ForgeGateSnapshot(
+                  best, ForgeSyncGate.WeightedBoosts.INACTIVE, null),
           abandon,
           ChainOrder.conway(),
           ForgeTelemetrySink.DIRECT);

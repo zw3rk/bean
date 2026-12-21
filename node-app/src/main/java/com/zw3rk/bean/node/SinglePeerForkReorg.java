@@ -424,8 +424,11 @@ public final class SinglePeerForkReorg {
 
   /** Publish the current buffered-branch tip height (−1 if none) for the forge thread to read. */
   private void publishBufferedTip() {
-    bufferedBranchTipBlockNo = branch.isEmpty() ? -1L : branch.getLast().stored().blockNo();
+    // Publish the WEIGHT gate BEFORE the height: forgeShouldDeferToNetworkBranch reads
+    // bufferedBranchTipBlockNo first, so a fresh height must never be seen with stale weight
+    // state from the previous branch.
     bufferedBranchNotLighter = computeBufferedBranchNotLighter();
+    bufferedBranchTipBlockNo = branch.isEmpty() ? -1L : branch.getLast().stored().blockNo();
   }
 
   /** Empty snapshot (or unbuildable views) preserves legacy defer; otherwise branch >= ours. */
@@ -443,6 +446,17 @@ public final class SinglePeerForkReorg {
       Optional<long[]> totals =
           PerasChainOrder.normalizedTotalWeights(snapshot, ours.orElseThrow(), cand.orElseThrow());
       if (totals.isEmpty()) {
+        return true;
+      }
+      // Follow-up: deferral is gated on OUR boost — with ourBoost == 0 the buffered branch is
+      // known-losing only by height (the #171 private-fork case), so defer regardless of weight
+      // (an unrelated cert elsewhere must not disable #171). Only a BOOSTED our-tip suppresses
+      // deferral, and then only when the branch is actually lighter than our boosted total.
+      long ourBoost =
+          WeightedSelectView.of(snapshot, ours.orElseThrow())
+              .map(WeightedSelectView::weightBoost)
+              .orElse(0L);
+      if (ourBoost == 0L) {
         return true;
       }
       return Long.compareUnsigned(totals.orElseThrow()[1], totals.orElseThrow()[0]) >= 0;

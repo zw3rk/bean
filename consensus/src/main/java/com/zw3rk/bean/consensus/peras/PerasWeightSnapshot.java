@@ -213,7 +213,8 @@ public final class PerasWeightSnapshot {
 
   /**
    * The boost weight at {@code (slot, hash32)}, or {@code 0} when absent (upstream {@code
-   * weightBoostOfPoint} with {@code mempty}). The returned long is the raw unsigned sum.
+   * weightBoostOfPoint} with {@code mempty}). The returned long is the saturating sum accumulated
+   * by {@link #add(long, byte[], long)} (never wraps).
    */
   public long weightOf(long slot, byte[] hash) {
     Long weight = boosts.get(new Key(slot, hash));
@@ -238,7 +239,7 @@ public final class PerasWeightSnapshot {
 
   /**
    * Sum of boosts over a fragment's points (upstream {@code weightBoostOfFragment}, excluding the
-   * anchor — callers pass exactly the blocks to sum). Wrapping unsigned addition (Sum Word64).
+   * anchor — callers pass exactly the blocks to sum). Saturating unsigned addition (no wrap).
    */
   public long totalBoostOnFragment(Iterable<PerasBoostedBlock.Point> points) {
     if (isEmpty()) {

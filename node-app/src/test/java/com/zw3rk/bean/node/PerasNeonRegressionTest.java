@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.consensus.CandidateFragment;
 import com.zw3rk.bean.consensus.ChainOrder;
 import com.zw3rk.bean.consensus.MultiPeerSelection;
 import com.zw3rk.bean.consensus.SelectView;
@@ -325,5 +326,56 @@ final class PerasNeonRegressionTest {
         "seed",
         m.invoke(
             null, "seed", "winner", seedHeavySnap, Map.of("winner", winner, "seed", heavySeed)));
+  }
+
+  private static Optional<AnchoredFragmentView> candidateView(MultiPeerFollower f, String peer)
+      throws Exception {
+    Method m = MultiPeerFollower.class.getDeclaredMethod("candidateFragmentView", String.class);
+    m.setAccessible(true);
+    @SuppressWarnings("unchecked")
+    Optional<AnchoredFragmentView> view = (Optional<AnchoredFragmentView>) m.invoke(f, peer);
+    return view;
+  }
+
+  @Test
+  void competingFragmentsForeignAnchorRejectedNeverGenesis(@TempDir Path dir) throws Exception {
+    // BLOCKER-1: on a young from-genesis chain, a peer fragment anchored at an UNKNOWN 32-byte
+    // hash must be REJECTED (empty view) — never fabricated into a Genesis/Origin anchor that
+    // falsely matches ours at genesis. Competing fragments on the SAME follower: the valid
+    // stored-anchor peer and the true origin peer still build views; only the foreign one is
+    // refused.
+    try (ChainDb db = seedChain(dir, 2)) {
+      MultiPeerFollower f = follower(db);
+      byte[] block1Hash = db.atNumber(1L).orElseThrow().hash();
+
+      // Valid competing fragment anchored at our stored block 1.
+      CandidateFragment valid = new CandidateFragment(block1Hash, h -> true, 2160);
+      valid.extend(BlockHeader.decode(hdr(2, 200L, block1Hash, 0x41)));
+      f.registry().register("valid", valid);
+
+      // Foreign fragment anchored at a 32-byte hash we have never stored.
+      byte[] foreignAnchor = hash32(0x77);
+      CandidateFragment foreign = new CandidateFragment(foreignAnchor, h -> true, 2160);
+      foreign.extend(BlockHeader.decode(hdr(500, 50_000L, foreignAnchor, 0x40)));
+      f.registry().register("foreign", foreign);
+
+      // True genesis-anchored fragment (empty anchor hash) on this young chain.
+      CandidateFragment origin = new CandidateFragment(new byte[0], h -> true, 2160);
+      origin.extend(BlockHeader.decode(hdr(0, 0L, new byte[0], 0x40)));
+      f.registry().register("origin", origin);
+
+      assertTrue(candidateView(f, "valid").isPresent(), "stored-anchor fragment builds a view");
+      assertTrue(
+          candidateView(f, "valid").orElseThrow().anchor().isPresent(),
+          "stored-anchor fragment carries its positioned anchor");
+      assertTrue(
+          candidateView(f, "foreign").isEmpty(),
+          "unknown non-origin anchor hash is rejected, never treated as Genesis (BLOCKER-1)");
+      var originView = candidateView(f, "origin");
+      assertTrue(originView.isPresent(), "true origin anchor on a young chain still builds");
+      assertTrue(
+          originView.orElseThrow().anchor().isEmpty(),
+          "origin anchor is the ONLY empty anchor the builder may produce here");
+    }
   }
 }

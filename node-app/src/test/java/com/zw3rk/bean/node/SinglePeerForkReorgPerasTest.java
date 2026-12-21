@@ -198,4 +198,28 @@ final class SinglePeerForkReorgPerasTest {
       assertTrue(Arrays.equals(ours[2], db.tip().orElseThrow().hash()));
     }
   }
+
+  @Test
+  void producerStillDefersWhenOursUnboostedDespiteUnrelatedCert(
+      @TempDir java.nio.file.Path dir) {
+    // Non-blocking follow-up: ourBoost == 0 ⇒ deferral stays armed (the #171 private-fork
+    // case) even when the buffered branch is lighter by weight and an UNRELATED cert makes the
+    // snapshot non-empty. Gating deferral purely on candTotal >= ourTotal disabled #171
+    // whenever any unrelated cert existed.
+    try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 100)) {
+      RecordingSink sink = new RecordingSink();
+      byte[][] ours = seedOurChain(db, sink, 0x10); // tip block2, unboosted (total 2)
+      AtomicReference<PerasWeightSnapshot> live =
+          new AtomicReference<>(
+              PerasWeightSnapshot.EMPTY.add(999_999L, filled(32, 0x09), 10L));
+      SinglePeerForkReorg producer = new SinglePeerForkReorg(db, sink, true, null, live::get);
+      byte[] c1 = hdr(1, 101L, ours[0], 0xFF); // shorter buffered branch (total 1 < ours 2)
+      assertEquals(
+          SinglePeerForkReorg.Result.BUFFERED, producer.offer(forkOf(c1), BlockHeader.decode(c1)));
+      assertTrue(
+          producer.forgeShouldDeferToNetworkBranch(),
+          "ourBoost == 0: #171 deferral armed despite lighter branch + unrelated cert");
+      assertTrue(Arrays.equals(ours[2], db.tip().orElseThrow().hash()));
+    }
+  }
 }

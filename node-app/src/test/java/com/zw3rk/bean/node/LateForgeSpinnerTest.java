@@ -223,4 +223,48 @@ final class LateForgeSpinnerTest {
             fresh);
     assertFalse(freshResult.shouldForge(), "bound candidate >=2 heavier: weighted gate skips");
   }
+
+  @Test
+  @Timeout(10)
+  void atomicSnapshotIsReadOncePerIterationWithNoTornPair() {
+    // BLOCKER-3: the spinner consumes ONE ForgeGateSnapshot per iteration. The supplier returns
+    // a HEAVY snapshot first and a LIGHT (unboosted) one afterwards: a torn implementation
+    // pairing best-from-now with boosts-from-later (or re-reading) would forge; the atomic
+    // read must decide on the first snapshot alone — and read the supplier exactly once. The
+    // zero window makes the non-forgeable verdict SKIP (not WAIT) on that single iteration.
+    byte[] tipHash = new byte[32];
+    java.util.Arrays.fill(tipHash, (byte) 0xAA);
+    SelectView ours = new SelectView(500, S - 5, new byte[28], 0, new byte[64]);
+    SelectView cand = new SelectView(498, S - 4, new byte[28], 0, new byte[64]);
+    ForgeSyncGate.ForgeGateSnapshot heavy =
+        new ForgeSyncGate.ForgeGateSnapshot(
+            new ForgeSyncGate.BestCandidateTip(cand, new byte[32]),
+            new ForgeSyncGate.WeightedBoosts(0, 10, true, tipHash),
+            tipHash);
+    ForgeSyncGate.ForgeGateSnapshot light =
+        new ForgeSyncGate.ForgeGateSnapshot(
+            new ForgeSyncGate.BestCandidateTip(cand, new byte[32]),
+            ForgeSyncGate.WeightedBoosts.INACTIVE,
+            tipHash);
+    AtomicInteger reads = new AtomicInteger();
+    java.util.function.Supplier<ForgeSyncGate.ForgeGateSnapshot> snapSupplier =
+        () -> reads.incrementAndGet() == 1 ? heavy : light;
+    Result r =
+        LateForgeSpinner.awaitForgeableTip(
+            S,
+            K,
+            0,
+            () -> WALL,
+            System::currentTimeMillis,
+            () -> new TipView(S - 5, 500, tipHash),
+            () -> 500,
+            false,
+            new TipEvents(),
+            () -> ours,
+            snapSupplier,
+            true,
+            com.zw3rk.bean.consensus.ChainOrder.conway());
+    assertFalse(r.shouldForge(), "the single atomic snapshot (heavy) governs: no torn forge");
+    assertEquals(1, reads.get(), "exactly one snapshot read for the single decision iteration");
+  }
 }

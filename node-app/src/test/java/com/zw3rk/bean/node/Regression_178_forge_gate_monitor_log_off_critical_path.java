@@ -21,8 +21,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.consensus.ChainOrder;
 import com.zw3rk.bean.consensus.ForgeLoop;
 import com.zw3rk.bean.consensus.ForgeTelemetrySink;
+import com.zw3rk.bean.consensus.SelectView;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
@@ -31,6 +33,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -226,5 +229,52 @@ final class Regression_178_forge_gate_monitor_log_off_critical_path {
     List<ForgeLoop.Verdict> out = new ArrayList<>();
     captureErr(() -> out.add(body.get()));
     return out.get(0);
+  }
+
+  @Test
+  void atomicSnapshotReadOnce_deferredTaskHasNoTornPairAndNoNpe() {
+    // BLOCKER-3: monitorForgeVetoVerdict reads ONE ForgeGateSnapshot in the deferred task. The
+    // supplier returns a weighted snapshot first and null afterwards — the old double-get
+    // (null-check then dereference for peer_ahead_blocks) NPE'd on exactly this sequence, and a
+    // torn read would pair the best candidate with different boosts. Pin: one read, no NPE,
+    // weighted-ahead computed from the single captured snapshot.
+    Optional<StoredBlock> tip = tip(500, 900);
+    byte[] tipHash = tip.orElseThrow().hash(); // all-zero, per tip() above
+    SelectView ours = new SelectView(500, 900, new byte[28], 0, new byte[64]);
+    SelectView cand = new SelectView(501, 901, new byte[28], 0, new byte[64]);
+    ForgeSyncGate.ForgeGateSnapshot snap =
+        new ForgeSyncGate.ForgeGateSnapshot(
+            new ForgeSyncGate.BestCandidateTip(cand, new byte[32]),
+            new ForgeSyncGate.WeightedBoosts(0L, 5L, true, tipHash),
+            tipHash);
+    AtomicInteger reads = new AtomicInteger();
+    java.util.function.Supplier<ForgeSyncGate.ForgeGateSnapshot> supplier =
+        () -> reads.incrementAndGet() == 1 ? snap : null;
+    List<ForgeLoop.Verdict> out = new ArrayList<>();
+    String err =
+        captureErr(
+            () ->
+                out.add(
+                    ProducerWiring.monitorForgeVetoVerdict(
+                        LEADER,
+                        tip,
+                        WALL,
+                        NOW,
+                        K,
+                        /* activeSlotsPerSecond= */ 0.05,
+                        /* bestCandidateBlockNo= */ 501,
+                        /* following= */ true,
+                        () -> ours,
+                        supplier,
+                        true,
+                        ChainOrder.conway(),
+                        ForgeTelemetrySink.DIRECT)));
+    assertEquals(1, reads.get(), "exactly one atomic snapshot read in the deferred task");
+    assertTrue(
+        err.contains("peer_tip_ahead=true"),
+        "weighted-ahead from the single snapshot: cand 501+5 > ours 500+0 — log: " + err);
+    assertTrue(err.contains("peer_ahead_blocks=6"), "weighted distance 506-500=6 — log: " + err);
+    assertFalse(out.isEmpty());
+    assertTrue(out.get(0).forge(), "monitor still never blocks");
   }
 }

@@ -160,8 +160,6 @@ final class MultiPeerPerasSelectionTest {
     // Ours strictly higher by blockNo (private fork), stale by wall-clock + drought, candidate
     // shorter but heavier with a fresher slot: weighted re-anchor fires where legacy clause (a)
     // by raw blockNo would also fire (higher ours) — the decisive cases are the weight gates:
-    FragmentPoint oursTip = pt(200, 110, 51);
-    var oursPts = java.util.List.of(pt(190, 101, 52), oursTip);
     // Make ours a 10-block suffix for a clean private-fork height gap.
     java.util.List<FragmentPoint> oursChain = new java.util.ArrayList<>();
     for (int i = 1; i <= 10; i++) {
@@ -336,5 +334,35 @@ final class MultiPeerPerasSelectionTest {
         sel.staleForkReanchorWeighted(ours, Map.of("peerA", cand), 1000, 100, 60_000, 10_000, 1)
             .isEmpty(),
         "k=1: rollback of our 2-block suffix refused (CON-22)");
+  }
+
+  @Test
+  void mirrorInAbandonRacePreventsEqualWeightFlipFlop() {
+    // BLOCKER-2: no-relay producer (abandon ON, non-empty snapshot). Peer 1 MIRRORS our tip
+    // block (same point + issuer + VRF 0x10); Peer 2 holds an in-window equal-weight sibling
+    // with a WORSE VRF (0xFF). Phase 2b must race BOTH: the mirror wins the unrestricted
+    // fold, then the sameBlock gate suppresses the abandon — otherwise tick 1 abandons to
+    // Peer 2 and tick 2 phase 1 flips back to the mirror, reorging every tick forever.
+    FragmentPoint oursTipPt = pt(105, 105, 15);
+    FragmentPoint otherTipPt = pt(106, 105, 25); // 1 slot away: inside the VRF window
+    AnchoredFragmentView ours = frag(ANCHOR, java.util.List.of(oursTipPt), 0xA0, 0x10);
+    AnchoredFragmentView mirror = frag(ANCHOR, java.util.List.of(oursTipPt), 0xA0, 0x10);
+    AnchoredFragmentView other = frag(ANCHOR, java.util.List.of(otherTipPt), 0xB0, 0xFF);
+    // Equal normalized totals (both tips boosted +5): neither phase-1 nor weight decides.
+    PerasWeightSnapshot snap =
+        PerasWeightSnapshot.EMPTY.add(oursTipPt.slot(), oursTipPt.hash(), 5L)
+            .add(otherTipPt.slot(), otherTipPt.hash(), 5L);
+    MultiPeerSelection producer = new MultiPeerSelection(ChainOrder.conway(), true, () -> snap);
+    assertTrue(
+        producer
+            .bestPeerWeighted(
+                ours, Map.of("peerMirror", mirror, "peerOther", other), 2160)
+            .isEmpty(),
+        "mirror wins the abandon race and suppresses it: no flip-flop to the worse-VRF sibling");
+    // Control (proves the fixture arms the abandon): without the mirror, Peer 2 is abandoned to.
+    assertEquals(
+        Optional.of("peerOther"),
+        producer.bestPeerWeighted(ours, Map.of("peerOther", other), 2160),
+        "control: equal-weight in-window sibling abandoned to when no mirror holds our block");
   }
 }

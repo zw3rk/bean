@@ -500,8 +500,10 @@ public final class MultiPeerSelection {
       if (pairTotals[1] != pairTotals[0]) {
         continue; // strictly equal normalized total weight only (heavier already won phase 1)
       }
-      // Phase 2b: equal-weight abandon — in-window, different block, never our own mirror.
-      if (!isMirror && order.withinVrfWindow(ourTip, candTip)) {
+      // Phase 2b: equal-weight abandon — in-window race over ALL candidates (mirrors included,
+      // BLOCKER-2: excluding mirrors let a worse-VRF sibling win by default and flip-flop with
+      // phase 1 every tick); the winner is suppressed below when it IS our own block.
+      if (order.withinVrfWindow(ourTip, candTip)) {
         if (abandonFragment == null
             || UNRESTRICTED_PERAS_ORDER.preferCandidateOver(snapshot, abandonFragment, cand)) {
           abandonPeer = e.getKey();
@@ -518,7 +520,9 @@ public final class MultiPeerSelection {
         }
       }
     }
-    if (abandonPeer != null && abandonFragment != null) {
+    if (abandonPeer != null
+        && abandonFragment != null
+        && !sameBlock(ourTip, tipViewOf(abandonFragment))) {
       return Optional.of(abandonPeer);
     }
     // Phase 2c — staged by mode (OFF/unset skips; MONITOR reports without acting; ENFORCE acts).

@@ -176,38 +176,23 @@ public final class ForgePendingWait {
       Readiness readiness,
       long waitMs,
       Stats stats) {
-    return wrap(
-        inner, chainDb, candidate, slotRemainingNanos, buildNanos, readiness, waitMs, stats, false);
-  }
-
-  /**
-   * As above. With {@code innerWaitsForGap} (the ENFORCE forge veto) a validated candidate two or
-   * more blocks above the tip at entry is not skipped here: the wait cannot catch that up, but the
-   * inner gate's bounded late-spin ({@code LateForgeSpinner}) can, and it decides on the tip it
-   * finds. Without it (OFF/MONITOR have no late-spin) this gate is the only thing that stops a
-   * born-orphan forge on such a tip, so the skip stays.
-   */
-  public static ForgeLoop.ForgeableGate wrap(
-      ForgeLoop.ForgeableGate inner,
-      ChainDb chainDb,
-      Supplier<ForgeSyncGate.BestCandidateTip> candidate,
-      LongUnaryOperator slotRemainingNanos,
-      LongSupplier buildNanos,
-      Readiness readiness,
-      long waitMs,
-      Stats stats,
-      boolean innerWaitsForGap) {
+    // Legacy candidate-only seam: adapt to the atomic snapshot form (INACTIVE boosts). With
+    // innerWaitsForGap (the ENFORCE forge veto) a validated candidate two or more blocks above
+    // the tip at entry is not skipped here — the bounded late-spin owns that case.
     return wrap(
         inner,
         chainDb,
-        candidate,
+        () ->
+            new ForgeSyncGate.ForgeGateSnapshot(
+                candidate == null ? null : candidate.get(),
+                ForgeSyncGate.WeightedBoosts.INACTIVE,
+                null),
         slotRemainingNanos,
         buildNanos,
         readiness,
         waitMs,
         stats,
-        innerWaitsForGap,
-        null);
+        false);
   }
 
   /**
@@ -227,6 +212,42 @@ public final class ForgePendingWait {
       Stats stats,
       boolean innerWaitsForGap,
       Supplier<ForgeSyncGate.WeightedBoosts> weightedBoosts) {
+    // Legacy separate-supplier seam (tests): adapt to ONE snapshot read per evaluation point.
+    // The production path uses the ForgeGateSnapshot overload below so (best, boosts) is atomic.
+    return wrap(
+        inner,
+        chainDb,
+        () -> {
+          ForgeSyncGate.WeightedBoosts b = weightedBoosts == null ? null : weightedBoosts.get();
+          return new ForgeSyncGate.ForgeGateSnapshot(
+              candidate == null ? null : candidate.get(),
+              b == null ? ForgeSyncGate.WeightedBoosts.INACTIVE : b,
+              null);
+        },
+        slotRemainingNanos,
+        buildNanos,
+        readiness,
+        waitMs,
+        stats,
+        innerWaitsForGap);
+  }
+
+  /**
+   * As the overload above, but candidate + boosts come from ONE atomic {@link
+   * ForgeSyncGate.ForgeGateSnapshot} read per evaluation point (BLOCKER-3: no torn {@code (best,
+   * boosts)} pair on an unchanged our-tip hash). Null supplier / null snapshot ⇒ legacy
+   * height-only pending logic.
+   */
+  public static ForgeLoop.ForgeableGate wrap(
+      ForgeLoop.ForgeableGate inner,
+      ChainDb chainDb,
+      Supplier<ForgeSyncGate.ForgeGateSnapshot> forgeGateSnapshot,
+      LongUnaryOperator slotRemainingNanos,
+      LongSupplier buildNanos,
+      Readiness readiness,
+      long waitMs,
+      Stats stats,
+      boolean innerWaitsForGap) {
     if (!active(waitMs)) {
       return inner;
     }
@@ -239,14 +260,13 @@ public final class ForgePendingWait {
                 leaderSlot,
                 tip,
                 chainDb,
-                candidate,
+                forgeGateSnapshot,
                 slotRemainingNanos,
                 buildNanos,
                 readiness,
                 waitMs,
                 stats,
-                innerWaitsForGap,
-                weightedBoosts);
+                innerWaitsForGap);
         if (o.skip()) {
           return ForgeLoop.Verdict.skip();
         }
@@ -258,16 +278,13 @@ public final class ForgePendingWait {
 
   private record Outcome(Optional<StoredBlock> tip, boolean skip) {}
 
-  private static ForgeSyncGate.WeightedBoosts weightedBoostsOf(
-      Supplier<ForgeSyncGate.WeightedBoosts> weightedBoosts, Optional<StoredBlock> tip) {
-    if (weightedBoosts == null) {
+  /** BLOCKER-3: boosts from ONE already-read snapshot, bound to {@code tip} (null when absent). */
+  private static ForgeSyncGate.WeightedBoosts boostsOf(
+      ForgeSyncGate.ForgeGateSnapshot snap, Optional<StoredBlock> tip) {
+    if (snap == null) {
       return null;
     }
-    ForgeSyncGate.WeightedBoosts boosts = weightedBoosts.get();
-    if (boosts == null) {
-      return null;
-    }
-    return tip.isPresent() ? boosts.forTip(tip.orElseThrow().hash()) : boosts;
+    return snap.boostsForCurrentTip(tip.map(StoredBlock::hash).orElse(null));
   }
 
   private static long blockNo(Optional<StoredBlock> tip) {
@@ -278,17 +295,19 @@ public final class ForgePendingWait {
       long leaderSlot,
       Optional<StoredBlock> tip,
       ChainDb chainDb,
-      Supplier<ForgeSyncGate.BestCandidateTip> candidate,
+      Supplier<ForgeSyncGate.ForgeGateSnapshot> forgeGateSnapshot,
       LongUnaryOperator slotRemainingNanos,
       LongSupplier buildNanos,
       Readiness readiness,
       long waitMs,
       Stats stats,
-      boolean innerWaitsForGap,
-      Supplier<ForgeSyncGate.WeightedBoosts> weightedBoosts) {
-    ForgeSyncGate.BestCandidateTip best = candidate.get();
+      boolean innerWaitsForGap) {
+    // BLOCKER-3: ONE atomic snapshot read — best + boosts from the same publication.
+    ForgeSyncGate.ForgeGateSnapshot snap =
+        forgeGateSnapshot == null ? null : forgeGateSnapshot.get();
+    ForgeSyncGate.BestCandidateTip best = snap == null ? null : snap.best();
     long tipBlock = blockNo(tip);
-    ForgeSyncGate.WeightedBoosts boosts = weightedBoostsOf(weightedBoosts, tip);
+    ForgeSyncGate.WeightedBoosts boosts = boostsOf(snap, tip);
     boolean weighted = boosts != null && boosts.active();
     long ourTotal = weighted ? ForgeSyncGate.saturatingAdd(tipBlock, boosts.ourBoost()) : 0L;
     long candTotal =
@@ -438,8 +457,10 @@ public final class ForgePendingWait {
               "⚒️  slot %d: store closed while waiting for pending block %d", leaderSlot, target));
       return new Outcome(cur, false);
     }
-    ForgeSyncGate.BestCandidateTip after = candidate.get();
-    ForgeSyncGate.WeightedBoosts afterBoosts = weightedBoostsOf(weightedBoosts, cur);
+    ForgeSyncGate.ForgeGateSnapshot afterSnap =
+        forgeGateSnapshot == null ? null : forgeGateSnapshot.get();
+    ForgeSyncGate.BestCandidateTip after = afterSnap == null ? null : afterSnap.best();
+    ForgeSyncGate.WeightedBoosts afterBoosts = boostsOf(afterSnap, cur);
     boolean afterSkips;
     if (afterBoosts != null && afterBoosts.active() && after != null && cur.isPresent()) {
       long curTotal = ForgeSyncGate.saturatingAdd(blockNo(cur), afterBoosts.ourBoost());
