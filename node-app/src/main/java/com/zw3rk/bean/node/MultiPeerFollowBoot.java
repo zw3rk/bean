@@ -1174,6 +1174,10 @@ final class MultiPeerFollowBoot {
     if (followerRef != null) {
       followerRef.set(follower);
     }
+    // Peras Wave P5: attach the boot session's rebuilt weight snapshot + fingerprint wakeup
+    // (no-op with --peras off, where no boot session is armed). The snapshot was rebuilt at
+    // session open, before this follower existed, so selection never starts from ZERO boosts.
+    PerasDiffusionWiring.attachBootFollower(follower);
     // H1: the shutdown hook seals this checkpointer and aligns the overlay and ledger checkpoints
     // with the block it names (ShutdownCheckpointAlignment).
     if (nonceCheckpointer != null) {

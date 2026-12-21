@@ -19,6 +19,7 @@ package com.zw3rk.bean.consensus.peras;
 import java.util.EnumMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -58,6 +59,20 @@ public final class PerasMetrics {
   private final Map<RejectReason, AtomicLong> certRejected = new EnumMap<>(RejectReason.class);
   private final Map<RejectReason, AtomicLong> voteRejected = new EnumMap<>(RejectReason.class);
 
+  /** Why the producer voter declined to cast a vote this round (Wave P5). */
+  public enum SkipReason {
+    NO_EPOCH_CONTEXT,
+    NOT_COMMITTEE_MEMBER,
+    KEY_MISMATCH,
+    NOT_ELIGIBLE_VRF,
+    VOTING_RULES_DENIED,
+    WAL_CLOSED
+  }
+
+  private final AtomicLong votesCast = new AtomicLong();
+  private final AtomicLong equivocationGuardTriggered = new AtomicLong();
+  private final Map<SkipReason, AtomicLong> votingSkipped = new EnumMap<>(SkipReason.class);
+
   private final AtomicLong currentRound = new AtomicLong();
   private final AtomicLong latestCertRound = new AtomicLong();
   private final AtomicLong weightSnapshotFingerprint = new AtomicLong();
@@ -67,6 +82,9 @@ public final class PerasMetrics {
     for (RejectReason reason : RejectReason.values()) {
       certRejected.put(reason, new AtomicLong());
       voteRejected.put(reason, new AtomicLong());
+    }
+    for (SkipReason reason : SkipReason.values()) {
+      votingSkipped.put(reason, new AtomicLong());
     }
   }
 
@@ -99,6 +117,33 @@ public final class PerasMetrics {
   /** A cryptographically-valid equivocating vote was recorded by the vote store. */
   public void voteEquivocation() {
     voteEquivocations.incrementAndGet();
+  }
+
+  /** Record one own vote cast (or restored from the WAL) by the producer voter (Wave P5). */
+  public void voteCast() {
+    votesCast.incrementAndGet();
+  }
+
+  /** Record one round the producer voter declined to vote in, by reason (Wave P5). */
+  public void votingSkipped(SkipReason reason) {
+    votingSkipped.get(Objects.requireNonNull(reason, "reason")).incrementAndGet();
+  }
+
+  /** Record the own-vote anti-equivocation guard refusing a conflicting second vote (Wave P5). */
+  public void equivocationGuardTriggered() {
+    equivocationGuardTriggered.incrementAndGet();
+  }
+
+  public long votesCast() {
+    return votesCast.get();
+  }
+
+  public long equivocationGuardTriggeredCount() {
+    return equivocationGuardTriggered.get();
+  }
+
+  public long votingSkippedCount(SkipReason reason) {
+    return votingSkipped.get(Objects.requireNonNull(reason, "reason")).get();
   }
 
   public void setCurrentRound(PerasRoundNo round) {
@@ -206,6 +251,17 @@ public final class PerasMetrics {
     out.append("bean_peras_weight_snapshot_info{fingerprint=\"0x")
         .append(String.format("%016x", weightSnapshotFingerprint.get())).append("\"} 1\n");
     gauge(out, "bean_peras_active_peers", "Peers with a live Peras diffusion session", Long.toString(activePeers.get()));
+    counter(out, "bean_peras_votes_cast_total", "Own votes cast (or restored) by the producer voter", votesCast.get());
+    counter(out, "bean_peras_equivocation_guard_triggered_total", "Conflicting second own votes refused by the anti-equivocation WAL guard", equivocationGuardTriggered.get());
+    out.append("# HELP bean_peras_voting_skipped_total Producer-voter rounds skipped, by reason\n");
+    out.append("# TYPE bean_peras_voting_skipped_total counter\n");
+    for (SkipReason reason : SkipReason.values()) {
+      out.append("bean_peras_voting_skipped_total{reason=\"")
+          .append(reason.name().toLowerCase(Locale.ROOT))
+          .append("\"} ")
+          .append(votingSkipped.get(reason).get())
+          .append('\n');
+    }
     return out.toString();
   }
 

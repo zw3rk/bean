@@ -164,6 +164,10 @@ final class BootConfigStage {
 
     /** Close the Peras session (if any): metrics section, stores, registry. Idempotent. */
     void closePerasSession() {
+      // Peras P5: disarm the forge inclusion supplier + validator cert enforcement so no later
+      // boot in this JVM inherits armed Peras state (the stores themselves close below).
+      ProducerWiring.setPerasCertSupplierForForge(null);
+      BlockValidator.installPerasCertEnforcement(false, null, null);
       perasMetricsRegistration.ifPresent(
           registration -> {
             try {
@@ -617,19 +621,32 @@ final class BootConfigStage {
         Optional.empty();
     if (cfg.peras()) {
       PerasDiffusionWiring.Session opened = null;
+      var perasParams = perasParamsFromGenesis(dijkstraGenesis);
+      var perasResolver = new com.zw3rk.bean.consensus.peras.PerasEpochContextResolver();
       try {
+        // Wave P5 boot restoration happens inside openSession (cert-store snapshot rebuild
+        // BEFORE any follower/forge gate exists, WAL own-vote reload) — see its doc.
         opened =
             PerasDiffusionWiring.openSession(
-                dbDir.resolve("peras"),
-                new com.zw3rk.bean.consensus.peras.PerasEpochContextResolver(),
-                perasParamsFromGenesis(dijkstraGenesis));
+                dbDir.resolve("peras"), perasResolver, perasParams);
         perasMetricsRegistration =
             Optional.of(PerasDiffusionWiring.armBootSession(opened));
         perasSession = Optional.of(opened);
+        // Forge inclusion: install this session's inclusion supplier for every pool's
+        // ForgeLoop + the ProducerWiring pack budget (steady state ⇒ empty ⇒ 1-byte reserve).
+        ProducerWiring.setPerasCertSupplierForForge(opened.forgeCertSupplier());
+        // In-body cert gate: verified only when cert.enforce is also on (devnet opt-in);
+        // otherwise BlockValidator stays fail-closed on any present cert, exactly as before.
+        BlockValidator.installPerasCertEnforcement(
+            cfg.perasCertEnforce(),
+            perasResolver,
+            new com.zw3rk.bean.consensus.peras.PerasCertVerifier(perasParams));
       } catch (Exception | Error bootFailure) {
         if (opened != null) {
           opened.close();
         }
+        ProducerWiring.setPerasCertSupplierForForge(null);
+        BlockValidator.installPerasCertEnforcement(false, null, null);
         com.zw3rk.bean.network.protocols.objectdiffusion.PerasSessionRegistry.clear();
         throw bootFailure;
       }
@@ -637,8 +654,16 @@ final class BootConfigStage {
           System.Logger.Level.WARNING,
           "🍐 peras: diffusion session armed under "
               + dbDir.resolve("peras")
-              + " (epoch contexts pending P5 provisioning; objects defer until then)");
+              + " (restored own votes="
+              + opened.restoredOwnVoteCount()
+              + "; weight-snapshot fingerprint="
+              + opened.certStore().weightSnapshot().fingerprint()
+              + "; epoch contexts provision as epochs tick)");
     } else {
+      // Flag-off invariance: explicitly disarm every Peras P5 static a previous --peras boot in
+      // this JVM may have left installed.
+      ProducerWiring.setPerasCertSupplierForForge(null);
+      BlockValidator.installPerasCertEnforcement(false, null, null);
       com.zw3rk.bean.network.protocols.objectdiffusion.PerasSessionRegistry.clear();
     }
     // P3-C: non-blocking background JIT warmup for the cold block #1. Strictly after

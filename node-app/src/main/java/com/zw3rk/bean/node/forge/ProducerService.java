@@ -888,6 +888,14 @@ public final class ProducerService {
     if (leiosCertSource != null) {
       loop.setLeiosCertSource(leiosCertSource);
     }
+    // Peras Wave P5: install the boot forge inclusion source (null unless a --peras boot armed
+    // one) so a Dijkstra forge entering/continuing cooldown embeds the latest Peras cert in the
+    // body's third field, inside the pack budget ProducerWiring reserved for it. Null ⇒ the
+    // loop's always-empty default (CBOR-null peras segment, byte-identical to today).
+    var perasCertSource = com.zw3rk.bean.node.ProducerWiring.perasCertForgeSource();
+    if (perasCertSource != null) {
+      loop.setPerasCertSource(perasCertSource);
+    }
     loop.setProtocolMajorSupplier(protocolMajorForForge);
     // WB-11: the schedule's birth era shapes the forged blocks (empty ⇒ the legacy rule judges
     // the stamped major alone). Read per forge through the spec, as the ForgeLoop documents —

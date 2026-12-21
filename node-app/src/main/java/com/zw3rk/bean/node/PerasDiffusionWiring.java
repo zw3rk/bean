@@ -79,13 +79,151 @@ public final class PerasDiffusionWiring {
     int activeDrivers;
   }
 
-  /** A live Peras diffusion session: the two stores plus the admission pipeline over them. */
-  public record Session(
-      PerasCertStore certStore, PerasVoteStore voteStore, PerasObjectAdmission admission) {
-    public Session {
-      Objects.requireNonNull(certStore, "certStore");
-      Objects.requireNonNull(voteStore, "voteStore");
-      Objects.requireNonNull(admission, "admission");
+  /**
+   * A live Peras diffusion session: the durable cert store, the vote store, the own-vote WAL
+   * (when boot-opened; {@code null} for hand-built test sessions), the epoch-context resolver,
+   * the admission pipeline over them, and the P5 boot-restoration state (restored own-vote
+   * count, chain-relative arrival slot, follower wakeup hook, on-chain cert-round source).
+   */
+  public static final class Session {
+    private final PerasCertStore certStore;
+    private final PerasVoteStore voteStore;
+    private final PerasObjectAdmission admission;
+    private final com.zw3rk.bean.consensus.peras.PerasEpochContextResolver resolver;
+    private final com.zw3rk.bean.consensus.peras.PerasOwnVoteWal ownVoteWal;
+    private final PerasParams params;
+    /** Chain-relative arrival slot fed to admission (VR-1A clock); 0 until the chain feeds it. */
+    private final java.util.concurrent.atomic.AtomicLong arrivalSlot;
+    private volatile Runnable snapshotWakeup;
+    private volatile java.util.function.Supplier<java.util.Optional<com.zw3rk.bean.consensus.peras.PerasRoundNo>>
+        latestCertOnChainRoundSource = java.util.Optional::empty;
+    private volatile int restoredOwnVoteCount;
+
+    /** Hand-built session (tests): no WAL, empty resolver, default params. */
+    public Session(PerasCertStore certStore, PerasVoteStore voteStore, PerasObjectAdmission admission) {
+      this(
+          certStore,
+          voteStore,
+          admission,
+          new com.zw3rk.bean.consensus.peras.PerasEpochContextResolver(),
+          null,
+          PerasParams.DEFAULT_CONSENSUS);
+    }
+
+    public Session(
+        PerasCertStore certStore,
+        PerasVoteStore voteStore,
+        PerasObjectAdmission admission,
+        com.zw3rk.bean.consensus.peras.PerasEpochContextResolver resolver,
+        com.zw3rk.bean.consensus.peras.PerasOwnVoteWal ownVoteWal,
+        PerasParams params) {
+      this(certStore, voteStore, admission, resolver, ownVoteWal, params, null);
+    }
+
+    /** Boot constructor sharing the arrival-slot cell admission was built against. */
+    Session(
+        PerasCertStore certStore,
+        PerasVoteStore voteStore,
+        PerasObjectAdmission admission,
+        com.zw3rk.bean.consensus.peras.PerasEpochContextResolver resolver,
+        com.zw3rk.bean.consensus.peras.PerasOwnVoteWal ownVoteWal,
+        PerasParams params,
+        java.util.concurrent.atomic.AtomicLong sharedArrivalSlot) {
+      this.certStore = Objects.requireNonNull(certStore, "certStore");
+      this.voteStore = Objects.requireNonNull(voteStore, "voteStore");
+      this.admission = Objects.requireNonNull(admission, "admission");
+      this.resolver = Objects.requireNonNull(resolver, "resolver");
+      this.ownVoteWal = ownVoteWal;
+      this.params = Objects.requireNonNull(params, "params");
+      this.arrivalSlot =
+          sharedArrivalSlot != null
+              ? sharedArrivalSlot
+              : new java.util.concurrent.atomic.AtomicLong();
+    }
+
+    public PerasCertStore certStore() {
+      return certStore;
+    }
+
+    public PerasVoteStore voteStore() {
+      return voteStore;
+    }
+
+    public PerasObjectAdmission admission() {
+      return admission;
+    }
+
+    public com.zw3rk.bean.consensus.peras.PerasEpochContextResolver resolver() {
+      return resolver;
+    }
+
+    /** The own-vote WAL, or {@code null} for hand-built sessions with no durable WAL. */
+    public com.zw3rk.bean.consensus.peras.PerasOwnVoteWal ownVoteWal() {
+      return ownVoteWal;
+    }
+
+    public PerasParams params() {
+      return params;
+    }
+
+    /** How many WAL-retained own votes boot restoration re-inserted into the vote store. */
+    public int restoredOwnVoteCount() {
+      return restoredOwnVoteCount;
+    }
+
+    void noteRestoredOwnVotes(int count) {
+      this.restoredOwnVoteCount = count;
+    }
+
+    /** Feed the chain-relative arrival slot admission's VR-1A clock reads. */
+    public void setChainArrivalSlot(long slot) {
+      arrivalSlot.set(slot);
+    }
+
+    long chainArrivalSlot() {
+      return arrivalSlot.get();
+    }
+
+    /** Install the follower fingerprint wakeup fired after every cert-store snapshot change. */
+    public void setSnapshotWakeup(Runnable wakeup) {
+      this.snapshotWakeup = wakeup;
+    }
+
+    /**
+     * Install the rollback-coupled latest-on-chain cert-round source (the ledger tracker's
+     * {@code latestPerasCertOnChainRound} in production; empty until wired).
+     */
+    public void setLatestCertOnChainRoundSource(
+        java.util.function.Supplier<java.util.Optional<com.zw3rk.bean.consensus.peras.PerasRoundNo>> source) {
+      this.latestCertOnChainRoundSource =
+          source == null ? java.util.Optional::empty : source;
+    }
+
+    /**
+     * The forge inclusion source (Wave P5): the latest cert seen, encoded, iff {@link
+     * com.zw3rk.bean.consensus.peras.PerasCertInclusion#needCert} fires for the vote store's
+     * current round — steady state ({@code noCertsFromTwoRoundsAgo} false) supplies empty, so
+     * forged blocks carry no Peras cert exactly as before Peras existed.
+     */
+    public java.util.function.Supplier<java.util.Optional<com.zw3rk.bean.consensus.peras.PerasCert>>
+        forgeCertSupplier() {
+      return () -> {
+        var latest = certStore.latestCertSeen();
+        if (latest.isEmpty()) {
+          return java.util.Optional.empty();
+        }
+        var view =
+            new com.zw3rk.bean.consensus.peras.PerasCertInclusion.View(
+                params,
+                voteStore.currentRound(),
+                latest.get().cert(),
+                latestCertOnChainRoundSource.get(),
+                certStore.certIds());
+        var decision = com.zw3rk.bean.consensus.peras.PerasCertInclusion.needCert(view);
+        return decision instanceof com.zw3rk.bean.consensus.peras.PerasCertInclusion.InclusionDecision.IncludeCert include
+            ? java.util.Optional.of(include.cert())
+            : java.util.Optional.empty();
+      };
     }
 
     /** The metrics sink of the admission pipeline. */
@@ -95,8 +233,9 @@ public final class PerasDiffusionWiring {
 
     /**
      * Close the session (H-2): wake parked outbound awaiters via the vote-store close, close the
-     * durable cert store (releasing its file lock), and clear the process-wide registry so no
-     * later boot in this JVM inherits armed Peras state. Idempotent at the store level.
+     * durable cert store and own-vote WAL (releasing their file locks), and clear the
+     * process-wide registry so no later boot in this JVM inherits armed Peras state. Idempotent
+     * at the store level.
      */
     public void close() {
       voteStore.close();
@@ -106,8 +245,44 @@ public final class PerasDiffusionWiring {
         System.getLogger(PerasDiffusionWiring.class.getName())
             .log(System.Logger.Level.WARNING, "Peras cert store close failed", closeFailure);
       }
+      if (ownVoteWal != null) {
+        try {
+          ownVoteWal.close();
+        } catch (java.io.IOException closeFailure) {
+          System.getLogger(PerasDiffusionWiring.class.getName())
+              .log(System.Logger.Level.WARNING, "Peras own-vote WAL close failed", closeFailure);
+        }
+      }
+      if (bootSession == this) {
+        bootSession = null;
+      }
       com.zw3rk.bean.network.protocols.objectdiffusion.PerasSessionRegistry.clear();
     }
+  }
+
+  /** The boot-armed session, for composition-root sites that run after {@link #armBootSession}. */
+  private static volatile Session bootSession;
+
+  /** The boot-armed session, or {@code null} when no {@code --peras} boot armed one. */
+  public static Session bootSession() {
+    return bootSession;
+  }
+
+  /**
+   * Attach a freshly built follower to the boot session (Wave P5 boot ordering): install the
+   * cert store's rebuilt {@link com.zw3rk.bean.consensus.peras.PerasWeightSnapshot} as the
+   * follower's live snapshot source and fire its fingerprint wakeup on every snapshot change.
+   * The snapshot was rebuilt from the durable cert log inside {@link #openSession} — before any
+   * follower or forge gate existed — so the follower never selects against an empty snapshot on
+   * a restarted node. No-op when no boot session is armed ({@code --peras} off).
+   */
+  public static void attachBootFollower(MultiPeerFollower follower) {
+    Session session = bootSession;
+    if (session == null || follower == null) {
+      return;
+    }
+    follower.perasWeightSnapshots(session.certStore()::weightSnapshot);
+    session.setSnapshotWakeup(follower::onPerasWeightSnapshotChanged);
   }
 
   /**
@@ -337,11 +512,27 @@ public final class PerasDiffusionWiring {
 
   /**
    * Open the boot session under {@code dir} (created as needed): the durable cert store, the
-   * vote store, and the admission pipeline over them with the production verifiers. The vote
-   * store's context resolver delegates to {@code resolver}; its current round starts at zero
-   * and is advanced by the P5 voter/forger wiring (which also provisions epoch contexts and
-   * the chain-relative arrival clock — admission's arrival supplier is 0 until then, and with
-   * no contexts resolved every object defers cleanly rather than verifying against nothing).
+   * own-vote WAL, the vote store, and the admission pipeline over them with the production
+   * verifiers. Wave P5 boot restoration, in order, all before this returns (hence before any
+   * follower/forge gate can be enabled by the composition root):
+   *
+   * <ol>
+   *   <li>open {@link PerasCertStore} — replaying its durable log rebuilds {@link
+   *       com.zw3rk.bean.consensus.peras.PerasWeightSnapshot};</li>
+   *   <li>open {@link com.zw3rk.bean.consensus.peras.PerasOwnVoteWal} under {@code dir/
+   *       own-votes} and reload its active-round own votes into the vote store
+   *       (crash-between-fsync-and-diffuse recovery: the vote was durable before it was ever
+   *       visible, so a restart must make it visible, never re-sign or drop it);</li>
+   *   <li>wire the cert store's snapshot-change callback to the metrics fingerprint and the
+   *       session's follower wakeup hook.</li>
+   * </ol>
+   *
+   * <p>The vote store's context resolver delegates to {@code resolver} (the 2-epoch {@code
+   * (curr, prev)} cache the composition root provisions; lock-safe per CON4-3); admission's
+   * arrival clock reads the session's chain-relative arrival slot (0 until the chain feeds
+   * it). With no contexts resolved every object still defers cleanly rather than verifying
+   * against nothing, and WAL votes whose context is not yet resolvable stay WAL-retained for
+   * the voting loop's restore pass once contexts land.
    */
   public static Session openSession(
       java.nio.file.Path dir, com.zw3rk.bean.consensus.peras.PerasEpochContextResolver resolver)
@@ -362,7 +553,22 @@ public final class PerasDiffusionWiring {
     java.util.Objects.requireNonNull(dir, "dir");
     java.util.Objects.requireNonNull(resolver, "resolver");
     java.util.Objects.requireNonNull(params, "params");
+    PerasMetrics metrics = new PerasMetrics();
+    // 1.+2. Durable stores first: cert store (rebuilding the weight snapshot from its log) and
+    // the own-vote WAL in its own subdir (its lock/data files must not collide with the cert
+    // store's). A failure opening the WAL closes the cert store instead of leaking its lock.
     PerasCertStore certStore = PerasCertStore.open(dir, params);
+    com.zw3rk.bean.consensus.peras.PerasOwnVoteWal ownVoteWal;
+    try {
+      ownVoteWal = com.zw3rk.bean.consensus.peras.PerasOwnVoteWal.open(dir.resolve("own-votes"));
+    } catch (java.io.IOException walFailure) {
+      try {
+        certStore.close();
+      } catch (java.io.IOException closeFailure) {
+        walFailure.addSuppressed(closeFailure);
+      }
+      throw walFailure;
+    }
     PerasVoteStore voteStore =
         new PerasVoteStore(
             round -> resolver.resolve(round).resolvedContext().filter(ctx -> ctx.contains(round)),
@@ -370,6 +576,10 @@ public final class PerasDiffusionWiring {
             10_000,
             1_000_000,
             com.zw3rk.bean.consensus.peras.PerasRoundNo.ZERO);
+    // Admission reads the session's chain-relative arrival slot through a shared cell (the
+    // session is built after admission, so the cell is created here and handed to both).
+    java.util.concurrent.atomic.AtomicLong arrivalSlot =
+        new java.util.concurrent.atomic.AtomicLong();
     PerasObjectAdmission admission =
         new PerasObjectAdmission(
             certStore,
@@ -377,13 +587,66 @@ public final class PerasDiffusionWiring {
             resolver,
             PerasObjectAdmission.certVerifier(params),
             PerasObjectAdmission.voteVerifier(),
-            new PerasMetrics(),
+            metrics,
             voteStore::currentRound,
             voteStore::minAdmissibleRound,
-            () -> 0L,
+            arrivalSlot::get,
             new PerasPeerRateLimiter(32, 8),
             null);
-    return new Session(certStore, voteStore, admission);
+    Session live =
+        new Session(certStore, voteStore, admission, resolver, ownVoteWal, params, arrivalSlot);
+    // 3. Snapshot-change callback -> metrics fingerprint + follower wakeup (outside cert-store
+    // lock, per the store contract). Installed on the live session's store; the follower hook
+    // is attached later by attachBootFollower.
+    certStore.setOnWeightSnapshotChanged(
+        () -> {
+          metrics.setWeightSnapshotFingerprint(certStore.weightSnapshot().fingerprint());
+          Runnable wakeup = live.snapshotWakeup;
+          if (wakeup != null) {
+            wakeup.run();
+          }
+        });
+    // Boot restoration: publish the rebuilt snapshot fingerprint, then reload WAL own votes.
+    metrics.setWeightSnapshotFingerprint(certStore.weightSnapshot().fingerprint());
+    certStore
+        .latestCertSeen()
+        .ifPresent(stored -> metrics.observeCertRound(stored.cert().roundNo()));
+    int restored = restoreOwnVotesFromWal(live);
+    live.noteRestoredOwnVotes(restored);
+    return live;
+  }
+
+  /**
+   * Reload the WAL's retained own votes into the session's vote store (boot restoration,
+   * crash-between-fsync-and-diffuse recovery). The vote store's current round is first advanced
+   * to the newest restored round so the restored votes sit inside its admission window. Votes
+   * whose epoch context does not yet resolve are refused by the store and stay WAL-retained —
+   * the voting loop's restore pass re-runs once contexts provision. Best-effort counts only
+   * votes now present in the store.
+   */
+  static int restoreOwnVotesFromWal(Session session) {
+    var wal = session.ownVoteWal();
+    if (wal == null) {
+      return 0;
+    }
+    java.util.List<com.zw3rk.bean.consensus.peras.PerasOwnVoteWal.StoredOwnVote> active;
+    try {
+      active = wal.activeOwnVotes(session.voteStore().minAdmissibleRound());
+    } catch (IllegalStateException closed) {
+      return 0;
+    }
+    int present = 0;
+    for (var stored : active) {
+      session.voteStore().advanceCurrentRound(stored.roundNo());
+      PerasVoteStore.Admission admission = session.voteStore().admit(stored.vote());
+      if (admission == PerasVoteStore.Admission.ADMITTED) {
+        session.metrics().voteAdmitted();
+        present++;
+      } else if (admission == PerasVoteStore.Admission.DUPLICATE_IDENTICAL) {
+        present++;
+      }
+    }
+    return present;
   }
 
   /** As {@link #openSession(java.nio.file.Path, com.zw3rk.bean.consensus.peras.PerasEpochContextResolver)}
@@ -400,6 +663,7 @@ public final class PerasDiffusionWiring {
    */
   public static MetricsSections.Registration armBootSession(Session session) {
     java.util.Objects.requireNonNull(session, "session");
+    bootSession = session;
     com.zw3rk.bean.network.protocols.objectdiffusion.PerasSessionRegistry.install(
         true,
         mux -> startResponder(mux, session),

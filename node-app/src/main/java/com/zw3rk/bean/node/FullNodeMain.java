@@ -2164,6 +2164,16 @@ public final class FullNodeMain {
               genesis.securityParam(), genesis.activeSlotCoeffRatio()));
     }
     seedSnapshotDonation(tracker, snapshotStateBytes, resume.isPresent());
+    // Peras Wave P5: when a --peras boot armed a session, fold-time in-body cert tracking turns
+    // on (rollback-coupled latestPerasCertOnChainRound) and feeds the session's forge inclusion
+    // source. No session (flag off / tests) ⇒ tracker untouched, byte-identical behaviour.
+    if (tracker != null) {
+      var perasSession = PerasDiffusionWiring.bootSession();
+      if (perasSession != null) {
+        tracker.setPerasTrackingEnabled(true);
+        perasSession.setLatestCertOnChainRoundSource(tracker::latestPerasCertOnChainRound);
+      }
+    }
     return tracker;
   }
 

@@ -4360,10 +4360,78 @@ public final class ProducerWiring {
         });
   }
 
+  /**
+   * Peras Wave P5: the boot-installed forge inclusion supplier ({@code --peras} boots only;
+   * {@code null} forever otherwise). The pack budget consults it so a forged block carrying BOTH
+   * a Leios cert and a cooldown Peras cert reserves the encoded Peras cert's real length (up to
+   * ~20 KB) BEFORE transactions are packed — never {@code WrongBlockBodySizeBBODY}. Steady state
+   * supplies empty ⇒ reserves the 1-byte absent segment, identical to the pre-Peras budget.
+   * Installed by the composition root from the boot session's {@code forgeCertSupplier()} and
+   * cleared on session close; the same supplier feeds each pool's {@code ForgeLoop} via {@link
+   * #perasCertForgeSource()}.
+   */
+  private static volatile java.util.function.Supplier<
+          java.util.Optional<com.zw3rk.bean.consensus.peras.PerasCert>>
+      perasCertSupplierForForge;
+
+  /** Install (or, with {@code null}, clear) the boot forge inclusion supplier. */
+  public static void setPerasCertSupplierForForge(
+      java.util.function.Supplier<java.util.Optional<com.zw3rk.bean.consensus.peras.PerasCert>>
+          supplier) {
+    perasCertSupplierForForge = supplier;
+  }
+
+  /** The installed boot inclusion supplier, or {@code null} when Peras is off. */
+  static java.util.function.Supplier<java.util.Optional<com.zw3rk.bean.consensus.peras.PerasCert>>
+      perasCertSupplierForForge() {
+    return perasCertSupplierForForge;
+  }
+
+  /**
+   * The in-body {@code peras_certificate} segment for {@code cert}: the cert's CBOR encoding as
+   * a CBOR byte string — the ledger slot form {@code DijkstraCertificateSlots.readPeras}
+   * requires (a bare CBOR array item is refused by the Haskell decoder). This segment is what
+   * {@code ForgeLoop} splices as the body's third field and what the pack budget reserves.
+   */
+  static byte[] perasCertSegment(com.zw3rk.bean.consensus.peras.PerasCert cert) {
+    return new com.zw3rk.bean.cbor.CborWriter()
+        .writeBytes(cert.encode())
+        .toByteArray();
+  }
+
+  /**
+   * The slot-keyed encoded-cert source for {@link ForgeLoop#setPerasCertSource}, adapted from
+   * the boot inclusion supplier; {@code null} when Peras is off (the loop keeps its
+   * always-empty default, byte-identical forged bodies).
+   */
+  public static java.util.function.LongFunction<java.util.Optional<byte[]>> perasCertForgeSource() {
+    var supplier = perasCertSupplierForForge;
+    if (supplier == null) {
+      return null;
+    }
+    return slot -> supplier.get().map(ProducerWiring::perasCertSegment);
+  }
+
   static long extraBodyBytesForForge(
       int protocolMajor,
       java.util.function.LongFunction<java.util.Optional<byte[]>> leiosCertSource,
       long slot) {
+    return extraBodyBytesForForge(
+        protocolMajor, leiosCertSource, slot, perasCertSupplierForForge);
+  }
+
+  /**
+   * As {@link #extraBodyBytesForForge(int, java.util.function.LongFunction, long)} with an
+   * explicit Peras inclusion supplier: reserves {@code leiosCertSegment.length +
+   * encodedPerasCert.length} when the supplier fires (cooldown), else the absent 1-byte Peras
+   * segment. A {@code null} supplier is the pre-Peras budget, byte-identical.
+   */
+  static long extraBodyBytesForForge(
+      int protocolMajor,
+      java.util.function.LongFunction<java.util.Optional<byte[]>> leiosCertSource,
+      long slot,
+      java.util.function.Supplier<java.util.Optional<com.zw3rk.bean.consensus.peras.PerasCert>>
+          perasCertSource) {
     // A-ERA-FORGE: an unknown or pre-Conway major budgets as Conway here, which is harmless — this
     // sizes the body only, and ForgeLoop refuses to sign for a major whose era bean does not forge
     // (ERA_NOT_FORGEABLE) before it asks for the body.
@@ -4376,7 +4444,16 @@ public final class ProducerWiring {
         leiosCertSource == null
             ? DijkstraBlock.absentLeiosCertSegment()
             : leiosCertSource.apply(slot).orElse(DijkstraBlock.absentLeiosCertSegment());
-    return (long) leiosCert.length + DijkstraBlock.absentPerasCertSegment().length;
+    long perasBytes = DijkstraBlock.absentPerasCertSegment().length;
+    if (perasCertSource != null) {
+      var cert = perasCertSource.get();
+      if (cert.isPresent()) {
+        // Reserve the actual segment length (byte-string head + encoded cert), exactly the
+        // bytes ForgeLoop splices into the third body field.
+        perasBytes = perasCertSegment(cert.get()).length;
+      }
+    }
+    return (long) leiosCert.length + perasBytes;
   }
 
   /**

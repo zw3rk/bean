@@ -579,6 +579,21 @@ public final class ForgeLoop {
       slot -> Optional.empty();
 
   /**
+   * Peras Wave P5: the Peras certificate segment to embed in the next forged Dijkstra block's
+   * third body field ({@code peras_certificate}), if any. Given the slot being forged, supplies
+   * the segment bytes (the {@link com.zw3rk.bean.consensus.peras.PerasCert} CBOR as a byte
+   * string, the ledger slot form) when {@code
+   * PerasCertInclusion} says this forge enters/continues cooldown (steady state supplies empty
+   * ⇒ the canonical CBOR-null segment, byte-identical to today). Set once at producer wiring
+   * behind {@code --peras}; default always-empty, so with Peras off the forged bytes are exactly
+   * as before. The producer reserves the encoded length in the pack budget ({@code
+   * ProducerWiring.extraBodyBytesForForge}) before packing, so a block carrying both a Leios cert
+   * and a Peras cert never exceeds {@code maxBlockBodySize}.
+   */
+  private volatile java.util.function.LongFunction<Optional<byte[]>> perasCertForSlot =
+      slot -> Optional.empty();
+
+  /**
    * Leios respin (prototype-2026w27) — the <b>one-shot certify</b> decision consulted on every v2
    * (12-field-header) Dijkstra forge. Only the direct child of the announcing RB can certify: the
    * forge hands over the parent (the block being extended — its hash and slot) and the slot being
@@ -981,6 +996,19 @@ public final class ForgeLoop {
    */
   public void setLeiosCertSource(java.util.function.LongFunction<Optional<byte[]>> source) {
     this.leiosCertForSlot = source;
+  }
+
+  /**
+   * Peras Wave P5: install the Peras-certificate source consulted on each Dijkstra forge. Given
+   * the slot being forged, it returns the encoded {@code PerasCert} CBOR bytes to embed as the
+   * body's third field when the inclusion rules fire (cooldown entry/continuation), or empty for
+   * the canonical CBOR-null segment (steady state, and the default with {@code --peras} off).
+   * The body hash binds the chosen segment either way. {@code null} restores the always-empty
+   * default. A source that throws costs only the cert slot (the forge proceeds certless), never
+   * the slot.
+   */
+  public void setPerasCertSource(java.util.function.LongFunction<Optional<byte[]>> source) {
+    this.perasCertForSlot = source == null ? slot -> Optional.empty() : source;
   }
 
   /**
@@ -1749,6 +1777,26 @@ public final class ForgeLoop {
       // The legacy segwit path's resolved leios_cert segment — retained so the assembled block
       // (step 7) splices the SAME bytes the body hash committed to.
       byte[] legacyLeiosCertSegment = null;
+      // Peras P5: resolve the peras_certificate slot ONCE per Dijkstra forge (both body shapes
+      // splice the same segment the hash commits to). Consulted only on Dijkstra forges; a
+      // throwing source costs only the cert slot, never the forge.
+      byte[] legacyPerasCertSegment = null;
+      Optional<byte[]> perasCert = Optional.empty();
+      if (forgeDijkstra) {
+        try {
+          perasCert = perasCertForSlot.apply(slot);
+          if (perasCert == null) {
+            perasCert = Optional.empty();
+          }
+        } catch (RuntimeException sourceFailure) {
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "Peras cert source failed at slot " + slot + " (forging certless): " + sourceFailure);
+          perasCert = Optional.empty();
+        }
+        legacyPerasCertSegment =
+            perasCert.orElse(DijkstraBlock.absentPerasCertSegment());
+      }
       if (forgeLeiosHeader) {
         // Which generation's body to WRITE has no wire to read it off — this side IS the wire — so
         // it comes from LeiosPrototype, whose value came from the network's dijkstra-genesis.json.
@@ -1771,13 +1819,12 @@ public final class ForgeLoop {
         }
         nonSegBody =
             w42
-                ? NonSegregatedBlockBody.assembleW36(
-                    wholeTxs, respinCert, Optional.empty()) // peras_certificate stays nil
+                ? NonSegregatedBlockBody.assembleW36(wholeTxs, respinCert, perasCert)
                 : NonSegregatedBlockBody.assemble(
                     NonSegregatedBlockBody.invalidTransactionsSet(invalidIndices),
                     wholeTxs,
                     respinCert,
-                    Optional.empty());
+                    perasCert);
         bodyHash = Blake2b.hash256(nonSegBody);
         bodySize = nonSegBody.length;
       } else if (forgeDijkstra) {
@@ -1785,8 +1832,8 @@ public final class ForgeLoop {
         // default until the format detector flips): the four Conway segwit body segments + two
         // certificate segments (leios_cert, peras_cert). A no-cert block carries the canonical nil
         // (0xf6) for leios_cert; a CertRB carries the encoded LeiosCertificate. peras_cert is
-        // always
-        // nil here. The block_body_hash binds over all six segments (DijkstraBlock.bodyHash).
+        // nil unless the Peras inclusion source fires (Wave P5, --peras only). The
+        // block_body_hash binds over all six segments (DijkstraBlock.bodyHash).
         // The no-cert leios_cert form is the dijkstra.cddl `leios_certificate/ nil`: CBOR null
         // (0xf6), the form every real magic-164 SPO emits (encodeNullStrictMaybe) and
         // an explorer reads as has_leios_cert=false. Emitting the empty array [] (0x80) is a wire
@@ -1802,7 +1849,7 @@ public final class ForgeLoop {
                 body.auxiliaryDataSet(),
                 body.invalidTransactions(),
                 leiosCertSegment,
-                DijkstraBlock.absentPerasCertSegment());
+                legacyPerasCertSegment);
         bodyHash = DijkstraBlock.bodyHash(segments);
         bodySize = 0;
         for (byte[] seg : segments) {
@@ -1922,7 +1969,7 @@ public final class ForgeLoop {
                 body.auxiliaryDataSet(),
                 body.invalidTransactions(),
                 legacyLeiosCertSegment,
-                DijkstraBlock.absentPerasCertSegment());
+                legacyPerasCertSegment);
         block =
             cardanoBlock; // the arm-8 block is its own bare form (DijkstraBlock.decode accepts it)
       } else {

@@ -120,6 +120,90 @@ public final class LedgerStateTracker
   private volatile LedgerPoint currentPoint;
 
   /**
+   * Peras Wave P5: rollback-coupled {@code latestPerasCertOnChainRound} (upstream {@code
+   * ExtLedgerState[2].perasState}). Keyed by folded slot: a block carrying an in-body Peras cert
+   * records its round at its slot when {@link #perasTrackingEnabled} is set (only on a {@code
+   * --peras} boot with cert enforcement), and {@link #rollbackTo(LedgerPoint)} prunes every slot
+   * after the rollback point — so a fork switch that rolls back the block carrying a cooldown
+   * cert restores the prior on-chain round instead of leaving a monotonic side-variable lying.
+   * Empty (and never populated) with tracking off: zero behaviour change when {@code --peras} is
+   * off. Guarded by this tracker's monitor like every other folded state here.
+   */
+  private final java.util.NavigableMap<Long, com.zw3rk.bean.consensus.peras.PerasRoundNo>
+      perasCertRoundBySlot = new java.util.TreeMap<>();
+
+  private volatile boolean perasTrackingEnabled;
+
+  /** Enable/disable in-body Peras cert tracking (set once at boot from the {@code --peras} posture). */
+  public synchronized void setPerasTrackingEnabled(boolean enabled) {
+    this.perasTrackingEnabled = enabled;
+  }
+
+  public boolean perasTrackingEnabled() {
+    return perasTrackingEnabled;
+  }
+
+  /**
+   * Record that the block folded at {@code point} carries the in-body Peras cert for {@code round}:
+   * the youngest round seen at or before {@code point.slot()} wins (unsigned-max per slot, so a
+   * re-delivery never lowers it).
+   */
+  public synchronized void recordPerasCertOnChain(
+      LedgerPoint point, com.zw3rk.bean.consensus.peras.PerasRoundNo round) {
+    java.util.Objects.requireNonNull(point, "point");
+    java.util.Objects.requireNonNull(round, "round");
+    perasCertRoundBySlot.merge(
+        point.slot(),
+        round,
+        (a, b) -> Long.compareUnsigned(a.value(), b.value()) >= 0 ? a : b);
+  }
+
+  /** The latest on-chain Peras cert round on the currently folded chain, if any (rollback-coupled). */
+  public synchronized Optional<com.zw3rk.bean.consensus.peras.PerasRoundNo>
+      latestPerasCertOnChainRound() {
+    if (perasCertRoundBySlot.isEmpty()) {
+      return Optional.empty();
+    }
+    return Optional.of(perasCertRoundBySlot.get(perasCertRoundBySlot.lastKey()));
+  }
+
+  /**
+   * After a successful fold commit: when tracking is on, read the folded block's Peras cert slot
+   * and record its round at {@code point}. A malformed present cert is skipped (never thrown into
+   * the fold): the validator's BBODY gate is what refuses such a block, and tracking must not
+   * wedge adoption of an otherwise-foldable block.
+   */
+  private void notePerasCertFromFoldedBlock(LedgerPoint point, BlockView block) {
+    if (!perasTrackingEnabled) {
+      return;
+    }
+    try {
+      com.zw3rk.bean.consensus.leios.DijkstraBlock.extractPerasCert(block)
+          .ifPresent(
+              slotBytes -> {
+                try {
+                  byte[] certCbor = slotBytes;
+                  // The ledger slot may hold the cert as a byte string (newtype) or as the raw
+                  // CBOR array item (the forge's writeEncoded splice); unwrap the former.
+                  var probe =
+                      new com.zw3rk.bean.cbor.CborReader(
+                          java.lang.foreign.MemorySegment.ofArray(slotBytes));
+                  if (probe.peekMajorType() == 2) {
+                    certCbor =
+                        probe.readByteString().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
+                  }
+                  var cert = com.zw3rk.bean.consensus.peras.PerasCert.decode(certCbor);
+                  recordPerasCertOnChain(point, cert.roundNo());
+                } catch (RuntimeException malformed) {
+                  // Fail-closed at the validator, invisible here (see method doc).
+                }
+              });
+    } catch (RuntimeException unreadable) {
+      // Same posture: extraction failure never wedges the fold.
+    }
+  }
+
+  /**
    * Mithril boot stall (2026-11-18): the point the SEEDED state is exactly at — the verified
    * snapshot's AnnTip — while nothing has been folded yet ({@link #currentPoint} {@code null}). The
    * point-exact reads ({@link #lookupAt}, {@link #certStateAt}) answer it from the live state, as
@@ -913,6 +997,9 @@ public final class LedgerStateTracker
       }
       ledgerState.commitBlock();
       currentPoint = point;
+      // Peras P5: rollback-coupled on-chain cert round, recorded only after the commit above
+      // (a block whose fold throws never reaches here) and only when tracking is enabled.
+      notePerasCertFromFoldedBlock(point, block);
       // P2-A: the live block-adoption path re-arms the background reward precomputation once this
       // epoch's pulser has started (a no-op before the randomness window or on identical inputs).
       maybeStartRewardPrecompute(point.slot());
@@ -1739,6 +1826,9 @@ public final class LedgerStateTracker
     // Precise undo: reverse every block newer than the point (plan item 4), then track the point so
     // a re-apply of the rolled-back range is not skipped by the idempotency guard.
     ledgerState.rollbackTo(point);
+    // Peras P5: the on-chain cert round is rollback-coupled with the folded chain — entries at
+    // slots after the rollback point belong to the abandoned fork and must not survive it.
+    perasCertRoundBySlot.tailMap(point.slot(), false).clear();
     if (currentPoint == null || point.slot() < currentPoint.slot()) {
       currentPoint = point;
     }

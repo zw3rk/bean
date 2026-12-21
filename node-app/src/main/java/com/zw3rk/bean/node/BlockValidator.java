@@ -749,6 +749,63 @@ public final class BlockValidator {
     this.bbodyGeneration = generation;
   }
 
+  // ---- Peras Wave P5: in-body certificate gate ---------------------------------------------------
+  //
+  // CRITICAL INVARIANT: with Peras enforcement off (the default, and every --peras-OFF boot) a
+  // present in-body Peras cert fails closed exactly as upstream rc-2026w41 requires
+  // (Regression_lf4_w41_bbody_rules). Only when BOTH --peras and
+  // -Dcardano.bean.peras.cert.enforce are on (devnet-only opt-in, installed by the composition
+  // root) is a present cert instead cryptographically verified against its epoch committee —
+  // and even then malformed or unverifiable certs fail closed. Instance fields win over the
+  // boot-installed statics; forks copy the instance fields.
+
+  private volatile Boolean perasCertEnforceInstance;
+  private volatile com.zw3rk.bean.consensus.peras.PerasEpochContextResolver perasResolverInstance;
+  private volatile com.zw3rk.bean.consensus.peras.PerasCertVerifier perasVerifierInstance;
+
+  private static volatile boolean perasCertEnforceBoot;
+  private static volatile com.zw3rk.bean.consensus.peras.PerasEpochContextResolver perasResolverBoot;
+  private static volatile com.zw3rk.bean.consensus.peras.PerasCertVerifier perasVerifierBoot;
+
+  /**
+   * Boot-install the Peras in-body cert enforcement posture (composition root, {@code --peras}
+   * boots with cert.enforce on). {@code enabled=false} (or a {@code --peras}-off boot) restores
+   * the fail-closed-everything default. Idempotent; cleared on session close.
+   */
+  public static void installPerasCertEnforcement(
+      boolean enabled,
+      com.zw3rk.bean.consensus.peras.PerasEpochContextResolver resolver,
+      com.zw3rk.bean.consensus.peras.PerasCertVerifier verifier) {
+    perasCertEnforceBoot = enabled;
+    perasResolverBoot = enabled ? resolver : null;
+    perasVerifierBoot = enabled ? verifier : null;
+  }
+
+  /** Per-instance override of the boot posture (tests, fork-local wiring). */
+  public void setPerasCertEnforcement(
+      boolean enabled,
+      com.zw3rk.bean.consensus.peras.PerasEpochContextResolver resolver,
+      com.zw3rk.bean.consensus.peras.PerasCertVerifier verifier) {
+    this.perasCertEnforceInstance = enabled;
+    this.perasResolverInstance = resolver;
+    this.perasVerifierInstance = verifier;
+  }
+
+  private boolean perasCertEnforceEnabled() {
+    Boolean instance = perasCertEnforceInstance;
+    return instance != null ? instance : perasCertEnforceBoot;
+  }
+
+  private com.zw3rk.bean.consensus.peras.PerasEpochContextResolver perasResolver() {
+    var instance = perasResolverInstance;
+    return instance != null ? instance : perasResolverBoot;
+  }
+
+  private com.zw3rk.bean.consensus.peras.PerasCertVerifier perasVerifier() {
+    var instance = perasVerifierInstance;
+    return instance != null ? instance : perasVerifierBoot;
+  }
+
   /** The generation received blocks are judged under: the one set, else the armed one. */
   LeiosPrototype judgedGeneration() {
     LeiosPrototype generation = bbodyGeneration;
@@ -864,7 +921,7 @@ public final class BlockValidator {
    * consensus layer uses ({@link NonSegregatedBlockBody}), where any non-{@code nil} item is a
    * certificate; the legacy six-segment body keeps the slot in its sixth segment.
    */
-  private static String perasCertificateViolation(BlockView view) {
+  private String perasCertificateViolation(BlockView view) {
     Optional<byte[]> certificate;
     try {
       List<byte[]> segments = view.bodySegments();
@@ -878,9 +935,47 @@ public final class BlockValidator {
       return "block_body does not decode, so its peras_certificate cannot be judged: "
           + undecodable.getMessage();
     }
-    return certificate.isEmpty()
+    if (certificate.isEmpty()) {
+      return null;
+    }
+    if (!perasCertEnforceEnabled()) {
+      // Fail-closed default (rc-2026w41): ANY present cert is refused unless the devnet-only
+      // --peras + cert.enforce opt-in above is on. This is the pre-P5 verdict, unchanged.
+      return "block carries a peras_certificate, which rc-2026w41 refuses until Peras exists"
+          + " (PerasCertValidationFailed)";
+    }
+    // Enforcement opt-in ON: verify cryptographically, failing closed on every doubt. A valid
+    // cert passes here; LedgerStateTracker records its round rollback-coupled at fold time.
+    var verifier = perasVerifier();
+    var resolver = perasResolver();
+    if (verifier == null || resolver == null) {
+      return "block carries a peras_certificate but Peras cert enforcement has no"
+          + " verifier/epoch-context wired (PerasCertValidationFailed)";
+    }
+    com.zw3rk.bean.consensus.peras.PerasCert cert;
+    try {
+      byte[] slotBytes = certificate.get();
+      byte[] certCbor = slotBytes;
+      var probe = new com.zw3rk.bean.cbor.CborReader(java.lang.foreign.MemorySegment.ofArray(slotBytes));
+      if (probe.peekMajorType() == 2) {
+        certCbor = probe.readByteString().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
+      }
+      cert = com.zw3rk.bean.consensus.peras.PerasCert.decode(certCbor);
+    } catch (RuntimeException malformed) {
+      return "block carries a malformed peras_certificate (PerasCertValidationFailed): "
+          + malformed.getMessage();
+    }
+    var resolved = resolver.resolve(cert.roundNo());
+    if (!(resolved instanceof com.zw3rk.bean.consensus.peras.PerasEpochContextResolver.ResolveResult.Found found)
+        || !found.context().contains(cert.roundNo())) {
+      return "block carries a peras_certificate for an unresolvable round "
+          + cert.roundNo().unsignedValue()
+          + " (PerasCertValidationFailed)";
+    }
+    var result = verifier.verify(found.context(), cert);
+    return result.valid()
         ? null
-        : "block carries a peras_certificate, which rc-2026w41 refuses until Peras exists"
+        : "block carries an unverified peras_certificate: " + result.reason()
             + " (PerasCertValidationFailed)";
   }
 
@@ -2202,6 +2297,9 @@ public final class BlockValidator {
     fork.ratifyEnact = ratifyEnact;
     fork.slotTime = slotTime;
     fork.bbodyGeneration = bbodyGeneration; // J4: null (the armed one) outside tests
+    fork.perasCertEnforceInstance = perasCertEnforceInstance;
+    fork.perasResolverInstance = perasResolverInstance;
+    fork.perasVerifierInstance = perasVerifierInstance;
     fork.rewardAccounts = accounts;
     fork.govStateSource = govState == null ? null : () -> govState;
     fork.govStateRequired = govStateRequired;
