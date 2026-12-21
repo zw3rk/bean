@@ -20,7 +20,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.consensus.peras.PerasBoostedBlock;
+import com.zw3rk.bean.consensus.peras.PerasCert;
 import com.zw3rk.bean.consensus.peras.PerasCertStore;
+import com.zw3rk.bean.consensus.peras.PerasCertVoters;
+import com.zw3rk.bean.consensus.peras.PerasVoteEligibilityProof;
 import com.zw3rk.bean.consensus.peras.PerasEpochContextResolver;
 import com.zw3rk.bean.consensus.peras.PerasMetrics;
 import com.zw3rk.bean.consensus.peras.PerasObjectAdmission;
@@ -31,8 +35,14 @@ import com.zw3rk.bean.consensus.peras.PerasVoteStore;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.MuxBearer;
 import com.zw3rk.bean.network.mux.MuxException;
+import com.zw3rk.bean.network.mux.StreamBearer;
+import com.zw3rk.bean.network.protocols.objectdiffusion.PerasSessionRegistry;
 import com.zw3rk.bean.node.perf.MetricsSections;
+import java.io.PipedInputStream;
+import java.io.PipedOutputStream;
 import java.nio.file.Path;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -100,5 +110,83 @@ final class PerasDiffusionWiringTest {
     } finally {
       certs.close();
     }
+  }
+
+  /**
+   * Boot-session end-to-end through the registry: two {@link PerasDiffusionWiring#openSession}
+   * sessions (server store, client admission) started ONLY via {@link PerasSessionRegistry}
+   * starters on a negotiated paired mux. The cert is transferred by the drivers and counted by
+   * the client's admission (deferred: the boot resolver has no epoch contexts until P5, which
+   * is the documented current posture — the plumbing itself must demonstrably move objects).
+   */
+  @Test
+  void bootSessionStartersTransferCertsOverPairedMux() throws Exception {
+    PerasDiffusionWiring.Session serverSession =
+        PerasDiffusionWiring.openSession(dir.resolve("server-peras"));
+    PerasDiffusionWiring.Session clientSession =
+        PerasDiffusionWiring.openSession(dir.resolve("client-peras"));
+    Mux clientMux = null;
+    Mux serverMux = null;
+    MetricsSections.Registration registration = null;
+    try {
+      byte[] hash = new byte[32];
+      java.util.Arrays.fill(hash, (byte) 0xBB);
+      byte[] sig = new byte[48];
+      java.util.Arrays.fill(sig, (byte) 0x11);
+      PerasCert cert =
+          new PerasCert(
+              new PerasRoundNo(1),
+              PerasBoostedBlock.ofPoint(0, hash),
+              new PerasCertVoters(Map.of(0, PerasVoteEligibilityProof.persistent())),
+              sig);
+      serverSession.certStore().addCert(cert, 1L);
+
+      PipedInputStream aIn = new PipedInputStream(1 << 16);
+      PipedInputStream bIn = new PipedInputStream(1 << 16);
+      PipedOutputStream aOut = new PipedOutputStream(bIn);
+      PipedOutputStream bOut = new PipedOutputStream(aIn);
+      clientMux = new Mux(new StreamBearer(aIn, aOut));
+      serverMux = new Mux(new StreamBearer(bIn, bOut));
+      clientMux.acceptedPerasSupport(true);
+      serverMux.acceptedPerasSupport(true);
+      clientMux.start();
+      serverMux.start();
+
+      // The production shape: one install() with both starters, used by the connection paths.
+      PerasSessionRegistry.install(
+          true,
+          mux -> PerasDiffusionWiring.startResponder(mux, serverSession),
+          mux -> PerasDiffusionWiring.startInitiator(mux, clientSession, null));
+      registration = PerasDiffusionWiring.registerMetrics(clientSession.metrics());
+      assertTrue(PerasSessionRegistry.localPerasSupport());
+      assertTrue(PerasSessionRegistry.startResponder(serverMux));
+      assertTrue(PerasSessionRegistry.startInitiator(clientMux));
+
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+      while (clientSession.metrics().certsReceived() == 0 && System.nanoTime() < deadline) {
+        Thread.sleep(10);
+      }
+      assertTrue(
+          clientSession.metrics().certsReceived() >= 1,
+          "the cert must reach the client's admission pipeline");
+      assertTrue(
+          clientSession.metrics().rejectedCount(PerasMetrics.Kind.CERT, PerasMetrics.RejectReason.NO_CONTEXT) >= 1,
+          "no epoch contexts at boot yet: admission defers cleanly (P5 provisions contexts)");
+      assertTrue(MetricsSections.shared().render().contains("bean_peras_certs_received_total"));
+    } finally {
+      PerasSessionRegistry.clear();
+      if (registration != null) {
+        registration.close();
+      }
+      if (clientMux != null) {
+        clientMux.close();
+      }
+      if (serverMux != null) {
+        serverMux.close();
+      }
+      serverSession.certStore().close();
+      clientSession.certStore().close();
+    }
+    assertFalse(PerasSessionRegistry.localPerasSupport(), "registry cleared after the test");
   }
 }

@@ -51,6 +51,7 @@ import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveRunner;
 import com.zw3rk.bean.network.protocols.keepalive.RttTracker;
 import com.zw3rk.bean.network.protocols.leios.LeiosBlockNotifyServer;
+import com.zw3rk.bean.network.protocols.objectdiffusion.PerasSessionRegistry;
 import com.zw3rk.bean.network.protocols.leios.LeiosFetchServer;
 import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;
 import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration;
@@ -262,7 +263,12 @@ public final class NodeFollower {
   private static PeerConnector.Connected connectAndHandshake(
       String host, int port, long networkMagic, boolean initiatorOnly) {
     try {
-      return PeerConnector.connect(host, port, 10_000, networkMagic, initiatorOnly);
+      PeerConnector.Connected connected =
+          PeerConnector.connect(host, port, 10_000, networkMagic, initiatorOnly);
+      // Wave P4: pull Peras certs/votes from this peer iff negotiated + a boot session exists
+      // (the local offer itself rides PeerConnector's default negotiation, registry-fed).
+      PerasSessionRegistry.startInitiator(connected.mux());
+      return connected;
     } catch (PeerConnectionException e) {
       throw new ProtocolException("handshake refused: " + e.result());
     }

@@ -22,6 +22,7 @@ import com.zw3rk.bean.network.mux.PeerThreadFailures;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchClient;
+import com.zw3rk.bean.network.protocols.objectdiffusion.PerasSessionRegistry;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
@@ -130,6 +131,8 @@ public final class N2nFollowSessions {
       throw new ProtocolException("handshake refused by " + endpoint + ": " + handshake);
     }
 
+    // Wave P4: pull Peras certs/votes from this peer iff negotiated + a boot session exists.
+    PerasSessionRegistry.startInitiator(mux);
     ChainSyncClient chainSync = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
     BlockFetchClient blockFetch = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));
     KeepAliveClient keepAlive = new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE));

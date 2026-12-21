@@ -545,6 +545,19 @@ final class BootConfigStage {
     if (socket.getParent() != null) {
       Files.createDirectories(socket.getParent());
     }
+    // Wave P4: a --peras boot opens the diffusion session (durable stores + admission) under
+    // the db dir and arms the process-wide registry + metrics section. Flag-off boots never
+    // reach this: no session, no offer, no responders — byte-identical to before Peras.
+    if (cfg.peras()) {
+      PerasDiffusionWiring.Session perasSession =
+          PerasDiffusionWiring.openSession(dbDir.resolve("peras"));
+      PerasDiffusionWiring.armBootSession(perasSession);
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "🍐 peras: diffusion session armed under "
+              + dbDir.resolve("peras")
+              + " (epoch contexts pending P5 provisioning; objects defer until then)");
+    }
     // P3-C: non-blocking background JIT warmup for the cold block #1. Strictly after
     // Ed25519.setBackend: installBootGuards (FullNodeMain.run, before this stage) installs the
     // libsodium verifier, and the warmup verifies a signature (which latches the verifier), so

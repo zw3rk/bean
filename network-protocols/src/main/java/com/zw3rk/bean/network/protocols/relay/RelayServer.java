@@ -38,6 +38,7 @@ import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeServer;
 import com.zw3rk.bean.network.protocols.handshake.VersionData;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveServer;
+import com.zw3rk.bean.network.protocols.objectdiffusion.PerasSessionRegistry;
 import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetchServer;
@@ -1682,7 +1683,10 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
                 Handshake.MIN_VERSION,
                 HandshakeClient.maxNegotiableVersion(),
                 sharing != null ? 1 : 0,
-                multiNetwork);
+                multiNetwork,
+                // Wave P4: answer perasSupport iff a --peras boot installed a session (false —
+                // the pre-Peras answer — whenever nothing is installed).
+                PerasSessionRegistry.localPerasSupport());
         if (!(handshake instanceof HandshakeResult.Accepted)) {
           socket.setSoTimeout(handshakeTimeoutMillis); // refused: the handshake window governs
         }
@@ -1768,6 +1772,10 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
                               liveMux.responderChannel(MiniProtocolId.KEEP_ALIVE),
                               servedPeer,
                               vlog)));
+          // Wave P4: Peras ObjectDiffusion responders (16/17) iff this connection negotiated
+          // perasSupport and a --peras boot installed a session; otherwise this is a no-op and
+          // the connection behaves exactly as before Peras existed.
+          PerasSessionRegistry.startResponder(liveMux);
           // When a tx sink is configured, also run the TxSubmission2 consumer (responder): pull the
           // peer's mempool transactions into it. The peer's provider (initiator) drives the supply.
           // NON-FATAL (startNonFatalResponder): tx-submission2 is additive — a bad tx from a peer

@@ -20,6 +20,8 @@ import com.zw3rk.bean.consensus.peras.PerasCertDiffusion;
 import com.zw3rk.bean.consensus.peras.PerasCertStore;
 import com.zw3rk.bean.consensus.peras.PerasMetrics;
 import com.zw3rk.bean.consensus.peras.PerasObjectAdmission;
+import com.zw3rk.bean.consensus.peras.PerasParams;
+import com.zw3rk.bean.consensus.peras.PerasPeerRateLimiter;
 import com.zw3rk.bean.consensus.peras.PerasVoteDiffusion;
 import com.zw3rk.bean.consensus.peras.PerasVoteStore;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
@@ -44,8 +46,11 @@ import java.util.function.BooleanSupplier;
  *
  * <p>Driver threads are virtual; a protocol violation inside a driver records the violation and
  * closes the mux itself (see the ObjectDiffusion drivers), so this wiring only supervises
- * thread exit and the peer gauges. Opening the stores and provisioning epoch contexts at boot
- * is the P5 producer-wiring wave; this class is the gated spawn point that wave calls.
+ * thread exit and the peer gauges. The composition root ({@code BootConfigStage}) opens the
+ * boot session via {@link #openSession} and installs it in the {@code PerasSessionRegistry}
+ * when {@code --peras} is on; connection paths consult the registry. Epoch <em>contexts</em>
+ * (committees per epoch) are still provisioned by the P5 producer wave — until then the
+ * resolver resolves nothing and admission cleanly defers every object.
  */
 public final class PerasDiffusionWiring {
 
@@ -143,6 +148,64 @@ public final class PerasDiffusionWiring {
                 .run(),
         null);
     return true;
+  }
+
+  /**
+   * Open the boot session under {@code dir} (created as needed): the durable cert store, the
+   * vote store, and the admission pipeline over them with the production verifiers. The vote
+   * store's context resolver delegates to {@code resolver}; its current round starts at zero
+   * and is advanced by the P5 voter/forger wiring (which also provisions epoch contexts and
+   * the chain-relative arrival clock — admission's arrival supplier is 0 until then, and with
+   * no contexts resolved every object defers cleanly rather than verifying against nothing).
+   */
+  public static Session openSession(
+      java.nio.file.Path dir, com.zw3rk.bean.consensus.peras.PerasEpochContextResolver resolver)
+      throws java.io.IOException {
+    java.util.Objects.requireNonNull(dir, "dir");
+    java.util.Objects.requireNonNull(resolver, "resolver");
+    PerasCertStore certStore = PerasCertStore.open(dir, PerasParams.DEFAULT_CONSENSUS);
+    PerasVoteStore voteStore =
+        new PerasVoteStore(
+            round -> resolver.resolve(round).resolvedContext().filter(ctx -> ctx.contains(round)),
+            512,
+            10_000,
+            1_000_000,
+            com.zw3rk.bean.consensus.peras.PerasRoundNo.ZERO);
+    PerasObjectAdmission admission =
+        new PerasObjectAdmission(
+            certStore,
+            voteStore,
+            resolver,
+            PerasObjectAdmission.certVerifier(PerasParams.DEFAULT_CONSENSUS),
+            PerasObjectAdmission.voteVerifier(),
+            new PerasMetrics(),
+            voteStore::currentRound,
+            voteStore::minAdmissibleRound,
+            () -> 0L,
+            new PerasPeerRateLimiter(32, 8),
+            null);
+    return new Session(certStore, voteStore, admission);
+  }
+
+  /** As {@link #openSession(java.nio.file.Path, com.zw3rk.bean.consensus.peras.PerasEpochContextResolver)}
+   * with an empty resolver (resolves nothing until P5 provisions epoch contexts). */
+  public static Session openSession(java.nio.file.Path dir) throws java.io.IOException {
+    return openSession(dir, new com.zw3rk.bean.consensus.peras.PerasEpochContextResolver());
+  }
+
+  /**
+   * Arm a boot session process-wide: install it in the {@code PerasSessionRegistry} (local
+   * offer + gated starters) and register its metrics section. Returns the metrics registration;
+   * a boot keeps it for the process lifetime (deliberately never closed). Called only on a
+   * {@code --peras} boot — flag-off boots install nothing and behave exactly as before.
+   */
+  public static MetricsSections.Registration armBootSession(Session session) {
+    java.util.Objects.requireNonNull(session, "session");
+    com.zw3rk.bean.network.protocols.objectdiffusion.PerasSessionRegistry.install(
+        true,
+        mux -> startResponder(mux, session),
+        mux -> startInitiator(mux, session, null));
+    return registerMetrics(session.metrics());
   }
 
   /** Register {@code metrics} as the shared {@code /metrics} "peras" section (close unregisters). */

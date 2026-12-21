@@ -20,6 +20,7 @@ import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.PeerThreadFailures;
 import com.zw3rk.bean.network.protocols.ChainReader;
+import com.zw3rk.bean.network.protocols.objectdiffusion.PerasSessionRegistry;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxConsumer;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxProvider;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2;
@@ -76,6 +77,9 @@ public final class N2nDuplex {
     startProvider(mux, transactions, eraIndex);
     // Responder bundle: serve our chain (forged blocks diffuse) + consume the peer's txs.
     N2nResponders.start(mux, reader, transactions == null ? null : transactions.consumer());
+    // Wave P4: Peras responders (16/17) iff negotiated + a boot session is installed (no-op
+    // otherwise, exactly the pre-Peras bundle).
+    PerasSessionRegistry.startResponder(mux);
   }
 
   /**

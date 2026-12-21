@@ -28,6 +28,7 @@ import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveRunner;
 import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosServable;
+import com.zw3rk.bean.network.protocols.objectdiffusion.PerasSessionRegistry;
 import com.zw3rk.bean.network.protocols.relay.DiffusionTimeouts;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2;
 import com.zw3rk.bean.node.DiffusionObserver;
@@ -403,6 +404,9 @@ public final class RelayUpstreamClient {
           // promotion is visible — and they must already run when it is, because the relay's
           // first post-promotion act is a KeepAlive probe with a 1 s deadline.
           N2nResponders.start(mux, served, transactions == null ? null : transactions.consumer());
+          // Wave P4: Peras responders (16/17) answer-only here, so starting them before
+          // promotion is safe; a no-op unless perasSupport was negotiated on this connection.
+          PerasSessionRegistry.startResponder(mux);
           // PLAN-RELAY-leios-carriage.md §2.1.A/§A6: when a Leios layer is wired AND the flag is
           // on, also serve it on this SAME authenticated duplex. Which mini-protocols that covers
           // depends on the layer the supplier hands us: votesOnlyLayer() serves DemoLeiosNotify
