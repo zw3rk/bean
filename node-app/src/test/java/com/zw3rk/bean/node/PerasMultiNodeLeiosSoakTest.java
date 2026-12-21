@@ -54,8 +54,10 @@ import org.junit.jupiter.api.io.TempDir;
 /**
  * Wave P5 combined Leios+Peras adversarial soak gates not covered by the voting-loop/aggregator
  * and forge-budget suites: (6) a Peras weight boost on an unacquired Leios {@code CertRB} NEVER
- * overrides EB-withholding — the {@link EbFoldingBlockSink} fold path is byte-identical with and
- * without the boost (body-only, never a certified fold), and an unadopted boosted {@code CertRB}
+ * overrides EB-withholding — with the boost OBSERVED mid-drive via the live {@code
+ * PerasWeightSnapshot} supplier (and outweighing at {@code WeightedSelectView} level), the
+ * {@link EbFoldingBlockSink} fold path still parks the CertRB body-only (never a certified
+ * fold), identically to the EMPTY-snapshot control; and an unadopted boosted {@code CertRB}
  * does not vacuously satisfy VR-1B; and the CON-22 tail of (3) — a boosted fork diverging deeper
  * than length-{@code k} is still refused ({@link PerasChainOrder.FragmentDecision#ROLLBACK_TOO_DEEP}),
  * while the same boost within {@code k} wins.
@@ -131,8 +133,15 @@ class PerasMultiNodeLeiosSoakTest {
     return cert;
   }
 
-  /** Drive announcer -> CertRB through a withholding sink; return {bodyOnlyCalls, certifiedFolds}. */
-  private static int[] driveWithheldCertRb() {
+  /**
+   * Drive announcer -> CertRB through a withholding sink, consulting {@code snapshots} for the
+   * CertRB point's boost BETWEEN the two applies (H-7: the boost input is genuinely wired into
+   * this drive, unlike the vacuous zero-arg helper it replaces). Returns {bodyOnlyCalls,
+   * certifiedFolds, boostObservedForCertRb} where the third element is the snapshot weight
+   * actually read at drive time — 15 with the boost armed, 0 for the EMPTY control.
+   */
+  private static int[] driveWithheldCertRb(
+      java.util.function.Supplier<com.zw3rk.bean.consensus.peras.PerasWeightSnapshot> snapshots) {
     Recording rec = new Recording();
     EbFoldingBlockSink sink =
         new EbFoldingBlockSink(
@@ -150,8 +159,10 @@ class PerasMultiNodeLeiosSoakTest {
         SyntheticLeiosBlocks.v2Block(
             2, 111, announcer.headerHash(), null, true, SyntheticLeiosBlocks.wellFormedCertificate(),
             List.of());
+    int boostObserved =
+        (int) snapshots.get().weightOf(PerasBoostedBlock.ofPoint(111, certRb.headerHash()));
     sink.applyBlock(new LedgerPoint(111, certRb.headerHash()), certRb.block());
-    return new int[] {rec.calls2, rec.calls3};
+    return new int[] {rec.calls2, rec.calls3, boostObserved};
   }
 
   @Test
@@ -172,13 +183,34 @@ class PerasMultiNodeLeiosSoakTest {
       certs.addCert(certBoosting(committee(), 1, boostedCertRb), 1L);
       assertEquals(15L, certs.weightSnapshot().weightOf(boostedCertRb), "the CertRB point is boosted");
 
-      // WITH the boost armed, the withheld CertRB still never certified-folds: the sink applies
-      // announcer + body-only CertRB (2 body-only calls), zero 3-arg certified folds.
-      int[] withBoost = driveWithheldCertRb();
+      // Selection-level wiring (H-7): the boosted CertRB point genuinely outweighs the same
+      // tip unboosted in a WeightedSelectView — the boost the sink drive below must ignore.
+      var certRbFragment =
+          AnchoredFragmentView.genesisAnchored(
+              List.of(new FragmentPoint(111, certRb.headerHash(), 2)),
+              new SelectView(2, 111, certRb.headerHash(), 0, filled32(4)));
+      var boostedView =
+          com.zw3rk.bean.consensus.peras.WeightedSelectView.of(certs.weightSnapshot(), certRbFragment);
+      var plainView =
+          com.zw3rk.bean.consensus.peras.WeightedSelectView.of(
+              com.zw3rk.bean.consensus.peras.PerasWeightSnapshot.EMPTY, certRbFragment);
+      assertTrue(boostedView.isPresent() && plainView.isPresent());
+      assertTrue(
+          boostedView.get().compareTotalWeightTo(plainView.get()) > 0,
+          "boosted view outweighs plain view at selection level");
+
+      // WITH the boost armed and OBSERVED mid-drive (15), the withheld CertRB still never
+      // certified-folds: the sink applies announcer + body-only CertRB (2 body-only calls),
+      // zero 3-arg certified folds. EB-parking is not bypassed by a Peras boost.
+      int[] withBoost = driveWithheldCertRb(certs::weightSnapshot);
+      assertEquals(15, withBoost[2], "drive observed the armed boost for the CertRB point");
       assertEquals(0, withBoost[1], "boosted CertRB must not fold its withheld EB");
       assertEquals(2, withBoost[0], "announcer + body-only CertRB");
-      // Control: identical drive with no Peras state anywhere — the boost changed nothing.
-      int[] withoutBoost = driveWithheldCertRb();
+      // Control: identical drive consulting an EMPTY snapshot (observed boost 0) — parking
+      // posture identical; only the observed boost differs. Non-vacuous by construction.
+      int[] withoutBoost =
+          driveWithheldCertRb(() -> com.zw3rk.bean.consensus.peras.PerasWeightSnapshot.EMPTY);
+      assertEquals(0, withoutBoost[2], "control drive observed no boost");
       assertEquals(withoutBoost[0], withBoost[0], "body-only posture identical without the boost");
       assertEquals(withoutBoost[1], withBoost[1], "certified-fold posture identical without the boost");
 

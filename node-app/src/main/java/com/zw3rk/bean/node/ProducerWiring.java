@@ -4379,6 +4379,69 @@ public final class ProducerWiring {
       java.util.function.Supplier<java.util.Optional<com.zw3rk.bean.consensus.peras.PerasCert>>
           supplier) {
     perasCertSupplierForForge = supplier;
+    // C-3: clearing/installing the supplier invalidates any pinned slot latch.
+    synchronized (PERAS_SLOT_LATCH) {
+      PERAS_LATCH_SLOT = Long.MIN_VALUE;
+      PERAS_LATCH_SUPPLIER = null;
+      PERAS_LATCH_CERT = java.util.Optional.empty();
+    }
+  }
+
+  /**
+   * C-3 slot latch: the Peras cert decision pinned ONCE per slot, shared by the pack budget
+   * ({@link #extraBodyBytesForForge}) and {@link ForgeLoop} (via {@link #perasCertForgeSource}).
+   * The first caller for a slot computes the segment from the live supplier; every later caller
+   * for the SAME slot returns the identical pinned bytes — no TOCTOU, no {@code
+   * BLOCK_TOO_LARGE}/{@code WrongBlockBodySizeBBODY} from a state change between packing and
+   * splicing. Invalidated when the slot advances or the installed supplier identity changes.
+   * Guarded by synchronized(PERAS_SLOT_LATCH).
+   */
+  private static final Object PERAS_SLOT_LATCH = new Object();
+  private static long PERAS_LATCH_SLOT = Long.MIN_VALUE;
+  private static java.util.function.Supplier<
+          java.util.Optional<com.zw3rk.bean.consensus.peras.PerasCert>>
+      PERAS_LATCH_SUPPLIER;
+  private static java.util.Optional<com.zw3rk.bean.consensus.peras.PerasCert> PERAS_LATCH_CERT =
+      java.util.Optional.empty();
+
+  /**
+   * The pinned cert for {@code slot} from {@code supplier} (C-3): computes once per (slot,
+   * supplier identity), then serves the pinned value. A {@code RuntimeException} from the
+   * supplier (e.g. a store closed during shutdown) resolves to empty — the same fail-safe
+   * {@code ForgeLoop} applies — and that empty resolution is pinned for the slot.
+   */
+  static java.util.Optional<com.zw3rk.bean.consensus.peras.PerasCert> pinnedPerasCertForSlot(
+      long slot,
+      java.util.function.Supplier<java.util.Optional<com.zw3rk.bean.consensus.peras.PerasCert>>
+          supplier) {
+    if (supplier == null) {
+      return java.util.Optional.empty();
+    }
+    synchronized (PERAS_SLOT_LATCH) {
+      if (slot == PERAS_LATCH_SLOT && supplier == PERAS_LATCH_SUPPLIER) {
+        return PERAS_LATCH_CERT;
+      }
+      java.util.Optional<com.zw3rk.bean.consensus.peras.PerasCert> resolved;
+      try {
+        var got = supplier.get();
+        resolved = got == null ? java.util.Optional.empty() : got;
+      } catch (RuntimeException supplierFailure) {
+        resolved = java.util.Optional.empty();
+      }
+      PERAS_LATCH_SLOT = slot;
+      PERAS_LATCH_SUPPLIER = supplier;
+      PERAS_LATCH_CERT = resolved;
+      return resolved;
+    }
+  }
+
+  /** Clear the slot latch (tests/shutdown): the next slot resolves fresh. */
+  static void clearPerasSlotLatch() {
+    synchronized (PERAS_SLOT_LATCH) {
+      PERAS_LATCH_SLOT = Long.MIN_VALUE;
+      PERAS_LATCH_SUPPLIER = null;
+      PERAS_LATCH_CERT = java.util.Optional.empty();
+    }
   }
 
   /** The installed boot inclusion supplier, or {@code null} when Peras is off. */
@@ -4409,7 +4472,8 @@ public final class ProducerWiring {
     if (supplier == null) {
       return null;
     }
-    return slot -> supplier.get().map(ProducerWiring::perasCertSegment);
+    // C-3: ForgeLoop consults the SAME slot latch the pack budget pinned — identical bytes.
+    return slot -> pinnedPerasCertForSlot(slot, supplier).map(ProducerWiring::perasCertSegment);
   }
 
   static long extraBodyBytesForForge(
@@ -4446,11 +4510,18 @@ public final class ProducerWiring {
             : leiosCertSource.apply(slot).orElse(DijkstraBlock.absentLeiosCertSegment());
     long perasBytes = DijkstraBlock.absentPerasCertSegment().length;
     if (perasCertSource != null) {
-      var cert = perasCertSource.get();
-      if (cert.isPresent()) {
-        // Reserve the actual segment length (byte-string head + encoded cert), exactly the
-        // bytes ForgeLoop splices into the third body field.
-        perasBytes = perasCertSegment(cert.get()).length;
+      // C-3: pin through the shared slot latch (identical decision ForgeLoop splices) and
+      // never let a RuntimeException (closed store at shutdown) crash body building —
+      // fall back to the absent-segment length, matching ForgeLoop's posture.
+      try {
+        var cert = pinnedPerasCertForSlot(slot, perasCertSource);
+        if (cert.isPresent()) {
+          // Reserve the actual segment length (byte-string head + encoded cert), exactly the
+          // bytes ForgeLoop splices into the third body field.
+          perasBytes = perasCertSegment(cert.get()).length;
+        }
+      } catch (RuntimeException encodeFailure) {
+        perasBytes = DijkstraBlock.absentPerasCertSegment().length;
       }
     }
     return (long) leiosCert.length + perasBytes;

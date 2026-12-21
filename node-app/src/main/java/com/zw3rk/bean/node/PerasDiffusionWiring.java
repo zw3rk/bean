@@ -53,8 +53,14 @@ import java.util.function.BooleanSupplier;
  * thread exit and the peer gauges. The composition root ({@code BootConfigStage}) opens the
  * boot session via {@link #openSession} and installs it in the {@code PerasSessionRegistry}
  * when {@code --peras} is on; connection paths consult the registry. Epoch <em>contexts</em>
- * (committees per epoch) are still provisioned by the P5 producer wave — until then the
- * resolver resolves nothing and admission cleanly defers every object.
+ * (committees per epoch) are provisioned by {@code LedgerStage} from the live ledger state
+ * (nonces + pool distributions + 96-byte BLS keys, read outside the lock-free resolver) at
+ * boot and on every epoch transition via {@link Session#provisionEpochContexts}, which also
+ * re-runs cryptographically-verified WAL restore (C-4). Until a context resolves admission
+ * cleanly defers every object. Producer voting/aggregation scheduling ({@code
+ * PerasVotingLoop}/{@code PerasCertAggregator}) has no CLI voter-key provisioning yet and is
+ * therefore NOT scheduled in production — the cert-inclusion/validator/diffusion surface is
+ * live, but a pool only votes once a composition-root caller supplies its credentials.
  */
 public final class PerasDiffusionWiring {
 
@@ -92,8 +98,27 @@ public final class PerasDiffusionWiring {
     private final com.zw3rk.bean.consensus.peras.PerasEpochContextResolver resolver;
     private final com.zw3rk.bean.consensus.peras.PerasOwnVoteWal ownVoteWal;
     private final PerasParams params;
-    /** Chain-relative arrival slot fed to admission (VR-1A clock); 0 until the chain feeds it. */
-    private final java.util.concurrent.atomic.AtomicLong arrivalSlot;
+    /**
+     * C-4 chain-relative arrival clock: nanoseconds since the chain's {@code SystemStart}
+     * (RelativeTime), fed to admission's VR-1A clock. Backed by the composition root's {@code
+     * SlotClock} supplier in production ({@code Duration.between(systemStart, now).toNanos()});
+     * the cell fallback is only for hand-built test sessions. NEVER a slot counter and never a
+     * JVM-local {@code nanoTime}.
+     */
+    private final java.util.concurrent.atomic.AtomicLong arrivalNanosCell =
+        new java.util.concurrent.atomic.AtomicLong();
+    private volatile java.util.function.LongSupplier arrivalRelativeNanosOverride;
+
+    /** The chain-relative arrival-nanos supplier admission reads (C-4). */
+    public java.util.function.LongSupplier arrivalRelativeNanos() {
+      var override = arrivalRelativeNanosOverride;
+      return override != null ? override : arrivalNanosCell::get;
+    }
+
+    /** Wire the production RelativeTime supplier (SlotClock-backed; tests pass deterministic). */
+    public void setArrivalRelativeNanos(java.util.function.LongSupplier supplier) {
+      this.arrivalRelativeNanosOverride = supplier;
+    }
     private volatile Runnable snapshotWakeup;
     private volatile java.util.function.Supplier<java.util.Optional<com.zw3rk.bean.consensus.peras.PerasRoundNo>>
         latestCertOnChainRoundSource = java.util.Optional::empty;
@@ -135,10 +160,11 @@ public final class PerasDiffusionWiring {
       this.resolver = Objects.requireNonNull(resolver, "resolver");
       this.ownVoteWal = ownVoteWal;
       this.params = Objects.requireNonNull(params, "params");
-      this.arrivalSlot =
-          sharedArrivalSlot != null
-              ? sharedArrivalSlot
-              : new java.util.concurrent.atomic.AtomicLong();
+      if (sharedArrivalSlot != null) {
+        // Legacy shared cell carried SLOTS; it is no longer used for admission (C-4 wires
+        // nanos). Retained assignment-free: the cell is observed via chainArrivalSlot().
+        this.arrivalNanosCell.set(sharedArrivalSlot.get());
+      }
     }
 
     public PerasCertStore certStore() {
@@ -175,13 +201,79 @@ public final class PerasDiffusionWiring {
       this.restoredOwnVoteCount = count;
     }
 
-    /** Feed the chain-relative arrival slot admission's VR-1A clock reads. */
+    /**
+     * Feed the chain-relative arrival clock (C-4): converts the chain slot at the canonical
+     * 1s slot length to RelativeTime nanoseconds. Production prefers {@link
+     * #setArrivalRelativeNanos} (SlotClock-backed); this remains for slot-driven callers/tests.
+     * Saturates instead of overflowing.
+     */
     public void setChainArrivalSlot(long slot) {
-      arrivalSlot.set(slot);
+      long nanos;
+      try {
+        nanos = Math.multiplyExact(slot, 1_000_000_000L);
+      } catch (ArithmeticException overflow) {
+        nanos = Long.MAX_VALUE;
+      }
+      arrivalNanosCell.set(nanos);
     }
 
     long chainArrivalSlot() {
-      return arrivalSlot.get();
+      long nanos = arrivalNanosCell.get();
+      return nanos / 1_000_000_000L;
+    }
+
+    /**
+     * C-4 epoch provisioning hook: install the {@code (curr, prev)} bounded-context window from
+     * the live ledger state (nonces + BLS pool distribution, read strictly OUTSIDE any resolver
+     * lock per CON4-3 by the caller), then re-run WAL own-vote restoration now that contexts
+     * resolve. Called at boot (LedgerStage, live tracker) and on every epoch transition.
+     *
+     * @return how many WAL own votes restoration admitted
+     */
+    public int provisionEpochContexts(
+        com.zw3rk.bean.consensus.peras.PerasEpochContextResolver.BoundedContext curr,
+        com.zw3rk.bean.consensus.peras.PerasEpochContextResolver.BoundedContext prev) {
+      resolver.replace(java.util.Optional.ofNullable(curr), java.util.Optional.ofNullable(prev));
+      int restored = restoreOwnVotesFromWal(this);
+      noteRestoredOwnVotes(restored);
+      return restored;
+    }
+
+    /**
+     * C-4 settled-tip GC wiring: prune certs and votes strictly below the ImmutableDb settled
+     * tip slot. Best-effort (logged, never thrown into the settled-advance path): a prune
+     * failure defers to the next settled advance.
+     */
+    public void pruneSettledBefore(long immTipSlot) {
+      try {
+        certStore.pruneStrictlyBefore(immTipSlot);
+      } catch (java.io.IOException | RuntimeException pruneFailure) {
+        System.getLogger(PerasDiffusionWiring.class.getName())
+            .log(
+                System.Logger.Level.WARNING,
+                "Peras settled-tip cert prune failed at slot " + immTipSlot,
+                pruneFailure);
+      }
+      voteStore.pruneStrictlyBefore(immTipSlot);
+    }
+
+    /** C-4 round-clock tick: advance the vote store's current round (monotonic in the store). */
+    public void advanceVoteRound(com.zw3rk.bean.consensus.peras.PerasRoundNo round) {
+      voteStore.advanceCurrentRound(round);
+    }
+
+    /**
+     * C-4 slot/round clock tick from a chain slot: advance the vote-store round to the round
+     * containing {@code slot} under the genesis-anchored global round numbering ({@code round =
+     * slot / roundLength}, unsigned) the bounded contexts are built with.
+     */
+    public void advanceVoteRoundForSlot(long slot) {
+      long len = params.roundLength();
+      if (len <= 0) {
+        return;
+      }
+      long round = Long.divideUnsigned(slot, len);
+      voteStore.advanceCurrentRound(new com.zw3rk.bean.consensus.peras.PerasRoundNo(round));
     }
 
     /** Install the follower fingerprint wakeup fired after every cert-store snapshot change. */
@@ -208,7 +300,10 @@ public final class PerasDiffusionWiring {
     public java.util.function.Supplier<java.util.Optional<com.zw3rk.bean.consensus.peras.PerasCert>>
         forgeCertSupplier() {
       return () -> {
-        var latest = certStore.latestCertSeen();
+        // M-3: ONE atomic inclusion view (latest + known rounds incl. pruned summaries under
+        // a single stateLock) — never two torn lock acquisitions.
+        var inclusion = certStore.inclusionView();
+        var latest = inclusion.latestCertSeen();
         if (latest.isEmpty()) {
           return java.util.Optional.empty();
         }
@@ -218,7 +313,7 @@ public final class PerasDiffusionWiring {
                 voteStore.currentRound(),
                 latest.get().cert(),
                 latestCertOnChainRoundSource.get(),
-                certStore.certIds());
+                inclusion.knownRoundIds());
         var decision = com.zw3rk.bean.consensus.peras.PerasCertInclusion.needCert(view);
         return decision instanceof com.zw3rk.bean.consensus.peras.PerasCertInclusion.InclusionDecision.IncludeCert include
             ? java.util.Optional.of(include.cert())
@@ -266,6 +361,15 @@ public final class PerasDiffusionWiring {
   /** The boot-armed session, or {@code null} when no {@code --peras} boot armed one. */
   public static Session bootSession() {
     return bootSession;
+  }
+
+  /**
+   * M-2: clear the process-wide boot session reference (no close — the owning BootConfig closes
+   * the stores). Called on {@code --peras}-OFF boots and boot-failure paths so a stale session
+   * from a prior boot in this JVM is never visible to later stages.
+   */
+  public static void clearBootSession() {
+    bootSession = null;
   }
 
   /**
@@ -550,70 +654,106 @@ public final class PerasDiffusionWiring {
       com.zw3rk.bean.consensus.peras.PerasEpochContextResolver resolver,
       PerasParams params)
       throws java.io.IOException {
+    return openSession(dir, resolver, params, null);
+  }
+
+  /**
+   * As {@link #openSession(java.nio.file.Path, PerasEpochContextResolver, PerasParams)} with an
+   * explicit chain-relative arrival-nanos supplier (C-4: the production {@code SlotClock}-backed
+   * {@code RelativeTime} supplier; {@code null} = the session cell, tests only).
+   */
+  public static Session openSession(
+      java.nio.file.Path dir,
+      com.zw3rk.bean.consensus.peras.PerasEpochContextResolver resolver,
+      PerasParams params,
+      java.util.function.LongSupplier arrivalRelativeNanos)
+      throws java.io.IOException {
     java.util.Objects.requireNonNull(dir, "dir");
     java.util.Objects.requireNonNull(resolver, "resolver");
     java.util.Objects.requireNonNull(params, "params");
     PerasMetrics metrics = new PerasMetrics();
     // 1.+2. Durable stores first: cert store (rebuilding the weight snapshot from its log) and
     // the own-vote WAL in its own subdir (its lock/data files must not collide with the cert
-    // store's). A failure opening the WAL closes the cert store instead of leaking its lock.
+    // store's). H-5: ANY failure after the cert store opens (IOException, RuntimeException —
+    // SingleWriterLockException is one — or Error) closes everything opened so far with
+    // suppressed cleanup failures instead of leaking FileLocks/HELD_LOCK_PATHS for the JVM.
     PerasCertStore certStore = PerasCertStore.open(dir, params);
-    com.zw3rk.bean.consensus.peras.PerasOwnVoteWal ownVoteWal;
+    com.zw3rk.bean.consensus.peras.PerasOwnVoteWal ownVoteWal = null;
+    PerasVoteStore voteStore = null;
     try {
       ownVoteWal = com.zw3rk.bean.consensus.peras.PerasOwnVoteWal.open(dir.resolve("own-votes"));
-    } catch (java.io.IOException walFailure) {
+      voteStore =
+          new PerasVoteStore(
+              round -> resolver.resolve(round).resolvedContext().filter(ctx -> ctx.contains(round)),
+              512,
+              10_000,
+              1_000_000,
+              com.zw3rk.bean.consensus.peras.PerasRoundNo.ZERO);
+      // Admission reads the CHAIN-RELATIVE arrival nanos (C-4): the composition root's
+      // SlotClock RelativeTime supplier when given, else the session cell.
+      java.util.concurrent.atomic.AtomicLong arrivalCell =
+          new java.util.concurrent.atomic.AtomicLong();
+      java.util.function.LongSupplier admissionClock =
+          arrivalRelativeNanos != null ? arrivalRelativeNanos : arrivalCell::get;
+      PerasObjectAdmission admission =
+          new PerasObjectAdmission(
+              certStore,
+              voteStore,
+              resolver,
+              PerasObjectAdmission.certVerifier(params),
+              PerasObjectAdmission.voteVerifier(),
+              metrics,
+              voteStore::currentRound,
+              voteStore::minAdmissibleRound,
+              admissionClock,
+              new PerasPeerRateLimiter(32, 8),
+              null);
+      Session live =
+          new Session(certStore, voteStore, admission, resolver, ownVoteWal, params, arrivalCell);
+      if (arrivalRelativeNanos != null) {
+        live.setArrivalRelativeNanos(arrivalRelativeNanos);
+      }
+      // 3. Snapshot-change callback -> metrics fingerprint + follower wakeup (outside cert-store
+      // lock, per the store contract). Installed on the live session's store; the follower hook
+      // is attached later by attachBootFollower.
+      certStore.setOnWeightSnapshotChanged(
+          () -> {
+            metrics.setWeightSnapshotFingerprint(certStore.weightSnapshot().fingerprint());
+            Runnable wakeup = live.snapshotWakeup;
+            if (wakeup != null) {
+              wakeup.run();
+            }
+          });
+      // Boot restoration: publish the rebuilt snapshot fingerprint, then reload WAL own votes.
+      metrics.setWeightSnapshotFingerprint(certStore.weightSnapshot().fingerprint());
+      certStore
+          .latestCertSeen()
+          .ifPresent(stored -> metrics.observeCertRound(stored.cert().roundNo()));
+      int restored = restoreOwnVotesFromWal(live);
+      live.noteRestoredOwnVotes(restored);
+      return live;
+    } catch (java.io.IOException | RuntimeException | Error failure) {
+      if (voteStore != null) {
+        try {
+          voteStore.close();
+        } catch (RuntimeException closeFailure) {
+          failure.addSuppressed(closeFailure);
+        }
+      }
+      if (ownVoteWal != null) {
+        try {
+          ownVoteWal.close();
+        } catch (java.io.IOException | RuntimeException closeFailure) {
+          failure.addSuppressed(closeFailure);
+        }
+      }
       try {
         certStore.close();
-      } catch (java.io.IOException closeFailure) {
-        walFailure.addSuppressed(closeFailure);
+      } catch (java.io.IOException | RuntimeException closeFailure) {
+        failure.addSuppressed(closeFailure);
       }
-      throw walFailure;
+      throw failure;
     }
-    PerasVoteStore voteStore =
-        new PerasVoteStore(
-            round -> resolver.resolve(round).resolvedContext().filter(ctx -> ctx.contains(round)),
-            512,
-            10_000,
-            1_000_000,
-            com.zw3rk.bean.consensus.peras.PerasRoundNo.ZERO);
-    // Admission reads the session's chain-relative arrival slot through a shared cell (the
-    // session is built after admission, so the cell is created here and handed to both).
-    java.util.concurrent.atomic.AtomicLong arrivalSlot =
-        new java.util.concurrent.atomic.AtomicLong();
-    PerasObjectAdmission admission =
-        new PerasObjectAdmission(
-            certStore,
-            voteStore,
-            resolver,
-            PerasObjectAdmission.certVerifier(params),
-            PerasObjectAdmission.voteVerifier(),
-            metrics,
-            voteStore::currentRound,
-            voteStore::minAdmissibleRound,
-            arrivalSlot::get,
-            new PerasPeerRateLimiter(32, 8),
-            null);
-    Session live =
-        new Session(certStore, voteStore, admission, resolver, ownVoteWal, params, arrivalSlot);
-    // 3. Snapshot-change callback -> metrics fingerprint + follower wakeup (outside cert-store
-    // lock, per the store contract). Installed on the live session's store; the follower hook
-    // is attached later by attachBootFollower.
-    certStore.setOnWeightSnapshotChanged(
-        () -> {
-          metrics.setWeightSnapshotFingerprint(certStore.weightSnapshot().fingerprint());
-          Runnable wakeup = live.snapshotWakeup;
-          if (wakeup != null) {
-            wakeup.run();
-          }
-        });
-    // Boot restoration: publish the rebuilt snapshot fingerprint, then reload WAL own votes.
-    metrics.setWeightSnapshotFingerprint(certStore.weightSnapshot().fingerprint());
-    certStore
-        .latestCertSeen()
-        .ifPresent(stored -> metrics.observeCertRound(stored.cert().roundNo()));
-    int restored = restoreOwnVotesFromWal(live);
-    live.noteRestoredOwnVotes(restored);
-    return live;
   }
 
   /**
@@ -624,7 +764,7 @@ public final class PerasDiffusionWiring {
    * the voting loop's restore pass re-runs once contexts provision. Best-effort counts only
    * votes now present in the store.
    */
-  static int restoreOwnVotesFromWal(Session session) {
+  public static int restoreOwnVotesFromWal(Session session) {
     var wal = session.ownVoteWal();
     if (wal == null) {
       return 0;
@@ -635,9 +775,33 @@ public final class PerasDiffusionWiring {
     } catch (IllegalStateException closed) {
       return 0;
     }
-    int present = 0;
+    // H-3/M-3: cryptographically verify against the CURRENT context first (a stale WAL seat
+    // after an epoch-boundary reorg must never poison its new owner's seat), compute the
+    // target max round from the VERIFIABLE votes, advance currentRound ONCE, then admit.
+    // Unverifiable votes stay WAL-retained for a later restore pass once contexts provision.
+    java.util.List<com.zw3rk.bean.consensus.peras.PerasOwnVoteWal.StoredOwnVote> verifiable =
+        new java.util.ArrayList<>();
+    com.zw3rk.bean.consensus.peras.PerasRoundNo maxRound = null;
     for (var stored : active) {
-      session.voteStore().advanceCurrentRound(stored.roundNo());
+      var resolved = session.resolver().resolve(stored.roundNo());
+      if (!(resolved
+              instanceof com.zw3rk.bean.consensus.peras.PerasEpochContextResolver.ResolveResult.Found
+              found)
+          || !found.context().contains(stored.roundNo())
+          || !com.zw3rk.bean.consensus.peras.PerasVoteVerifier.verify(found.context(), stored.vote())
+              .valid()) {
+        continue;
+      }
+      verifiable.add(stored);
+      if (maxRound == null || stored.roundNo().compareTo(maxRound) > 0) {
+        maxRound = stored.roundNo();
+      }
+    }
+    if (maxRound != null) {
+      session.voteStore().advanceCurrentRound(maxRound);
+    }
+    int present = 0;
+    for (var stored : verifiable) {
       PerasVoteStore.Admission admission = session.voteStore().admit(stored.vote());
       if (admission == PerasVoteStore.Admission.ADMITTED) {
         session.metrics().voteAdmitted();

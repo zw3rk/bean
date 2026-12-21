@@ -355,13 +355,23 @@ final class FollowSinkStage {
             ledgerStateTracker,
             governanceTracker,
             BranchClosures.of(foldSinks));
+    // M-2: when a --peras boot session is armed, the single-peer fork choice must weigh
+    // Peras-boosted branches too (bootSession.certStore()::weightSnapshot), never only blockNo.
+    var perasBootSession = PerasDiffusionWiring.bootSession();
     final SinglePeerForkReorg singlePeerForkReorg =
         (peers.isEmpty() && producerMode)
-            ? new SinglePeerForkReorg(
-                chainDb,
-                followSink,
-                /* abandonOwnForkAtEqualHeight= */ true,
-                singlePeerValidationWindow)
+            ? (perasBootSession != null
+                ? new SinglePeerForkReorg(
+                    chainDb,
+                    followSink,
+                    /* abandonOwnForkAtEqualHeight= */ true,
+                    singlePeerValidationWindow,
+                    perasBootSession.certStore()::weightSnapshot)
+                : new SinglePeerForkReorg(
+                    chainDb,
+                    followSink,
+                    /* abandonOwnForkAtEqualHeight= */ true,
+                    singlePeerValidationWindow))
             : null;
     // S3 (fold-l0 B2): every replay driver — the boot settled replay, the multi-peer catch-up,
     // the deep re-anchor re-derive — runs through these two sinks. Each call takes the same

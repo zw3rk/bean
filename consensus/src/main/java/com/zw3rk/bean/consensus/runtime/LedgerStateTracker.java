@@ -132,6 +132,31 @@ public final class LedgerStateTracker
   private final java.util.NavigableMap<Long, com.zw3rk.bean.consensus.peras.PerasRoundNo>
       perasCertRoundBySlot = new java.util.TreeMap<>();
 
+  /**
+   * H-2 settled baseline: the latest on-chain Peras cert round over history that has been
+   * compacted out of {@link #perasCertRoundBySlot} (seeded from an arity-3 snapshot's {@code
+   * PerasState}, advanced on compaction past the settled/rollback horizon). It is a FLOOR over
+   * settled history — settled blocks are beyond the k-block rollback horizon by definition, so
+   * the baseline is never rolled back; {@link #latestPerasCertOnChainRound()} returns {@code
+   * max(baseline, perasCertRoundBySlot)} (C-2 monotonic maximum, never {@code lastKey()}).
+   * Checkpoint persistence is NOT added here: {@code LedgerState.Snapshot} is a wide record
+   * with dozens of construction sites and the round lives in the tracker, not {@code
+   * LedgerState}; the conditional in H-2 ("if non-breaking/version-safe") is therefore not met
+   * by a Snapshot field in this pass — snapshot seeding covers the restart that matters.
+   */
+  private com.zw3rk.bean.consensus.peras.PerasRoundNo settledPerasCertOnChainRound;
+
+  /** Epoch-transition hook (C-4 provisioning refresh); invoked under this monitor at a boundary. */
+  private volatile Runnable perasEpochTransitionHook;
+
+  /** Install the epoch-transition hook the composition root uses to re-provision Peras contexts. */
+  public void setPerasEpochTransitionHook(Runnable hook) {
+    this.perasEpochTransitionHook = hook;
+  }
+
+  /** Newest uncompacted cert-bearing entries retained (rollback-safety bound, see record path). */
+  static final int MAX_UNCOMPACTED_PERAS_ENTRIES = 4096;
+
   private volatile boolean perasTrackingEnabled;
 
   /** Enable/disable in-body Peras cert tracking (set once at boot from the {@code --peras} posture). */
@@ -144,27 +169,102 @@ public final class LedgerStateTracker
   }
 
   /**
-   * Record that the block folded at {@code point} carries the in-body Peras cert for {@code round}:
-   * the youngest round seen at or before {@code point.slot()} wins (unsigned-max per slot, so a
-   * re-delivery never lowers it).
+   * Seed the settled baseline from an arity-3 snapshot's {@code PerasState} (H-2): blocks at or
+   * before the snapshot point are never refolded, so without this the tracker would report
+   * Origin after a snapshot boot whose settled chain already carries a cooldown cert.
+   * Monotonic: a stale smaller seed never lowers an existing baseline.
+   */
+  public synchronized void seedSettledPerasCertOnChainRound(
+      com.zw3rk.bean.consensus.peras.PerasRoundNo round) {
+    java.util.Objects.requireNonNull(round, "round");
+    if (settledPerasCertOnChainRound == null
+        || round.compareTo(settledPerasCertOnChainRound) > 0) {
+      settledPerasCertOnChainRound = round;
+    }
+  }
+
+  /** The settled baseline round (H-2 diagnostics/tests), empty = nothing settled/seeded. */
+  public synchronized Optional<com.zw3rk.bean.consensus.peras.PerasRoundNo>
+      settledPerasCertOnChainRound() {
+    return Optional.ofNullable(settledPerasCertOnChainRound);
+  }
+
+  /**
+   * Record that the block folded at {@code point} carries the in-body Peras cert for {@code round}
+   * (C-2 monotonic): a round at or below the current running maximum is IGNORED — an older
+   * valid cert included at a later slot can never regress {@link
+   * #latestPerasCertOnChainRound()}. Rollback of the block that SET the maximum still restores
+   * the prior maximum by pruning its slot entry (see {@link #rollbackTo}).
    */
   public synchronized void recordPerasCertOnChain(
       LedgerPoint point, com.zw3rk.bean.consensus.peras.PerasRoundNo round) {
     java.util.Objects.requireNonNull(point, "point");
     java.util.Objects.requireNonNull(round, "round");
+    var prior = latestPerasCertOnChainRoundLocked();
+    if (prior.isPresent() && round.compareTo(prior.get()) <= 0) {
+      return; // C-2: never regress the running maximum
+    }
     perasCertRoundBySlot.merge(
         point.slot(),
         round,
         (a, b) -> Long.compareUnsigned(a.value(), b.value()) >= 0 ? a : b);
+    compactPerasCertRoundsLocked();
   }
 
-  /** The latest on-chain Peras cert round on the currently folded chain, if any (rollback-coupled). */
+  /**
+   * H-2 compaction: fold every entry at a slot strictly below {@code horizonSlot} into the
+   * settled baseline and drop it, bounding RAM. The caller supplies a horizon that is beyond
+   * the rollback reach (a settled slot, or the automatic newest-{@link
+   * #MAX_UNCOMPACTED_PERAS_ENTRIES} bound in the record path: cert-bearing blocks within the
+   * tracker's k-block undo depth number at most k, far below the retained bound).
+   */
+  public synchronized void compactPerasCertRoundsBefore(long horizonSlot) {
+    var head = perasCertRoundBySlot.headMap(horizonSlot, false);
+    if (!head.isEmpty()) {
+      for (var round : head.values()) {
+        if (settledPerasCertOnChainRound == null
+            || round.compareTo(settledPerasCertOnChainRound) > 0) {
+          settledPerasCertOnChainRound = round;
+        }
+      }
+      head.clear();
+    }
+  }
+
+  private void compactPerasCertRoundsLocked() {
+    int excess = perasCertRoundBySlot.size() - MAX_UNCOMPACTED_PERAS_ENTRIES;
+    if (excess <= 0) {
+      return;
+    }
+    var it = perasCertRoundBySlot.entrySet().iterator();
+    for (int i = 0; i < excess && it.hasNext(); i++) {
+      var round = it.next().getValue();
+      if (settledPerasCertOnChainRound == null
+          || round.compareTo(settledPerasCertOnChainRound) > 0) {
+        settledPerasCertOnChainRound = round;
+      }
+      it.remove();
+    }
+  }
+
+  private Optional<com.zw3rk.bean.consensus.peras.PerasRoundNo> latestPerasCertOnChainRoundLocked() {
+    com.zw3rk.bean.consensus.peras.PerasRoundNo best = settledPerasCertOnChainRound;
+    for (var round : perasCertRoundBySlot.values()) {
+      if (best == null || round.compareTo(best) > 0) {
+        best = round;
+      }
+    }
+    return Optional.ofNullable(best);
+  }
+
+  /**
+   * The latest on-chain Peras cert round on the currently folded chain: the monotonic maximum
+   * over the settled baseline and every retained slot entry (C-2/H-2), rollback-coupled through
+   * {@link #rollbackTo} slot pruning for uncompacted entries.
+   */
   public synchronized Optional<com.zw3rk.bean.consensus.peras.PerasRoundNo>
       latestPerasCertOnChainRound() {
-    if (perasCertRoundBySlot.isEmpty()) {
-      return Optional.empty();
-    }
-    return Optional.of(perasCertRoundBySlot.get(perasCertRoundBySlot.lastKey()));
+    return latestPerasCertOnChainRoundLocked();
   }
 
   /**
@@ -182,15 +282,19 @@ public final class LedgerStateTracker
           .ifPresent(
               slotBytes -> {
                 try {
-                  byte[] certCbor = slotBytes;
-                  // The ledger slot may hold the cert as a byte string (newtype) or as the raw
-                  // CBOR array item (the forge's writeEncoded splice); unwrap the former.
+                  // M-1: the slot MUST be a CBOR byte string (major type 2, DijkstraCertificateSlots
+                  // .readPeras / Haskell `newtype PerasCert ByteArray`) covering the WHOLE slot
+                  // item — bare arrays and trailing bytes are refused (not recorded).
                   var probe =
                       new com.zw3rk.bean.cbor.CborReader(
                           java.lang.foreign.MemorySegment.ofArray(slotBytes));
-                  if (probe.peekMajorType() == 2) {
-                    certCbor =
-                        probe.readByteString().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
+                  if (probe.peekMajorType() != 2) {
+                    return;
+                  }
+                  byte[] certCbor =
+                      probe.readByteString().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
+                  if (probe.hasRemaining()) {
+                    return;
                   }
                   var cert = com.zw3rk.bean.consensus.peras.PerasCert.decode(certCbor);
                   recordPerasCertOnChain(point, cert.roundNo());
@@ -1535,6 +1639,20 @@ public final class LedgerStateTracker
       update = crossBoundaries(slot, dijkstraBlock);
     } finally {
       ledgerState.tapRewardCredits(null);
+    }
+    // C-4: a completed epoch transition re-provisions Peras epoch contexts (curr/prev window
+    // slide) + WAL restore in the composition root. Fired OUTSIDE any resolver lock (the
+    // resolver is lock-free; CON4-3) and best-effort: a provisioning failure must never wedge
+    // the fold — contexts simply defer until the next boundary/boot.
+    if (perasTrackingEnabled && ledgerState.currentEpoch() != fromEpoch) {
+      Runnable hook = perasEpochTransitionHook;
+      if (hook != null) {
+        try {
+          hook.run();
+        } catch (RuntimeException provisioningFailed) {
+          // best-effort by contract (see above)
+        }
+      }
     }
     if (creditTap != null && ledgerState.currentEpoch() == fromEpoch + 1) {
       pinBoundaryView(

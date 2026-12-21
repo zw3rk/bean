@@ -120,22 +120,39 @@ public final class PerasVotingLoop {
       PerasRoundNo currRoundNo,
       PerasBoostedBlock candidateBlock,
       Optional<PerasRoundNo> latestCertOnChainRound,
-      long latestCertArrivalSlot,
-      long latestCertRoundStartSlot,
-      boolean candidateBlockExtendsLatestCert) {
+      Optional<PerasVotingRules.LatestCertSeen> latestCertSeen) {
 
     public Input {
       Objects.requireNonNull(currRoundNo, "currRoundNo");
       Objects.requireNonNull(candidateBlock, "candidateBlock");
       Objects.requireNonNull(latestCertOnChainRound, "latestCertOnChainRound");
+      Objects.requireNonNull(latestCertSeen, "latestCertSeen");
     }
 
-    /** The simple trigger: Origin provenance assumed, candidate extends vacuously. */
+    /** The simple trigger: no cert seen (Origin-seen path), provenance vacuous. */
     public static Input of(
         PerasRoundNo currRoundNo,
         PerasBoostedBlock candidateBlock,
         Optional<PerasRoundNo> latestCertOnChainRound) {
-      return new Input(currRoundNo, candidateBlock, latestCertOnChainRound, 0L, 0L, true);
+      return new Input(currRoundNo, candidateBlock, latestCertOnChainRound, Optional.empty());
+    }
+
+    /**
+     * H-6: the trigger carrying the caller's ATOMICALLY captured {@link
+     * PerasVotingRules.LatestCertSeen} — built by the caller from the specific stored cert whose
+     * chain ancestry and arrival slot were checked at that instant. The loop never re-reads the
+     * cert store live and pairs a fresh cert with stale provenance (the VR-1A/1B TOCTOU).
+     */
+    public static Input withLatestCertSeen(
+        PerasRoundNo currRoundNo,
+        PerasBoostedBlock candidateBlock,
+        Optional<PerasRoundNo> latestCertOnChainRound,
+        PerasVotingRules.LatestCertSeen latestCertSeen) {
+      return new Input(
+          currRoundNo,
+          candidateBlock,
+          latestCertOnChainRound,
+          Optional.of(Objects.requireNonNull(latestCertSeen, "latestCertSeen")));
     }
   }
 
@@ -167,9 +184,14 @@ public final class PerasVotingLoop {
     this.metrics = Objects.requireNonNull(metrics, "metrics");
   }
 
-  /** The credentials this loop votes with (secret key stays redacted in its rendering). */
-  public PerasVoterCredentials credentials() {
-    return credentials;
+  /** L-1: only the PUBLIC pool id is exposed — never the credentials (secret key) holder. */
+  public byte[] poolId() {
+    return credentials.poolId();
+  }
+
+  /** The public pool id in hex (safe to log). */
+  public String poolIdHex() {
+    return credentials.poolIdHex();
   }
 
   /**
@@ -213,29 +235,67 @@ public final class PerasVotingLoop {
     if (existing.isPresent()) {
       PerasVote existingVote = existing.get().vote();
       if (existingVote.boostedBlock().equals(input.candidateBlock())) {
+        // H-3: a WAL vote is re-inserted ONLY after cryptographic re-verification against the
+        // CURRENT committee and a seat-index match — after an epoch-boundary reorg the WAL
+        // seat may now belong to an honest peer, and blind re-injection would poison its seat
+        // and falsely flag it an equivocator.
+        if (existingVote.seatIndex() != seat.index()
+            || !PerasVoteVerifier.verify(context, existingVote).valid()) {
+          return skipped(
+              SkipReason.VOTING_RULES_DENIED,
+              "WAL vote failed cryptographic re-verification for seat "
+                  + seat.index()
+                  + " (stale seat after reorg?); not re-injected");
+        }
         // Identical own vote already durable: idempotently re-ensure it is in the store
         // (crash-between-fsync-and-diffuse recovery) without signing anything new.
         voteStore.advanceCurrentRound(roundNo);
         PerasVoteStore.AdmitOutcome outcome = voteStore.admitOutcome(existingVote);
         if (outcome.admission() == PerasVoteStore.Admission.ADMITTED) {
           metrics.voteAdmitted();
+          metrics.voteCast();
+          return new VotingOutcome.Voted(existingVote, true, outcome.admission());
         }
-        metrics.voteCast();
-        return new VotingOutcome.Voted(existingVote, true, outcome.admission());
+        // H-6: duplicate replays and store rejections are NOT fresh casts.
+        return skipped(
+            SkipReason.VOTING_RULES_DENIED,
+            "WAL vote restore not freshly admitted: " + outcome.admission());
       }
       metrics.equivocationGuardTriggered();
       return new VotingOutcome.EquivocationRefused(existingVote, input.candidateBlock());
     }
 
-    // 4. Voting rules VR-1A/1B/2A/2B against tip, cert store and on-chain round.
-    Optional<PerasVotingRules.LatestCertSeen> latestSeen =
-        certStore.latestCertSeen().map(
-            stored ->
-                new PerasVotingRules.LatestCertSeen(
-                    stored.cert(),
-                    input.latestCertArrivalSlot(),
-                    input.latestCertRoundStartSlot(),
-                    input.candidateBlockExtendsLatestCert()));
+    // 4a. H-6 pre-WAL validation BEFORE any signing or WAL append: a future-slot candidate,
+    // a round below the WAL compacted floor, or a round below the store admission window
+    // must never poison the durable WAL (it would lock this pool out of the round forever,
+    // the signed vote being store-rejected on every re-evaluation).
+    if (PerasCertVerifier.isBoostedBlockAfterRound(context, roundNo, input.candidateBlock())) {
+      return skipped(
+          SkipReason.VOTING_RULES_DENIED,
+          "candidate block is after its round start (future slot); refusing to sign/WAL");
+    }
+    PerasRoundNo walFloor;
+    try {
+      walFloor = ownVoteWal.compactedFloorRound();
+    } catch (IllegalStateException walClosed) {
+      return skipped(SkipReason.WAL_CLOSED, walClosed.getMessage());
+    }
+    if (roundNo.compareTo(walFloor) < 0) {
+      return skipped(
+          SkipReason.VOTING_RULES_DENIED,
+          "round " + roundNo.unsignedValue() + " below WAL compacted floor "
+              + walFloor.unsignedValue());
+    }
+    if (roundNo.compareTo(voteStore.minAdmissibleRound()) < 0) {
+      return skipped(
+          SkipReason.VOTING_RULES_DENIED,
+          "round " + roundNo.unsignedValue() + " below vote-store admissible minimum "
+              + voteStore.minAdmissibleRound().unsignedValue());
+    }
+
+    // 4. Voting rules VR-1A/1B/2A/2B against the ATOMICALLY captured latest-cert provenance
+    // (H-6: never a live certStore read paired with caller-stale arrival/ancestry fields).
+    Optional<PerasVotingRules.LatestCertSeen> latestSeen = input.latestCertSeen();
     var view =
         new PerasVotingRules.View(
             params, roundNo, latestSeen, input.latestCertOnChainRound(), input.candidateBlock());
@@ -283,9 +343,14 @@ public final class PerasVotingLoop {
     PerasVoteStore.AdmitOutcome outcome = voteStore.admitOutcome(vote);
     if (outcome.admission() == PerasVoteStore.Admission.ADMITTED) {
       metrics.voteAdmitted();
+      metrics.voteCast();
+      return new VotingOutcome.Voted(vote, false, outcome.admission());
     }
-    metrics.voteCast();
-    return new VotingOutcome.Voted(vote, false, outcome.admission());
+    // H-6: a store rejection (or duplicate replay) is not a cast — honest non-Voted outcome,
+    // no voteCast increment. The WAL retains the signed vote for a later restore pass.
+    return skipped(
+        SkipReason.VOTING_RULES_DENIED,
+        "vote store did not freshly admit the signed vote: " + outcome.admission());
   }
 
   /**
@@ -305,9 +370,28 @@ public final class PerasVotingLoop {
     } catch (IllegalStateException walClosed) {
       return 0;
     }
-    int present = 0;
+    // H-3: cryptographically verify every WAL vote against its round's CURRENT context
+    // before re-insertion (an epoch-boundary reorg can reassign the WAL seat to an honest
+    // peer); unverifiable votes stay WAL-retained and are never admitted.
+    List<PerasOwnVoteWal.StoredOwnVote> verifiable = new java.util.ArrayList<>();
+    PerasRoundNo maxRound = null;
     for (PerasOwnVoteWal.StoredOwnVote stored : active) {
-      voteStore.advanceCurrentRound(stored.roundNo());
+      var resolved = resolver.resolve(stored.roundNo());
+      if (!(resolved instanceof PerasEpochContextResolver.ResolveResult.Found found)
+          || !found.context().contains(stored.roundNo())
+          || !PerasVoteVerifier.verify(found.context(), stored.vote()).valid()) {
+        continue;
+      }
+      verifiable.add(stored);
+      if (maxRound == null || stored.roundNo().compareTo(maxRound) > 0) {
+        maxRound = stored.roundNo();
+      }
+    }
+    if (maxRound != null) {
+      voteStore.advanceCurrentRound(maxRound);
+    }
+    int present = 0;
+    for (PerasOwnVoteWal.StoredOwnVote stored : verifiable) {
       PerasVoteStore.Admission admission = voteStore.admit(stored.vote());
       if (admission == PerasVoteStore.Admission.ADMITTED) {
         metrics.voteAdmitted();

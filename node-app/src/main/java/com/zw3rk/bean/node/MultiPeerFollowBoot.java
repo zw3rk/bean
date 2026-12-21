@@ -1169,15 +1169,17 @@ final class MultiPeerFollowBoot {
     // here — its default is already TxIngestActivity.shared(), byte-identical to today, and
     // threading a registry through this method's already-large parameter list for a value that
     // resolves to the same object was not worth it.
+    // M-2: attach Peras BEFORE publishing followerRef — ForgeSyncGate readers of followerRef
+    // must never observe a follower whose Peras boosts are still EMPTY.
+    // Peras Wave P5: attach the boot session's rebuilt weight snapshot + fingerprint wakeup
+    // (no-op with --peras off, where no boot session is armed). The snapshot was rebuilt at
+    // session open, before this follower existed, so selection never starts from ZERO boosts.
+    PerasDiffusionWiring.attachBootFollower(follower);
     // #76: publish the follower so the sticky wrapper (built before the follower existed) can read
     // per-peer tip-delivery recency through followerRef. Null when --peers is static (no wrapper).
     if (followerRef != null) {
       followerRef.set(follower);
     }
-    // Peras Wave P5: attach the boot session's rebuilt weight snapshot + fingerprint wakeup
-    // (no-op with --peras off, where no boot session is armed). The snapshot was rebuilt at
-    // session open, before this follower existed, so selection never starts from ZERO boosts.
-    PerasDiffusionWiring.attachBootFollower(follower);
     // H1: the shutdown hook seals this checkpointer and aligns the overlay and ledger checkpoints
     // with the block it names (ShutdownCheckpointAlignment).
     if (nonceCheckpointer != null) {

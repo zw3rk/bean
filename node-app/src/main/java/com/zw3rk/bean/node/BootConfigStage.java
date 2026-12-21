@@ -168,6 +168,8 @@ final class BootConfigStage {
       // boot in this JVM inherits armed Peras state (the stores themselves close below).
       ProducerWiring.setPerasCertSupplierForForge(null);
       BlockValidator.installPerasCertEnforcement(false, null, null);
+      BlockValidator.installPerasLatestCertOnChainRoundSource(null);
+      PerasDiffusionWiring.clearBootSession();
       perasMetricsRegistration.ifPresent(
           registration -> {
             try {
@@ -623,12 +625,33 @@ final class BootConfigStage {
       PerasDiffusionWiring.Session opened = null;
       var perasParams = perasParamsFromGenesis(dijkstraGenesis);
       var perasResolver = new com.zw3rk.bean.consensus.peras.PerasEpochContextResolver();
+      // C-4: chain-relative RelativeTime supplier from the network SlotClock anchor —
+      // Duration.between(systemStart, now).toNanos(), saturating, never slots stuck at 0 and
+      // never a JVM-local nanoTime. Absent anchor (unknown magic+genesis) falls back to a
+      // zero cell: admission defers cleanly until LedgerStage wires the live clock.
+      java.util.function.LongSupplier perasArrivalNanos =
+          FullNodeMain.networkSystemStart(target.magic(), shelleyGenesis)
+              .<java.util.function.LongSupplier>map(
+                  systemStart ->
+                      () -> {
+                        try {
+                          long nanos =
+                              java.time.Duration.between(systemStart, java.time.Instant.now())
+                                  .toNanos();
+                          return Math.max(0L, nanos);
+                        } catch (ArithmeticException overflow) {
+                          return Long.MAX_VALUE;
+                        }
+                      })
+              .orElse(null);
       try {
         // Wave P5 boot restoration happens inside openSession (cert-store snapshot rebuild
-        // BEFORE any follower/forge gate exists, WAL own-vote reload) — see its doc.
+        // BEFORE any follower/forge gate exists, WAL own-vote reload) — see its doc. Epoch
+        // contexts are provisioned by LedgerStage from the live ledger state (nonce +
+        // distribution read outside the resolver lock) which re-runs WAL restore (C-4).
         opened =
             PerasDiffusionWiring.openSession(
-                dbDir.resolve("peras"), perasResolver, perasParams);
+                dbDir.resolve("peras"), perasResolver, perasParams, perasArrivalNanos);
         perasMetricsRegistration =
             Optional.of(PerasDiffusionWiring.armBootSession(opened));
         perasSession = Optional.of(opened);
@@ -642,11 +665,24 @@ final class BootConfigStage {
             perasResolver,
             new com.zw3rk.bean.consensus.peras.PerasCertVerifier(perasParams));
       } catch (Exception | Error bootFailure) {
+        // H-5/M-2: close the metrics registration if armBootSession already registered it,
+        // clear the boot-session reference, and disarm every Peras static — nothing leaks.
+        perasMetricsRegistration.ifPresent(
+            registration -> {
+              try {
+                registration.close();
+              } catch (Exception closeFailure) {
+                bootFailure.addSuppressed(closeFailure);
+              }
+            });
+        perasMetricsRegistration = Optional.empty();
         if (opened != null) {
           opened.close();
         }
         ProducerWiring.setPerasCertSupplierForForge(null);
         BlockValidator.installPerasCertEnforcement(false, null, null);
+        BlockValidator.installPerasLatestCertOnChainRoundSource(null);
+        PerasDiffusionWiring.clearBootSession();
         com.zw3rk.bean.network.protocols.objectdiffusion.PerasSessionRegistry.clear();
         throw bootFailure;
       }
@@ -658,12 +694,14 @@ final class BootConfigStage {
               + opened.restoredOwnVoteCount()
               + "; weight-snapshot fingerprint="
               + opened.certStore().weightSnapshot().fingerprint()
-              + "; epoch contexts provision as epochs tick)");
+              + ")");
     } else {
       // Flag-off invariance: explicitly disarm every Peras P5 static a previous --peras boot in
-      // this JVM may have left installed.
+      // this JVM may have left installed (M-2 incl. the boot-session reference).
       ProducerWiring.setPerasCertSupplierForForge(null);
       BlockValidator.installPerasCertEnforcement(false, null, null);
+      BlockValidator.installPerasLatestCertOnChainRoundSource(null);
+      PerasDiffusionWiring.clearBootSession();
       com.zw3rk.bean.network.protocols.objectdiffusion.PerasSessionRegistry.clear();
     }
     // P3-C: non-blocking background JIT warmup for the cold block #1. Strictly after

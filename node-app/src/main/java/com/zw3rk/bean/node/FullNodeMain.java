@@ -2165,13 +2165,33 @@ public final class FullNodeMain {
     }
     seedSnapshotDonation(tracker, snapshotStateBytes, resume.isPresent());
     // Peras Wave P5: when a --peras boot armed a session, fold-time in-body cert tracking turns
-    // on (rollback-coupled latestPerasCertOnChainRound) and feeds the session's forge inclusion
-    // source. No session (flag off / tests) ⇒ tracker untouched, byte-identical behaviour.
+    // on (rollback-coupled latestPerasCertOnChainRound). H-1: the session's on-chain source is
+    // wired ONLY on the live tracker in LedgerStage — this builder also builds the k-blocks-
+    // stale settledSigma, whose source must never overwrite the live one. H-2: seed the settled
+    // baseline from an arity-3 snapshot's PerasState (settled blocks are never refolded).
+    // No session (flag off / tests) => tracker untouched, byte-identical behaviour.
     if (tracker != null) {
       var perasSession = PerasDiffusionWiring.bootSession();
       if (perasSession != null) {
         tracker.setPerasTrackingEnabled(true);
-        perasSession.setLatestCertOnChainRoundSource(tracker::latestPerasCertOnChainRound);
+        if (snapshotStateBytes != null && resume.isEmpty()) {
+          try {
+            SnapshotLoader.loadPerasState(snapshotStateBytes)
+                .flatMap(
+                    state ->
+                        state.latestPerasCertOnChainRound().isPresent()
+                            ? java.util.Optional.of(
+                                state.latestPerasCertOnChainRound().getAsLong())
+                            : java.util.Optional.empty())
+                .ifPresent(
+                    round ->
+                        tracker.seedSettledPerasCertOnChainRound(
+                            new com.zw3rk.bean.consensus.peras.PerasRoundNo(round)));
+          } catch (RuntimeException unreadablePerasState) {
+            // Best-effort seeding: a malformed/absent PerasState leaves the Origin baseline;
+            // the fold path records every post-snapshot cert monotonically (C-2).
+          }
+        }
       }
     }
     return tracker;

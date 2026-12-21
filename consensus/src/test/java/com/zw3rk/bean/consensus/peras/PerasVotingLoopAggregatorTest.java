@@ -123,7 +123,7 @@ class PerasVotingLoopAggregatorTest {
               votes,
               wal,
               metrics);
-      this.aggregator = new PerasCertAggregator(PARAMS, votes, certs, resolver, metrics);
+      this.aggregator = new PerasCertAggregator(PARAMS, votes, certs, resolver, metrics, () -> 0L, null);
     }
 
     /** Simulate ObjectDiffusion-17 delivery of every vote this node holds for {@code round}. */
@@ -195,8 +195,11 @@ class PerasVotingLoopAggregatorTest {
       for (Node node : nodes) {
         var outcome =
             node.loop.evaluate(
-                new PerasVotingLoop.Input(
-                    new PerasRoundNo(1), candidate1, Optional.empty(), 0L, 0L, true));
+                PerasVotingLoop.Input.withLatestCertSeen(
+                    new PerasRoundNo(1),
+                    candidate1,
+                    Optional.empty(),
+                    new PerasVotingRules.LatestCertSeen(cert0, 0L, 0L, true)));
         assertTrue(outcome.voted(), "round1 vote: " + outcome);
       }
       gossipAll(nodes, new PerasRoundNo(1));
@@ -397,13 +400,15 @@ class PerasVotingLoopAggregatorTest {
       assertEquals(1, loop.restoreActiveVotes(PerasRoundNo.ZERO), "WAL vote restored to store");
       assertTrue(votes.containsVote(PerasRoundNo.ZERO, 0));
 
-      // Identical re-evaluation: restored idempotently, nothing new signed or stored twice.
+      // Identical re-evaluation (H-6): the WAL vote is already in the store, so this is a
+      // DUPLICATE_IDENTICAL replay — honest non-Voted outcome, no fresh voteCast increment,
+      // nothing new signed or stored twice.
       var again =
           loop.evaluate(
               PerasVotingLoop.Input.of(
                   PerasRoundNo.ZERO, PerasBoostedBlock.origin(), Optional.empty()));
-      assertTrue(again.voted());
-      assertTrue(((PerasVotingLoop.VotingOutcome.Voted) again).restoredFromWal());
+      assertFalse(again.voted(), "duplicate replay must not report Voted: " + again);
+      assertEquals(0, metrics.votesCast());
       assertEquals(1, votes.votesForRound(PerasRoundNo.ZERO).size());
 
       // Conflicting candidate in the same round: refused, never signed, never diffused.

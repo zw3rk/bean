@@ -372,6 +372,34 @@ public final class PerasVoteStore {
     gcLocked(immTipSlot);
   }
 
+  /**
+   * Atomic per-round snapshot (C-1): the round's stored votes AND its exact equivocated-seat set
+   * read under ONE monitor acquisition, so a concurrent equivocation recording can never tear
+   * the pair (vote counted while its seat's equivocation is missed). The equivocated seats are
+   * the EXACT live {@code equivocatedSeats} set for the round — never the bounded diagnostic
+   * ring {@link #equivocations()}, which evicts old detail entries while the seat stays excluded.
+   */
+  public record RoundSnapshot(List<PerasVote> votes, Set<Integer> equivocatedSeats) {
+    public RoundSnapshot {
+      votes = List.copyOf(Objects.requireNonNull(votes, "votes"));
+      equivocatedSeats = Set.copyOf(Objects.requireNonNull(equivocatedSeats, "equivocatedSeats"));
+    }
+  }
+
+  /** The atomic {@link RoundSnapshot} for {@code roundNo} under one lock (C-1). */
+  public synchronized RoundSnapshot roundSnapshot(PerasRoundNo roundNo) {
+    Objects.requireNonNull(roundNo, "roundNo");
+    Map<Integer, PerasVote> roundVotes = byRound.get(roundNo);
+    List<PerasVote> votes = roundVotes == null ? List.of() : List.copyOf(roundVotes.values());
+    Set<Integer> eq = new HashSet<>();
+    for (SeatKey k : equivocatedSeats) {
+      if (k.roundNo().equals(roundNo)) {
+        eq.add(k.seatIndex());
+      }
+    }
+    return new RoundSnapshot(votes, eq);
+  }
+
   /** All stored votes for {@code roundNo} (unmodifiable snapshot, seat order). */
   public synchronized List<PerasVote> votesForRound(PerasRoundNo roundNo) {
     Objects.requireNonNull(roundNo, "roundNo");

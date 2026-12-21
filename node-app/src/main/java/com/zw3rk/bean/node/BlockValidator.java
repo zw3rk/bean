@@ -796,14 +796,53 @@ public final class BlockValidator {
     return instance != null ? instance : perasCertEnforceBoot;
   }
 
+  // M-1: an explicitly set instance posture (perasCertEnforceInstance != null) returns the
+  // instance fields DIRECTLY — including null — never silently falls back to boot statics.
   private com.zw3rk.bean.consensus.peras.PerasEpochContextResolver perasResolver() {
-    var instance = perasResolverInstance;
-    return instance != null ? instance : perasResolverBoot;
+    if (perasCertEnforceInstance != null) {
+      return perasResolverInstance;
+    }
+    return perasResolverBoot;
   }
 
   private com.zw3rk.bean.consensus.peras.PerasCertVerifier perasVerifier() {
-    var instance = perasVerifierInstance;
-    return instance != null ? instance : perasVerifierBoot;
+    if (perasCertEnforceInstance != null) {
+      return perasVerifierInstance;
+    }
+    return perasVerifierBoot;
+  }
+
+  // C-2 monotonicity source: the live tracker's latestPerasCertOnChainRound, wired by the
+  // composition root (LedgerStage, live tracker only — H-1). Null = unwired (check skipped,
+  // the tracker's own monotonic record still refuses regressions at fold time).
+  private volatile java.util.function.Supplier<
+          java.util.Optional<com.zw3rk.bean.consensus.peras.PerasRoundNo>>
+      perasLatestOnChainInstance;
+  private static volatile java.util.function.Supplier<
+          java.util.Optional<com.zw3rk.bean.consensus.peras.PerasRoundNo>>
+      perasLatestOnChainBoot;
+
+  /** Per-instance latest-on-chain-round source (tests, fork-local wiring). */
+  public void setPerasLatestCertOnChainRoundSource(
+      java.util.function.Supplier<java.util.Optional<com.zw3rk.bean.consensus.peras.PerasRoundNo>>
+          source) {
+    this.perasLatestOnChainInstance = source;
+  }
+
+  /** Boot-install the latest-on-chain-round source (composition root, live tracker only). */
+  public static void installPerasLatestCertOnChainRoundSource(
+      java.util.function.Supplier<java.util.Optional<com.zw3rk.bean.consensus.peras.PerasRoundNo>>
+          source) {
+    perasLatestOnChainBoot = source;
+  }
+
+  private java.util.function.Supplier<java.util.Optional<com.zw3rk.bean.consensus.peras.PerasRoundNo>>
+      perasLatestOnChainSource() {
+    if (perasCertEnforceInstance != null) {
+      return perasLatestOnChainInstance;
+    }
+    var instance = perasLatestOnChainInstance;
+    return instance != null ? instance : perasLatestOnChainBoot;
   }
 
   /** The generation received blocks are judged under: the one set, else the armed one. */
@@ -921,6 +960,11 @@ public final class BlockValidator {
    * consensus layer uses ({@link NonSegregatedBlockBody}), where any non-{@code nil} item is a
    * certificate; the legacy six-segment body keeps the slot in its sixth segment.
    */
+  private static java.math.BigInteger unsignedWord(long v) {
+    return new java.math.BigInteger(
+        1, java.nio.ByteBuffer.allocate(8).putLong(v).array());
+  }
+
   private String perasCertificateViolation(BlockView view) {
     Optional<byte[]> certificate;
     try {
@@ -955,10 +999,18 @@ public final class BlockValidator {
     com.zw3rk.bean.consensus.peras.PerasCert cert;
     try {
       byte[] slotBytes = certificate.get();
-      byte[] certCbor = slotBytes;
+      // M-1: the slot MUST be one CBOR byte string (major type 2) covering the whole item —
+      // bare CBOR arrays (Haskell refuses them) and trailing bytes fail closed.
       var probe = new com.zw3rk.bean.cbor.CborReader(java.lang.foreign.MemorySegment.ofArray(slotBytes));
-      if (probe.peekMajorType() == 2) {
-        certCbor = probe.readByteString().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
+      if (probe.peekMajorType() != 2) {
+        return "block carries a peras_certificate slot that is not a CBOR byte string"
+            + " (PerasCertValidationFailed)";
+      }
+      byte[] certCbor =
+          probe.readByteString().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
+      if (probe.hasRemaining()) {
+        return "block carries a peras_certificate slot with trailing bytes"
+            + " (PerasCertValidationFailed)";
       }
       cert = com.zw3rk.bean.consensus.peras.PerasCert.decode(certCbor);
     } catch (RuntimeException malformed) {
@@ -972,7 +1024,63 @@ public final class BlockValidator {
           + cert.roundNo().unsignedValue()
           + " (PerasCertValidationFailed)";
     }
-    var result = verifier.verify(found.context(), cert);
+    // C-2 round/expiry/monotonicity gate (fail closed, before the crypto verdict counts):
+    // a cryptographically valid cert can still be future-dated, expired, or regressing.
+    var context = found.context();
+    long headerSlot = view.header().slot();
+    long certRoundStart;
+    try {
+      certRoundStart = context.roundStartSlot(cert.roundNo());
+    } catch (RuntimeException uncomputable) {
+      return "block carries a peras_certificate whose round start is uncomputable"
+          + " (PerasCertValidationFailed): " + uncomputable.getMessage();
+    }
+    if (Long.compareUnsigned(certRoundStart, headerSlot) > 0) {
+      return "block carries a future-round peras_certificate (round "
+          + cert.roundNo().unsignedValue()
+          + " starts at slot "
+          + Long.toUnsignedString(certRoundStart)
+          + ", block slot is "
+          + Long.toUnsignedString(headerSlot)
+          + ") (PerasCertValidationFailed)";
+    }
+    // Block's round in this context (header slot >= context start is implied by the future
+    // check passing for an in-context cert): startRound + (slot - startSlot) / roundLength.
+    java.math.BigInteger blockRound =
+        unsignedWord(context.startRoundNo().value())
+            .add(
+                unsignedWord(headerSlot)
+                    .subtract(unsignedWord(context.startRoundSlot()))
+                    .divide(java.math.BigInteger.valueOf(context.roundLength())));
+    java.math.BigInteger expiryDeadline =
+        unsignedWord(cert.roundNo().value())
+            .add(unsignedWord(verifier.params().certMaxRounds()));
+    if (blockRound.compareTo(expiryDeadline) > 0) {
+      return "block carries an expired peras_certificate (cert round "
+          + cert.roundNo().unsignedValue()
+          + ", block round "
+          + blockRound
+          + ", certMaxRounds "
+          + verifier.params().certMaxRounds()
+          + ") (PerasCertValidationFailed)";
+    }
+    var latestSource = perasLatestOnChainSource();
+    if (latestSource != null) {
+      java.util.Optional<com.zw3rk.bean.consensus.peras.PerasRoundNo> latest;
+      try {
+        latest = latestSource.get();
+      } catch (RuntimeException sourceFailure) {
+        latest = null; // unwired/failing source: monotonicity check skipped (record path still guards)
+      }
+      if (latest != null && latest.isPresent() && cert.roundNo().compareTo(latest.get()) <= 0) {
+        return "block carries a regressing peras_certificate (cert round "
+            + cert.roundNo().unsignedValue()
+            + " <= latest on-chain round "
+            + latest.get().unsignedValue()
+            + ") (PerasCertValidationFailed)";
+      }
+    }
+    var result = verifier.verify(context, cert);
     return result.valid()
         ? null
         : "block carries an unverified peras_certificate: " + result.reason()
@@ -2300,6 +2408,7 @@ public final class BlockValidator {
     fork.perasCertEnforceInstance = perasCertEnforceInstance;
     fork.perasResolverInstance = perasResolverInstance;
     fork.perasVerifierInstance = perasVerifierInstance;
+    fork.perasLatestOnChainInstance = perasLatestOnChainInstance;
     fork.rewardAccounts = accounts;
     fork.govStateSource = govState == null ? null : () -> govState;
     fork.govStateRequired = govStateRequired;

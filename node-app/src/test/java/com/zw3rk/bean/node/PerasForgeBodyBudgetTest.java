@@ -304,9 +304,14 @@ class PerasForgeBodyBudgetTest {
         assertThrows(ProtocolException.class, () -> off.judgeBlockBodySize(view, pointOf(view)));
     assertTrue(refusedOff.getMessage().contains("PerasCertValidationFailed"), refusedOff.getMessage());
 
-    // Enforcement ON (devnet opt-in): the valid cert passes the BBODY gate.
+    // Enforcement ON (devnet opt-in): the valid cert passes the BBODY gate. C-2 expiry now
+    // also applies, so the verifier carries a large certMaxRounds: the genuine fixture block
+    // sits far past round 0 + 487 rounds of the test context (slot-derived block round).
     var on = enforcing(view);
-    on.setPerasCertEnforcement(true, resolver, new PerasCertVerifier(PARAMS));
+    var largeExpiryParams =
+        new PerasParams(
+            2, 3, 90, 100_000, 30, new PerasWeight(15), PerasRational.of(3, 4), PerasRational.of(2, 100), 5);
+    on.setPerasCertEnforcement(true, resolver, new PerasCertVerifier(largeExpiryParams));
     on.judgeBlockBodySize(view, pointOf(view)); // must not throw
 
     // Enforcement ON + tampered aggregate signature: refused fail-closed.
@@ -322,6 +327,30 @@ class PerasForgeBodyBudgetTest {
     assertTrue(
         refusedTampered.getMessage().contains("PerasCertValidationFailed"),
         refusedTampered.getMessage());
+
+    // H-7 bodySize honesty: withPerasCertificate splices a cert WITHOUT updating
+    // header.bodySize, so the declared size no longer matches the actual body. Monitor-only
+    // (the default) the mismatch is logged; with blockBodySizeEnforce=true the validator must
+    // refuse WrongBlockBodySizeBBODY instead of passing silently — proving the fixture cannot
+    // hide a size lie (real ForgeLoop stamps the honest size, see ForgeLoopTest).
+    long actualBodySize =
+        view.bodySegments().stream().mapToLong(s -> (long) s.length).sum();
+    assertTrue(
+        actualBodySize != view.header().bodySize(),
+        "fixture header.bodySize is stale after splicing (precondition): declared "
+            + view.header().bodySize()
+            + " actual "
+            + actualBodySize);
+    var sizeEnforcing = enforcing(view);
+    sizeEnforcing.setPerasCertEnforcement(true, resolver, new PerasCertVerifier(largeExpiryParams));
+    sizeEnforcing.setBlockBodySizeEnforce(true);
+    ProtocolException refusedSize =
+        assertThrows(ProtocolException.class, () -> sizeEnforcing.judgeBlockBodySize(view, pointOf(view)));
+    assertTrue(
+        refusedSize.getMessage().contains("WrongBlockBodySize")
+            || refusedSize.getMessage().contains("body size")
+            || refusedSize.getMessage().contains("declared"),
+        refusedSize.getMessage());
 
     // Enforcement ON but nothing wired to verify against: still fail-closed.
     var unwired = enforcing(view);

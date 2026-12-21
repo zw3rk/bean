@@ -504,6 +504,41 @@ final class ForgeLoopTest {
     assertEquals(777, forged.slot());
   }
 
+  /**
+   * H-7: a REAL {@link ForgeLoop#setPerasCertSource} embedding: the forged Dijkstra block
+   * carries the exact Peras segment, {@code header.bodySize} honestly stamps the enlarged body
+   * (not the pre-Peras size), the body hash binds, and an oversized segment against a finite
+   * {@code maxBlockBodySize} refuses the slot (BLOCK_TOO_LARGE) instead of emitting an
+   * over-limit block.
+   */
+  @Test
+  void forgesDijkstraBlockWithPerasCertSegmentAndHonestBodySize(@TempDir Path dir) throws IOException {
+    ForgeLoop loop = freshLoop(dir, Era.DIJKSTRA.protocolMajorLow()); // 12
+    byte[] nonce = bytes(4, 32);
+    Ratio one = Ratio.of(1, 1);
+    // Synthetic segment in the ledger slot form (byte string wrapping a cert-shaped CBOR item).
+    byte[] certBytes = new CborWriter().writeArrayHeader(2).writeUInt(0).writeBytes(bytes(9, 48)).toByteArray();
+    byte[] segment = new CborWriter().writeBytes(certBytes).toByteArray();
+    loop.setPerasCertSource(slot -> Optional.of(segment));
+
+    ForgeLoop.Forged forged = loop.forgeSlot(4242, nonce, one, one).orElseThrow();
+    DijkstraBlock rb = DijkstraBlock.decode(loop.chainDb().tip().orElseThrow().body());
+    assertTrue(rb.carriesPerasCert(), "forged block carries the Peras cert segment");
+    assertArrayEquals(segment, rb.perasCert().orElseThrow(), "segment spliced verbatim");
+    assertTrue(rb.bodyHashValid(), "body hash binds over the Peras segment");
+    assertEquals(forged.bodySize(), rb.header().bodySize(), "header.bodySize stamps the real body");
+    assertTrue(
+        rb.header().bodySize() > DijkstraBlock.absentPerasCertSegment().length + 16,
+        "body grew by the segment, not just the 1-byte absent placeholder: " + rb.header().bodySize());
+
+    // Oversized segment vs finite limit: slot refused, no block emitted for it.
+    loop.setMaxBlockBodySizeSupplier(() -> 10L);
+    assertTrue(
+        loop.forgeSlot(4343, nonce, one, one).isEmpty(),
+        "oversized Peras segment must refuse the slot (BLOCK_TOO_LARGE)");
+    assertEquals(4242, loop.chainDb().tip().orElseThrow().slotNo(), "tip unchanged after refusal");
+  }
+
   @Test
   void keepsForgingConwayBlocksAtAConwayMajor(@TempDir Path dir) throws IOException {
     // T1.1 (#47): at a Conway-window major the forge path is UNCHANGED — an arm-7 conway_block, the

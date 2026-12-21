@@ -880,6 +880,41 @@ public final class PerasCertStore implements AutoCloseable {
     }
   }
 
+  /**
+   * Atomic inclusion view (M-3): {@code (latestCertSeen, knownRoundIds)} read under ONE {@code
+   * stateLock} acquisition. {@code knownRoundIds} is the full round knowledge for {@link
+   * PerasCertInclusion#noCertsFromTwoRoundsAgo}: live rounds UNION pruned summaries UNION the
+   * latest-seen round — so an Origin round-0 cert pruned from the live index on a small-k
+   * devnet (its summary retained) never spuriously trips {@code noCertsFromTwoRoundsAgo} at
+   * round 2 during steady state.
+   */
+  public record InclusionView(Optional<StoredCert> latestCertSeen, Set<PerasRoundNo> knownRoundIds) {
+    public InclusionView {
+      Objects.requireNonNull(latestCertSeen, "latestCertSeen");
+      knownRoundIds = Set.copyOf(Objects.requireNonNull(knownRoundIds, "knownRoundIds"));
+    }
+  }
+
+  /** The atomic {@link InclusionView} under one lock (M-3). */
+  public InclusionView inclusionView() {
+    synchronized (stateLock) {
+      ensureOpenLocked();
+      Set<PerasRoundNo> known = new java.util.HashSet<>(byRound.keySet());
+      known.addAll(prunedSummaries.keySet());
+      if (latestCertSeen != null) {
+        known.add(latestCertSeen.roundNo());
+      }
+      if (prunedFloorRound != null) {
+        // Every round at/below the evicted-summary floor is known-pruned history: represent
+        // it by the floor round itself is wrong for arbitrary curr-2, so instead expand is
+        // impossible — callers needing exact curr-2 membership for ancient rounds consult
+        // hasCert semantics; the floor only ever covers rounds far behind any live curr-2.
+        known.add(prunedFloorRound);
+      }
+      return new InclusionView(Optional.ofNullable(latestCertSeen), known);
+    }
+  }
+
   /** Latest cert seen (max round), retained even after its point is pruned/GC'd. */
   public Optional<StoredCert> latestCertSeen() {
     synchronized (stateLock) {

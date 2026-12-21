@@ -17,7 +17,7 @@
 package com.zw3rk.bean.consensus.peras;
 
 import java.io.IOException;
-import java.math.BigInteger;
+import java.util.Arrays;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -88,15 +88,25 @@ public final class PerasCertAggregator {
     }
   }
 
+  // L-2: Origin first, then UNSIGNED slot order (slots are Word64 words: a signed
+  // ordering would sort slots >= 2^63 ahead of Origin), then unsigned hash bytes.
   private static final Comparator<PerasBoostedBlock> CANDIDATE_ORDER =
-      Comparator.comparing(
-              (PerasBoostedBlock b) ->
-                  b.point().map(p -> java.math.BigInteger.valueOf(p.slot())).orElse(BigInteger.ZERO))
-          .thenComparing(
-              b ->
-                  b.point()
-                      .map(p -> java.util.HexFormat.of().formatHex(p.hash()))
-                      .orElse(""));
+      (a, b) -> {
+        int byOrigin = Boolean.compare(!a.isOrigin(), !b.isOrigin());
+        if (byOrigin != 0) {
+          return byOrigin;
+        }
+        if (a.isOrigin()) {
+          return 0;
+        }
+        var pa = a.point().orElseThrow();
+        var pb = b.point().orElseThrow();
+        int bySlot = Long.compareUnsigned(pa.slot(), pb.slot());
+        if (bySlot != 0) {
+          return bySlot;
+        }
+        return Arrays.compareUnsigned(pa.hash(), pb.hash());
+      };
 
   private final PerasParams params;
   private final PerasVoteStore voteStore;
@@ -106,14 +116,9 @@ public final class PerasCertAggregator {
   private final LongSupplier arrivalNanos;
   private final Runnable onCertCreated;
 
-  public PerasCertAggregator(
-      PerasParams params,
-      PerasVoteStore voteStore,
-      PerasCertStore certStore,
-      PerasEpochContextResolver resolver,
-      PerasMetrics metrics) {
-    this(params, voteStore, certStore, resolver, metrics, System::nanoTime, null);
-  }
+  // C-4: no System::nanoTime default constructor exists: arrival time MUST be the
+  // chain-relative RelativeTime supplier the composition root wires (a JVM-local clock
+  // would be meaningless after a restart, PerasCertStore's documented invariant).
 
   public PerasCertAggregator(
       PerasParams params,
@@ -171,18 +176,17 @@ public final class PerasCertAggregator {
     PerasEpochContextResolver.BoundedContext context = found.context();
     PerasCommittee committee = context.committee();
 
-    List<PerasVote> votes = voteStore.votesForRound(roundNo);
+    // C-1: ONE atomic snapshot — votes plus the EXACT equivocated-seat set for this round.
+    // The bounded diagnostic ring voteStore.equivocations() evicts old entries (256 across
+    // all rounds) while the seat remains excluded in the exact set; reading it here let
+    // evicted equivocators buy quorum.
+    PerasVoteStore.RoundSnapshot snapshot = voteStore.roundSnapshot(roundNo);
+    List<PerasVote> votes = snapshot.votes();
     if (votes.isEmpty()) {
       return new Outcome(Status.NO_VOTES, Optional.empty(), PerasRational.ZERO, required, 0, "");
     }
-
     // Equivocating seats earn nothing either way: excluded from every candidate's tally.
-    Set<Integer> equivocatedSeats = new HashSet<>();
-    for (PerasVoteStore.Equivocation equivocation : voteStore.equivocations()) {
-      if (equivocation.roundNo().equals(roundNo)) {
-        equivocatedSeats.add(equivocation.seatIndex());
-      }
-    }
+    Set<Integer> equivocatedSeats = snapshot.equivocatedSeats();
 
     // Group by candidate block, then evaluate candidates in deterministic order.
     Map<PerasBoostedBlock, List<PerasVote>> byCandidate = new LinkedHashMap<>();
@@ -200,13 +204,27 @@ public final class PerasCertAggregator {
       // earn zero.
       Map<Integer, PerasVote> validBySeat = new TreeMap<>();
       PerasRational weight = PerasRational.ZERO;
-      for (PerasVote vote : byCandidate.get(candidate)) {
+      // H-4: ascending seat order + first-seat-per-BLS-key wins. Two pools may register one
+      // BLS key (valid distinct PoPs); PerasCertVerifier rejects duplicate voter keys, so
+      // counting both seats would SELF_CHECK-fail forever even with honest quorum elsewhere.
+      List<PerasVote> candidateVotes = new ArrayList<>(byCandidate.get(candidate));
+      candidateVotes.sort(Comparator.comparingInt(PerasVote::seatIndex));
+      Set<String> seenPublicKeys = new HashSet<>();
+      for (PerasVote vote : candidateVotes) {
         if (equivocatedSeats.contains(vote.seatIndex()) || validBySeat.containsKey(vote.seatIndex())) {
           continue;
         }
         PerasVoteVerifier.VoteResult result = PerasVoteVerifier.verify(context, vote);
         if (!result.valid()) {
           continue;
+        }
+        String publicKeyHex =
+            committee
+                .seat(vote.seatIndex())
+                .map(seat -> java.util.HexFormat.of().formatHex(seat.blsPublicKey()))
+                .orElse("");
+        if (!seenPublicKeys.add(publicKeyHex)) {
+          continue; // later seat sharing this BLS key: counts zero, never forged
         }
         validBySeat.put(vote.seatIndex(), vote);
         weight = PerasCertVerifier.add(weight, result.weight());
@@ -222,7 +240,7 @@ public final class PerasCertAggregator {
       // Quorum: forge (canonical voters bitmap + ordered non-persistent VRF outputs come from
       // PerasCertVoters via forgeCert), self-verify, then insert durably.
       PerasCert cert = PerasCertVerifier.forgeCert(new ArrayList<>(validBySeat.values()));
-      PerasCertVerifier.CertResult check = new PerasCertVerifier(params).verify(committee, cert);
+      PerasCertVerifier.CertResult check = new PerasCertVerifier(params).verify(context, cert);
       if (!check.valid()) {
         return new Outcome(
             Status.SELF_CHECK_FAILED,
@@ -244,7 +262,11 @@ public final class PerasCertAggregator {
             Status.CERT_CREATED, Optional.of(cert), weight, required, validBySeat.size(), "");
       }
       // A concurrent/duplicate insert won the round (or the round pruned): report the canonical
-      // cert now in the store rather than ours.
+      // cert now in the store rather than ours. L-2: a newly recorded duplicate winner is a
+      // MultipleWinnersInRound alert — count it exactly once here.
+      if (added.newlyRecorded()) {
+        metrics.duplicateWinnerAlert();
+      }
       Optional<PerasCertStore.StoredCert> canonical = certStore.cert(roundNo);
       return new Outcome(
           Status.CERT_ALREADY_PRESENT,

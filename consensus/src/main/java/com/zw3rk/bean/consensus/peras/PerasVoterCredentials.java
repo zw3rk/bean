@@ -21,6 +21,7 @@ import java.math.BigInteger;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.Objects;
+import java.security.MessageDigest;
 
 /**
  * A producer pool's Peras voting credentials (Wave P5): the 28-byte pool-id hash that names the
@@ -29,14 +30,18 @@ import java.util.Objects;
  * <p>The secret key is never rendered: {@link #toString()} shows only the public pool id and a
  * {@code REDACTED} marker, {@link #equals(Object)}/{@link #hashCode()} do not leak it into logs
  * either (equality is for credential identity checks in tests/wiring only; the key itself never
- * leaves the voting loop except into {@link PerasBls} signing calls).
+ * leaves the voting loop except into {@link PerasBls} signing calls ({@code blsSecretKey()}
+ * is package-private, L-1)).
  */
-public record PerasVoterCredentials(byte[] poolId, BigInteger blsSecretKey) {
+public final class PerasVoterCredentials {
 
   /** The pool-id hash length (28 bytes, as every ledger pool id). */
   public static final int POOL_ID_LEN = 28;
 
-  public PerasVoterCredentials {
+  private final byte[] poolId;
+  private final BigInteger blsSecretKey;
+
+  public PerasVoterCredentials(byte[] poolId, BigInteger blsSecretKey) {
     Objects.requireNonNull(poolId, "poolId");
     Objects.requireNonNull(blsSecretKey, "blsSecretKey");
     if (poolId.length != POOL_ID_LEN) {
@@ -46,13 +51,30 @@ public record PerasVoterCredentials(byte[] poolId, BigInteger blsSecretKey) {
     if (blsSecretKey.signum() <= 0 || blsSecretKey.compareTo(BlsVote.GROUP_ORDER) >= 0) {
       throw new IllegalArgumentException("Peras BLS secret key out of scalar range");
     }
-    poolId = poolId.clone();
+    this.poolId = poolId.clone();
     // BigInteger is immutable: no defensive copy needed (and none possible that adds safety).
+    this.blsSecretKey = blsSecretKey;
   }
 
-  @Override
+  /** The public pool id (defensive copy). */
   public byte[] poolId() {
     return poolId.clone();
+  }
+
+  // L-1: package-private only — the voting loop (same package) signs with it; no public
+  // accessor may hand raw secret material to arbitrary holders of a loop reference.
+  BigInteger blsSecretKey() {
+    return blsSecretKey;
+  }
+
+  /** Constant-time 32-byte big-endian scalar encoding for {@link #equals}. */
+  private byte[] scalarBytes32() {
+    byte[] raw = blsSecretKey.toByteArray();
+    byte[] out = new byte[32];
+    int src = Math.max(0, raw.length - 32);
+    int len = Math.min(32, raw.length);
+    System.arraycopy(raw, src, out, 32 - len, len);
+    return out;
   }
 
   /** The public pool id in hex (safe to log: it is the on-chain pool hash, not a secret). */
@@ -62,14 +84,16 @@ public record PerasVoterCredentials(byte[] poolId, BigInteger blsSecretKey) {
 
   @Override
   public boolean equals(Object other) {
+    // L-1: constant-time secret comparison (fixed-width 32-byte scalars, MessageDigest.isEqual).
     return other instanceof PerasVoterCredentials that
         && Arrays.equals(poolId, that.poolId)
-        && blsSecretKey.equals(that.blsSecretKey);
+        && MessageDigest.isEqual(scalarBytes32(), that.scalarBytes32());
   }
 
   @Override
   public int hashCode() {
-    return 31 * Arrays.hashCode(poolId) + blsSecretKey.hashCode();
+    // L-1: derived from the PUBLIC pool id only — never secret material.
+    return Arrays.hashCode(poolId);
   }
 
   /** Redacted rendering: the secret key never appears, in any form. */

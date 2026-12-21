@@ -165,8 +165,8 @@ public final class PerasVoteVerifier {
     if (!Arrays.equals(BlsVote.publicKey(secretKey), seat.blsPublicKey())) {
       throw new IllegalArgumentException("secret key does not match seat " + seatIndex);
     }
-    byte[] signature = PerasBls.signVote(secretKey, roundNo, boostedBlock);
     if (seat.persistent()) {
+      byte[] signature = PerasBls.signVote(secretKey, roundNo, boostedBlock);
       return Optional.of(
           new PerasVote(
               roundNo,
@@ -175,11 +175,14 @@ public final class PerasVoteVerifier {
               PerasVoteEligibilityProof.persistent(),
               signature));
     }
+    // L-2: evaluate non-persistent VRF sortition BEFORE signing the vote — an ineligible
+    // round must not pay for (or produce) a vote signature it will discard.
     Nonce epochNonce = committee.epochNonce();
     byte[] vrfOutput = PerasBls.signVrf(secretKey, roundNo, epochNonce);
     if (committee.localSortitionNumSeats(seatIndex, vrfOutput) == 0) {
       return Optional.empty();
     }
+    byte[] signature = PerasBls.signVote(secretKey, roundNo, boostedBlock);
     return Optional.of(
         new PerasVote(
             roundNo,

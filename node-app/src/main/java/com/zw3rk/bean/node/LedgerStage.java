@@ -329,6 +329,151 @@ final class LedgerStage {
    * the same settled point. {@code drepMajor} is the major the live pair is seeded with on this
    * boot ({@link StatefulValidationWiring#drepMajorAtBoot}). Package-visible for the regression.
    */
+  /**
+   * Peras C-4 epoch provisioning from the live tracker: build the {@code (curr, prev)} bounded
+   * contexts from the ledger state's current epoch nonces, per-epoch {@code PoolDistribution}s
+   * and registered 96-byte BLS keys, install them on the session resolver (lock-free; every
+   * ledger read happens BEFORE the replace, strictly outside any resolver lock per CON4-3),
+   * re-run cryptographically-verified WAL restore, and tick the vote round to {@code tipSlot}.
+   * Best-effort: any missing input (no nonces yet, empty distribution, uncompressed W49 keys)
+   * leaves admission deferring cleanly ({@code DEFERRED_NO_CONTEXT}) instead of failing boot.
+   * No-op returns {@code false}.
+   */
+  static boolean provisionPerasEpochContexts(
+      PerasDiffusionWiring.Session session,
+      LedgerStateTracker tracker,
+      EpochSchedule epochs,
+      byte[] snapshotStateBytes,
+      EpochNonceView nonceView,
+      long tipSlot) {
+    try {
+      var state = tracker.ledgerState();
+      if (state == null) {
+        return false;
+      }
+      long currEpoch = state.currentEpoch();
+      if (currEpoch < 0 || epochs == null) {
+        return false;
+      }
+      com.zw3rk.bean.ledger.conway.Nonce currNonce = null;
+      com.zw3rk.bean.ledger.conway.Nonce prevNonce = null;
+      if (snapshotStateBytes != null) {
+        try {
+          var nonces = com.zw3rk.bean.ledger.conway.SnapshotLoader.loadNonces(snapshotStateBytes);
+          currNonce = nonces.epoch();
+          prevNonce = nonces.previousEpochNonce();
+        } catch (RuntimeException unreadable) {
+          currNonce = null;
+        }
+      }
+      if (currNonce == null && nonceView != null) {
+        byte[] currBytes = nonceView.forEpoch(currEpoch);
+        byte[] prevBytes = currEpoch > 0 ? nonceView.forEpoch(currEpoch - 1) : null;
+        if (currBytes != null && currBytes.length == 32) {
+          currNonce = new com.zw3rk.bean.ledger.conway.Nonce(currBytes.clone());
+        }
+        if (prevBytes != null && prevBytes.length == 32) {
+          prevNonce = new com.zw3rk.bean.ledger.conway.Nonce(prevBytes.clone());
+        }
+      }
+      if (currNonce == null) {
+        return false;
+      }
+      // BLS keys: compressed 96-byte forms only (the committee's seat key form); W49
+      // uncompressed 192-byte keys take no seat until a compression seam exists.
+      java.util.Map<String, byte[]> blsByPoolHex = new java.util.HashMap<>();
+      for (var entry : state.snapshot().poolParams().entrySet()) {
+        entry
+            .getValue()
+            .blsKey()
+            .filter(key -> key.publicKey().length == 96)
+            .ifPresent(key -> blsByPoolHex.put(entry.getKey(), key.publicKey()));
+      }
+      if (blsByPoolHex.isEmpty()) {
+        return false;
+      }
+      var params = session.params();
+      long roundLength = params.roundLength();
+      if (roundLength <= 0) {
+        return false;
+      }
+      var currContext =
+          perasContextForEpoch(
+              state, epochs, currEpoch, currNonce, blsByPoolHex, params, roundLength);
+      if (currContext == null) {
+        return false;
+      }
+      com.zw3rk.bean.consensus.peras.PerasEpochContextResolver.BoundedContext prevContext = null;
+      if (currEpoch > 0 && prevNonce != null) {
+        prevContext =
+            perasContextForEpoch(
+                state, epochs, currEpoch - 1, prevNonce, blsByPoolHex, params, roundLength);
+      }
+      int restored = session.provisionEpochContexts(currContext, prevContext);
+      session.advanceVoteRoundForSlot(tipSlot);
+      LOG.log(
+          System.Logger.Level.INFO,
+          "🍐 peras: epoch contexts provisioned for epoch "
+              + currEpoch
+              + " (prev="
+              + (prevContext != null)
+              + ", restored own votes="
+              + restored
+              + ")");
+      return true;
+    } catch (RuntimeException provisioningFailed) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "🍐 peras: epoch-context provisioning deferred: " + provisioningFailed.getMessage());
+      return false;
+    }
+  }
+
+  private static com.zw3rk.bean.consensus.peras.PerasEpochContextResolver.BoundedContext
+      perasContextForEpoch(
+          com.zw3rk.bean.ledger.conway.LedgerState state,
+          EpochSchedule epochs,
+          long epoch,
+          com.zw3rk.bean.ledger.conway.Nonce nonce,
+          java.util.Map<String, byte[]> blsByPoolHex,
+          com.zw3rk.bean.consensus.peras.PerasParams params,
+          long roundLength) {
+    var distribution = state.poolDistributionForEpoch(epoch);
+    if (distribution.isEmpty()) {
+      return null;
+    }
+    com.zw3rk.bean.consensus.peras.PerasCommittee committee;
+    try {
+      committee =
+          com.zw3rk.bean.consensus.peras.PerasCommittee.fromPoolDistribution(
+              epoch,
+              nonce,
+              distribution.get(),
+              blsByPoolHex,
+              params.targetCommitteeSize(),
+              com.zw3rk.bean.consensus.peras.NonPersistentWeightMode.SPEC_MODEL);
+    } catch (RuntimeException emptyCommittee) {
+      return null;
+    }
+    long startSlot = epochs.firstSlotOf(epoch);
+    long endSlot = epochs.firstSlotOf(epoch + 1);
+    long startRound = Long.divideUnsigned(startSlot, roundLength);
+    long endRound = Long.divideUnsigned(endSlot, roundLength);
+    long startRoundSlot;
+    try {
+      startRoundSlot = Math.multiplyExact(startRound, roundLength);
+    } catch (ArithmeticException overflow) {
+      return null;
+    }
+    return new com.zw3rk.bean.consensus.peras.PerasEpochContextResolver.BoundedContext(
+        epoch,
+        new com.zw3rk.bean.consensus.peras.PerasRoundNo(startRound),
+        new com.zw3rk.bean.consensus.peras.PerasRoundNo(endRound),
+        committee,
+        startRoundSlot,
+        roundLength);
+  }
+
   static SettledArm armSettledPair(
       LedgerStateTracker liveSigma,
       GovernanceTracker liveGov,
@@ -820,6 +965,43 @@ final class LedgerStage {
       ledgerStateTracker.setCollateralFeeSource(
           com.zw3rk.bean.consensus.runtime.CollateralFeeSource.of(bootStorage.collateralFees()));
     }
+    // Peras C-4/H-1/H-2 (LIVE tracker only; settledSigma below must never overwrite these):
+    // wire the session's on-chain source + the validator's monotonicity source to the LIVE
+    // tracker, provision (curr, prev) epoch contexts from its ledger state (nonces +
+    // distributions + BLS keys read strictly outside the lock-free resolver), re-run WAL
+    // restore once contexts resolve, and refresh on every epoch transition. No-op with
+    // --peras off (no boot session / tracking disabled in the builder).
+    var perasBootSession = PerasDiffusionWiring.bootSession();
+    if (perasBootSession != null && ledgerStateTracker != null) {
+      perasBootSession.setLatestCertOnChainRoundSource(
+          ledgerStateTracker::latestPerasCertOnChainRound);
+      BlockValidator.installPerasLatestCertOnChainRoundSource(
+          ledgerStateTracker::latestPerasCertOnChainRound);
+      EpochNonceView perasNonceView = null;
+      try {
+        perasNonceView =
+            new HeaderMonitorEpochNonceView(bootStorage.headerMonitor(), () -> -1L);
+      } catch (RuntimeException noMonitor) {
+        perasNonceView = null; // snapshot nonces below still provision a snapshot boot
+      }
+      final EpochNonceView nonceViewForHook = perasNonceView;
+      ledgerStateTracker.setPerasEpochTransitionHook(
+          () ->
+              provisionPerasEpochContexts(
+                  perasBootSession,
+                  ledgerStateTracker,
+                  govEpochs,
+                  snapshotStateBytes,
+                  nonceViewForHook,
+                  basePoint != null ? basePoint.slot() : 0L));
+      provisionPerasEpochContexts(
+          perasBootSession,
+          ledgerStateTracker,
+          govEpochs,
+          snapshotStateBytes,
+          perasNonceView,
+          basePoint != null ? basePoint.slot() : 0L);
+    }
     // Mithril boot stall (2026-11-18): a snapshot-seeded tracker IS the ledger state at the
     // snapshot point until it folds a block. Say so, so the branch ledger gate can judge the first
     // branch of a fresh snapshot boot at its exact ancestor (the snapshot point) instead of
@@ -948,6 +1130,14 @@ final class LedgerStage {
                           FoldSinkStage.parentAnnouncement(chainDb)));
           settledBracket = settled.bracket();
           ledgerCheckpointerRef.set(settled.checkpointer());
+          // Peras C-4: the settled seed point is the boot settled tip — prune certs/votes
+          // strictly below it, tick the vote round, and compact the tracker's cert rounds
+          // into its settled baseline (H-2). No-op with --peras off.
+          if (perasBootSession != null) {
+            perasBootSession.pruneSettledBefore(settledSeedPoint.slot());
+            perasBootSession.advanceVoteRoundForSlot(settledSeedPoint.slot());
+            ledgerStateTracker.compactPerasCertRoundsBefore(settledSeedPoint.slot());
+          }
           startShareStatsLog(ledgerStateTracker, settledSigma);
           startHeapGauges(
               ledgerStateTracker,
