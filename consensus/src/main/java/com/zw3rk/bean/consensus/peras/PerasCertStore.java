@@ -24,13 +24,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
-import java.util.ArrayDeque;
+import com.zw3rk.bean.crypto.Blake2b;
 import java.util.ArrayList;
-import java.util.Deque;
-import java.util.HashSet;
-import java.util.HexFormat;
+import java.util.Arrays;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.NavigableMap;
 import java.util.Objects;
 import java.util.Optional;
@@ -50,8 +50,13 @@ import java.util.concurrent.atomic.AtomicLong;
  * outcome, records a {@link DuplicateWinnerAlert} (deduplicated by {@code (round, rejected)},
  * detail list bounded to {@value #MAX_RETAINED_DUPLICATE_ALERTS} entries, exact total in {@link
  * #duplicateWinnerCount()}), and keeps the canonical cert (and therefore the weight snapshot)
- * unchanged. Canonical certs pruned below the settled tip are retained in a pruned-round
- * history so a pruned round can never be split-brained by a conflicting later winner.
+ * unchanged. The retained alert detail and its dedup keys share one bounded FIFO map (keyed by
+ * {@code (round, Blake2b-256(rejected cert))}, never the full rejected cert), so both stay
+ * strictly {@code <= }{@value #MAX_RETAINED_DUPLICATE_ALERTS} entries. Canonical certs pruned
+ * below the settled tip are summarised (digest + boosted block + arrival, never the full cert)
+ * in a bounded pruned-summary window behind a monotonic durable {@code prunedFloorRound}
+ * watermark, so a pruned round can never be split-brained by a conflicting later winner while
+ * heap and compacted disk stay O(volatile window) forever.
  *
  * <p><b>VR-1B fix (upstream {@code PerasCertDB/Impl.hs} volatile-GC fallthrough).</b> {@link
  * #hasCertOnChain(PerasRoundNo, PointContains, PointContains, long)} never treats "boosted slot
@@ -84,6 +89,9 @@ public final class PerasCertStore implements AutoCloseable {
   /** Maximum retained {@code MultipleWinnersInRound} alert details (exact total is counted). */
   static final int MAX_RETAINED_DUPLICATE_ALERTS = 256;
 
+  /** Maximum retained lightweight summaries of pruned canonical certs (full certs are dropped). */
+  static final int MAX_RETAINED_PRUNED_SUMMARIES = 256;
+
   /** A point-membership probe ({@code volatileDb}/{@code immutableDb} contains {@code (slot, hash)}). */
   @FunctionalInterface
   public interface PointContains {
@@ -108,18 +116,91 @@ public final class PerasCertStore implements AutoCloseable {
   public record DuplicateWinnerAlert(
       PerasRoundNo roundNo, PerasCert canonical, PerasCert rejected, long arrivalRelativeNanos) {}
 
-  /** Typed outcome of {@link #addCert(PerasCert, long)}; peer duplicates never throw. */
+  /**
+   * Typed outcome of {@link #addCert(PerasCert, long)}; peer duplicates never throw.
+   * {@code canonicalCert} is non-null except when the canonical cert was already pruned beyond
+   * the retained summary window ({@code DUPLICATE_WINNER} against a pruned summary, or {@code
+   * PRUNED_HISTORICAL}), where only its digest/watermark survives by design.
+   */
   public record AddOutcome(Status status, PerasCert canonicalCert, boolean multipleWinnersInRound) {
     public enum Status {
       ADDED,
       DUPLICATE_IDENTICAL,
       /** A second distinct cert for this round: alert recorded, canonical cert kept. */
-      DUPLICATE_WINNER
+      DUPLICATE_WINNER,
+      /**
+       * The round is at or below the durable pruned floor (already settled and summarised out):
+       * rejected cleanly with no mutation of the live index or {@code latestCertSeen}.
+       */
+      PRUNED_HISTORICAL
     }
 
     public AddOutcome {
       Objects.requireNonNull(status, "status");
-      Objects.requireNonNull(canonicalCert, "canonicalCert");
+    }
+  }
+
+  /**
+   * Lightweight summary of a pruned canonical cert: Blake2b-256 of its CBOR encoding, its
+   * boosted block (sufficient for {@code hasCertOnChain}) and its durable arrival time. The full
+   * {@link PerasCert} is deliberately NOT retained (~100 bytes, not ~30 KB).
+   */
+  record PrunedCertSummary(byte[] certDigest32, PerasBoostedBlock boostedBlock, long arrivalRelativeNanos) {
+    PrunedCertSummary {
+      Objects.requireNonNull(certDigest32, "certDigest32");
+      if (certDigest32.length != 32) {
+        throw new IllegalArgumentException("certDigest32 must be exactly 32 bytes");
+      }
+      certDigest32 = certDigest32.clone();
+      Objects.requireNonNull(boostedBlock, "boostedBlock");
+    }
+
+    @Override
+    public byte[] certDigest32() {
+      return certDigest32.clone();
+    }
+
+    @Override
+    public boolean equals(Object other) {
+      return other instanceof PrunedCertSummary that
+          && Arrays.equals(certDigest32, that.certDigest32)
+          && boostedBlock.equals(that.boostedBlock)
+          && arrivalRelativeNanos == that.arrivalRelativeNanos;
+    }
+
+    @Override
+    public int hashCode() {
+      return 31 * (31 * Arrays.hashCode(certDigest32) + boostedBlock.hashCode())
+          + Long.hashCode(arrivalRelativeNanos);
+    }
+  }
+
+  /** Dedup key for duplicate-winner alerts: round plus a 32-byte cert digest (never hex CBOR). */
+  private record AlertKey(PerasRoundNo round, byte[] certDigest32) {
+    AlertKey {
+      Objects.requireNonNull(round, "round");
+      Objects.requireNonNull(certDigest32, "certDigest32");
+      if (certDigest32.length != 32) {
+        throw new IllegalArgumentException("certDigest32 must be exactly 32 bytes");
+      }
+      certDigest32 = certDigest32.clone();
+    }
+
+    @Override
+    public byte[] certDigest32() {
+      return certDigest32.clone();
+    }
+
+    @Override
+    public boolean equals(Object other) {
+      return other instanceof AlertKey that
+          && round.equals(that.round)
+          && Arrays.equals(certDigest32, that.certDigest32);
+    }
+
+    @Override
+    public int hashCode() {
+      return 31 * round.hashCode() + Arrays.hashCode(certDigest32);
     }
   }
 
@@ -128,6 +209,9 @@ public final class PerasCertStore implements AutoCloseable {
   private static final int MAGIC = 0x50435254; // "PCRT"
   private static final byte TYPE_CERT = 1;
   private static final byte TYPE_PRUNE = 2;
+  private static final byte TYPE_PRUNED_FLOOR = 3;
+  private static final byte TYPE_PRUNED_SUMMARY = 4;
+  private static final byte TYPE_LATEST = 5;
 
   /** Guards all internal state below; callbacks are invoked strictly outside this lock. */
   final Object stateLock = new Object();
@@ -140,9 +224,12 @@ public final class PerasCertStore implements AutoCloseable {
   private final FileLock lock;
   private FileChannel dataChannel; // guarded by stateLock
   private final NavigableMap<PerasRoundNo, StoredCert> byRound = new TreeMap<>();
-  private final NavigableMap<PerasRoundNo, StoredCert> prunedHistory = new TreeMap<>();
-  private final Deque<DuplicateWinnerAlert> duplicateWinners = new ArrayDeque<>();
-  private final Set<String> duplicateWinnerKeys = new HashSet<>();
+  /** Bounded FIFO (insertion order) summaries of pruned canonical certs; full certs dropped. */
+  private final LinkedHashMap<PerasRoundNo, PrunedCertSummary> prunedSummaries = new LinkedHashMap<>();
+  /** Monotonic (unsigned) watermark covering every round evicted from {@link #prunedSummaries}. */
+  private PerasRoundNo prunedFloorRound; // guarded by stateLock; null = unset
+  /** Bounded FIFO alert detail + dedup keys in one map: both stay {@code <=} the cap together. */
+  private final LinkedHashMap<AlertKey, DuplicateWinnerAlert> duplicateAlerts = new LinkedHashMap<>();
   private final AtomicLong duplicateWinnerCount = new AtomicLong();
   private final AtomicBoolean tainted = new AtomicBoolean();
   private StoredCert latestCertSeen; // retained across prunes (upstream status flips, cert stays)
@@ -196,10 +283,16 @@ public final class PerasCertStore implements AutoCloseable {
       throw e;
     }
     Path dataPath = dir.resolve(DATA_FILE);
-    FileChannel dataChannel =
-        FileChannel.open(
-            dataPath, StandardOpenOption.CREATE, StandardOpenOption.READ, StandardOpenOption.WRITE);
+    FileChannel dataChannel = null;
     try {
+      // Inside the try: an IOException here must not leak lock/lockChannel or strand the
+      // HELD_LOCK_PATHS registration for the life of the JVM.
+      dataChannel =
+          FileChannel.open(
+              dataPath,
+              StandardOpenOption.CREATE,
+              StandardOpenOption.READ,
+              StandardOpenOption.WRITE);
       PerasCertStore store =
           new PerasCertStore(
               dir, params, lockChannel, registration.canonicalPath(), lock, dataChannel);
@@ -230,6 +323,9 @@ public final class PerasCertStore implements AutoCloseable {
   }
 
   private static void closeSuppressing(Throwable primary, AutoCloseable resource) {
+    if (resource == null) {
+      return;
+    }
     try {
       resource.close();
     } catch (Exception closeFailure) {
@@ -242,22 +338,52 @@ public final class PerasCertStore implements AutoCloseable {
       throw new IOException("peras cert log record too short");
     }
     byte type = payload[0];
-    if (type == TYPE_CERT) {
-      if (payload.length < 1 + 8 + 1) {
-        throw new IOException("peras cert record too short");
+    if (type == TYPE_CERT || type == TYPE_LATEST) {
+      StoredCert stored = decodeStoredCert(payload);
+      synchronized (stateLock) {
+        if (type == TYPE_LATEST) {
+          // Compacted latest-seen cert pruned out of byRound: restore it directly (the
+          // summary/floor guards in checkAddLocked must not reject its own latest cert).
+          if (latestCertSeen == null
+              || stored.roundNo().compareTo(latestCertSeen.roundNo()) > 0) {
+            latestCertSeen = stored;
+          }
+        } else {
+          applyCertLocked(stored);
+        }
+      }
+    } else if (type == TYPE_PRUNED_FLOOR) {
+      if (payload.length != 1 + 8) {
+        throw new IOException("peras cert pruned-floor record malformed");
+      }
+      PerasRoundNo floor = new PerasRoundNo(ByteBuffer.wrap(payload, 1, 8).getLong());
+      synchronized (stateLock) {
+        advancePrunedFloorLocked(floor);
+      }
+    } else if (type == TYPE_PRUNED_SUMMARY) {
+      // type(1) + round(8) + arrival(8) + digest(32) + boostedLen(4) + boosted CBOR
+      if (payload.length < 1 + 8 + 8 + 32 + 4 + 1) {
+        throw new IOException("peras cert pruned-summary record too short");
       }
       ByteBuffer buf = ByteBuffer.wrap(payload, 1, payload.length - 1);
-      long arrivalRelativeNanos = buf.getLong();
-      byte[] certBytes = new byte[buf.remaining()];
-      buf.get(certBytes);
-      PerasCert cert;
+      PerasRoundNo round = new PerasRoundNo(buf.getLong());
+      long arrival = buf.getLong();
+      byte[] digest = new byte[32];
+      buf.get(digest);
+      int boostedLen = buf.getInt();
+      if (boostedLen <= 0 || boostedLen != buf.remaining()) {
+        throw new IOException("peras cert pruned-summary boosted block malformed");
+      }
+      byte[] boostedBytes = new byte[boostedLen];
+      buf.get(boostedBytes);
+      PerasBoostedBlock boosted;
       try {
-        cert = PerasCert.decode(certBytes);
+        boosted = PerasBoostedBlock.decode(boostedBytes);
       } catch (RuntimeException undecodable) {
-        throw new IOException("peras cert log record undecodable", undecodable);
+        throw new IOException("peras cert pruned-summary record undecodable", undecodable);
       }
       synchronized (stateLock) {
-        applyCertLocked(new StoredCert(cert, arrivalRelativeNanos));
+        recordPrunedSummaryLocked(round, new PrunedCertSummary(digest, boosted, arrival));
       }
     } else if (type == TYPE_PRUNE) {
       if (payload.length != 1 + 8) {
@@ -270,6 +396,47 @@ public final class PerasCertStore implements AutoCloseable {
     } else {
       throw new IOException("peras cert log record type unknown: " + type);
     }
+  }
+
+  private static StoredCert decodeStoredCert(byte[] payload) throws IOException {
+    if (payload.length < 1 + 8 + 1) {
+      throw new IOException("peras cert record too short");
+    }
+    ByteBuffer buf = ByteBuffer.wrap(payload, 1, payload.length - 1);
+    long arrivalRelativeNanos = buf.getLong();
+    byte[] certBytes = new byte[buf.remaining()];
+    buf.get(certBytes);
+    try {
+      return new StoredCert(PerasCert.decode(certBytes), arrivalRelativeNanos);
+    } catch (RuntimeException undecodable) {
+      throw new IOException("peras cert log record undecodable", undecodable);
+    }
+  }
+
+  private void advancePrunedFloorLocked(PerasRoundNo floor) {
+    if (prunedFloorRound == null || floor.compareTo(prunedFloorRound) > 0) {
+      prunedFloorRound = floor;
+    }
+  }
+
+  /** Record a pruned summary, evicting the eldest (FIFO) and advancing the floor past it. */
+  private void recordPrunedSummaryLocked(PerasRoundNo round, PrunedCertSummary summary) {
+    if (prunedSummaries.containsKey(round)) {
+      return; // canonical already anchored for this round
+    }
+    if (prunedSummaries.size() >= MAX_RETAINED_PRUNED_SUMMARIES) {
+      PerasRoundNo eldest = prunedSummaries.keySet().iterator().next();
+      prunedSummaries.remove(eldest);
+      advancePrunedFloorLocked(eldest);
+    }
+    prunedSummaries.put(round, summary);
+  }
+
+  private static PrunedCertSummary summaryOf(StoredCert stored) {
+    return new PrunedCertSummary(
+        Blake2b.hash256(stored.cert().encode()),
+        stored.cert().boostedBlock(),
+        stored.arrivalRelativeNanos());
   }
 
   private void ensureOpenLocked() {
@@ -300,45 +467,62 @@ public final class PerasCertStore implements AutoCloseable {
   private AddOutcome checkAddLocked(StoredCert stored) {
     PerasRoundNo round = stored.roundNo();
     StoredCert canonical = byRound.get(round);
-    if (canonical == null) {
-      canonical = prunedHistory.get(round);
-    }
     if (canonical == null
         && latestCertSeen != null
         && latestCertSeen.roundNo().equals(round)) {
       canonical = latestCertSeen;
     }
-    if (canonical == null) {
-      return null;
+    if (canonical != null) {
+      if (canonical.cert().equals(stored.cert())) {
+        return new AddOutcome(AddOutcome.Status.DUPLICATE_IDENTICAL, canonical.cert(), false);
+      }
+      return new AddOutcome(AddOutcome.Status.DUPLICATE_WINNER, canonical.cert(), true);
     }
-    if (canonical.cert().equals(stored.cert())) {
-      return new AddOutcome(AddOutcome.Status.DUPLICATE_IDENTICAL, canonical.cert(), false);
+    PrunedCertSummary summary = prunedSummaries.get(round);
+    if (summary != null) {
+      byte[] digest = Blake2b.hash256(stored.cert().encode());
+      if (Arrays.equals(digest, summary.certDigest32())) {
+        // Digest equality implies encoding equality: the incoming cert IS the canonical cert.
+        return new AddOutcome(AddOutcome.Status.DUPLICATE_IDENTICAL, stored.cert(), false);
+      }
+      // Full canonical cert was dropped at prune time; only its digest survives (canonical null).
+      return new AddOutcome(AddOutcome.Status.DUPLICATE_WINNER, null, true);
     }
-    return new AddOutcome(AddOutcome.Status.DUPLICATE_WINNER, canonical.cert(), true);
-  }
-
-  /** Record a duplicate-winner alert (deduped by {@code (round, rejected)}, list bounded). */
-  private void recordDuplicateWinnerLocked(PerasCert canonical, StoredCert rejected) {
-    String key =
-        rejected.roundNo().unsignedValue()
-            + ":"
-            + HexFormat.of().formatHex(rejected.cert().encode());
-    if (!duplicateWinnerKeys.add(key)) {
-      return; // exact replay of a known conflict: counted once, retained once
+    if (prunedFloorRound != null && round.compareTo(prunedFloorRound) <= 0) {
+      return new AddOutcome(AddOutcome.Status.PRUNED_HISTORICAL, null, false);
     }
-    duplicateWinnerCount.incrementAndGet();
-    duplicateWinners.addLast(
-        new DuplicateWinnerAlert(
-            rejected.roundNo(), canonical, rejected.cert(), rejected.arrivalRelativeNanos()));
-    while (duplicateWinners.size() > MAX_RETAINED_DUPLICATE_ALERTS) {
-      duplicateWinners.pollFirst();
-    }
+    return null;
   }
 
   /**
-   * Insert a known-new cert. Already-settled certs (boosted slot below the settled tip) go to
-   * the pruned-round history instead of {@code byRound} so their round can never be
-   * split-brained. Returns whether the cert entered {@code byRound} (snapshot may change).
+   * Record a duplicate-winner alert in the single bounded FIFO map: dedup key and retained
+   * detail are evicted together, so both stay {@code <= }{@value #MAX_RETAINED_DUPLICATE_ALERTS}
+   * entries regardless of live vs. pruned rounds. {@code canonical} may be null when it was
+   * pruned to a summary (see {@link PrunedCertSummary}).
+   */
+  private void recordDuplicateWinnerLocked(PerasCert canonical, StoredCert rejected) {
+    AlertKey key =
+        new AlertKey(rejected.roundNo(), Blake2b.hash256(rejected.cert().encode()));
+    if (duplicateAlerts.containsKey(key)) {
+      return; // exact replay of a known conflict: counted once, retained once
+    }
+    duplicateWinnerCount.incrementAndGet();
+    if (duplicateAlerts.size() >= MAX_RETAINED_DUPLICATE_ALERTS) {
+      Iterator<AlertKey> eldest = duplicateAlerts.keySet().iterator();
+      eldest.next();
+      eldest.remove();
+    }
+    duplicateAlerts.put(
+        key,
+        new DuplicateWinnerAlert(
+            rejected.roundNo(), canonical, rejected.cert(), rejected.arrivalRelativeNanos()));
+  }
+
+  /**
+   * Insert a known-new cert. Already-settled certs (boosted slot below the settled tip) are
+   * summarised in the bounded pruned-summary window instead of {@code byRound} so their round
+   * can never be split-brained. Returns whether the cert entered {@code byRound} (snapshot may
+   * change).
    */
   private boolean applyNewCertLocked(StoredCert stored) {
     PerasRoundNo round = stored.roundNo();
@@ -346,7 +530,7 @@ public final class PerasCertStore implements AutoCloseable {
       latestCertSeen = stored;
     }
     if (isSettledBelowImmTip(stored.cert())) {
-      prunedHistory.putIfAbsent(round, stored);
+      recordPrunedSummaryLocked(round, summaryOf(stored));
       return false;
     }
     byRound.put(round, stored);
@@ -370,29 +554,18 @@ public final class PerasCertStore implements AutoCloseable {
     if (immTipKnown && Long.compareUnsigned(slot, immTipSlot) < 0) {
       return; // non-monotonic prune regression: ignore (immTipSlot never moves backwards)
     }
+    immTipSlot = slot; // publish data before the flag: unsynchronized readers never see stale 0
     immTipKnown = true;
-    immTipSlot = slot;
-    List<PerasRoundNo> removedRounds = new ArrayList<>();
-    Iterator<java.util.Map.Entry<PerasRoundNo, StoredCert>> it = byRound.entrySet().iterator();
+    Iterator<Map.Entry<PerasRoundNo, StoredCert>> it = byRound.entrySet().iterator();
     while (it.hasNext()) {
       var entry = it.next();
       if (isSettledBelowSlot(entry.getValue().cert(), slot)) {
-        removedRounds.add(entry.getKey());
-        prunedHistory.putIfAbsent(entry.getKey(), entry.getValue());
+        recordPrunedSummaryLocked(entry.getKey(), summaryOf(entry.getValue()));
         it.remove();
       }
     }
-    if (!removedRounds.isEmpty()) {
-      // Expired rounds: prune their duplicate-winner detail/dedup state with them.
-      duplicateWinners.removeIf(alert -> removedRounds.contains(alert.roundNo()));
-      String prefix = null;
-      for (PerasRoundNo round : removedRounds) {
-        prefix = round.unsignedValue() + ":";
-        final String p = prefix;
-        duplicateWinnerKeys.removeIf(k -> k.startsWith(p));
-      }
-    }
-    // latestCertSeen deliberately retained (point lookup for hasCertOnChain after GC).
+    // Duplicate-winner alerts age out of their bounded FIFO on their own; latestCertSeen is
+    // deliberately retained (point lookup for hasCertOnChain after GC).
   }
 
   private boolean isSettledBelowSlot(PerasCert cert, long slot) {
@@ -481,7 +654,7 @@ public final class PerasCertStore implements AutoCloseable {
    * (callers MUST pass {@code ImmutableDb}'s settled tip slot, never an earlier one — length-based
    * {@code k=2160} immutability is preserved by construction). Durably logged before applying;
    * non-monotonic regressions below the current settled tip are ignored. Pruned canonical certs
-   * move to the pruned-round history (persisted by {@link #compact()}).
+   * are summarised in the bounded pruned-summary window (full certs dropped).
    */
   public void pruneStrictlyBefore(long immTipSlot) throws IOException {
     Runnable callback = null;
@@ -504,18 +677,25 @@ public final class PerasCertStore implements AutoCloseable {
   }
 
   /**
-   * Atomically rewrite the log: pruned-round history certs, then the {@code PRUNE} record for
-   * the settled tip (if known), then surviving {@code byRound} certs — replaying this order
-   * reconstructs {@code immTipSlot}, {@code latestCertSeen}, the pruned history and the snapshot
-   * exactly. Temp file + {@code force(true)} + {@code ATOMIC_MOVE} (fail-closed, no non-atomic
-   * fallback) + parent-directory fsync; in-memory state is unchanged by a successful rewrite.
+   * Atomically rewrite the log holding ONLY durable state going forward: surviving {@code
+   * byRound} certs, the {@code latestCertSeen} cert when it is not among them, the pruned-floor
+   * watermark (if any), the bounded pruned summaries, and the {@code PRUNE} record for the
+   * settled tip (if known) — historical full {@link PerasCert}s beyond that window are dropped,
+   * never rewritten. Replaying this order (survivors/latest first, floor/summaries next, prune
+   * last so no survivor is re-pruned) reconstructs {@code immTipSlot}, {@code latestCertSeen},
+   * the floor, the summaries and the snapshot exactly. Temp file + {@code force(true)} + {@code
+   * ATOMIC_MOVE} (fail-closed, no non-atomic fallback) + parent-directory fsync; in-memory state
+   * is unchanged by a successful rewrite.
    */
   public void compact() throws IOException {
     synchronized (stateLock) {
       ensureOpenLocked();
       ensureNotTaintedLocked();
-      List<StoredCert> history = new ArrayList<>(prunedHistory.values());
       List<StoredCert> survivors = new ArrayList<>(byRound.values());
+      StoredCert latest = latestCertSeen;
+      PerasRoundNo floor = prunedFloorRound;
+      List<Map.Entry<PerasRoundNo, PrunedCertSummary>> summaries =
+          new ArrayList<>(prunedSummaries.entrySet());
       boolean known = immTipKnown;
       long slot = immTipSlot;
       Path tmp = dir.resolve(DATA_FILE + ".compacting");
@@ -528,17 +708,26 @@ public final class PerasCertStore implements AutoCloseable {
                 StandardOpenOption.TRUNCATE_EXISTING,
                 StandardOpenOption.WRITE)) {
           long pos = 0L;
-          for (StoredCert stored : history) {
+          for (StoredCert stored : survivors) {
             pos = writeCertPayload(tmpChannel, pos, stored);
+          }
+          if (latest != null && !byRound.containsKey(latest.roundNo())) {
+            pos = writeFramed(tmpChannel, pos, certPayload(TYPE_LATEST, latest));
+          }
+          if (floor != null) {
+            ByteBuffer payload = ByteBuffer.allocate(1 + 8);
+            payload.put(TYPE_PRUNED_FLOOR);
+            payload.putLong(floor.value());
+            pos = writeFramed(tmpChannel, pos, payload.array());
+          }
+          for (Map.Entry<PerasRoundNo, PrunedCertSummary> entry : summaries) {
+            pos = writeFramed(tmpChannel, pos, summaryPayload(entry.getKey(), entry.getValue()));
           }
           if (known) {
             ByteBuffer payload = ByteBuffer.allocate(1 + 8);
             payload.put(TYPE_PRUNE);
             payload.putLong(slot);
             pos = writeFramed(tmpChannel, pos, payload.array());
-          }
-          for (StoredCert stored : survivors) {
-            pos = writeCertPayload(tmpChannel, pos, stored);
           }
           tmpChannel.force(true);
         }
@@ -578,12 +767,29 @@ public final class PerasCertStore implements AutoCloseable {
 
   private long writeCertPayload(FileChannel channel, long pos, StoredCert stored)
       throws IOException {
+    return writeFramed(channel, pos, certPayload(TYPE_CERT, stored));
+  }
+
+  private static byte[] certPayload(byte type, StoredCert stored) {
     byte[] certBytes = stored.cert().encode();
     ByteBuffer payload = ByteBuffer.allocate(1 + 8 + certBytes.length);
-    payload.put(TYPE_CERT);
+    payload.put(type);
     payload.putLong(stored.arrivalRelativeNanos());
     payload.put(certBytes);
-    return writeFramed(channel, pos, payload.array());
+    return payload.array();
+  }
+
+  private static byte[] summaryPayload(PerasRoundNo round, PrunedCertSummary summary) {
+    byte[] boostedBytes = summary.boostedBlock().encode();
+    ByteBuffer payload =
+        ByteBuffer.allocate(1 + 8 + 8 + 32 + 4 + boostedBytes.length);
+    payload.put(TYPE_PRUNED_SUMMARY);
+    payload.putLong(round.value());
+    payload.putLong(summary.arrivalRelativeNanos());
+    payload.put(summary.certDigest32());
+    payload.putInt(boostedBytes.length);
+    payload.put(boostedBytes);
+    return payload.array();
   }
 
   private long writeFramed(FileChannel channel, long pos, byte[] payload) throws IOException {
@@ -628,7 +834,28 @@ public final class PerasCertStore implements AutoCloseable {
   public List<DuplicateWinnerAlert> duplicateWinners() {
     synchronized (stateLock) {
       ensureOpenLocked();
-      return List.copyOf(duplicateWinners);
+      return List.copyOf(duplicateAlerts.values());
+    }
+  }
+
+  /** Retained dedup keys (package-visible diagnostics): always equals the retained alert count. */
+  int retainedDuplicateAlertKeys() {
+    synchronized (stateLock) {
+      return duplicateAlerts.size();
+    }
+  }
+
+  /** Retained pruned-cert summaries (package-visible diagnostics/tests); strictly bounded. */
+  int retainedPrunedSummaryCount() {
+    synchronized (stateLock) {
+      return prunedSummaries.size();
+    }
+  }
+
+  /** Durable pruned floor watermark, if any summary was ever evicted (diagnostics/tests). */
+  Optional<PerasRoundNo> prunedFloorRound() {
+    synchronized (stateLock) {
+      return Optional.ofNullable(prunedFloorRound);
     }
   }
 
@@ -666,10 +893,12 @@ public final class PerasCertStore implements AutoCloseable {
 
   /**
    * Corrected VR-1B on-chain check for the canonical cert of {@code roundNo} (falling back to
-   * the pruned-round history, then the retained latest-seen cert when {@code roundNo} was
-   * pruned): volatile points check {@code volatileContains}; points at/below the settled tip
-   * check {@code immutableContains.test(slot, hash)} — NEVER a vacuous accept from {@code slot
-   * < immTipSlot} alone. {@code Origin}-boosted certs are on every chain.
+   * the retained latest-seen cert, then the pruned summary's boosted block): volatile points
+   * check {@code volatileContains}; points at/below the settled tip check {@code
+   * immutableContains.test(slot, hash)} — NEVER a vacuous accept from {@code slot < immTipSlot}
+   * alone. {@code Origin}-boosted certs are on every chain. The external predicates are invoked
+   * strictly OUTSIDE {@code stateLock} (only the boosted block + tip snapshot is taken under it),
+   * so no {@code stateLock <-> ChainDB} lock inversion can arise.
    */
   public boolean hasCertOnChain(
       PerasRoundNo roundNo, PointContains volatileContains, PointContains immutableContains) {
@@ -690,39 +919,43 @@ public final class PerasCertStore implements AutoCloseable {
     Objects.requireNonNull(roundNo, "roundNo");
     Objects.requireNonNull(volatileContains, "volatileContains");
     Objects.requireNonNull(immutableContains, "immutableContains");
+    PerasBoostedBlock boosted;
+    boolean tipKnown;
+    long tipSlot;
     synchronized (stateLock) {
       ensureOpenLocked();
-      PerasCert cert = null;
       StoredCert stored = byRound.get(roundNo);
-      if (stored == null) {
-        stored = prunedHistory.get(roundNo);
-      }
       if (stored == null
           && latestCertSeen != null
           && latestCertSeen.roundNo().equals(roundNo)) {
         stored = latestCertSeen;
       }
       if (stored != null) {
-        cert = stored.cert();
+        boosted = stored.cert().boostedBlock();
+      } else {
+        PrunedCertSummary summary = prunedSummaries.get(roundNo);
+        boosted = summary == null ? null : summary.boostedBlock();
       }
-      if (cert == null) {
-        return false;
-      }
-      PerasBoostedBlock boosted = cert.boostedBlock();
-      if (boosted.isOrigin()) {
-        return true;
-      }
-      PerasBoostedBlock.Point point = boosted.point().orElseThrow();
-      byte[] hash = point.hash();
-      if (volatileContains.test(point.slot(), hash)) {
-        return true;
-      }
-      if (immTipKnown && Long.compareUnsigned(point.slot(), immTipSlot) <= 0) {
-        return Long.compareUnsigned(point.slot(), candidateSlot) <= 0
-            && immutableContains.test(point.slot(), hash);
-      }
+      tipKnown = immTipKnown;
+      tipSlot = immTipSlot;
+    }
+    // External predicates strictly OUTSIDE stateLock: snapshot above is the only shared state.
+    if (boosted == null) {
       return false;
     }
+    if (boosted.isOrigin()) {
+      return true;
+    }
+    PerasBoostedBlock.Point point = boosted.point().orElseThrow();
+    byte[] hash = point.hash();
+    if (volatileContains.test(point.slot(), hash)) {
+      return true;
+    }
+    if (tipKnown && Long.compareUnsigned(point.slot(), tipSlot) <= 0) {
+      return Long.compareUnsigned(point.slot(), candidateSlot) <= 0
+          && immutableContains.test(point.slot(), hash);
+    }
+    return false;
   }
 
   @Override

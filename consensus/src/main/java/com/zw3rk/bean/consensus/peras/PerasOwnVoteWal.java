@@ -193,10 +193,16 @@ public final class PerasOwnVoteWal implements AutoCloseable {
       throw e;
     }
     Path dataPath = dir.resolve(DATA_FILE);
-    FileChannel dataChannel =
-        FileChannel.open(
-            dataPath, StandardOpenOption.CREATE, StandardOpenOption.READ, StandardOpenOption.WRITE);
+    FileChannel dataChannel = null;
     try {
+      // Inside the try: an IOException here must not leak lock/lockChannel or strand the
+      // HELD_LOCK_PATHS registration for the life of the JVM.
+      dataChannel =
+          FileChannel.open(
+              dataPath,
+              StandardOpenOption.CREATE,
+              StandardOpenOption.READ,
+              StandardOpenOption.WRITE);
       PerasOwnVoteWal wal =
           new PerasOwnVoteWal(dir, lockChannel, registration.canonicalPath(), lock, dataChannel);
       // Unconditional once on open: fsyncs a directory entry a prior crash may have left unsynced.
@@ -239,6 +245,9 @@ public final class PerasOwnVoteWal implements AutoCloseable {
   }
 
   private static void closeSuppressing(Throwable primary, AutoCloseable resource) {
+    if (resource == null) {
+      return;
+    }
     try {
       resource.close();
     } catch (Exception closeFailure) {
@@ -432,6 +441,11 @@ public final class PerasOwnVoteWal implements AutoCloseable {
       }
       compactedFloorRound = newFloor;
     } catch (IOException | RuntimeException e) {
+      if (moved) {
+        // The move already replaced the durable log, but the publish below never ran (e.g.
+        // syncDir threw after moved=true): disk and memory may now diverge — fail closed.
+        tainted.set(true);
+      }
       if (!moved) {
         try {
           Files.deleteIfExists(tmp);
@@ -473,6 +487,8 @@ public final class PerasOwnVoteWal implements AutoCloseable {
     } catch (IOException e) {
       if (failure == null) {
         failure = e;
+      } else {
+        failure.addSuppressed(e);
       }
     }
     try {

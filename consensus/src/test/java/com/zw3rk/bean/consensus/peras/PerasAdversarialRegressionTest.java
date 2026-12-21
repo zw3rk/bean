@@ -22,7 +22,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.lang.reflect.Field;
 import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -354,6 +356,7 @@ class PerasAdversarialRegressionTest {
       }
       assertEquals(301L, store.duplicateWinnerCount());
       assertEquals(256, store.duplicateWinners().size());
+      assertEquals(256, store.retainedDuplicateAlertKeys(), "dedup keys bounded with the alerts");
     }
   }
 
@@ -649,6 +652,277 @@ class PerasAdversarialRegressionTest {
             Optional.of(new PerasRoundNo(5)),
             java.util.Set.of());
     assertTrue(PerasCertInclusion.latestCertSeenIsNewerThanLatestCertOnChain(view2));
+  }
+
+  // ---- Blocker 1: duplicate-winner keys bounded on live AND pruned rounds ----------------
+
+  @Test
+  void duplicateWinnerKeysBoundedForLiveAndPrunedRounds(@TempDir Path dir) throws Exception {
+    Path liveDir = Files.createDirectories(dir.resolve("live"));
+    try (var store = PerasCertStore.open(liveDir, PARAMS)) {
+      store.addCert(PerasP3TestSupport.cert(9, 500, 61), 1L);
+      for (int i = 0; i < 400; i++) {
+        assertEquals(
+            PerasCertStore.AddOutcome.Status.DUPLICATE_WINNER,
+            store.addCert(PerasP3TestSupport.cert(9, 2000 + i, 62), i).status());
+      }
+      assertEquals(400L, store.duplicateWinnerCount());
+      assertTrue(store.duplicateWinners().size() <= 256);
+      assertEquals(256, store.duplicateWinners().size());
+      assertTrue(store.retainedDuplicateAlertKeys() <= 256);
+      assertEquals(256, store.retainedDuplicateAlertKeys());
+    }
+    Path prunedDir = Files.createDirectories(dir.resolve("pruned"));
+    try (var store = PerasCertStore.open(prunedDir, PARAMS)) {
+      store.addCert(PerasP3TestSupport.cert(9, 50, 61), 1L);
+      store.pruneStrictlyBefore(100L); // round 9 pruned (summary + latest-seen)
+      for (int i = 0; i < 400; i++) {
+        assertEquals(
+            PerasCertStore.AddOutcome.Status.DUPLICATE_WINNER,
+            store.addCert(PerasP3TestSupport.cert(9, 2000 + i, 62), i).status());
+      }
+      assertEquals(400L, store.duplicateWinnerCount());
+      assertTrue(store.duplicateWinners().size() <= 256);
+      assertEquals(256, store.duplicateWinners().size());
+      assertTrue(store.retainedDuplicateAlertKeys() <= 256);
+      assertEquals(256, store.retainedDuplicateAlertKeys());
+      assertTrue(store.certIds().isEmpty(), "pruned round never re-enters byRound");
+    }
+  }
+
+  @Test
+  void prunedSummaryDedupAndConflictWhenNotLatest(@TempDir Path dir) throws Exception {
+    try (var store = PerasCertStore.open(dir, PARAMS)) {
+      var canonical = PerasP3TestSupport.cert(1, 100, 91);
+      store.addCert(canonical, 1L);
+      store.addCert(PerasP3TestSupport.cert(2, 200, 92), 2L); // latest = round 2
+      store.pruneStrictlyBefore(150L); // round 1 -> summary only (not latest-seen)
+      var identical = store.addCert(canonical, 3L);
+      assertEquals(PerasCertStore.AddOutcome.Status.DUPLICATE_IDENTICAL, identical.status());
+      assertEquals(canonical, identical.canonicalCert());
+      var conflict = store.addCert(PerasP3TestSupport.cert(1, 101, 94), 4L);
+      assertEquals(PerasCertStore.AddOutcome.Status.DUPLICATE_WINNER, conflict.status());
+      assertTrue(conflict.multipleWinnersInRound());
+      assertEquals(null, conflict.canonicalCert(), "full canonical dropped at prune time");
+      assertEquals(java.util.Set.of(new PerasRoundNo(2)), store.certIds());
+      assertEquals(1, store.duplicateWinners().size());
+    }
+  }
+
+  // ---- Blocker 2: compact() drops historical full certs; floor refuses split-brain --------
+
+  @Test
+  void compactAfterPruning300RoundsShrinksAndFloorRefusesSplitBrain(@TempDir Path dir)
+      throws Exception {
+    Path data = dir.resolve(PerasCertStore.DATA_FILE);
+    try (var store = PerasCertStore.open(dir, PARAMS)) {
+      for (long round = 1; round <= 300; round++) {
+        store.addCert(PerasP3TestSupport.cert(round, 100 * round, (int) round), round);
+      }
+      store.pruneStrictlyBefore(1_000_000L);
+      assertEquals(0, store.size());
+      assertTrue(store.retainedPrunedSummaryCount() <= 256);
+      assertEquals(256, store.retainedPrunedSummaryCount());
+      assertEquals(Optional.of(new PerasRoundNo(44)), store.prunedFloorRound());
+      long before = Files.size(data);
+      store.compact();
+      long after = Files.size(data);
+      assertTrue(after < before, "compact must shrink: full historical certs not rewritten");
+      assertTrue(store.retainedPrunedSummaryCount() <= 256);
+    }
+    try (var store = PerasCertStore.open(dir, PARAMS)) {
+      assertEquals(256, store.retainedPrunedSummaryCount());
+      assertEquals(Optional.of(new PerasRoundNo(44)), store.prunedFloorRound());
+      assertEquals(300L, store.latestCertSeen().orElseThrow().roundNo().value());
+      // Evicted round (<= floor): historical refusal, no mutation of byRound/latest.
+      var historical = store.addCert(PerasP3TestSupport.cert(1, 999_999, 7), 1L);
+      assertEquals(PerasCertStore.AddOutcome.Status.PRUNED_HISTORICAL, historical.status());
+      assertTrue(store.certIds().isEmpty());
+      assertEquals(300L, store.latestCertSeen().orElseThrow().roundNo().value());
+      // Retained summary round: conflict detected by digest, still no split-brain.
+      assertEquals(
+          PerasCertStore.AddOutcome.Status.DUPLICATE_WINNER,
+          store.addCert(PerasP3TestSupport.cert(299, 888_888, 7), 2L).status());
+      assertTrue(store.certIds().isEmpty());
+      // Latest-seen round: identical re-add deduped.
+      assertEquals(
+          PerasCertStore.AddOutcome.Status.DUPLICATE_IDENTICAL,
+          store.addCert(PerasP3TestSupport.cert(300, 30_000, 300), 3L).status());
+    }
+  }
+
+  // ---- LOW-1: hasCertOnChain predicates run outside stateLock ----------------------------
+
+  @Test
+  void hasCertOnChainInvokesPredicatesOutsideStateLock(@TempDir Path dir) throws Exception {
+    try (var store = PerasCertStore.open(dir, PARAMS)) {
+      store.addCert(PerasP3TestSupport.cert(5, 500, 89), 1L);
+      store.addCert(PerasP3TestSupport.cert(6, 600, 90), 2L);
+      AtomicBoolean heldInVolatile = new AtomicBoolean(true);
+      var volatileResult =
+          store.hasCertOnChain(
+              new PerasRoundNo(5),
+              (slot, hash) -> {
+                heldInVolatile.set(Thread.holdsLock(store.stateLock));
+                store.latestCertSeen(); // re-entrant probe inside the predicate must work
+                store.immTipKnown();
+                return true;
+              },
+              (slot, hash) -> false);
+      assertTrue(volatileResult);
+      assertFalse(heldInVolatile.get(), "volatileContains must not run under stateLock");
+      store.pruneStrictlyBefore(601L); // round 5 -> pruned summary; immutable branch
+      AtomicBoolean heldInImmutable = new AtomicBoolean(true);
+      var immutableResult =
+          store.hasCertOnChain(
+              new PerasRoundNo(5),
+              (slot, hash) -> false,
+              (slot, hash) -> {
+                heldInImmutable.set(Thread.holdsLock(store.stateLock));
+                store.latestCertSeen();
+                return true;
+              },
+              500L);
+      assertTrue(immutableResult);
+      assertFalse(heldInImmutable.get(), "immutableContains must not run under stateLock");
+    }
+  }
+
+  // ---- MEDIUM-1: dataPath open failure releases the lock registration ---------------------
+
+  @Test
+  void certStoreDataPathOpenFailureReleasesLock(@TempDir Path dir) throws Exception {
+    Path dataAsDir = Files.createDirectories(dir.resolve(PerasCertStore.DATA_FILE));
+    assertThrows(IOException.class, () -> PerasCertStore.open(dir, PARAMS));
+    Files.delete(dataAsDir);
+    try (var store = PerasCertStore.open(dir, PARAMS)) {
+      store.addCert(PerasP3TestSupport.cert(1, 100, 51), 1L);
+      assertEquals(1, store.size(), "reopen after failed open succeeds (no stranded registration)");
+    }
+  }
+
+  @Test
+  void ownVoteWalDataPathOpenFailureReleasesLock(@TempDir Path dir) throws Exception {
+    Path dataAsDir = Files.createDirectories(dir.resolve(PerasOwnVoteWal.DATA_FILE));
+    assertThrows(IOException.class, () -> PerasOwnVoteWal.open(dir));
+    Files.delete(dataAsDir);
+    try (var wal = PerasOwnVoteWal.open(dir)) {
+      wal.recordOwnVote(PerasP3TestSupport.poolId(9), PerasP3TestSupport.vote(1, 100, 1, 81));
+      assertEquals(1, wal.size(), "reopen after failed open succeeds (no stranded registration)");
+    }
+  }
+
+  // ---- H-1: failed append latches the taint and fails closed -------------------------------
+
+  @Test
+  void walAppendFailureTaintsAndFailsClosed(@TempDir Path dir) throws Exception {
+    try (var wal = PerasOwnVoteWal.open(dir)) {
+      wal.recordOwnVote(PerasP3TestSupport.poolId(9), PerasP3TestSupport.vote(1, 100, 1, 81));
+      Field channelField = PerasOwnVoteWal.class.getDeclaredField("dataChannel");
+      channelField.setAccessible(true);
+      ((FileChannel) channelField.get(wal)).close();
+      channelField.set(wal, new FailingWriteChannel());
+      assertThrows(
+          IOException.class,
+          () ->
+              wal.recordOwnVote(
+                  PerasP3TestSupport.poolId(9), PerasP3TestSupport.vote(2, 200, 1, 82)));
+      var tainted = assertThrows(
+          IOException.class,
+          () ->
+              wal.recordOwnVote(
+                  PerasP3TestSupport.poolId(9), PerasP3TestSupport.vote(3, 300, 1, 83)));
+      assertTrue(tainted.getMessage().contains("tainted"), tainted.getMessage());
+    }
+  }
+
+  /** A channel whose writes and truncations fail, so the append taint latch must engage. */
+  private static final class FailingWriteChannel extends FileChannel {
+    @Override
+    public int read(ByteBuffer dst) throws IOException {
+      throw new IOException("fake read failure");
+    }
+
+    @Override
+    public long read(ByteBuffer[] dsts, int offset, int length) throws IOException {
+      throw new IOException("fake read failure");
+    }
+
+    @Override
+    public int write(ByteBuffer src) throws IOException {
+      throw new IOException("fake write failure");
+    }
+
+    @Override
+    public long write(ByteBuffer[] srcs, int offset, int length) throws IOException {
+      throw new IOException("fake write failure");
+    }
+
+    @Override
+    public long position() throws IOException {
+      return 0L;
+    }
+
+    @Override
+    public FileChannel position(long newPosition) throws IOException {
+      return this;
+    }
+
+    @Override
+    public long size() throws IOException {
+      return 0L;
+    }
+
+    @Override
+    public FileChannel truncate(long size) throws IOException {
+      throw new IOException("fake truncate failure");
+    }
+
+    @Override
+    public void force(boolean metaData) throws IOException {}
+
+    @Override
+    public long transferTo(long position, long count, java.nio.channels.WritableByteChannel target)
+        throws IOException {
+      throw new IOException("fake transfer failure");
+    }
+
+    @Override
+    public long transferFrom(java.nio.channels.ReadableByteChannel source, long position, long count)
+        throws IOException {
+      throw new IOException("fake transfer failure");
+    }
+
+    @Override
+    public int read(ByteBuffer dst, long position) throws IOException {
+      throw new IOException("fake read failure");
+    }
+
+    @Override
+    public int write(ByteBuffer src, long position) throws IOException {
+      throw new IOException("fake write failure");
+    }
+
+    @Override
+    public java.nio.MappedByteBuffer map(MapMode mode, long position, long size)
+        throws IOException {
+      throw new IOException("fake map failure");
+    }
+
+    @Override
+    public java.nio.channels.FileLock lock(long position, long size, boolean shared)
+        throws IOException {
+      throw new IOException("fake lock failure");
+    }
+
+    @Override
+    public java.nio.channels.FileLock tryLock(long position, long size, boolean shared)
+        throws IOException {
+      throw new IOException("fake lock failure");
+    }
+
+    @Override
+    protected void implCloseChannel() throws IOException {}
   }
 }
 
