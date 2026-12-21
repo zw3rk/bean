@@ -112,15 +112,22 @@ public final class PerasCertStore implements AutoCloseable {
     }
   }
 
-  /** Alert recorded (never thrown) when a second distinct cert arrives for a held round. */
+  /**
+   * Alert recorded (never thrown) when a second distinct cert arrives for a held round. {@code
+   * canonical} is the retained canonical cert, or {@code null} when the canonical cert was
+   * already pruned to a {@link PrunedCertSummary} within the retained summary window (only its
+   * digest survives, so the conflict is detected by digest, not by the full cert).
+   */
   public record DuplicateWinnerAlert(
       PerasRoundNo roundNo, PerasCert canonical, PerasCert rejected, long arrivalRelativeNanos) {}
 
   /**
-   * Typed outcome of {@link #addCert(PerasCert, long)}; peer duplicates never throw.
-   * {@code canonicalCert} is non-null except when the canonical cert was already pruned beyond
-   * the retained summary window ({@code DUPLICATE_WINNER} against a pruned summary, or {@code
-   * PRUNED_HISTORICAL}), where only its digest/watermark survives by design.
+   * Typed outcome of {@link #addCert(PerasCert, long)}; peer duplicates never throw. {@code
+   * canonicalCert} is non-null except when (a) {@code DUPLICATE_WINNER} against a canonical cert
+   * retained only as a pruned summary <em>within</em> the retained summary window (only its
+   * digest survives, so {@code null}), or (b) {@code PRUNED_HISTORICAL} for a round at or below
+   * the pruned floor, <em>beyond</em> the retained summary window (only the floor watermark
+   * survives, so {@code null}).
    */
   public record AddOutcome(Status status, PerasCert canonicalCert, boolean multipleWinnersInRound) {
     public enum Status {
@@ -224,8 +231,13 @@ public final class PerasCertStore implements AutoCloseable {
   private final FileLock lock;
   private FileChannel dataChannel; // guarded by stateLock
   private final NavigableMap<PerasRoundNo, StoredCert> byRound = new TreeMap<>();
-  /** Bounded FIFO (insertion order) summaries of pruned canonical certs; full certs dropped. */
-  private final LinkedHashMap<PerasRoundNo, PrunedCertSummary> prunedSummaries = new LinkedHashMap<>();
+  /**
+   * Bounded summaries of pruned canonical certs (full certs dropped), keyed by round in unsigned
+   * order so overflow evicts the minimum round — never the oldest-inserted (e.g. an {@code
+   * Origin} cert for a high round), which would poison {@link #prunedFloorRound} past live
+   * rounds. Invariant: every retained round is {@code > prunedFloorRound}.
+   */
+  private final NavigableMap<PerasRoundNo, PrunedCertSummary> prunedSummaries = new TreeMap<>();
   /** Monotonic (unsigned) watermark covering every round evicted from {@link #prunedSummaries}. */
   private PerasRoundNo prunedFloorRound; // guarded by stateLock; null = unset
   /** Bounded FIFO alert detail + dedup keys in one map: both stay {@code <=} the cap together. */
@@ -416,20 +428,31 @@ public final class PerasCertStore implements AutoCloseable {
   private void advancePrunedFloorLocked(PerasRoundNo floor) {
     if (prunedFloorRound == null || floor.compareTo(prunedFloorRound) > 0) {
       prunedFloorRound = floor;
+      // Preserve ∀ r ∈ prunedSummaries : r > prunedFloorRound unconditionally — including WAL
+      // replay where a TYPE_PRUNED_FLOOR record may arrive after older summaries.
+      prunedSummaries.headMap(prunedFloorRound, true).clear();
     }
   }
 
-  /** Record a pruned summary, evicting the eldest (FIFO) and advancing the floor past it. */
+  /**
+   * Record a pruned summary, evicting the minimum round on overflow and advancing the floor to
+   * that evicted (minimum) round. Insert-first then evict-min ensures an out-of-order/{@code
+   * Origin} summary for a high round can never ratchet the floor past still-live lower rounds:
+   * the floor only ever covers the smallest evicted round, and rounds already at/below the floor
+   * need no summary (the floor itself refuses them as {@code PRUNED_HISTORICAL}).
+   */
   private void recordPrunedSummaryLocked(PerasRoundNo round, PrunedCertSummary summary) {
+    if (prunedFloorRound != null && round.compareTo(prunedFloorRound) <= 0) {
+      return; // already covered by the monotonic floor
+    }
     if (prunedSummaries.containsKey(round)) {
       return; // canonical already anchored for this round
     }
-    if (prunedSummaries.size() >= MAX_RETAINED_PRUNED_SUMMARIES) {
-      PerasRoundNo eldest = prunedSummaries.keySet().iterator().next();
-      prunedSummaries.remove(eldest);
-      advancePrunedFloorLocked(eldest);
-    }
     prunedSummaries.put(round, summary);
+    while (prunedSummaries.size() > MAX_RETAINED_PRUNED_SUMMARIES) {
+      PerasRoundNo smallest = prunedSummaries.pollFirstEntry().getKey();
+      advancePrunedFloorLocked(smallest);
+    }
   }
 
   private static PrunedCertSummary summaryOf(StoredCert stored) {

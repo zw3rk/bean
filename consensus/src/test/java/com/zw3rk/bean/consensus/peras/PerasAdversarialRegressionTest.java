@@ -751,6 +751,73 @@ class PerasAdversarialRegressionTest {
     }
   }
 
+  // ---- NEW-HIGH-1: minimum-round (not FIFO) eviction of pruned summaries -------------------
+
+  @Test
+  void originPrunedSummaryDoesNotPoisonFloorForLiveRounds(@TempDir Path dir) throws Exception {
+    var live350 = PerasP3TestSupport.cert(350, 4_500, 50);
+    try (var store = PerasCertStore.open(dir, PARAMS)) {
+      store.pruneStrictlyBefore(1_000L); // immTipKnown == true, immTipSlot == 1000
+      // Origin cert for round 400 settles immediately (summary only), while rounds 1..256 live.
+      assertEquals(
+          PerasCertStore.AddOutcome.Status.ADDED,
+          store.addCert(PerasP3TestSupport.originCert(400, 90), 400L).status());
+      assertTrue(store.certIds().isEmpty(), "settled Origin cert summarised, not live");
+      for (long round = 1; round <= 256; round++) {
+        assertEquals(
+            PerasCertStore.AddOutcome.Status.ADDED,
+            store.addCert(PerasP3TestSupport.cert(round, 1_000L + 10 * round, (int) round), round)
+                .status());
+      }
+      store.pruneStrictlyBefore(4_000L); // rounds 1..256 (slots <= 3560) now settled
+      // 257 pruned summaries (400 + 1..256) trigger exactly one eviction: the minimum round.
+      assertEquals(256, store.retainedPrunedSummaryCount());
+      assertEquals(
+          Optional.of(new PerasRoundNo(1)),
+          store.prunedFloorRound(),
+          "floor must advance only to the minimum evicted round (1), never to Origin round 400");
+      // Advance latest past 400 so round 400 can only be found via its retained summary.
+      assertEquals(
+          PerasCertStore.AddOutcome.Status.ADDED,
+          store.addCert(PerasP3TestSupport.cert(401, 5_000, 141), 401L).status());
+      assertEquals(401L, store.latestCertSeen().orElseThrow().roundNo().value());
+      assertTrue(
+          store.hasCertOnChain(new PerasRoundNo(400), (slot, hash) -> false, (slot, hash) -> false),
+          "round 400 summary (Origin) retained after latestCertSeen advanced past it");
+      var conflict400 = store.addCert(PerasP3TestSupport.originCert(400, 91), 402L);
+      assertEquals(PerasCertStore.AddOutcome.Status.DUPLICATE_WINNER, conflict400.status());
+      assertTrue(conflict400.multipleWinnersInRound());
+      assertEquals(null, conflict400.canonicalCert(), "full canonical dropped at prune time");
+      // Intermediate live, unsettled round 350 (slot 4500 > immTipSlot 4000) must be admitted,
+      // never falsely rejected as PRUNED_HISTORICAL by a floor poisoned to 400.
+      assertEquals(
+          PerasCertStore.AddOutcome.Status.ADDED, store.addCert(live350, 403L).status());
+      assertTrue(store.certIds().contains(new PerasRoundNo(350)));
+      assertTrue(store.cert(new PerasRoundNo(350)).isPresent());
+      store.compact();
+    }
+    try (var store = PerasCertStore.open(dir, PARAMS)) {
+      assertEquals(Optional.of(new PerasRoundNo(1)), store.prunedFloorRound());
+      assertEquals(256, store.retainedPrunedSummaryCount());
+      assertEquals(401L, store.latestCertSeen().orElseThrow().roundNo().value());
+      assertTrue(
+          store.hasCertOnChain(new PerasRoundNo(400), (slot, hash) -> false, (slot, hash) -> false),
+          "round 400 summary survives compact + reopen");
+      var conflict400 = store.addCert(PerasP3TestSupport.originCert(400, 92), 404L);
+      assertEquals(PerasCertStore.AddOutcome.Status.DUPLICATE_WINNER, conflict400.status());
+      assertTrue(conflict400.multipleWinnersInRound());
+      assertEquals(null, conflict400.canonicalCert());
+      assertTrue(store.certIds().contains(new PerasRoundNo(350)), "live round 350 survives reopen");
+      assertEquals(
+          PerasCertStore.AddOutcome.Status.DUPLICATE_IDENTICAL,
+          store.addCert(live350, 405L).status());
+      // The evicted minimum round itself is still refused by the floor.
+      assertEquals(
+          PerasCertStore.AddOutcome.Status.PRUNED_HISTORICAL,
+          store.addCert(PerasP3TestSupport.cert(1, 9_999, 7), 406L).status());
+    }
+  }
+
   // ---- LOW-1: hasCertOnChain predicates run outside stateLock ----------------------------
 
   @Test
