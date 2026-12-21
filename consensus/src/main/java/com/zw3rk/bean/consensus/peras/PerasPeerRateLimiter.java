@@ -16,10 +16,10 @@
  */
 package com.zw3rk.bean.consensus.peras;
 
-import java.util.Objects;
 import java.util.Iterator;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentLinkedDeque;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Objects;
 import java.util.function.LongSupplier;
 
 /**
@@ -28,12 +28,13 @@ import java.util.function.LongSupplier;
  * crypto runs; an empty bucket refuses the object pre-crypto, so a vote flood cannot starve
  * ChainSync or honest peers. Buckets start full ({@code capacity}) and refill continuously at
  * {@code refillPerSecond}; {@link #removePeer(String)} drops a bucket on disconnect so the map
- * tracks live peers only. The clock is injectable for deterministic tests. Thread-safe.
+ * tracks live peers only. The clock is injectable for deterministic tests. Thread-safe: all
+ * bucket state is guarded by the {@code buckets} monitor (the clock is read before locking).
  */
 public final class PerasPeerRateLimiter {
 
   /** Hard bound on tracked peer buckets (H-1): overflow evicts refilled-to-full buckets first,
-   * then arbitrary eldest entries — the map can never grow without bound under port churn. */
+   * then eldest entries — the map can never grow without bound under port churn. */
   public static final int MAX_TRACKED_PEERS = 4_096;
 
   /** Bounded eviction sample (NEW MEDIUM-2): at most this many oldest buckets are lock-checked
@@ -53,11 +54,9 @@ public final class PerasPeerRateLimiter {
   private final double capacity;
   private final double refillPerSecond;
   private final LongSupplier nanoTime;
-  private final ConcurrentHashMap<String, Bucket> buckets = new ConcurrentHashMap<>();
-  /** Insertion order of peer keys (NEW MEDIUM-2): oldest first. Entries for buckets removed
-   * via {@link #removePeer}/{@link #removePeerIfFull} become stale and are dropped lazily when
-   * eviction reaches them; a key re-added later gets a fresh tail entry. */
-  private final ConcurrentLinkedDeque<String> insertionOrder = new ConcurrentLinkedDeque<>();
+  /** Buckets in insertion (FIFO) order, guarded by its own monitor. Removal is exact O(1):
+   * a removed peer leaves no stale entry, and a reconnected peer re-enters at the tail. */
+  private final LinkedHashMap<String, Bucket> buckets = new LinkedHashMap<>(64, 0.75f, false);
 
   public PerasPeerRateLimiter(double capacity, double refillPerSecond, LongSupplier nanoTime) {
     if (!Double.isFinite(capacity) || capacity < 1 || !Double.isFinite(refillPerSecond)
@@ -82,21 +81,15 @@ public final class PerasPeerRateLimiter {
   public boolean tryAcquire(String peer) {
     Objects.requireNonNull(peer, "peer");
     long now = nanoTime.getAsLong();
-    Bucket bucket = buckets.get(peer);
-    if (bucket == null) {
-      Bucket fresh = new Bucket(capacity, now);
-      Bucket raced = buckets.putIfAbsent(peer, fresh);
-      if (raced == null) {
-        insertionOrder.addLast(peer);
-        bucket = fresh;
-      } else {
-        bucket = raced;
+    synchronized (buckets) {
+      Bucket bucket = buckets.get(peer);
+      if (bucket == null) {
+        bucket = new Bucket(capacity, now);
+        buckets.put(peer, bucket);
       }
-    }
-    if (buckets.size() > MAX_TRACKED_PEERS) {
-      evictOverflow(peer, now);
-    }
-    synchronized (bucket) {
+      if (buckets.size() > MAX_TRACKED_PEERS) {
+        evictOverflow(peer, now);
+      }
       refill(bucket, now);
       if (bucket.tokens >= 1.0) {
         bucket.tokens -= 1.0;
@@ -109,7 +102,10 @@ public final class PerasPeerRateLimiter {
   /** Drop {@code peer}'s bucket (call on session end). Prefer {@link #removePeerIfFull} on
    * disconnect so a reconnecting attacker cannot reset a depleted bucket to a fresh burst. */
   public void removePeer(String peer) {
-    buckets.remove(peer);
+    Objects.requireNonNull(peer, "peer");
+    synchronized (buckets) {
+      buckets.remove(peer);
+    }
   }
 
   /**
@@ -119,15 +115,16 @@ public final class PerasPeerRateLimiter {
    */
   public boolean removePeerIfFull(String peer) {
     Objects.requireNonNull(peer, "peer");
-    Bucket bucket = buckets.get(peer);
-    if (bucket == null) {
-      return false;
-    }
     long now = nanoTime.getAsLong();
-    synchronized (bucket) {
+    synchronized (buckets) {
+      Bucket bucket = buckets.get(peer);
+      if (bucket == null) {
+        return false;
+      }
       refill(bucket, now);
       if (bucket.tokens >= capacity) {
-        return buckets.remove(peer, bucket);
+        buckets.remove(peer);
+        return true;
       }
       return false;
     }
@@ -143,66 +140,54 @@ public final class PerasPeerRateLimiter {
   }
 
   /**
-   * Evict until within {@link #MAX_TRACKED_PEERS} with BOUNDED work (NEW MEDIUM-2): first a
-   * bounded sample of at most {@link #EVICTION_SAMPLE} oldest buckets is lock-checked and any
-   * refilled-to-full one is dropped; if still over capacity, oldest (FIFO head) entries are
-   * evicted fairly until within bound (never the just-added peer). Stale insertion-order
-   * entries (already removed buckets) are discarded as they are passed. No full-map scan, no
-   * bin-0 bias: under a Sybil/IPv6-subnet flood each overflow costs O(32) locks maximum.
+   * Evict until within {@link #MAX_TRACKED_PEERS} with BOUNDED work (NEW MEDIUM-2), caller
+   * holding the {@code buckets} monitor: first a bounded sample of at most
+   * {@link #EVICTION_SAMPLE} oldest buckets is checked and any refilled-to-full one is dropped
+   * via {@link Iterator#remove()}; if still over capacity, the eldest head entry is evicted
+   * fairly until within bound. The just-accessed peer is never evicted by its own call.
+   * Exactly O(32) worst-case work; there are no stale entries.
    */
-  private void evictOverflow(String justAdded, long now) {
+  private void evictOverflow(String justAccessed, long now) {
     // Phase 1: bounded sample of the oldest entries, full buckets first.
     int sampled = 0;
-    Iterator<String> it = insertionOrder.iterator();
-    while (sampled < EVICTION_SAMPLE && it.hasNext()) {
+    Iterator<Map.Entry<String, Bucket>> entries = buckets.entrySet().iterator();
+    while (sampled < EVICTION_SAMPLE && entries.hasNext()) {
       if (buckets.size() <= MAX_TRACKED_PEERS) {
         return;
       }
-      String key = it.next();
-      Bucket candidate = buckets.get(key);
-      if (candidate == null) {
-        it.remove(); // stale queue entry
-        continue;
-      }
-      if (key.equals(justAdded)) {
+      Map.Entry<String, Bucket> entry = entries.next();
+      if (entry.getKey().equals(justAccessed)) {
         continue;
       }
       sampled++;
-      synchronized (candidate) {
-        refill(candidate, now);
-        if (candidate.tokens >= capacity && buckets.remove(key, candidate)) {
-          it.remove();
-        }
+      Bucket candidate = entry.getValue();
+      refill(candidate, now);
+      if (candidate.tokens >= capacity) {
+        entries.remove();
       }
     }
-    // Phase 2: FIFO eviction of the oldest entries until within bound.
+    // Phase 2: FIFO eviction of the eldest entries until within bound.
     while (buckets.size() > MAX_TRACKED_PEERS) {
-      String head = insertionOrder.pollFirst();
-      if (head == null) {
-        // Queue exhausted (races): fall back to map keys, bounded by the excess only.
-        boolean removedAny = false;
-        for (String key : buckets.keySet()) {
-          if (buckets.size() <= MAX_TRACKED_PEERS) {
-            break;
-          }
-          if (!key.equals(justAdded) && buckets.remove(key) != null) {
-            removedAny = true;
-          }
+      boolean removed = false;
+      Iterator<Map.Entry<String, Bucket>> it = buckets.entrySet().iterator();
+      while (it.hasNext()) {
+        if (it.next().getKey().equals(justAccessed)) {
+          continue;
         }
-        if (!removedAny) {
-          return;
-        }
-        continue;
+        it.remove();
+        removed = true;
+        break;
       }
-      if (head.equals(justAdded)) {
-        continue; // never evict the just-added peer; it is the tail in normal operation
+      if (!removed) {
+        return;
       }
-      buckets.remove(head);
     }
   }
 
   /** Live buckets (diagnostics/tests). */
   public int trackedPeers() {
-    return buckets.size();
+    synchronized (buckets) {
+      return buckets.size();
+    }
   }
 }

@@ -491,6 +491,44 @@ final class PerasAdmissionTest {
 
   @Test
   @Timeout(30)
+  void churnLeavesNoLeakedStateAndReconnectedPeerEvictsFifo() {
+    // NEW HIGH-3 regression: 10,000 acquire/refill/remove cycles leave no tracked state.
+    AtomicLong churnNow = new AtomicLong();
+    PerasPeerRateLimiter churn = new PerasPeerRateLimiter(2, 1, churnNow::get);
+    for (int i = 0; i < 10_000; i++) {
+      assertTrue(churn.tryAcquire("churn-peer"));
+      churnNow.addAndGet(1_000_000_000L); // 1 s at 1/s refills the spent token back to full
+      assertTrue(churn.removePeerIfFull("churn-peer"));
+    }
+    assertEquals(0, churn.trackedPeers(), "churn must not leak buckets");
+
+    // Reconnected peer re-enters at the tail: overflow evicts older entries first, so the
+    // freshly reconnected (depleted) bucket for "A" survives instead of being reset.
+    AtomicLong now = new AtomicLong();
+    PerasPeerRateLimiter limiter = new PerasPeerRateLimiter(1, 1, now::get);
+    assertTrue(limiter.tryAcquire("A"));
+    now.addAndGet(1_000_000_000L);
+    assertTrue(limiter.removePeerIfFull("A"));
+    for (int i = 0; i < PerasPeerRateLimiter.MAX_TRACKED_PEERS; i++) {
+      assertTrue(limiter.tryAcquire("peer-" + i));
+    }
+    assertEquals(PerasPeerRateLimiter.MAX_TRACKED_PEERS, limiter.trackedPeers());
+    assertTrue(limiter.tryAcquire("A"), "reconnect spends its only token, leaving it depleted");
+    assertEquals(PerasPeerRateLimiter.MAX_TRACKED_PEERS, limiter.trackedPeers());
+    for (int i = 0; i < 64; i++) {
+      assertTrue(limiter.tryAcquire("new-peer-" + i));
+    }
+    assertEquals(PerasPeerRateLimiter.MAX_TRACKED_PEERS, limiter.trackedPeers());
+    assertFalse(
+        limiter.tryAcquire("A"),
+        "reconnected A at tail must survive FIFO overflow with its depleted bucket intact");
+    assertTrue(
+        limiter.tryAcquire("peer-0"),
+        "eldest peer-0 must have been evicted before reconnected A");
+  }
+
+  @Test
+  @Timeout(30)
   void replayedCertConflictDedupesPreCryptoWithNoExtraMetric() throws Exception {
     Harness h = harness(10, 0);
     PerasCert canonical = certAt(5, (byte) 0x11);
