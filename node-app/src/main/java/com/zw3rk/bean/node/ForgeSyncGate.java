@@ -18,7 +18,11 @@ package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.consensus.ChainOrder;
 import com.zw3rk.bean.consensus.SelectView;
+import com.zw3rk.bean.consensus.peras.PerasChainOrder;
+import com.zw3rk.bean.consensus.peras.WeightedSelectView;
+import java.util.Arrays;
 import java.util.Locale;
+import java.util.Objects;
 
 /**
  * The producer's <b>caught-up gate</b>: a pool may lead a slot only when bean's adopted ChainDb tip
@@ -97,8 +101,8 @@ public final class ForgeSyncGate {
    * The default stale-tip probability bound (veto redesign 2026-11-28): a tip {@code L} slots
    * behind wall-clock is veto-eligible only when P(no block in L slots) = (1−f)^L falls below this
    * bound, with f the chain's active-slot coefficient from genesis. At f=0.05 (leios/magic-164 and
-   * mainnet) the derived threshold is 180 slots: P = 0.95^180 ≈ 1e-4. The old fixed K=45 sat
-   * inside normal Poisson spacing on a low-density net (a block every ~22 s ⇒ 46+ idle slots are
+   * mainnet) the derived threshold is 180 slots: P = 0.95^180 ≈ 1e-4. The old fixed K=45 sat inside
+   * normal Poisson spacing on a low-density net (a block every ~22 s ⇒ 46+ idle slots are
    * ordinary), so it vetoed 76 adopted blocks in 40 h on darwin-2 (vetocompare 2026-11-28).
    */
   public static final double DEFAULT_STALE_TIP_P_BOUND = 1e-4;
@@ -212,6 +216,113 @@ public final class ForgeSyncGate {
    * mismatched (view, hash) pair. The gate VRF-tiebreaks bean's own tip against {@link #view()} at
    * equal height via {@link ChainOrder#preferCandidate}.
    */
+  /**
+   * Peras Wave P2: the normalized suffix boosts of our chain vs the best validated candidate (both
+   * relative to their common anchor, as computed by the follower's selection tick), plus whether
+   * the weighted comparison is active (snapshot non-empty AND normalization succeeded). {@link
+   * #INACTIVE} (zero boosts, inactive) makes every weighted overload delegate to the legacy
+   * raw-{@code blockNo} gate bit-for-bit — the {@code --peras}-off behaviour.
+   *
+   * @param ourBoost boost summed over our suffix after the common anchor
+   * @param candBoost boost summed over the candidate suffix after the common anchor
+   * @param active whether the weighted comparison is armed
+   */
+  public record WeightedBoosts(long ourBoost, long candBoost, boolean active, byte[] ourTipHash) {
+
+    public WeightedBoosts {
+      ourTipHash = ourTipHash == null ? null : ourTipHash.clone();
+    }
+
+    /** Legacy 3-arg form (no bound our-tip hash): the boosts apply to any tip. */
+    public WeightedBoosts(long ourBoost, long candBoost, boolean active) {
+      this(ourBoost, candBoost, active, null);
+    }
+
+    /** Legacy behaviour: no Peras weighting (the default with {@code --peras} off). */
+    public static final WeightedBoosts INACTIVE = new WeightedBoosts(0L, 0L, false);
+
+    /** Defensive copy of the bound our-tip hash (null when unbound). */
+    @Override
+    public byte[] ourTipHash() {
+      return ourTipHash == null ? null : ourTipHash.clone();
+    }
+
+    @Override
+    public boolean equals(Object other) {
+      return other instanceof WeightedBoosts that
+          && ourBoost == that.ourBoost
+          && candBoost == that.candBoost
+          && active == that.active
+          && Arrays.equals(ourTipHash, that.ourTipHash);
+    }
+
+    @Override
+    public int hashCode() {
+      return 31 * Objects.hash(ourBoost, candBoost, active) + Arrays.hashCode(ourTipHash);
+    }
+
+    /**
+     * Whether these boosts were computed against {@code tipHash}: true when unbound (null hash on
+     * either side) or the hashes match. A stale bound boost (our tip advanced by forge/reorg since
+     * publication) does not apply.
+     */
+    public boolean appliesToTip(byte[] tipHash) {
+      return ourTipHash == null
+          || tipHash == null
+          || tipHash.length == 0
+          || Arrays.equals(ourTipHash, tipHash);
+    }
+
+    /** This boosts if it applies to {@code tipHash}, else {@link #INACTIVE} (fail to legacy). */
+    public WeightedBoosts forTip(byte[] tipHash) {
+      return appliesToTip(tipHash) ? this : INACTIVE;
+    }
+  }
+
+  /**
+   * The follower's atomic forge-gate snapshot: the best validated candidate, its normalized boosts,
+   * and the our-tip hash the boosts were computed against — published together in one volatile
+   * reference so the forge gate never pairs a candidate with stale boosts from a different
+   * anchor/tip. {@code ourTipHash} may be null (unbound; boosts then apply to any tip).
+   */
+  public record ForgeGateSnapshot(BestCandidateTip best, WeightedBoosts boosts, byte[] ourTipHash) {
+    public ForgeGateSnapshot {
+      Objects.requireNonNull(boosts, "boosts");
+      ourTipHash = ourTipHash == null ? null : ourTipHash.clone();
+    }
+
+    @Override
+    public byte[] ourTipHash() {
+      return ourTipHash == null ? null : ourTipHash.clone();
+    }
+
+    /** The boosts bound to this snapshot's our-tip (INACTIVE when the tip has moved on). */
+    public WeightedBoosts boostsForCurrentTip(byte[] currentTipHash) {
+      if (ourTipHash != null
+          && currentTipHash != null
+          && currentTipHash.length != 0
+          && !Arrays.equals(ourTipHash, currentTipHash)) {
+        return WeightedBoosts.INACTIVE;
+      }
+      return boosts.forTip(currentTipHash);
+    }
+  }
+
+  /** Saturating addition at {@link Long#MAX_VALUE} (never wraps negative or modulo 2^64). */
+  public static long saturatingAdd(long a, long b) {
+    long r = a + b;
+    if (((a ^ r) & (b ^ r)) < 0) {
+      return a < 0 ? Long.MIN_VALUE : Long.MAX_VALUE;
+    }
+    return r;
+  }
+
+  /** Overflow/underflow-proof {@code cand >= our + 2} on unsigned totals. */
+  public static boolean atLeastTwoHeavier(long candTotal, long ourTotal) {
+    return Long.compareUnsigned(candTotal, ourTotal) > 0
+        && Long.compareUnsigned(candTotal - ourTotal, 2L) >= 0;
+  }
+
   public record BestCandidateTip(SelectView view, byte[] tipHash) {
     /**
      * Defensive copy: a record carrying {@code byte[]} must copy on the way in, so a caller
@@ -295,6 +406,55 @@ public final class ForgeSyncGate {
     // tie is never surrendered. Reuses the exact comparator the cross-peer selector folds, so the
     // forge gate and fork choice can never disagree at equal height.
     return !order.preferCandidate(ourTip, cand);
+  }
+
+  /**
+   * Peras Wave P2 weighted form of {@link #onBestValidatedChain(SelectView, BestCandidateTip,
+   * boolean, ChainOrder)}: the forge gate must agree with weighted fork choice — forging on a chain
+   * a heavier boosted candidate beats is a born-orphan, and skipping a forge because a
+   * longer-but-lighter candidate is ahead by raw height strands a heavier chain. Rules (active
+   * boosts only; inactive delegates to the legacy overload exactly):
+   *
+   * <ul>
+   *   <li>candidate total weight more than one above ours ⇒ skip (the "two or more behind" rule, in
+   *       weight);
+   *   <li>equal total weight ⇒ the equal-height treatment: policy OFF forges; policy ON skips iff
+   *       the weighted order prefers the candidate (Praos tiebreak at equal weight);
+   *   <li>ours heavier (or exactly one behind in weight) ⇒ forge.
+   * </ul>
+   *
+   * <p>AUDIT: this replaces the raw-{@code blockNo} height shortcut (legacy {@code cand.blockNo()
+   * != ourTip.blockNo()} branch) under {@code --peras}; {@link #isPendingSibling} stays
+   * height-based by design (a fetch-wait adjacency hint, not fork choice — a heavier candidate
+   * two-plus weight ahead still skips via {@link #behindNetworkByHeight} weighted).
+   */
+  public static boolean onBestValidatedChain(
+      SelectView ourTip,
+      BestCandidateTip best,
+      boolean abandonOwnForkAtEqualHeight,
+      ChainOrder order,
+      WeightedBoosts boosts) {
+    if (boosts == null || !boosts.active()) {
+      return onBestValidatedChain(ourTip, best, abandonOwnForkAtEqualHeight, order);
+    }
+    if (best == null || ourTip == null) {
+      return true; // fail-open, as legacy
+    }
+    long ourTotal = saturatingAdd(ourTip.blockNo(), boosts.ourBoost());
+    long candTotal = saturatingAdd(best.view().blockNo(), boosts.candBoost());
+    if (atLeastTwoHeavier(candTotal, ourTotal)) {
+      return false; // candidate heavier by ≥2: a forge here cannot win (weighted "two behind")
+    }
+    if (Long.compareUnsigned(candTotal, ourTotal) == 0) {
+      if (!abandonOwnForkAtEqualHeight) {
+        return true; // equal weight, policy off: height-only forge, as legacy equal-height
+      }
+      return !new PerasChainOrder(order)
+          .preferCandidate(
+              new WeightedSelectView(ourTip.blockNo(), boosts.ourBoost(), ourTip),
+              new WeightedSelectView(best.view().blockNo(), boosts.candBoost(), best.view()));
+    }
+    return true; // ours heavier, or candidate exactly one weight ahead (fair slot battle)
   }
 
   /**
@@ -395,13 +555,12 @@ public final class ForgeSyncGate {
    * As the overload above, with {@code forgeOnPendingCandidate}: when true a validated peer chain
    * that is exactly one block above bean's tip, from an earlier slot, no longer skips the slot
    * ({@link LegacySkip#TIP_TOO_STALE}, nor the {@link LegacySkip#ON_WORSE_FORK} that would follow
-   * it); a gap of two or more still skips. Since vetoge2 the ≥2-ahead rule subsumes this: one
-   * above never skips even with the flag off, so the flag is retained for wiring compatibility but
-   * no longer changes the verdict.
-   * Upstream forges on its current selection and a sibling at an adjacent slot is a VRF race, not
-   * a born orphan; the leader-only {@code ForgePendingWait} gate waits briefly for the known block
-   * and then forges on whatever the tip is. The caught-up gate ({@link LegacySkip#BEHIND_NETWORK})
-   * and the equal-height VRF fork gate are unchanged.
+   * it); a gap of two or more still skips. Since vetoge2 the ≥2-ahead rule subsumes this: one above
+   * never skips even with the flag off, so the flag is retained for wiring compatibility but no
+   * longer changes the verdict. Upstream forges on its current selection and a sibling at an
+   * adjacent slot is a VRF race, not a born orphan; the leader-only {@code ForgePendingWait} gate
+   * waits briefly for the known block and then forges on whatever the tip is. The caught-up gate
+   * ({@link LegacySkip#BEHIND_NETWORK}) and the equal-height VRF fork gate are unchanged.
    */
   public static LegacySkip legacyForgeSkip(
       NodeConfig.ForgeVetoMode mode,
@@ -415,6 +574,42 @@ public final class ForgeSyncGate {
       ChainOrder order,
       boolean followingNetwork,
       boolean forgeOnPendingCandidate) {
+    return legacyForgeSkip(
+        mode,
+        beanTipSlot,
+        networkTipSlot,
+        wallClockSlot,
+        networkTipFresh,
+        ourTipView,
+        bestCandidate,
+        abandonOwnForkAtEqualHeight,
+        order,
+        followingNetwork,
+        forgeOnPendingCandidate,
+        WeightedBoosts.INACTIVE);
+  }
+
+  /**
+   * Peras Wave P2 weighted form of the 12-arg {@link #legacyForgeSkip}: identical caught-up gate,
+   * but the peer-ahead floor ({@link #behindNetworkByHeight} weighted) and the fork-choice sub-gate
+   * ({@link #onBestValidatedChain} weighted) compare TOTAL WEIGHT when {@code boosts} is active, so
+   * a shorter-but-heavier candidate still skips (never forge a born-orphan onto the lighter chain)
+   * and a longer-but-lighter candidate no longer suppresses forging on our heavier chain. Inactive
+   * boosts delegate to the legacy behaviour bit-for-bit.
+   */
+  public static LegacySkip legacyForgeSkip(
+      NodeConfig.ForgeVetoMode mode,
+      long beanTipSlot,
+      long networkTipSlot,
+      long wallClockSlot,
+      boolean networkTipFresh,
+      SelectView ourTipView,
+      BestCandidateTip bestCandidate,
+      boolean abandonOwnForkAtEqualHeight,
+      ChainOrder order,
+      boolean followingNetwork,
+      boolean forgeOnPendingCandidate,
+      WeightedBoosts boosts) {
     if (!legacySkipsActive(mode)) {
       return LegacySkip.NONE; // ENFORCE: the event-driven veto owns the decision.
     }
@@ -423,7 +618,8 @@ public final class ForgeSyncGate {
     // not just the TIP_TOO_STALE floor. Computed once and threaded into caughtUp so a stale signal
     // + a tip trailing wall-clock is treated as evidence of a blind/stalled follow ONLY when a
     // validated peer really is ahead — never on a normal low-density gap where bean IS the head.
-    boolean behindByHeight = behindNetworkByHeight(ourTipView, bestCandidate, followingNetwork);
+    boolean behindByHeight =
+        behindNetworkByHeight(ourTipView, bestCandidate, followingNetwork, boosts);
     if (!caughtUp(
         beanTipSlot,
         netTip,
@@ -438,12 +634,12 @@ public final class ForgeSyncGate {
       // behindByHeight now means two or more above (vetoge2), so the +1 sibling carve-out below
       // can no longer fire — kept for wiring compatibility. A gap this big cannot be caught up by
       // waiting: still stale.
-      return forgeOnPendingCandidate
-              && isPendingSibling(ourTipView, bestCandidate, wallClockSlot)
+      return forgeOnPendingCandidate && isPendingSibling(ourTipView, bestCandidate, wallClockSlot)
           ? LegacySkip.NONE
           : LegacySkip.TIP_TOO_STALE;
     }
-    if (!onBestValidatedChain(ourTipView, bestCandidate, abandonOwnForkAtEqualHeight, order)) {
+    if (!onBestValidatedChain(
+        ourTipView, bestCandidate, abandonOwnForkAtEqualHeight, order, boosts)) {
       return LegacySkip.ON_WORSE_FORK;
     }
     return LegacySkip.NONE;
@@ -482,15 +678,33 @@ public final class ForgeSyncGate {
    */
   public static boolean behindNetworkByHeight(
       SelectView ourTipView, BestCandidateTip best, boolean followingNetwork) {
+    return behindNetworkByHeight(ourTipView, best, followingNetwork, WeightedBoosts.INACTIVE);
+  }
+
+  /**
+   * Peras Wave P2 weighted form: "behind" means the candidate's TOTAL WEIGHT is at least two above
+   * ours (a shorter-but-heavier candidate counts; a longer-but-lighter one does not suppress
+   * forging on our heavier chain). Inactive boosts delegate to legacy exactly.
+   */
+  public static boolean behindNetworkByHeight(
+      SelectView ourTipView,
+      BestCandidateTip best,
+      boolean followingNetwork,
+      WeightedBoosts boosts) {
     if (!followingNetwork) {
       return false; // no real network ⇒ our tip is the tip ⇒ never behind
     }
     if (best == null || ourTipView == null) {
       return false; // no validated candidate / no own tip ⇒ fail-open
     }
-    // Two or more ahead. Written against the candidate side so a huge own block number cannot
-    // overflow (best is never Long.MIN_VALUE here — a null best fails open above).
-    return best.view().blockNo() - 1 > ourTipView.blockNo();
+    if (boosts == null || !boosts.active()) {
+      // Two or more ahead. Written against the candidate side so a huge own block number cannot
+      // overflow (best is never Long.MIN_VALUE here — a null best fails open above).
+      return best.view().blockNo() - 1 > ourTipView.blockNo();
+    }
+    long ourTotal = saturatingAdd(ourTipView.blockNo(), boosts.ourBoost());
+    long candTotal = saturatingAdd(best.view().blockNo(), boosts.candBoost());
+    return atLeastTwoHeavier(candTotal, ourTotal);
   }
 
   /**
@@ -539,6 +753,11 @@ public final class ForgeSyncGate {
     if (delivered == null) {
       return false; // no delivery baseline yet ⇒ fail open
     }
+    // AUDIT (P2): raw-blockNo "ahead" here is a drought-veto precondition, not fork choice. Under
+    // --peras a shorter-but-heavier candidate makes us behind in WEIGHT, so returning false (the
+    // weighted ON_WORSE_FORK / behind gates own the skip) stays correct; a longer-but-lighter
+    // candidate leaves us ahead in weight and the veto may still fire on drought evidence —
+    // conservative (stops forging), never a wrong adoption. Left legacy by design.
     if (ourBlockNo < bestCandidateBlockNo) {
       return false; // not ahead — the existing BEHIND_NETWORK / ON_WORSE_FORK gates own this
       // (exactly one behind is now a fair slot battle owned by no gate, by design — vetoge2)
@@ -646,6 +865,9 @@ public final class ForgeSyncGate {
           || onOurChain.test(t.tipHash())) {
         continue;
       }
+      // AUDIT (P2): picking the highest competing tip by raw blockNo only chooses WHICH tip is
+      // reported; every competing chain sets the same 7-block bar, so the veto outcome is
+      // weight-independent. Left legacy by design (evidence classification, not adoption).
       if (competing == null || t.view().blockNo() > competing.view().blockNo()) {
         competing = t;
       }
@@ -669,11 +891,11 @@ public final class ForgeSyncGate {
     /**
      * F1: the delivery-anchored veto clock — reset ONLY on a genuine network delivery (a {@code
      * networkDeliveryEpoch} bump), never by a partition-watch fire or a stall-watchdog reconnect.
-     * This is the input the bounded no-delivery veto ({@link #noDeliveryVetoDecision}) drives
-     * from; {@link #lastNetworkDeliveryStamp} is the partition watch's working window and is
-     * rebased on every fire/reconnect, so reading the veto from it silently re-arms the clock
-     * and the veto never trips. Defaults to {@link #lastNetworkDeliveryStamp} so existing fakes
-     * — which never rebase — keep their behaviour.
+     * This is the input the bounded no-delivery veto ({@link #noDeliveryVetoDecision}) drives from;
+     * {@link #lastNetworkDeliveryStamp} is the partition watch's working window and is rebased on
+     * every fire/reconnect, so reading the veto from it silently re-arms the clock and the veto
+     * never trips. Defaults to {@link #lastNetworkDeliveryStamp} so existing fakes — which never
+     * rebase — keep their behaviour.
      */
     default MultiPeerFollower.NetworkDeliveryStamp vetoDeliveryAnchor() {
       return lastNetworkDeliveryStamp();
@@ -689,9 +911,9 @@ public final class ForgeSyncGate {
     }
 
     /**
-     * Whether ≥1 genuine network delivery was observed since process start (the PROBLEM-1
-     * baseline: "we WERE delivering, then it stopped"). Defaults to {@code false} (fail-open)
-     * so existing fakes — which predate the baseline — never arm a gate they do not model.
+     * Whether ≥1 genuine network delivery was observed since process start (the PROBLEM-1 baseline:
+     * "we WERE delivering, then it stopped"). Defaults to {@code false} (fail-open) so existing
+     * fakes — which predate the baseline — never arm a gate they do not model.
      */
     default boolean deliveryBaselineSeen() {
       return false;
@@ -800,8 +1022,8 @@ public final class ForgeSyncGate {
      * ({@link #behindNetworkByHeight}), so bean is provably behind the network and forging on its
      * lower tip builds a strictly shorter chain — a guaranteed born-orphan. Exactly one above is a
      * fair slot battle, never this skip. Distinct from {@link #ON_WORSE_FORK} (an
-     * <em>equal-height</em> sibling that wins the Praos VRF tiebreak, or a peer two or more above on
-     * the height-only path): this is the behind-by-height axis. The original #177 floor gated on
+     * <em>equal-height</em> sibling that wins the Praos VRF tiebreak, or a peer two or more above
+     * on the height-only path): this is the behind-by-height axis. The original #177 floor gated on
      * raw wall-clock slot lag, which mis-skipped legitimate forges on a low-density net (a current
      * head is normally far behind wall-clock); the peer-ahead-by-height signal fires only when a
      * peer actually is two or more blocks ahead.
@@ -969,9 +1191,9 @@ public final class ForgeSyncGate {
 
   /**
    * Forge-on-partition guard (b): the default bounded no-delivery window (millis) past which a
-   * leader slot is suppressed. Covers ~15 expected blocks at f=0.05 (5 min) — far past
-   * any legitimate Poisson gap (P(gap &gt; 15 blocks) ≈ e⁻¹⁵), far below any partition that
-   * strands forges (the darwin-2 02:54–04:01Z drought ran ~65 min). Retunable per net via {@code
+   * leader slot is suppressed. Covers ~15 expected blocks at f=0.05 (5 min) — far past any
+   * legitimate Poisson gap (P(gap &gt; 15 blocks) ≈ e⁻¹⁵), far below any partition that strands
+   * forges (the darwin-2 02:54–04:01Z drought ran ~65 min). Retunable per net via {@code
    * --forge-no-delivery-window-ms}. Public so tests and operators share the exact default.
    */
   public static final long NO_DELIVERY_FORGE_VETO_WINDOW_MILLIS = 300_000;
@@ -993,15 +1215,15 @@ public final class ForgeSyncGate {
   }
 
   /**
-   * F1: the forge gate's no-delivery veto stamp for one slot — the delivery-ANCHORED clock
-   * ({@link DeliveryDroughtView#vetoDeliveryAnchor}), never the follower's rebased working stamp
-   * ({@link DeliveryDroughtView#lastNetworkDeliveryStamp}). A named seam so the choice is pinned
-   * by {@code Regression_forge_partition_no_delivery_veto}: reading the veto from the working
-   * stamp re-arms its clock on every partition-watch fire / stall reconnect and the 300 s veto
-   * never trips (the d2 7-orphan shape).
+   * F1: the forge gate's no-delivery veto stamp for one slot — the delivery-ANCHORED clock ({@link
+   * DeliveryDroughtView#vetoDeliveryAnchor}), never the follower's rebased working stamp ({@link
+   * DeliveryDroughtView#lastNetworkDeliveryStamp}). A named seam so the choice is pinned by {@code
+   * Regression_forge_partition_no_delivery_veto}: reading the veto from the working stamp re-arms
+   * its clock on every partition-watch fire / stall reconnect and the 300 s veto never trips (the
+   * d2 7-orphan shape).
    *
-   * @param drought the delivery-drought view the producer is wired to ({@code null} ⇒ no
-   *     follower yet ⇒ fail open)
+   * @param drought the delivery-drought view the producer is wired to ({@code null} ⇒ no follower
+   *     yet ⇒ fail open)
    * @return the anchor stamp, or {@code null} for fail-open when there is none
    */
   public static MultiPeerFollower.NetworkDeliveryStamp noDeliveryVetoStamp(
@@ -1011,30 +1233,28 @@ public final class ForgeSyncGate {
 
   /**
    * The mode-aware no-delivery forge-veto decision: suppress a leader slot once NO
-   * network-delivered block has landed for {@code windowMillis} or longer. Unlike the
-   * ahead-fork veto (which needs bean ahead of every peer) and the partition veto (which needs a
-   * confirmed reconnect failure), this is a pure delivery-clock bound — it fires wherever bean
-   * keeps leading slots through a silent follow, including behind-or-level (the darwin-2 shape,
-   * where frozen peer views kept every evidence-gated veto quiet). The delivery clock is the
-   * F1 anchor ({@link DeliveryDroughtView#vetoDeliveryAnchor}) — reset only on a genuine network
-   * delivery — never the rebased working stamp.
+   * network-delivered block has landed for {@code windowMillis} or longer. Unlike the ahead-fork
+   * veto (which needs bean ahead of every peer) and the partition veto (which needs a confirmed
+   * reconnect failure), this is a pure delivery-clock bound — it fires wherever bean keeps leading
+   * slots through a silent follow, including behind-or-level (the darwin-2 shape, where frozen peer
+   * views kept every evidence-gated veto quiet). The delivery clock is the F1 anchor ({@link
+   * DeliveryDroughtView#vetoDeliveryAnchor}) — reset only on a genuine network delivery — never the
+   * rebased working stamp.
    *
-   * <p><b>Fail-open on every uncertain path:</b> OFF ⇒ never; no delivery baseline yet (cold
-   * boot, genesis, a single-producer devnet that never delivers) ⇒ never — "we WERE delivering,
-   * then it stopped" is false; not LIVE (no peer connected right now AND no peer tip
-   * observed within the window — our peers all disappeared, or a sole producer /
-   * single-peer) ⇒ never —
-   * a drought with nobody to deliver is meaningless, and a vanished peer set must never veto
-   * forever; no stamp yet ⇒ never; a non-positive window (misconfigured) ⇒ never; a stamp from
-   * the future (clock skew) ⇒ never. A healthy quiet stretch (a Poisson gap far below the
-   * window) forges normally.
+   * <p><b>Fail-open on every uncertain path:</b> OFF ⇒ never; no delivery baseline yet (cold boot,
+   * genesis, a single-producer devnet that never delivers) ⇒ never — "we WERE delivering, then it
+   * stopped" is false; not LIVE (no peer connected right now AND no peer tip observed within the
+   * window — our peers all disappeared, or a sole producer / single-peer) ⇒ never — a drought with
+   * nobody to deliver is meaningless, and a vanished peer set must never veto forever; no stamp yet
+   * ⇒ never; a non-positive window (misconfigured) ⇒ never; a stamp from the future (clock skew) ⇒
+   * never. A healthy quiet stretch (a Poisson gap far below the window) forges normally.
    *
    * <p><b>Dominant-producer note.</b> Liveness is presence, not delivery share: a producer that
    * holds ~95% of stake with one small peer connected IS live, and the minority's gaps past the
-   * window (P(gap &gt; 300 s) ≈ 47% at f=0.05 for a 5% peer) suppress its slots. That is the
-   * veto working as designed (no network block for a full window is a real fork risk), but the
-   * window must then cover ~15 expected MINORITY blocks — or the gate stays OFF/MONITOR on such
-   * a net. Size it from MONITOR data; the default 300 s suits edge producers on dense nets.
+   * window (P(gap &gt; 300 s) ≈ 47% at f=0.05 for a 5% peer) suppress its slots. That is the veto
+   * working as designed (no network block for a full window is a real fork risk), but the window
+   * must then cover ~15 expected MINORITY blocks — or the gate stays OFF/MONITOR on such a net.
+   * Size it from MONITOR data; the default 300 s suits edge producers on dense nets.
    *
    * @param mode the {@code --forge-no-delivery-veto} rollout mode
    * @param baselineSeen whether ≥1 genuine network delivery was observed since process start
@@ -1042,8 +1262,8 @@ public final class ForgeSyncGate {
    * @param connectedPeers how many peers are connected RIGHT NOW (F3 liveness: {@link
    *     DeliveryDroughtView#connectedPeerCount}); negative ⇒ unknown ⇒ treated as absent
    * @param networkTipObservedAtMillis wall-clock millis a peer tip was last observed (a live
-   *     follow's announcement), or a negative value if never — covers the transient where the
-   *     peer set momentarily drains during a reconnect while tips were recently seen
+   *     follow's announcement), or a negative value if never — covers the transient where the peer
+   *     set momentarily drains during a reconnect while tips were recently seen
    * @param lastDeliveryAtMillis wall-clock millis of the last network-delivered adoption (the F1
    *     anchor), or a negative value if none was stamped yet
    * @param nowMillis wall-clock now (millis)
@@ -1212,10 +1432,9 @@ public final class ForgeSyncGate {
    * So the wall-clock axis alone is not evidence of a blind/stalled follow: a stale signal with no
    * peer ahead is a normal inter-block gap, and bean MUST forge on the current head. The correct
    * "we are behind" signal is the network, not the clock — {@link #behindNetworkByHeight} (a
-   * validated cross-peer candidate two or more blocks higher — one above is a fair slot battle,
-   * not a stall — which a liar cannot inflate). This mirrors the
-   * exact #177 recalibration of the {@link LegacySkip#TIP_TOO_STALE} floor, applied here to the
-   * backstop too.
+   * validated cross-peer candidate two or more blocks higher — one above is a fair slot battle, not
+   * a stall — which a liar cannot inflate). This mirrors the exact #177 recalibration of the {@link
+   * LegacySkip#TIP_TOO_STALE} floor, applied here to the backstop too.
    *
    * @param behindNetworkByHeight whether a validated cross-peer candidate chain is at least two
    *     blocks higher than bean's tip (gates the wall-clock backstop; false ⇒ backstop suppressed,

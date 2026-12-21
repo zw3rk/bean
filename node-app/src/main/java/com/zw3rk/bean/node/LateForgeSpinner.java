@@ -49,8 +49,21 @@ final class LateForgeSpinner {
    * the block number) per iteration. {@link #NONE} is the no-tip sentinel (both {@code MIN_VALUE}),
    * matching the old {@code orElse(Long.MIN_VALUE)} on an empty tip.
    */
-  record TipView(long slotNo, long blockNo) {
-    static final TipView NONE = new TipView(Long.MIN_VALUE, Long.MIN_VALUE);
+  record TipView(long slotNo, long blockNo, byte[] tipHash) {
+    TipView {
+      tipHash = tipHash == null ? null : tipHash.clone();
+    }
+
+    TipView(long slotNo, long blockNo) {
+      this(slotNo, blockNo, null);
+    }
+
+    @Override
+    public byte[] tipHash() {
+      return tipHash == null ? null : tipHash.clone();
+    }
+
+    static final TipView NONE = new TipView(Long.MIN_VALUE, Long.MIN_VALUE, null);
   }
 
   /**
@@ -94,16 +107,11 @@ final class LateForgeSpinner {
   }
 
   /**
-   * As the height-only overload, plus the equal-height Praos VRF tiebreak: when {@code
-   * abandonOwnForkAtEqualHeight} holds and the best candidate is at our height, the fork-choice
-   * verdict is {@link ForgeSyncGate#onBestValidatedChain(SelectView,
-   * ForgeSyncGate.BestCandidateTip, boolean, ChainOrder)}, so a sibling that {@link
-   * ChainOrder#preferCandidate} would select does not get a forge on the losing fork. Either
-   * supplier or {@code order} null ⇒ height-only.
-   *
-   * @param ourTipView bean's adopted tip as a {@link SelectView} (called only on an equal-height
-   *     tie, so the header decode stays off the common path), or null
-   * @param bestCandidate the torn-free best-candidate snapshot, or null
+   * Peras Wave P2: as the overload above, plus the follower-published normalized boosts. When
+   * active, fork choice is the WEIGHTED gate (a shorter-but-heavier candidate skips; a
+   * longer-but-lighter one no longer blocks via the height-only pre-check) — the AUDIT of this
+   * class's raw-{@code blockNo} {@code onBestValidatedChain(t.blockNo(), bestBlockNo)} shortcut.
+   * Null/inactive boosts ⇒ the legacy overload behaviour bit-for-bit.
    */
   static Result awaitForgeableTip(
       long leaderSlot,
@@ -118,6 +126,51 @@ final class LateForgeSpinner {
       Supplier<SelectView> ourTipView,
       Supplier<ForgeSyncGate.BestCandidateTip> bestCandidate,
       boolean abandonOwnForkAtEqualHeight,
+      ChainOrder order,
+      Supplier<ForgeSyncGate.WeightedBoosts> weightedBoosts) {
+    // Legacy separate-supplier seam (tests): adapt to ONE snapshot read per iteration. The
+    // production path uses the ForgeGateSnapshot overload below so (best, boosts) is atomic.
+    return awaitForgeableTip(
+        leaderSlot,
+        maxSlotsBehind,
+        windowMillis,
+        wallClockSlot,
+        nowMillis,
+        tip,
+        bestCandidateBlockNo,
+        followingNetwork,
+        tipEvents,
+        ourTipView,
+        () -> {
+          ForgeSyncGate.WeightedBoosts b = weightedBoosts == null ? null : weightedBoosts.get();
+          return new ForgeSyncGate.ForgeGateSnapshot(
+              bestCandidate == null ? null : bestCandidate.get(),
+              b == null ? ForgeSyncGate.WeightedBoosts.INACTIVE : b,
+              null);
+        },
+        abandonOwnForkAtEqualHeight,
+        order);
+  }
+
+  /**
+   * Peras Wave P2 BLOCKER-3: as the weighted overload, but the best candidate AND its boosts come
+   * from ONE atomic {@link ForgeSyncGate.ForgeGateSnapshot} read per iteration — never two
+   * separate volatile reads that can tear (candidate A paired with candidate B's boosts while our
+   * tip hash is unchanged). Null snapshot supplier / null snapshot ⇒ legacy height-only.
+   */
+  static Result awaitForgeableTip(
+      long leaderSlot,
+      long maxSlotsBehind,
+      long windowMillis,
+      LongSupplier wallClockSlot,
+      LongSupplier nowMillis,
+      Supplier<TipView> tip,
+      LongSupplier bestCandidateBlockNo,
+      boolean followingNetwork,
+      TipEvents tipEvents,
+      Supplier<SelectView> ourTipView,
+      Supplier<ForgeSyncGate.ForgeGateSnapshot> forgeGateSnapshot,
+      boolean abandonOwnForkAtEqualHeight,
       ChainOrder order) {
     long start = nowMillis.getAsLong();
     long deadline = start + windowMillis;
@@ -129,15 +182,34 @@ final class LateForgeSpinner {
       // both the slot and the block number from that single snapshot.
       TipView t = tip.get();
       long bestBlockNo = bestCandidateBlockNo.getAsLong();
-      boolean forkChoiceOk = ForgeSyncGate.onBestValidatedChain(t.blockNo(), bestBlockNo);
-      if (forkChoiceOk
-          && abandonOwnForkAtEqualHeight
+      // BLOCKER-3: read the atomic snapshot ONCE — best + boosts from the same publication.
+      ForgeSyncGate.ForgeGateSnapshot snap =
+          forgeGateSnapshot == null ? null : forgeGateSnapshot.get();
+      ForgeSyncGate.BestCandidateTip best = snap == null ? null : snap.best();
+      ForgeSyncGate.WeightedBoosts boosts =
+          snap == null ? null : snap.boostsForCurrentTip(t.tipHash());
+      boolean forkChoiceOk;
+      if (boosts != null
+          && boosts.active()
           && ourTipView != null
-          && bestCandidate != null
+          && snap != null
           && order != null) {
-        ForgeSyncGate.BestCandidateTip best = bestCandidate.get();
-        if (best != null && best.view().blockNo() == t.blockNo()) {
-          forkChoiceOk = ForgeSyncGate.onBestValidatedChain(ourTipView.get(), best, true, order);
+        SelectView ours = ourTipView.get();
+        forkChoiceOk =
+            (best == null || ours == null)
+                ? ForgeSyncGate.onBestValidatedChain(t.blockNo(), bestBlockNo)
+                : ForgeSyncGate.onBestValidatedChain(
+                    ours, best, abandonOwnForkAtEqualHeight, order, boosts);
+      } else {
+        forkChoiceOk = ForgeSyncGate.onBestValidatedChain(t.blockNo(), bestBlockNo);
+        if (forkChoiceOk
+            && abandonOwnForkAtEqualHeight
+            && ourTipView != null
+            && snap != null
+            && order != null) {
+          if (best != null && best.view().blockNo() == t.blockNo()) {
+            forkChoiceOk = ForgeSyncGate.onBestValidatedChain(ourTipView.get(), best, true, order);
+          }
         }
       }
       ForgeAction action =

@@ -41,6 +41,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -384,7 +385,9 @@ final class ForgePendingWaitTest {
         ForgePendingWait.wrap(
             inner,
             loop.chainDb(),
-            () -> candidate(2, PENDING_SLOT),
+            () ->
+                new ForgeSyncGate.ForgeGateSnapshot(
+                    candidate(2, PENDING_SLOT), ForgeSyncGate.WeightedBoosts.INACTIVE, null),
             s -> NO_LIMIT,
             () -> 0L,
             null,
@@ -401,7 +404,9 @@ final class ForgePendingWaitTest {
         ForgePendingWait.wrap(
             inner,
             loop.chainDb(),
-            () -> candidate(2, PENDING_SLOT),
+            () ->
+                new ForgeSyncGate.ForgeGateSnapshot(
+                    candidate(2, PENDING_SLOT), ForgeSyncGate.WeightedBoosts.INACTIVE, null),
             s -> NO_LIMIT,
             () -> 0L,
             null,
@@ -477,7 +482,9 @@ final class ForgePendingWaitTest {
         java.time.Duration.ofSeconds(30),
         () -> assertTrue(gate.decide(LED_SLOT, loop.chainDb().tip()).forge()));
     assertEquals(
-        queriesAfterFirst, candidateQueries.get(), "the retry consult does not enter the wait path");
+        queriesAfterFirst,
+        candidateQueries.get(),
+        "the retry consult does not enter the wait path");
     assertEquals(1, stats.timeout(), "counted once per led slot");
   }
 
@@ -573,5 +580,96 @@ final class ForgePendingWaitTest {
       a[i] = (byte) (b + i);
     }
     return a;
+  }
+
+  @Test
+  void weightedLongerButLighterCandidateNeverSuppressesForge(@TempDir Path dir) throws Exception {
+    // CRITICAL-5: our tip block0 boosted +20 (weight 20); candidate block3 (weight 3) is
+    // raw-higher by 3 — legacy pending-wait would skip, weighted must forge immediately.
+    ForgeLoop loop = loop(dir);
+    loop.forgeSlot(100, NONCE, ONE, ONE).orElseThrow(); // tip block 0
+    byte[] tipHash = loop.chainDb().tip().orElseThrow().hash();
+    ForgePendingWait.Stats stats = new ForgePendingWait.Stats();
+    loop.setForgeableGate(
+        ForgePendingWait.wrap(
+            null,
+            loop.chainDb(),
+            () -> candidate(3, PENDING_SLOT),
+            s -> NO_LIMIT,
+            () -> 0L,
+            null,
+            2_000,
+            stats,
+            false,
+            () -> new ForgeSyncGate.WeightedBoosts(20L, 0L, true, tipHash)));
+    ForgeLoop.Forged f = loop.forgeSlot(LED_SLOT, NONCE, ONE, ONE).orElseThrow();
+    assertEquals(1, f.blockNo());
+    assertEquals(0, stats.skipped(), "lighter candidate must not suppress a heavier boosted forge");
+  }
+
+  @Test
+  void weightedShorterHeavierCandidateByTwoSkipsForge(@TempDir Path dir) throws Exception {
+    // CRITICAL-5 converse: candidate at the SAME height but boosted +20 is >=2 heavier —
+    // forging here is a born-orphan, so the weighted pending gate skips (legacy would forge).
+    ForgeLoop loop = loop(dir);
+    loop.forgeSlot(100, NONCE, ONE, ONE).orElseThrow(); // block 0
+    loop.forgeSlot(101, NONCE, ONE, ONE).orElseThrow(); // block 1
+    loop.forgeSlot(102, NONCE, ONE, ONE).orElseThrow(); // block 2 (tip)
+    byte[] tipHash = loop.chainDb().tip().orElseThrow().hash();
+    ForgePendingWait.Stats stats = new ForgePendingWait.Stats();
+    loop.setForgeableGate(
+        ForgePendingWait.wrap(
+            null,
+            loop.chainDb(),
+            () -> candidate(2, PENDING_SLOT),
+            s -> NO_LIMIT,
+            () -> 0L,
+            null,
+            2_000,
+            stats,
+            false,
+            () -> new ForgeSyncGate.WeightedBoosts(0L, 20L, true, tipHash)));
+    assertTrue(
+        loop.forgeSlot(LED_SLOT, NONCE, ONE, ONE).isEmpty(),
+        "shorter/equal-height but >=2 heavier boosted candidate: skip, never forge a born-orphan");
+    assertEquals(1, stats.skipped());
+  }
+
+  @Test
+  void atomicSnapshotGovernsPendingDecisionWithSingleRead(@TempDir Path dir) throws Exception {
+    // BLOCKER-3: ForgePendingWait consumes ONE ForgeGateSnapshot at entry. The supplier returns
+    // a >=2-heavier boosted snapshot first and an INACTIVE one afterwards: a torn (best, boosts)
+    // implementation could forge; the atomic read must skip on the first snapshot alone.
+    ForgeLoop loop = loop(dir);
+    loop.forgeSlot(100, NONCE, ONE, ONE).orElseThrow(); // block 0
+    loop.forgeSlot(101, NONCE, ONE, ONE).orElseThrow(); // block 1
+    loop.forgeSlot(102, NONCE, ONE, ONE).orElseThrow(); // block 2 (tip)
+    byte[] tipHash = loop.chainDb().tip().orElseThrow().hash();
+    ForgeSyncGate.ForgeGateSnapshot heavy =
+        new ForgeSyncGate.ForgeGateSnapshot(
+            candidate(2, PENDING_SLOT),
+            new ForgeSyncGate.WeightedBoosts(0L, 20L, true, tipHash),
+            tipHash);
+    ForgeSyncGate.ForgeGateSnapshot light =
+        new ForgeSyncGate.ForgeGateSnapshot(
+            candidate(2, PENDING_SLOT), ForgeSyncGate.WeightedBoosts.INACTIVE, tipHash);
+    AtomicInteger reads = new AtomicInteger();
+    ForgePendingWait.Stats stats = new ForgePendingWait.Stats();
+    loop.setForgeableGate(
+        ForgePendingWait.wrap(
+            null,
+            loop.chainDb(),
+            () -> reads.incrementAndGet() == 1 ? heavy : light,
+            s -> NO_LIMIT,
+            () -> 0L,
+            null,
+            2_000,
+            stats,
+            false));
+    assertTrue(
+        loop.forgeSlot(LED_SLOT, NONCE, ONE, ONE).isEmpty(),
+        "atomic heavy snapshot: >=2 heavier candidate skips, never a torn born-orphan forge");
+    assertEquals(1, stats.skipped());
+    assertEquals(1, reads.get(), "exactly one snapshot read for the entry decision");
   }
 }
