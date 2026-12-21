@@ -477,7 +477,9 @@ final class ForgePendingWaitTest {
         java.time.Duration.ofSeconds(30),
         () -> assertTrue(gate.decide(LED_SLOT, loop.chainDb().tip()).forge()));
     assertEquals(
-        queriesAfterFirst, candidateQueries.get(), "the retry consult does not enter the wait path");
+        queriesAfterFirst,
+        candidateQueries.get(),
+        "the retry consult does not enter the wait path");
     assertEquals(1, stats.timeout(), "counted once per led slot");
   }
 
@@ -573,5 +575,58 @@ final class ForgePendingWaitTest {
       a[i] = (byte) (b + i);
     }
     return a;
+  }
+
+  @Test
+  void weightedLongerButLighterCandidateNeverSuppressesForge(@TempDir Path dir) throws Exception {
+    // CRITICAL-5: our tip block0 boosted +20 (weight 20); candidate block3 (weight 3) is
+    // raw-higher by 3 — legacy pending-wait would skip, weighted must forge immediately.
+    ForgeLoop loop = loop(dir);
+    loop.forgeSlot(100, NONCE, ONE, ONE).orElseThrow(); // tip block 0
+    byte[] tipHash = loop.chainDb().tip().orElseThrow().hash();
+    ForgePendingWait.Stats stats = new ForgePendingWait.Stats();
+    loop.setForgeableGate(
+        ForgePendingWait.wrap(
+            null,
+            loop.chainDb(),
+            () -> candidate(3, PENDING_SLOT),
+            s -> NO_LIMIT,
+            () -> 0L,
+            null,
+            2_000,
+            stats,
+            false,
+            () -> new ForgeSyncGate.WeightedBoosts(20L, 0L, true, tipHash)));
+    ForgeLoop.Forged f = loop.forgeSlot(LED_SLOT, NONCE, ONE, ONE).orElseThrow();
+    assertEquals(1, f.blockNo());
+    assertEquals(0, stats.skipped(), "lighter candidate must not suppress a heavier boosted forge");
+  }
+
+  @Test
+  void weightedShorterHeavierCandidateByTwoSkipsForge(@TempDir Path dir) throws Exception {
+    // CRITICAL-5 converse: candidate at the SAME height but boosted +20 is >=2 heavier —
+    // forging here is a born-orphan, so the weighted pending gate skips (legacy would forge).
+    ForgeLoop loop = loop(dir);
+    loop.forgeSlot(100, NONCE, ONE, ONE).orElseThrow(); // block 0
+    loop.forgeSlot(101, NONCE, ONE, ONE).orElseThrow(); // block 1
+    loop.forgeSlot(102, NONCE, ONE, ONE).orElseThrow(); // block 2 (tip)
+    byte[] tipHash = loop.chainDb().tip().orElseThrow().hash();
+    ForgePendingWait.Stats stats = new ForgePendingWait.Stats();
+    loop.setForgeableGate(
+        ForgePendingWait.wrap(
+            null,
+            loop.chainDb(),
+            () -> candidate(2, PENDING_SLOT),
+            s -> NO_LIMIT,
+            () -> 0L,
+            null,
+            2_000,
+            stats,
+            false,
+            () -> new ForgeSyncGate.WeightedBoosts(0L, 20L, true, tipHash)));
+    assertTrue(
+        loop.forgeSlot(LED_SLOT, NONCE, ONE, ONE).isEmpty(),
+        "shorter/equal-height but >=2 heavier boosted candidate: skip, never forge a born-orphan");
+    assertEquals(1, stats.skipped());
   }
 }

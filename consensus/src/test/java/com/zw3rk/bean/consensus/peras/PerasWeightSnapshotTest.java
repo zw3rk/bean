@@ -71,25 +71,28 @@ final class PerasWeightSnapshotTest {
     assertEquals(2L, snap.weightOf(pt(3, "bar")));
     assertEquals(3L, snap.weightOf(PerasBoostedBlock.origin()));
     assertEquals(0L, snap.weightOf(pt(2, "baz")), "unknown point reads mempty/0");
-    assertEquals(0L, snap.weightOf(pt(9, "foo")), "same hash at a different slot is a different point");
+    assertEquals(
+        0L, snap.weightOf(pt(9, "foo")), "same hash at a different slot is a different point");
   }
 
   @Test
   void pruneDropsStrictlyOlderSlotsAndOrigin() {
     PerasWeightSnapshot snap = doctestSnapshot();
     // Upstream: prune (SlotNo 2) -> [(2,foo,4),(3,bar,2)] (Origin dropped, slot 2 kept).
-    PerasWeightSnapshot at2 = snap.pruneAtOrBefore(2);
-    assertEquals(4L, at2.weightOf(pt(2, "foo")), "a point AT the bound survives (strictly-older drops)");
+    PerasWeightSnapshot at2 = snap.pruneStrictlyBefore(2);
+    assertEquals(
+        4L, at2.weightOf(pt(2, "foo")), "a point AT the bound survives (strictly-older drops)");
     assertEquals(2L, at2.weightOf(pt(3, "bar")));
-    assertEquals(0L, at2.weightOf(PerasBoostedBlock.origin()), "Origin prunes with any settled tip");
+    assertEquals(
+        0L, at2.weightOf(PerasBoostedBlock.origin()), "Origin prunes with any settled tip");
     assertEquals(2, at2.size());
     // Upstream: prune (SlotNo 3) -> [(3,bar,2)].
-    PerasWeightSnapshot at3 = snap.pruneAtOrBefore(3);
+    PerasWeightSnapshot at3 = snap.pruneStrictlyBefore(3);
     assertEquals(0L, at3.weightOf(pt(2, "foo")));
     assertEquals(2L, at3.weightOf(pt(3, "bar")));
     assertEquals(1, at3.size());
     // Pruning past everything empties the snapshot; the original is untouched (immutability).
-    assertTrue(snap.pruneAtOrBefore(100).isEmpty());
+    assertTrue(snap.pruneStrictlyBefore(100).isEmpty());
     assertEquals(4L, snap.weightOf(pt(2, "foo")), "prune returns a new snapshot; original intact");
   }
 
@@ -111,19 +114,19 @@ final class PerasWeightSnapshotTest {
         PerasWeightSnapshot.EMPTY.add(pt(3, "bar"), 2).addBoosted(PerasBoostedBlock.origin(), 3);
     reordered = reordered.add(pt(2, "foo"), 4);
     assertEquals(snap, reordered);
-    assertEquals(snap.fingerprint(), reordered.fingerprint(), "content hash ignores insertion order");
     assertEquals(
-        PerasWeightSnapshot.EMPTY.fingerprint(), PerasWeightSnapshot.EMPTY.fingerprint());
+        snap.fingerprint(), reordered.fingerprint(), "content hash ignores insertion order");
+    assertEquals(PerasWeightSnapshot.EMPTY.fingerprint(), PerasWeightSnapshot.EMPTY.fingerprint());
     assertNotEquals(PerasWeightSnapshot.EMPTY.fingerprint(), snap.fingerprint());
-    assertNotEquals(snap.fingerprint(), snap.add(pt(9, "new"), 1).fingerprint(), "add bumps fingerprint");
     assertNotEquals(
-        snap.fingerprint(), snap.pruneAtOrBefore(3).fingerprint(), "prune bumps fingerprint");
+        snap.fingerprint(), snap.add(pt(9, "new"), 1).fingerprint(), "add bumps fingerprint");
+    assertNotEquals(
+        snap.fingerprint(), snap.pruneStrictlyBefore(3).fingerprint(), "prune bumps fingerprint");
+    assertEquals(snap, snap.add(pt(2, "foo"), 0), "adding zero real weight is a no-op");
     assertNotEquals(
         snap.fingerprint(),
-        snap.add(pt(2, "foo"), 0).fingerprint() == snap.fingerprint()
-            ? snap.add(pt(2, "foo"), 1).fingerprint()
-            : snap.fingerprint(),
-        "adding real weight changes the fingerprint");
+        snap.add(pt(2, "foo"), 1).fingerprint(),
+        "real weight bumps fingerprint");
   }
 
   @Test
@@ -132,16 +135,48 @@ final class PerasWeightSnapshotTest {
     PerasWeightSnapshot grown = base.add(pt(2, "foo"), 3);
     assertEquals(2L, base.weightOf(pt(2, "foo")), "add never mutates the receiver");
     assertEquals(5L, grown.weightOf(pt(2, "foo")));
-    PerasWeightSnapshot viaOf =
-        PerasWeightSnapshot.of(Map.of(pt(2, "foo"), 2L, pt(3, "bar"), 2L));
+    PerasWeightSnapshot viaOf = PerasWeightSnapshot.of(Map.of(pt(2, "foo"), 2L, pt(3, "bar"), 2L));
     assertEquals(2L, viaOf.weightOf(pt(2, "foo")));
     assertEquals(
         Map.of(pt(2, "foo"), 2L, pt(3, "bar"), 2L), viaOf.toMap(), "sorted point projection");
   }
 
   @Test
+  void addZeroWeightOnNewPointIsPureNoOp() {
+    PerasWeightSnapshot snap = PerasWeightSnapshot.EMPTY.add(pt(5, "new"), 0L);
+    assertTrue(snap.isEmpty(), "add(new, 0) must not flip isEmpty");
+    assertEquals(0, snap.size());
+    assertEquals(PerasWeightSnapshot.EMPTY, snap);
+    assertEquals(PerasWeightSnapshot.EMPTY.fingerprint(), snap.fingerprint());
+    assertTrue(PerasWeightSnapshot.EMPTY.addBoosted(PerasBoostedBlock.origin(), 0L).isEmpty());
+  }
+
+  @Test
+  void negativeWeightIsRejectedAndOverflowSaturates() {
+    org.junit.jupiter.api.Assertions.assertThrows(
+        IllegalArgumentException.class, () -> PerasWeightSnapshot.EMPTY.add(pt(1, "x"), -1L));
+    org.junit.jupiter.api.Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> PerasWeightSnapshot.EMPTY.addBoosted(PerasBoostedBlock.origin(), -5L));
+    PerasWeightSnapshot snap =
+        PerasWeightSnapshot.EMPTY.add(pt(1, "x"), Long.MAX_VALUE).add(pt(1, "x"), 1L);
+    assertEquals(Long.MAX_VALUE, snap.weightOf(pt(1, "x")), "duplicate sum saturates, never wraps");
+    PerasWeightSnapshot origin =
+        PerasWeightSnapshot.EMPTY
+            .addBoosted(PerasBoostedBlock.origin(), Long.MAX_VALUE)
+            .addBoosted(PerasBoostedBlock.origin(), 7L);
+    assertEquals(Long.MAX_VALUE, origin.weightOf(PerasBoostedBlock.origin()));
+    assertEquals(
+        Long.MAX_VALUE,
+        snap.totalBoostOnFragment(java.util.List.of(pt(1, "x"), pt(1, "x"))),
+        "fragment sum saturates");
+  }
+
+  @Test
   void hashLengthIsEnforced() {
     org.junit.jupiter.api.Assertions.assertThrows(
         IllegalArgumentException.class, () -> PerasWeightSnapshot.EMPTY.add(1L, new byte[31], 1L));
+    org.junit.jupiter.api.Assertions.assertThrows(
+        IllegalArgumentException.class, () -> PerasWeightSnapshot.EMPTY.add(1L, new byte[31], 0L));
   }
 }

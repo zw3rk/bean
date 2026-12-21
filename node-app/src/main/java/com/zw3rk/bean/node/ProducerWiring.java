@@ -36,7 +36,6 @@ import com.zw3rk.bean.ledger.conway.CertStateSource;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
-import com.zw3rk.bean.ledger.conway.TickedLedgerView;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Mempool;
@@ -46,6 +45,7 @@ import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.RawTx;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
+import com.zw3rk.bean.ledger.conway.TickedLedgerView;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.network.mux.NodeFatal;
@@ -876,6 +876,30 @@ public final class ProducerWiring {
       long waitMs,
       com.zw3rk.bean.node.forge.ForgePendingWait.Stats stats,
       boolean innerWaitsForGap) {
+    return pendingWaitGatePerPool(
+        inner,
+        chainDb,
+        candidate,
+        slotRemainingNanos,
+        buildNanos,
+        readiness,
+        waitMs,
+        stats,
+        innerWaitsForGap,
+        null);
+  }
+
+  static java.util.function.Supplier<ForgeLoop.ForgeableGate> pendingWaitGatePerPool(
+      ForgeLoop.ForgeableGate inner,
+      ChainDb chainDb,
+      java.util.function.Supplier<ForgeSyncGate.BestCandidateTip> candidate,
+      java.util.function.LongUnaryOperator slotRemainingNanos,
+      java.util.function.LongSupplier buildNanos,
+      com.zw3rk.bean.node.forge.ForgePendingWait.Readiness readiness,
+      long waitMs,
+      com.zw3rk.bean.node.forge.ForgePendingWait.Stats stats,
+      boolean innerWaitsForGap,
+      java.util.function.Supplier<ForgeSyncGate.WeightedBoosts> weightedBoosts) {
     return () ->
         com.zw3rk.bean.node.forge.ForgePendingWait.wrap(
             inner,
@@ -886,7 +910,8 @@ public final class ProducerWiring {
             readiness,
             waitMs,
             stats,
-            innerWaitsForGap);
+            innerWaitsForGap,
+            weightedBoosts);
   }
 
   /**
@@ -2958,8 +2983,8 @@ public final class ProducerWiring {
 
   /**
    * P2-B: the outcome of a successful speculative {@code TICK}: the parent state ticked across the
-   * boundary, the candidates with governance transactions (and their descendants) withheld, and
-   * the reward-account view the re-check packs against.
+   * boundary, the candidates with governance transactions (and their descendants) withheld, and the
+   * reward-account view the re-check packs against.
    */
   record SpeculativeTickOutcome(
       Mempool.ForgeValidationState parentState,
@@ -2968,11 +2993,10 @@ public final class ProducerWiring {
 
   /**
    * P2-B: attempt a speculative {@code TICK} for {@code slot}. Returns null when any check fails
-   * (the caller falls through to the exact NDC-B22 empty-body path): the source is empty, the
-   * view is for another epoch, or the boundary carries governance inputs without an outcome.
-   * Never weakens a ledger check: governance proposals, votes and governance/DRep/committee
-   * certificates are withheld (the view carries no ticked {@code GovState}), with their UTxO
-   * descendants.
+   * (the caller falls through to the exact NDC-B22 empty-body path): the source is empty, the view
+   * is for another epoch, or the boundary carries governance inputs without an outcome. Never
+   * weakens a ledger check: governance proposals, votes and governance/DRep/committee certificates
+   * are withheld (the view carries no ticked {@code GovState}), with their UTxO descendants.
    */
   static SpeculativeTickOutcome trySpeculativeTick(
       long slot,
@@ -3062,8 +3086,7 @@ public final class ProducerWiring {
       java.util.List<Mempool.Tx> filtered =
           withheld.isEmpty()
               ? safe
-              : withholdDescendantsOfWithheld(
-                  withheld, safe, slot, ForgeTelemetrySink.DIRECT);
+              : withholdDescendantsOfWithheld(withheld, safe, slot, ForgeTelemetrySink.DIRECT);
       return new SpeculativeTickOutcome(
           tickedState, List.copyOf(filtered), fixedRewardAccounts(view.accounts()));
     } catch (RuntimeException failed) {
@@ -3074,8 +3097,8 @@ public final class ProducerWiring {
   /**
    * P2-B: whether {@code mt} carries anything the ticked view cannot judge: a governance vote or
    * proposal, or a governance/DRep/committee certificate. The view carries no ticked {@code
-   * GovState}, so these are conservatively withheld (never weakened). Transfers, withdrawals,
-   * stake registration/de-registration/delegation and pool registration/retirement all pack.
+   * GovState}, so these are conservatively withheld (never weakened). Transfers, withdrawals, stake
+   * registration/de-registration/delegation and pool registration/retirement all pack.
    */
   static boolean carriesGovernanceForSpeculativeTick(Mempool.Tx mt) {
     for (com.zw3rk.bean.ledger.conway.TxLevelProjection.TxLevel level : mt.levels()) {
@@ -3477,36 +3500,36 @@ public final class ProducerWiring {
             }
             if (!speculated) {
               ctx.ebOut().set(List.of());
-            long emptied = mempool.registrationRefusals().noteBoundaryEmptyBody();
-            ctx.defer(
-                s ->
-                    consecutiveEpochUnknown.set(
-                        0L)); // a different empty body: ends an epoch-unknown run
-            final long forgeEpochNow = parentState.forgeEpoch();
-            final long ledgerEpochNow = parentState.ledgerEpoch();
-            final int heldNow = held;
-            boolean repeat = lastBoundaryEmpty.getAndSet(ledgerEpochNow) == ledgerEpochNow;
-            sink.submit(
-                () ->
-                    LOG.log(
-                        repeat ? System.Logger.Level.WARNING : System.Logger.Level.INFO,
-                        String.format(
-                            "⚒️  "
-                                + ForgeEmptyBodyStatus.LOG_TAG
-                                + " slot %d is in epoch %d but the ledger has only reached epoch"
-                                + " %d: forging an EMPTY body; %d held tx(s) stay in the mempool"
-                                + " and are re-judged after the boundary; no EB announced (NDC-B22,"
-                                + " boundaryEmpty=%d)%s",
-                            slot,
-                            forgeEpochNow,
-                            ledgerEpochNow,
-                            heldNow,
-                            emptied,
-                            repeat
-                                ? " — SECOND consecutive empty body for the same ledger epoch:"
-                                    + " bean's own crossing block did not advance the ledger"
-                                    + " (displaced by a reorg, or the SIGMA sink is not folding)"
-                                : "")));
+              long emptied = mempool.registrationRefusals().noteBoundaryEmptyBody();
+              ctx.defer(
+                  s ->
+                      consecutiveEpochUnknown.set(
+                          0L)); // a different empty body: ends an epoch-unknown run
+              final long forgeEpochNow = parentState.forgeEpoch();
+              final long ledgerEpochNow = parentState.ledgerEpoch();
+              final int heldNow = held;
+              boolean repeat = lastBoundaryEmpty.getAndSet(ledgerEpochNow) == ledgerEpochNow;
+              sink.submit(
+                  () ->
+                      LOG.log(
+                          repeat ? System.Logger.Level.WARNING : System.Logger.Level.INFO,
+                          String.format(
+                              "⚒️  "
+                                  + ForgeEmptyBodyStatus.LOG_TAG
+                                  + " slot %d is in epoch %d but the ledger has only reached epoch"
+                                  + " %d: forging an EMPTY body; %d held tx(s) stay in the mempool"
+                                  + " and are re-judged after the boundary; no EB announced"
+                                  + " (NDC-B22, boundaryEmpty=%d)%s",
+                              slot,
+                              forgeEpochNow,
+                              ledgerEpochNow,
+                              heldNow,
+                              emptied,
+                              repeat
+                                  ? " — SECOND consecutive empty body for the same ledger epoch:"
+                                      + " bean's own crossing block did not advance the ledger"
+                                      + " (displaced by a reorg, or the SIGMA sink is not folding)"
+                                  : "")));
               submitForgeBodyTelemetry(ctx, slot, true, held, 0, 0, 0, false, mempool);
               return List.of();
             }
@@ -4338,11 +4361,10 @@ public final class ProducerWiring {
   }
 
   /**
-   * The major the forge actually forges at: the birth-era floor when one is armed (birth wins
-   * shape — a Conway birth stamped 12 still forges the Conway arm), else the forge stamp. Sizing
-   * the pack for the stamp over-reserves on a stamped-12 Conway birth (harmless — {@code
-   * maxBlockBodySize} refuses the overshoot — but a lost slot), so both pack call sites resolve
-   * through here.
+   * The major the forge actually forges at: the birth-era floor when one is armed (birth wins shape
+   * — a Conway birth stamped 12 still forges the Conway arm), else the forge stamp. Sizing the pack
+   * for the stamp over-reserves on a stamped-12 Conway birth (harmless — {@code maxBlockBodySize}
+   * refuses the overshoot — but a lost slot), so both pack call sites resolve through here.
    */
   static int forgeEraMajor(
       int stampMajor, com.zw3rk.bean.ledger.conway.Mempool.ForgeValidationState state) {
@@ -4683,6 +4705,9 @@ public final class ProducerWiring {
           // decide by total weight at ANY heights; inactive ⇒ legacy height + equal-height VRF.
           ForgeSyncGate.WeightedBoosts boosts =
               weightedBoosts == null ? null : weightedBoosts.get();
+          if (boosts != null) {
+            boosts = boosts.forTip(tip.map(b -> b.hash()).orElse(null));
+          }
           boolean forkChoiceOk;
           if (boosts != null
               && boosts.active()
@@ -4743,13 +4768,31 @@ public final class ProducerWiring {
                       java.util.Locale.ROOT,
                       "%.4g",
                       ForgeSyncGate.noBlockProbability(lag, activeSlotsPerSecond));
+          boolean weightedAhead =
+              boosts != null
+                  && boosts.active()
+                  && tipBlk != Long.MIN_VALUE
+                  && bestCandidate != null
+                  && bestCandidate.get() != null;
+          long weightedPeerAheadBlocks = Long.MIN_VALUE;
+          if (weightedAhead) {
+            long ourTotalW = ForgeSyncGate.saturatingAdd(tipBlk, boosts.ourBoost());
+            long candTotalW =
+                ForgeSyncGate.saturatingAdd(
+                    bestCandidate.get().view().blockNo(), boosts.candBoost());
+            weightedPeerAheadBlocks = candTotalW - ourTotalW;
+          }
           boolean peerTipAhead =
-              bestCandidateBlockNo != Long.MIN_VALUE
-                  && (tipBlk == Long.MIN_VALUE || tipBlk < bestCandidateBlockNo);
+              weightedAhead
+                  ? weightedPeerAheadBlocks > 0
+                  : bestCandidateBlockNo != Long.MIN_VALUE
+                      && (tipBlk == Long.MIN_VALUE || tipBlk < bestCandidateBlockNo);
           long peerAheadBlocks =
-              (tipBlk == Long.MIN_VALUE || bestCandidateBlockNo == Long.MIN_VALUE)
-                  ? Long.MIN_VALUE
-                  : bestCandidateBlockNo - tipBlk;
+              weightedAhead
+                  ? weightedPeerAheadBlocks
+                  : (tipBlk == Long.MIN_VALUE || bestCandidateBlockNo == Long.MIN_VALUE)
+                      ? Long.MIN_VALUE
+                      : bestCandidateBlockNo - tipBlk;
           String peerAheadStr =
               peerAheadBlocks == Long.MIN_VALUE ? "n/a" : Long.toString(peerAheadBlocks);
           LOG.log(
@@ -5318,7 +5361,8 @@ public final class ProducerWiring {
                   // fired.
                   String forgeDist = latency.formatLifetime("forge");
                   if (!forgeDist.isEmpty()) {
-                    LOG.log(System.Logger.Level.INFO, String.format("📈 forge[life] %s", forgeDist));
+                    LOG.log(
+                        System.Logger.Level.INFO, String.format("📈 forge[life] %s", forgeDist));
                   }
                 } catch (RuntimeException telemetryFailure) {
                   LOG.log(
@@ -5350,7 +5394,8 @@ public final class ProducerWiring {
     // MultiPeerSelection with ChainOrder.conway()), so the forge gate's equal-height VRF tiebreak
     // and fork choice can never disagree. Immutable — shared freely across the forge threads.
     final ChainOrder forgeChainOrder = ChainOrder.conway();
-    // -Dcardano.bean.forge.waitForPendingMs (default 400; 0 = off): at a led slot wait that long for
+    // -Dcardano.bean.forge.waitForPendingMs (default 400; 0 = off): at a led slot wait that long
+    // for
     // a validated-but-unadopted block, then forge on the newest tip. Since vetoge2 one above
     // never skips the slot (fair slot battle) with the wait on or off; two or more above still
     // skips (TIP_TOO_STALE) either way.
@@ -5431,7 +5476,9 @@ public final class ProducerWiring {
                     // Peras P2 AUDIT: the legacyForgeSkip above compared raw blockNo
                     // (onBestValidatedChain height shortcut + behindNetworkByHeight). The
                     // weighted overload compares total weight when boosts are active.
-                    weightedBoosts != null ? weightedBoosts.get() : null);
+                    weightedBoosts != null
+                        ? weightedBoosts.get().forTip(chainDb.tip().map(b -> b.hash()).orElse(null))
+                        : null);
             if (skip == ForgeSyncGate.LegacySkip.BEHIND_NETWORK) {
               long netTip = Math.min(networkTipSlot.getAsLong(), wallClockSlot);
               long w = lastSyncWarnSlot.get();
@@ -5723,7 +5770,10 @@ public final class ProducerWiring {
                       () ->
                           chainDb
                               .tip()
-                              .map(b -> new LateForgeSpinner.TipView(b.slotNo(), b.blockNo()))
+                              .map(
+                                  b ->
+                                      new LateForgeSpinner.TipView(
+                                          b.slotNo(), b.blockNo(), b.hash()))
                               .orElse(LateForgeSpinner.TipView.NONE),
                       bestCandidateBlockNo,
                       following,
@@ -5858,7 +5908,8 @@ public final class ProducerWiring {
             mempoolReadiness(mempool),
             pendingWaitMs,
             PENDING_WAIT_STATS,
-            forgeVetoMode == NodeConfig.ForgeVetoMode.ENFORCE);
+            forgeVetoMode == NodeConfig.ForgeVetoMode.ENFORCE,
+            weightedBoosts);
     if (pendingWaitMs > 0 && PENDING_WAIT_METRICS.compareAndSet(false, true)) {
       com.zw3rk.bean.node.perf.MetricsSections.shared()
           .register("forge-pending-wait", PENDING_WAIT_STATS::prometheus);

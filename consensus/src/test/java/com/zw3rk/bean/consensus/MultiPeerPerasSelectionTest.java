@@ -60,7 +60,9 @@ final class MultiPeerPerasSelectionTest {
       FragmentPoint anchor, java.util.List<FragmentPoint> pts, int issuer, int vrf) {
     var tip = pts.get(pts.size() - 1);
     return AnchoredFragmentView.anchoredAt(
-        anchor, pts, new SelectView(tip.blockNo(), tip.slot(), filled(28, issuer), 0, filled(64, vrf)));
+        anchor,
+        pts,
+        new SelectView(tip.blockNo(), tip.slot(), filled(28, issuer), 0, filled(64, vrf)));
   }
 
   private static final FragmentPoint ANCHOR = pt(100, 100, 1);
@@ -69,16 +71,19 @@ final class MultiPeerPerasSelectionTest {
   void certArrivalWakesReevaluationAndAdoptsShorterBoostedFork() {
     // Peer A holds a SHORTER competing fragment (2 blocks vs our 5). Initially rejected.
     var oursPts =
-        java.util.List.of(pt(101, 101, 11), pt(102, 102, 12), pt(103, 103, 13), pt(104, 104, 14), pt(105, 105, 15));
+        java.util.List.of(
+            pt(101, 101, 11),
+            pt(102, 102, 12),
+            pt(103, 103, 13),
+            pt(104, 104, 14),
+            pt(105, 105, 15));
     var candPts = java.util.List.of(pt(101, 101, 21), pt(102, 102, 22));
     AnchoredFragmentView ours = frag(ANCHOR, oursPts, 0xA0, 0x10);
     AnchoredFragmentView cand = frag(ANCHOR, candPts, 0xB0, 0xFF);
     Map<String, AnchoredFragmentView> candidates = Map.of("peerA", cand);
 
-    AtomicReference<PerasWeightSnapshot> live =
-        new AtomicReference<>(PerasWeightSnapshot.EMPTY);
-    MultiPeerSelection selection =
-        new MultiPeerSelection(ChainOrder.conway(), false, live::get);
+    AtomicReference<PerasWeightSnapshot> live = new AtomicReference<>(PerasWeightSnapshot.EMPTY);
+    MultiPeerSelection selection = new MultiPeerSelection(ChainOrder.conway(), false, live::get);
     assertTrue(
         selection.bestPeerWeighted(ours, candidates, 2160).isEmpty(),
         "pre-cert: shorter unboosted candidate is rejected (legacy length rule)");
@@ -99,15 +104,20 @@ final class MultiPeerPerasSelectionTest {
     // Producer abandon ON. Ours boosted heavier at EQUAL height; candidate equal height lighter.
     FragmentPoint oursTipPt = pt(105, 105, 15);
     var oursPts =
-        java.util.List.of(pt(101, 101, 11), pt(102, 102, 12), pt(103, 103, 13), pt(104, 104, 14), oursTipPt);
+        java.util.List.of(
+            pt(101, 101, 11), pt(102, 102, 12), pt(103, 103, 13), pt(104, 104, 14), oursTipPt);
     var candPts =
-        java.util.List.of(pt(101, 101, 21), pt(102, 102, 22), pt(103, 103, 23), pt(104, 104, 24), pt(106, 105, 25));
+        java.util.List.of(
+            pt(101, 101, 21),
+            pt(102, 102, 22),
+            pt(103, 103, 23),
+            pt(104, 104, 24),
+            pt(106, 105, 25));
     AnchoredFragmentView ours = frag(ANCHOR, oursPts, 0xA0, 0x80);
     AnchoredFragmentView cand = frag(ANCHOR, candPts, 0xB0, 0x90);
     PerasWeightSnapshot snap =
         PerasWeightSnapshot.EMPTY.add(oursTipPt.slot(), oursTipPt.hash(), 10L);
-    MultiPeerSelection producer =
-        new MultiPeerSelection(ChainOrder.conway(), true, () -> snap);
+    MultiPeerSelection producer = new MultiPeerSelection(ChainOrder.conway(), true, () -> snap);
     assertTrue(
         producer.bestPeerWeighted(ours, Map.of("peerA", cand), 2160).isEmpty(),
         "abandon must not drop our heavier boosted tip for a lighter equal-height sibling");
@@ -132,12 +142,15 @@ final class MultiPeerPerasSelectionTest {
     AnchoredFragmentView cand = frag(ANCHOR, candPts, 0xB0, 0x01); // smaller VRF, later slot
     PerasWeightSnapshot snap =
         PerasWeightSnapshot.EMPTY.add(oursTipPt.slot(), oursTipPt.hash(), 5L);
-    MultiPeerSelection producer =
-        new MultiPeerSelection(ChainOrder.conway(), true, () -> snap);
+    MultiPeerSelection producer = new MultiPeerSelection(ChainOrder.conway(), true, () -> snap);
     assertTrue(
         producer
             .bestPeerWeighted(
-                ours, Map.of("peerA", cand), 2160, MultiPeerSelection.CrossingRejoinMode.ENFORCE, null)
+                ours,
+                Map.of("peerA", cand),
+                2160,
+                MultiPeerSelection.CrossingRejoinMode.ENFORCE,
+                null)
             .isEmpty(),
         "crossing rejoin must not override a heavier boosted fork");
   }
@@ -166,8 +179,7 @@ final class MultiPeerPerasSelectionTest {
     // Candidate heavier (boost 20): re-anchor onto it despite shorter height.
     PerasWeightSnapshot heavySnap =
         PerasWeightSnapshot.EMPTY.add(candTip.slot(), candTip.hash(), 20L);
-    MultiPeerSelection heavy =
-        new MultiPeerSelection(ChainOrder.conway(), true, () -> heavySnap);
+    MultiPeerSelection heavy = new MultiPeerSelection(ChainOrder.conway(), true, () -> heavySnap);
     var decision =
         heavy.staleForkReanchorWeighted(
             ours, Map.of("peerA", cand), wallClock, maxBehind, drought, droughtWindow);
@@ -209,14 +221,14 @@ final class MultiPeerPerasSelectionTest {
   void weightedWinnerOutranksLongerUnboostedPeer() {
     var oursPts = java.util.List.of(pt(101, 101, 111));
     var longPts =
-        java.util.List.of(pt(101, 101, 121), pt(102, 102, 122), pt(103, 103, 123), pt(104, 104, 124));
+        java.util.List.of(
+            pt(101, 101, 121), pt(102, 102, 122), pt(103, 103, 123), pt(104, 104, 124));
     var boostedPts = java.util.List.of(pt(101, 101, 131));
     FragmentPoint boostedTip = boostedPts.get(0);
     AnchoredFragmentView ours = frag(ANCHOR, oursPts, 0xA0, 0x10);
     PerasWeightSnapshot snap =
         PerasWeightSnapshot.EMPTY.add(boostedTip.slot(), boostedTip.hash(), 10L);
-    MultiPeerSelection selection =
-        new MultiPeerSelection(ChainOrder.conway(), false, () -> snap);
+    MultiPeerSelection selection = new MultiPeerSelection(ChainOrder.conway(), false, () -> snap);
     Map<String, AnchoredFragmentView> candidates =
         Map.of(
             "longPeer",
@@ -227,5 +239,102 @@ final class MultiPeerPerasSelectionTest {
         Optional.of("boostedPeer"),
         selection.bestPeerWeighted(ours, candidates, 2160),
         "1 + boost 10 = 11 beats the longer unboosted 4-block fork");
+  }
+
+  @Test
+  void pureFollowerRefusesForkDeeperThanKEvenWhenHeavier() {
+    // CRITICAL-2/CON-22: k=2, ours suffix 3 (=k+1), candidate forks at the anchor with 4 boosted
+    // blocks. Legacy raw-blockNo would adopt it; weighted must refuse on BOTH policies.
+    FragmentPoint anchor = pt(100, 100, 501);
+    var oursPts = java.util.List.of(pt(101, 101, 511), pt(102, 102, 512), pt(103, 103, 513));
+    var candPts =
+        java.util.List.of(
+            pt(101, 101, 521), pt(102, 102, 522), pt(103, 103, 523), pt(104, 104, 524));
+    FragmentPoint candTip = candPts.get(candPts.size() - 1);
+    AnchoredFragmentView ours = frag(anchor, oursPts, 0xA0, 0x10);
+    AnchoredFragmentView cand = frag(anchor, candPts, 0xB0, 0xFF);
+    PerasWeightSnapshot snap =
+        PerasWeightSnapshot.EMPTY.add(candTip.slot(), candTip.hash(), 1_000L);
+    MultiPeerSelection follower = new MultiPeerSelection(ChainOrder.conway(), false, () -> snap);
+    assertTrue(
+        follower.bestPeerWeighted(ours, Map.of("peerA", cand), 2).isEmpty(),
+        "pure follower: >k fork refused despite shorter+heavier");
+    MultiPeerSelection producer = new MultiPeerSelection(ChainOrder.conway(), true, () -> snap);
+    assertTrue(
+        producer.bestPeerWeighted(ours, Map.of("peerA", cand), 2).isEmpty(),
+        "producer: abandon/crossing never resurrect a >k fork");
+  }
+
+  @Test
+  void pureFollowerEqualWeightKeepsOursOnWorseVrfCandidate() {
+    // CRITICAL-2: equal total weight (ours 104+1, cand 105+0), cand worse VRF in-window.
+    // Legacy raw-blockNo (105 > 104) would switch; weighted pure follower must keep ours.
+    FragmentPoint anchor = pt(100, 100, 601);
+    var oursPts =
+        java.util.List.of(
+            pt(197, 101, 611), pt(198, 102, 612), pt(199, 103, 613), pt(200, 104, 614));
+    var candPts =
+        java.util.List.of(
+            pt(197, 101, 621),
+            pt(198, 102, 622),
+            pt(199, 103, 623),
+            pt(200, 104, 624),
+            pt(201, 105, 625));
+    FragmentPoint oursTip = oursPts.get(oursPts.size() - 1);
+    AnchoredFragmentView ours = frag(anchor, oursPts, 0xA0, 0x10);
+    AnchoredFragmentView cand = frag(anchor, candPts, 0xB0, 0xFF);
+    PerasWeightSnapshot snap = PerasWeightSnapshot.EMPTY.add(oursTip.slot(), oursTip.hash(), 1L);
+    MultiPeerSelection follower = new MultiPeerSelection(ChainOrder.conway(), false, () -> snap);
+    assertTrue(
+        follower.bestPeerWeighted(ours, Map.of("peerA", cand), 2160).isEmpty(),
+        "equal weight + worse VRF: pure follower keeps ours (no legacy fallback)");
+  }
+
+  @Test
+  void producerEqualWeightAbandonFiresOverNormalizedPair() {
+    // CRITICAL-2 phase 2b: same equal-weight fixture on the producer path — the in-window
+    // equal-weight competing branch IS abandoned to, directly over the normalized pair.
+    FragmentPoint anchor = pt(100, 100, 701);
+    var oursPts =
+        java.util.List.of(
+            pt(197, 101, 711), pt(198, 102, 712), pt(199, 103, 713), pt(200, 104, 714));
+    var candPts =
+        java.util.List.of(
+            pt(197, 101, 721),
+            pt(198, 102, 722),
+            pt(199, 103, 723),
+            pt(200, 104, 724),
+            pt(201, 105, 725));
+    FragmentPoint oursTip = oursPts.get(oursPts.size() - 1);
+    AnchoredFragmentView ours = frag(anchor, oursPts, 0xA0, 0x10);
+    AnchoredFragmentView cand = frag(anchor, candPts, 0xB0, 0xFF);
+    PerasWeightSnapshot snap = PerasWeightSnapshot.EMPTY.add(oursTip.slot(), oursTip.hash(), 1L);
+    MultiPeerSelection producer = new MultiPeerSelection(ChainOrder.conway(), true, () -> snap);
+    assertEquals(
+        Optional.of("peerA"),
+        producer.bestPeerWeighted(ours, Map.of("peerA", cand), 2160),
+        "producer equal-weight abandon fires (strictly equal normalized totals, within k)");
+  }
+
+  @Test
+  void staleForkWeightedRespectsKAndUnboostedEscape() {
+    // MEDIUM-2: (i) >k candidate refused by the k overload; (ii) unboosted stale fork escapes
+    // to a fresher LIGHTER network chain when an unrelated boost makes the snapshot non-empty.
+    FragmentPoint anchor = pt(100, 100, 801);
+    var oursPts = java.util.List.of(pt(205, 105, 811), pt(210, 110, 812));
+    var candPts = java.util.List.of(pt(498, 101, 821), pt(500, 103, 822));
+    AnchoredFragmentView ours = frag(anchor, oursPts, 0xA0, 0x10);
+    AnchoredFragmentView cand = frag(anchor, candPts, 0xB0, 0xFF);
+    // Unrelated boost on the anchor point: snapshot non-empty, both suffix boosts zero.
+    PerasWeightSnapshot snap = PerasWeightSnapshot.EMPTY.add(anchor.slot(), anchor.hash(), 3L);
+    MultiPeerSelection sel = new MultiPeerSelection(ChainOrder.conway(), true, () -> snap);
+    assertTrue(
+        sel.staleForkReanchorWeighted(ours, Map.of("peerA", cand), 1000, 100, 60_000, 10_000, 2160)
+            .isPresent(),
+        "unboosted stale fork + fresher lighter candidate: legacy escape preserved");
+    assertTrue(
+        sel.staleForkReanchorWeighted(ours, Map.of("peerA", cand), 1000, 100, 60_000, 10_000, 1)
+            .isEmpty(),
+        "k=1: rollback of our 2-block suffix refused (CON-22)");
   }
 }

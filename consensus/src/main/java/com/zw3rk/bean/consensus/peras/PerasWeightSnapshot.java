@@ -16,6 +16,8 @@
  */
 package com.zw3rk.bean.consensus.peras;
 
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.NavigableMap;
@@ -34,25 +36,25 @@ import java.util.TreeMap;
  *       (<>)} over the {@code Sum Word64} monoid — multiple certs boosting the same block
  *       accumulate; distinct blocks along a chain each carry their own entry and sum over a
  *       fragment).
- *   <li>{@link #pruneAtOrBefore(long)} drops points with slot <em>strictly below</em> the given
- *       slot (upstream {@code prunePerasWeightSnapshot} drops {@code pointSlot < slot}; a point
- *       AT the immutable tip slot is kept — the spec's "prune strictly at the settled tip" means
- *       never prune a point that is still adoptable, i.e. callers pass the settled tip slot and
- *       points at that slot survive).
+ *   <li>{@link #pruneStrictlyBefore(long)} drops points with slot <em>strictly below</em> the given
+ *       slot (upstream {@code prunePerasWeightSnapshot} drops {@code pointSlot < slot}; a point AT
+ *       the immutable tip slot is kept — the spec's "prune strictly at the settled tip" means never
+ *       prune a point that is still adoptable, i.e. callers pass the settled tip slot and points at
+ *       that slot survive).
  *   <li>The {@code Origin} (genesis) boosted block is a distinct key, mirroring upstream {@code
  *       GenesisPoint}.
  * </ul>
  *
- * <p>Immutability: {@link #add} / {@link #pruneAtOrBefore} return new snapshots; the backing map
- * is an unmodifiable sorted copy. Safe for lock-free publication to {@code MultiPeerFollower} /
+ * <p>Immutability: {@link #add} / {@link #pruneStrictlyBefore} return new snapshots; the backing
+ * map is an unmodifiable sorted copy. Safe for lock-free publication to {@code MultiPeerFollower} /
  * {@code MultiPeerSelection} / {@code ForgeSyncGate} readers.
  *
- * <p>{@link #fingerprint()} is a content hash (FNV-1a 64 over the canonical sorted entries, mixed
- * with the entry count) — cheap change detection for the out-of-band cert wakeup: the fingerprint
- * changes iff the content changes, and {@link #EMPTY} has a fixed fingerprint that no non-empty
- * snapshot produced by {@link #add} can collide with in practice (the count mix-in separates
- * them). Weights are stored as raw unsigned {@code long}s (upstream {@code Word64}); addition
- * wraps modulo 2<sup>64</sup>, matching {@code PerasWeight.plus}.
+ * <p>{@link #fingerprint()} is a content hash (SHA-256 over the canonical sorted entries, truncated
+ * to 64 bits) — cheap change detection for the out-of-band cert wakeup. Weights are stored as
+ * non-negative {@code long}s; addition saturates at {@link Long#MAX_VALUE} (never wraps negative or
+ * modulo 2<sup>64</sup>), and {@code add(..., 0)} is a no-op. ABA (add then prune back to identical
+ * content) is distinguished by the follower's monotonic wake generation, not by this content
+ * fingerprint.
  */
 public final class PerasWeightSnapshot {
 
@@ -96,32 +98,60 @@ public final class PerasWeightSnapshot {
   }
 
   private static long computeFingerprint(NavigableMap<Key, Long> boosts, long originBoost) {
-    // FNV-1a 64-bit over a canonical encoding: entry count, origin boost, then each
-    // (slot, hash, weight) in sorted order. Deterministic across JVMs (no hashCode()).
-    long h = 0xcbf29ce484222325L;
-    h = mix(h, boosts.size());
-    h = mix(h, originBoost);
-    for (Map.Entry<Key, Long> e : boosts.entrySet()) {
-      h = mix(h, e.getKey().slot());
-      for (byte b : e.getKey().hash()) {
-        h ^= (b & 0xffL);
-        h *= 0x100000001b3L;
+    // SHA-256 over a canonical encoding (entry count, origin boost, then each
+    // (slot, hash, weight) in sorted order), truncated to the first 8 bytes. Content-addressed:
+    // insertion order never affects it. Deterministic across JVMs.
+    try {
+      MessageDigest digest = MessageDigest.getInstance("SHA-256");
+      digest.update(longBytes(boosts.size()));
+      digest.update(longBytes(originBoost));
+      for (Map.Entry<Key, Long> e : boosts.entrySet()) {
+        digest.update(longBytes(e.getKey().slot()));
+        digest.update(e.getKey().hash());
+        digest.update(longBytes(e.getValue()));
       }
-      h = mix(h, e.getValue());
+      byte[] out = digest.digest();
+      long h = 0L;
+      for (int i = 0; i < 8; i++) {
+        h = (h << 8) | (out[i] & 0xffL);
+      }
+      return h;
+    } catch (NoSuchAlgorithmException e) {
+      throw new IllegalStateException("SHA-256 unavailable", e);
     }
-    return h;
   }
 
-  private static long mix(long h, long v) {
-    // Fold all 8 bytes (FNV-1a per byte) so adjacent weights/slots cannot alias trivially.
-    for (int i = 0; i < 8; i++) {
-      h ^= (v >>> (8 * i)) & 0xffL;
-      h *= 0x100000001b3L;
+  private static byte[] longBytes(long v) {
+    byte[] b = new byte[8];
+    for (int i = 7; i >= 0; i--) {
+      b[i] = (byte) v;
+      v >>>= 8;
     }
-    return h;
+    return b;
   }
 
-  /** Build a snapshot from boosted points (duplicate points sum, upstream {@code mkPerasWeightSnapshot}). */
+  /**
+   * Saturating addition at {@link Long#MAX_VALUE} (negative results clamp to {@link
+   * Long#MIN_VALUE}).
+   */
+  public static long saturatingAdd(long a, long b) {
+    long r = a + b;
+    if (((a ^ r) & (b ^ r)) < 0) {
+      return a < 0 ? Long.MIN_VALUE : Long.MAX_VALUE;
+    }
+    return r;
+  }
+
+  private static void requireNonNegativeWeight(long weight) {
+    if (weight < 0) {
+      throw new IllegalArgumentException("Peras weight must be non-negative, got " + weight);
+    }
+  }
+
+  /**
+   * Build a snapshot from boosted points (duplicate points sum, upstream {@code
+   * mkPerasWeightSnapshot}).
+   */
   public static PerasWeightSnapshot of(Map<PerasBoostedBlock.Point, Long> points) {
     Objects.requireNonNull(points, "points");
     PerasWeightSnapshot snapshot = EMPTY;
@@ -131,7 +161,9 @@ public final class PerasWeightSnapshot {
     return snapshot;
   }
 
-  /** Build a snapshot from {@link PerasBoostedBlock}s (Origin entries sum into the origin boost). */
+  /**
+   * Build a snapshot from {@link PerasBoostedBlock}s (Origin entries sum into the origin boost).
+   */
   public static PerasWeightSnapshot ofBoosted(Map<PerasBoostedBlock, Long> boosted) {
     Objects.requireNonNull(boosted, "boosted");
     PerasWeightSnapshot snapshot = EMPTY;
@@ -141,18 +173,33 @@ public final class PerasWeightSnapshot {
     return snapshot;
   }
 
-  /** A new snapshot with {@code weight} added on top of any existing boost at {@code (slot, hash)}. */
+  /**
+   * A new snapshot with {@code weight} added on top of any existing boost at {@code (slot, hash)}.
+   */
   public PerasWeightSnapshot add(long slot, byte[] hash, long weight) {
+    // Validate the hash length first (via Key), then a zero weight is a pure no-op.
+    Key key = new Key(slot, hash);
+    requireNonNegativeWeight(weight);
+    if (weight == 0L) {
+      return this;
+    }
     TreeMap<Key, Long> copy = new TreeMap<>(boosts);
-    copy.merge(new Key(slot, hash), weight, Long::sum);
+    copy.merge(key, weight, PerasWeightSnapshot::saturatingAdd);
     return new PerasWeightSnapshot(copy, originBoost);
   }
 
-  /** A new snapshot with {@code weight} added for a {@link PerasBoostedBlock} (Origin sums separately). */
+  /**
+   * A new snapshot with {@code weight} added for a {@link PerasBoostedBlock} (Origin sums
+   * separately).
+   */
   public PerasWeightSnapshot addBoosted(PerasBoostedBlock boosted, long weight) {
     Objects.requireNonNull(boosted, "boosted");
+    requireNonNegativeWeight(weight);
+    if (weight == 0L) {
+      return this;
+    }
     if (boosted.isOrigin()) {
-      return new PerasWeightSnapshot(new TreeMap<>(boosts), originBoost + weight);
+      return new PerasWeightSnapshot(new TreeMap<>(boosts), saturatingAdd(originBoost, weight));
     }
     PerasBoostedBlock.Point point = boosted.point().orElseThrow();
     return add(point.slot(), point.hash(), weight);
@@ -199,7 +246,7 @@ public final class PerasWeightSnapshot {
     }
     long total = 0L;
     for (PerasBoostedBlock.Point point : points) {
-      total += weightOf(point);
+      total = saturatingAdd(total, weightOf(point));
     }
     return total;
   }
@@ -213,13 +260,13 @@ public final class PerasWeightSnapshot {
   }
 
   /**
-   * A new snapshot dropping every point with slot strictly below {@code immutableTipSlot}
-   * (upstream {@code prunePerasWeightSnapshot}: {@code pointSlot < slot} is too old; the Origin
-   * entry, which has no slot, is dropped whenever the snapshot is pruned past genesis — it can
-   * never be adoptable once any block is settled, and keeping it would pin weight forever).
-   * Callers MUST pass {@code ImmutableDb}'s settled tip slot — never an earlier slot.
+   * A new snapshot dropping every point with slot strictly below {@code immutableTipSlot} (upstream
+   * {@code prunePerasWeightSnapshot}: {@code pointSlot < slot} is too old; the Origin entry, which
+   * has no slot, is dropped whenever the snapshot is pruned past genesis — it can never be
+   * adoptable once any block is settled, and keeping it would pin weight forever). Callers MUST
+   * pass {@code ImmutableDb}'s settled tip slot — never an earlier slot.
    */
-  public PerasWeightSnapshot pruneAtOrBefore(long immutableTipSlot) {
+  public PerasWeightSnapshot pruneStrictlyBefore(long immutableTipSlot) {
     TreeMap<Key, Long> kept = new TreeMap<>();
     for (Map.Entry<Key, Long> e : boosts.entrySet()) {
       if (Long.compareUnsigned(e.getKey().slot(), immutableTipSlot) >= 0) {
@@ -235,21 +282,32 @@ public final class PerasWeightSnapshot {
     return new PerasWeightSnapshot(kept, keptOrigin);
   }
 
+  /**
+   * @deprecated renamed to {@link #pruneStrictlyBefore(long)} — behaviour was always
+   *     strictly-before.
+   */
+  @Deprecated
+  public PerasWeightSnapshot pruneAtOrBefore(long immutableTipSlot) {
+    return pruneStrictlyBefore(immutableTipSlot);
+  }
+
   /** Content hash of this snapshot (see class doc) — cheap change detection for wakeups. */
   public long fingerprint() {
     return fingerprint;
   }
 
-  /** The boosted points with weights, sorted by point (upstream {@code perasWeightSnapshotToList}). */
+  /**
+   * The boosted points with weights, sorted by point (upstream {@code perasWeightSnapshotToList});
+   * Origin is excluded (read it via {@link #weightOf(PerasBoostedBlock)}).
+   */
   public Map<PerasBoostedBlock.Point, Long> toMap() {
-    TreeMap<PerasBoostedBlock.Point, Long> out = new TreeMap<>(
-        (a, b) -> {
-          int bySlot = Long.compareUnsigned(a.slot(), b.slot());
-          return bySlot != 0 ? bySlot : Arrays.compareUnsigned(a.hash(), b.hash());
-        });
-    if (originBoost != 0L) {
-      // Origin is exposed via weightOf(origin); toMap carries only real points (documented).
-    }
+    TreeMap<PerasBoostedBlock.Point, Long> out =
+        new TreeMap<>(
+            (a, b) -> {
+              int bySlot = Long.compareUnsigned(a.slot(), b.slot());
+              return bySlot != 0 ? bySlot : Arrays.compareUnsigned(a.hash(), b.hash());
+            });
+    // Origin is exposed via weightOf(origin); toMap carries only real points (documented above).
     for (Map.Entry<Key, Long> e : boosts.entrySet()) {
       out.put(new PerasBoostedBlock.Point(e.getKey().slot(), e.getKey().hash()), e.getValue());
     }

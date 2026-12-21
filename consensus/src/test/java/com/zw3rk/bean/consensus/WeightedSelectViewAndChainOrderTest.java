@@ -36,8 +36,8 @@ import org.junit.jupiter.api.Test;
  * Wave P2: {@link com.zw3rk.bean.consensus.peras.WeightedSelectView} + {@link
  * com.zw3rk.bean.consensus.peras.PerasChainOrder} — the empty-snapshot equivalence fuzz against
  * legacy {@link ChainOrder}, shorter-heavier wins, equal-weight Praos tiebreak, common-anchor
- * normalization (no double-counting across sliding anchors), and the strict length-based {@code
- * k} guard (CON-22: boost never extends the rollback window).
+ * normalization (no double-counting across sliding anchors), and the strict length-based {@code k}
+ * guard (CON-22: boost never extends the rollback window).
  */
 final class WeightedSelectViewAndChainOrderTest {
 
@@ -91,26 +91,19 @@ final class WeightedSelectViewAndChainOrderTest {
       // would fabricate accidental mid-chain intersections the generators don't intend.
       List<FragmentPoint> oursPts = chainAfter(anchor, oursLen, 1_000_000L + trial * 100L, rnd);
       List<FragmentPoint> candPts = chainAfter(anchor, candLen, 2_000_000L + trial * 100L, rnd);
-      AnchoredFragmentView ours =
-          fragment(anchor, oursPts, rnd.nextInt(256), rnd.nextInt(256));
-      AnchoredFragmentView cand =
-          fragment(anchor, candPts, rnd.nextInt(256), rnd.nextInt(256));
+      AnchoredFragmentView ours = fragment(anchor, oursPts, rnd.nextInt(256), rnd.nextInt(256));
+      AnchoredFragmentView cand = fragment(anchor, candPts, rnd.nextInt(256), rnd.nextInt(256));
       var oursView = WeightedSelectView.of(PerasWeightSnapshot.EMPTY, ours).orElseThrow();
       var candView = WeightedSelectView.of(PerasWeightSnapshot.EMPTY, cand).orElseThrow();
-      boolean expected = legacy.preferCandidate(ours.tipView().orElseThrow(), cand.tipView().orElseThrow());
+      boolean expected =
+          legacy.preferCandidate(ours.tipView().orElseThrow(), cand.tipView().orElseThrow());
       boolean actual = weighted.preferCandidate(oursView, candView);
       assertEquals(
           expected,
           actual,
-          "EMPTY fuzz trial "
-              + trial
-              + " oursLen="
-              + oursLen
-              + " candLen="
-              + candLen);
+          "EMPTY fuzz trial " + trial + " oursLen=" + oursLen + " candLen=" + candLen);
       // Fragment-level evaluation (common anchor, within k) agrees too.
-      var decision =
-          weighted.evaluate(PerasWeightSnapshot.EMPTY, ours, cand, 2160);
+      var decision = weighted.evaluate(PerasWeightSnapshot.EMPTY, ours, cand, 2160);
       assertEquals(
           expected
               ? PerasChainOrder.FragmentDecision.PREFER_CANDIDATE
@@ -140,7 +133,12 @@ final class WeightedSelectViewAndChainOrderTest {
     PerasChainOrder weighted = new PerasChainOrder(legacy);
     FragmentPoint anchor = point(100, 10, 7);
     List<FragmentPoint> oursPts =
-        List.of(point(101, 11, 11), point(102, 12, 12), point(103, 13, 13), point(104, 14, 14), point(105, 15, 15));
+        List.of(
+            point(101, 11, 11),
+            point(102, 12, 12),
+            point(103, 13, 13),
+            point(104, 14, 14),
+            point(105, 15, 15));
     List<FragmentPoint> candPts = List.of(point(101, 11, 21), point(102, 12, 22));
     AnchoredFragmentView ours = fragment(anchor, oursPts, 0xA0, 0x10);
     AnchoredFragmentView cand = fragment(anchor, candPts, 0xB0, 0xFF);
@@ -151,8 +149,7 @@ final class WeightedSelectViewAndChainOrderTest {
         PerasChainOrder.FragmentDecision.PREFER_CANDIDATE,
         weighted.evaluate(snap, ours, cand, 2160));
     // Legacy alone refuses the shorter candidate (raw blockNo) — the gap P2 closes.
-    assertFalse(
-        legacy.preferCandidate(ours.tipView().orElseThrow(), cand.tipView().orElseThrow()));
+    assertFalse(legacy.preferCandidate(ours.tipView().orElseThrow(), cand.tipView().orElseThrow()));
   }
 
   @Test
@@ -204,8 +201,7 @@ final class WeightedSelectViewAndChainOrderTest {
     // Equal suffix weights (both blockNo 4, no suffix boosts): tiebreak keeps ours (worse VRF
     // candidate) — S's +10 must NOT leak into either side's comparison.
     assertEquals(
-        PerasChainOrder.FragmentDecision.KEEP_OURS,
-        weighted.evaluate(snap, ours, cand, 2160));
+        PerasChainOrder.FragmentDecision.KEEP_OURS, weighted.evaluate(snap, ours, cand, 2160));
     // And structurally: extending cand past ours switches (extension), boost-independent.
     FragmentPoint candNext = point(14, 5, 56);
     AnchoredFragmentView candLonger = fragment(a, List.of(candTip, candNext), 0xB0, 0xFF);
@@ -221,13 +217,15 @@ final class WeightedSelectViewAndChainOrderTest {
     FragmentPoint b = point(12, 3, 63);
     FragmentPoint tip = point(13, 4, 64);
     AnchoredFragmentView cand = fragment(b, List.of(tip), 0xB0, 0x10);
-    // Prefix [g, a, b] splices cand to anchor b with points [tip] (b already the anchor) — and a
-    // prefix ending BEFORE b splices the gap blocks in front.
+    // List form: prefix is a full sequence [g, a, b]; splicing cand (anchor b) prepends the
+    // prefix BEFORE b: anchored at g with points [a, b, tip] (NOT the old inverted [tip] at b).
     var spliced = PerasChainOrder.splicePrefix(List.of(g, a, b), cand).orElseThrow();
-    assertEquals(List.of(tip), spliced.points());
+    assertEquals(g, spliced.anchor().orElseThrow());
+    assertEquals(List.of(a, b, tip), spliced.points());
     AnchoredFragmentView candFromA = fragment(a, List.of(b, tip), 0xB0, 0x10);
     var spliced2 = PerasChainOrder.splicePrefix(List.of(g, a), candFromA).orElseThrow();
-    assertEquals(List.of(b, tip), spliced2.points(), "anchor already on prefix: points unchanged");
+    assertEquals(List.of(a, b, tip), spliced2.points(), "prefix before anchor a is [a]");
+    assertEquals(g, spliced2.anchor().orElseThrow());
     // Anchor not on the prefix: no splice (caller refuses / falls back — never invents history).
     assertTrue(PerasChainOrder.splicePrefix(List.of(g, a), cand).isEmpty());
     // Disjoint non-genesis fragments normalize to nothing.
@@ -242,6 +240,97 @@ final class WeightedSelectViewAndChainOrderTest {
             candFromA,
             foreignFrag,
             2160));
+  }
+
+  @Test
+  void splicePrefixBaseFormUsesPrefixBeforeFragmentAnchor() {
+    // Base chain g -> a -> b -> oursTip; candidate forks at b (mid-chain anchor).
+    FragmentPoint g = point(10, 1, 161);
+    FragmentPoint a = point(11, 2, 162);
+    FragmentPoint b = point(12, 3, 163);
+    FragmentPoint oursTip = point(13, 4, 164);
+    FragmentPoint candTip = point(13, 4, 165);
+    AnchoredFragmentView base = fragment(g, List.of(a, b, oursTip), 0xA0, 0x10);
+    AnchoredFragmentView cand = fragment(b, List.of(candTip), 0xB0, 0xFF);
+    var spliced = PerasChainOrder.splicePrefix(base, cand).orElseThrow();
+    assertEquals(g, spliced.anchor().orElseThrow(), "anchored at the BASE anchor");
+    assertEquals(
+        List.of(a, b, candTip), spliced.points(), "prefix [a,b] before anchor b prepended");
+    // Anchor == base anchor: points unchanged, anchor unchanged.
+    AnchoredFragmentView candFromG = fragment(g, List.of(candTip), 0xB0, 0xFF);
+    // candFromG tip blockNo (4) vs point list length mismatch is fine for shape purposes here:
+    var sameAnchor =
+        PerasChainOrder.splicePrefix(base, fragment(g, List.of(point(11, 2, 166)), 0xB0, 0xFF))
+            .orElseThrow();
+    assertEquals(List.of(point(11, 2, 166)), sameAnchor.points());
+    assertEquals(g, sameAnchor.anchor().orElseThrow());
+    // Empty fragment whose spliced tip is the base tip: clean, no throw.
+    var emptyAtBaseTip =
+        PerasChainOrder.splicePrefix(
+            base, AnchoredFragmentView.emptyAt(java.util.Optional.of(oursTip)));
+    assertTrue(emptyAtBaseTip.isPresent());
+    assertEquals(List.of(a, b, oursTip), emptyAtBaseTip.orElseThrow().points());
+    // Empty fragment at a mid point: no tip view can describe it — empty, never throws.
+    assertTrue(
+        PerasChainOrder.splicePrefix(base, AnchoredFragmentView.emptyAt(java.util.Optional.of(b)))
+            .isEmpty());
+  }
+
+  @Test
+  void splicedSlidingPeersBecomeComparableWithSharedPrefixBoosts() {
+    // CRITICAL-3 scenario: our chain S->...->B110->...->B120(+50)->...->B140->B145 (scaled down).
+    FragmentPoint s = point(100, 100, 201);
+    FragmentPoint p110 = point(110, 110, 202);
+    FragmentPoint p120 = point(120, 120, 203);
+    FragmentPoint p140 = point(140, 140, 204);
+    FragmentPoint p145 = point(145, 145, 205);
+    AnchoredFragmentView ours = fragment(s, List.of(p110, p120, p140, p145), 0xA0, 0x80);
+    FragmentPoint x111 = point(111, 111, 212);
+    AnchoredFragmentView peer1 = fragment(p110, List.of(x111), 0xB0, 0x10);
+    FragmentPoint y141 = point(141, 141, 221);
+    FragmentPoint y146 = point(146, 146, 222);
+    AnchoredFragmentView peer2 = fragment(p140, List.of(y141, y146), 0xC0, 0x20);
+    PerasWeightSnapshot snap =
+        PerasWeightSnapshot.EMPTY
+            .add(p120.slot(), p120.hash(), 50L)
+            .add(x111.slot(), x111.hash(), 100L);
+    PerasChainOrder unrestricted =
+        new PerasChainOrder(new ChainOrder(new VrfTiebreakerFlavor.Unrestricted()));
+    // Un-spliced the pair is disjoint: incomparable (the old peer-id-sort coin flip).
+    assertFalse(unrestricted.preferCandidateOver(snap, peer1, peer2));
+    // Spliced onto ours, peer2 (146+50 shared-boost... normalized suffix) vs peer1
+    // (111+100) — peer1's true total weight from s is higher and now comparable.
+    var s1 = PerasChainOrder.splicePrefix(ours, peer1).orElseThrow();
+    var s2 = PerasChainOrder.splicePrefix(ours, peer2).orElseThrow();
+    assertEquals(s, s1.anchor().orElseThrow());
+    assertEquals(s, s2.anchor().orElseThrow());
+    assertTrue(
+        unrestricted.preferCandidateOver(snap, s2, s1),
+        "spliced peer1 (heavier) beats peer2 deterministically, not by peer-id order");
+    assertFalse(unrestricted.preferCandidateOver(snap, s1, s2));
+  }
+
+  @Test
+  void normalizedWeightsDistinguishEmptyGenesisFromBlockZero() {
+    FragmentPoint block0 = point(0, 0, 301);
+    AnchoredFragmentView emptyGenesis = AnchoredFragmentView.emptyAt(java.util.Optional.empty());
+    AnchoredFragmentView genesisOne =
+        AnchoredFragmentView.genesisAnchored(List.of(block0), view(block0, 0xA0, 0x10));
+    var totals =
+        PerasChainOrder.normalizedTotalWeights(PerasWeightSnapshot.EMPTY, emptyGenesis, genesisOne)
+            .orElseThrow();
+    assertEquals(0L, totals[0], "empty genesis weighs 0");
+    assertEquals(1L, totals[1], "[block 0] weighs 1 — strictly heavier");
+  }
+
+  @Test
+  void weightedSelectViewRejectsNegativeTipAndSaturatesTotal() {
+    FragmentPoint p = point(10, 5, 401);
+    var v = view(p, 0xA0, 0x10);
+    org.junit.jupiter.api.Assertions.assertThrows(
+        IllegalArgumentException.class, () -> new WeightedSelectView(-1L, 0L, v));
+    var saturated = new WeightedSelectView(5L, Long.MAX_VALUE, v);
+    assertEquals(Long.MAX_VALUE, saturated.totalWeight(), "blockNo + boost saturates");
   }
 
   // ---- strict length-based k (CON-22) ----
@@ -266,8 +355,7 @@ final class WeightedSelectViewAndChainOrderTest {
         weighted.evaluate(snap, ours, cand, k),
         "CON-22: length-based k — weight never extends the rollback window");
     // Exactly k of rollback is allowed (boundary inclusive), and the boost then wins.
-    AnchoredFragmentView oursAtK =
-        fragment(anchor, oursPts.subList(0, k), 0xA0, 0x10);
+    AnchoredFragmentView oursAtK = fragment(anchor, oursPts.subList(0, k), 0xA0, 0x10);
     assertEquals(
         PerasChainOrder.FragmentDecision.PREFER_CANDIDATE,
         weighted.evaluate(snap, oursAtK, cand, k));

@@ -35,6 +35,12 @@ public record WeightedSelectView(long tipBlockNo, long weightBoost, SelectView t
 
   public WeightedSelectView {
     Objects.requireNonNull(tiebreaker, "tiebreaker");
+    if (tipBlockNo < 0) {
+      throw new IllegalArgumentException("tipBlockNo must be non-negative, got " + tipBlockNo);
+    }
+    if (weightBoost < 0) {
+      throw new IllegalArgumentException("weightBoost must be non-negative, got " + weightBoost);
+    }
     if (tiebreaker.blockNo() != tipBlockNo) {
       throw new IllegalArgumentException(
           "tipBlockNo must equal tiebreaker.blockNo ("
@@ -45,9 +51,14 @@ public record WeightedSelectView(long tipBlockNo, long weightBoost, SelectView t
     }
   }
 
-  /** {@code blockNo + boost} as a raw unsigned word (wrapping, upstream {@code Sum Word64}). */
+  /** {@code blockNo + boost}, saturating at {@link Long#MAX_VALUE} (never wrapping negative). */
   public long totalWeight() {
-    return tipBlockNo + weightBoost;
+    return PerasWeightSnapshot.saturatingAdd(tipBlockNo, weightBoost);
+  }
+
+  /** Saturating addition helper (delegates to {@link PerasWeightSnapshot#saturatingAdd}). */
+  public static long saturatingAdd(long a, long b) {
+    return PerasWeightSnapshot.saturatingAdd(a, b);
   }
 
   /** Unsigned total-weight comparison: negative iff this view is lighter than {@code other}. */
@@ -57,8 +68,8 @@ public record WeightedSelectView(long tipBlockNo, long weightBoost, SelectView t
 
   /**
    * Project a (normalized, common-anchor) fragment into its weighted view under {@code snapshot}:
-   * {@code weightBoostOfFragment} over the fragment's points, tip block number and Praos
-   * tiebreaker from the tip. Empty fragment ⇒ empty (upstream {@code EmptyFragment}; see {@code
+   * {@code weightBoostOfFragment} over the fragment's points, tip block number and Praos tiebreaker
+   * from the tip. Empty fragment ⇒ empty (upstream {@code EmptyFragment}; see {@code
    * WithEmptyFragment} — non-empty always beats empty).
    */
   public static java.util.Optional<WeightedSelectView> of(
@@ -71,10 +82,12 @@ public record WeightedSelectView(long tipBlockNo, long weightBoost, SelectView t
     long boost = 0L;
     if (!snapshot.isEmpty()) {
       for (FragmentPoint point : fragment.points()) {
-        boost += snapshot.weightOf(point.slot(), point.hash());
+        boost =
+            PerasWeightSnapshot.saturatingAdd(boost, snapshot.weightOf(point.slot(), point.hash()));
       }
     }
     FragmentPoint tip = fragment.points().get(fragment.points().size() - 1);
-    return java.util.Optional.of(new WeightedSelectView(tip.blockNo(), boost, fragment.tipView().orElseThrow()));
+    return java.util.Optional.of(
+        new WeightedSelectView(tip.blockNo(), boost, fragment.tipView().orElseThrow()));
   }
 }

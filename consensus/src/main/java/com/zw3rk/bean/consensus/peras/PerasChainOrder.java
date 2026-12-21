@@ -29,28 +29,27 @@ import java.util.Optional;
  * WeightedSelectView}'s {@code ChainOrder} instance plus {@code preferAnchoredCandidate}'s
  * intersect-then-compare discipline ({@code Util/AnchoredFragment.hs}).
  *
- * <p><b>Order.</b> {@link #preferCandidate(WeightedSelectView, WeightedSelectView)} compares
- * {@link WeightedSelectView#totalWeight()} ({@code blockNo + boost}) first: strictly heavier wins;
+ * <p><b>Order.</b> {@link #preferCandidate(WeightedSelectView, WeightedSelectView)} compares {@link
+ * WeightedSelectView#totalWeight()} ({@code blockNo + boost}) first: strictly heavier wins;
  * strictly lighter never switches; <b>equal total weight defers to the legacy Praos tiebreaker</b>
  * ({@link ChainOrder#preferCandidate} on the tip views — same-slot opcert, then the flavor's VRF
- * window). With an empty snapshot every boost is zero, total weights are the block numbers, and
- * the comparison reduces <em>exactly</em> to the legacy order — the property the P2 fuzz test
- * pins.
+ * window). With an empty snapshot every boost is zero, total weights are the block numbers, and the
+ * comparison reduces <em>exactly</em> to the legacy order — the property the P2 fuzz test pins.
  *
  * <p><b>Common-anchor normalization (Bean-specific).</b> {@code VolatileDb} is linear and each
- * peer's {@code CandidateFragment} slides its own anchor, so raw fragments rarely share an
- * anchor. {@link #normalizeToCommonAnchor} finds the highest common ancestor (the latest point
- * present in both full sequences; genesis when both are genesis-anchored; <em>disjoint</em>
- * otherwise — the caller must splice an immutable-tip prefix via {@link #splicePrefix} or refuse)
- * and returns both diverging suffixes anchored there. Boosts are then summed over suffixes only,
- * so shared blocks/boosts are never double-counted and a later-anchored fragment is not starved
- * of boosts on the shared prefix's tail (the suffixes, not the raw fragments, are compared).
+ * peer's {@code CandidateFragment} slides its own anchor, so raw fragments rarely share an anchor.
+ * {@link #normalizeToCommonAnchor} finds the highest common ancestor (the latest point present in
+ * both full sequences; genesis when both are genesis-anchored; <em>disjoint</em> otherwise — the
+ * caller must splice an immutable-tip prefix via {@link #splicePrefix} or refuse) and returns both
+ * diverging suffixes anchored there. Boosts are then summed over suffixes only, so shared
+ * blocks/boosts are never double-counted and a later-anchored fragment is not starved of boosts on
+ * the shared prefix's tail (the suffixes, not the raw fragments, are compared).
  *
  * <p><b>Length-based {@code k} (CON-22).</b> {@link #evaluate} refuses a candidate whose rollback
  * of our suffix exceeds {@code k} <em>blocks</em> — length, never weight. Upstream's weight-based
  * {@code takeVolatileSuffix}/{@code forksAtMostKWeight} is deliberately NOT ported: Bean keeps
- * strictly length-based {@code k = 2160} immutability, so a massively boosted fork diverging
- * deeper than {@code k} is still refused.
+ * strictly length-based {@code k = 2160} immutability, so a massively boosted fork diverging deeper
+ * than {@code k} is still refused.
  */
 public final class PerasChainOrder {
 
@@ -67,7 +66,8 @@ public final class PerasChainOrder {
   }
 
   /** Both diverging suffixes after normalization to their highest common ancestor. */
-  public record NormalizedPair(AnchoredFragmentView oursSuffix, AnchoredFragmentView candidateSuffix) {
+  public record NormalizedPair(
+      AnchoredFragmentView oursSuffix, AnchoredFragmentView candidateSuffix) {
     public NormalizedPair {
       Objects.requireNonNull(oursSuffix, "oursSuffix");
       Objects.requireNonNull(candidateSuffix, "candidateSuffix");
@@ -80,7 +80,9 @@ public final class PerasChainOrder {
     this.legacy = Objects.requireNonNull(legacy, "legacy");
   }
 
-  /** The legacy Praos order used as the equal-weight tiebreaker (unrestricted flavor for ranking). */
+  /**
+   * The legacy Praos order used as the equal-weight tiebreaker (unrestricted flavor for ranking).
+   */
   public ChainOrder legacy() {
     return legacy;
   }
@@ -106,8 +108,8 @@ public final class PerasChainOrder {
    * The tiebreaker delegation must skip legacy clause 1 (blockNo) — upstream's {@code
    * TiebreakerView} carries no block number, and at equal TOTAL weight the tips may sit at
    * different heights (boost compensating length). Equalizing the blockNo field routes the legacy
-   * comparator straight to its Praos clauses (same-slot opcert, then the VRF window); with an
-   * empty snapshot equal totals already imply equal blockNos, so this is the identity there.
+   * comparator straight to its Praos clauses (same-slot opcert, then the VRF window); with an empty
+   * snapshot equal totals already imply equal blockNos, so this is the identity there.
    */
   private static com.zw3rk.bean.consensus.SelectView equalHeightCopy(
       com.zw3rk.bean.consensus.SelectView view, long blockNo) {
@@ -145,9 +147,9 @@ public final class PerasChainOrder {
   /**
    * Normalize two fragments to their highest common ancestor: both returned suffixes are anchored
    * at the intersection point (genesis when both fragments are genesis-anchored and disjoint).
-   * Empty when the fragments share no ancestor in the given sequences — the caller must
-   * {@link #splicePrefix splice an immutable-tip prefix} onto one side or refuse the candidate;
-   * this method never invents a common ancestor.
+   * Empty when the fragments share no ancestor in the given sequences — the caller must {@link
+   * #splicePrefix splice an immutable-tip prefix} onto one side or refuse the candidate; this
+   * method never invents a common ancestor.
    */
   public static Optional<NormalizedPair> normalizeToCommonAnchor(
       AnchoredFragmentView ours, AnchoredFragmentView cand) {
@@ -193,7 +195,9 @@ public final class PerasChainOrder {
   }
 
   private static AnchoredFragmentView suffixView(
-      AnchoredFragmentView original, Optional<FragmentPoint> anchor, List<FragmentPoint> suffixPoints) {
+      AnchoredFragmentView original,
+      Optional<FragmentPoint> anchor,
+      List<FragmentPoint> suffixPoints) {
     List<FragmentPoint> copy = List.copyOf(suffixPoints);
     if (copy.isEmpty()) {
       return AnchoredFragmentView.emptyAt(anchor);
@@ -212,13 +216,62 @@ public final class PerasChainOrder {
   }
 
   /**
-   * Splice a known chain prefix (oldest-first, e.g. our settled + volatile blocks) in front of a
-   * fragment whose anchor lies on that prefix: the result carries every prefix block after the
-   * fragment's original anchor plus the fragment's own points, anchored at the same ancestor.
-   * This is the immutable-tip splice that makes sliding-anchor fragments comparable (upstream
-   * {@code cross}: prefix of one fragment joined with the suffix of the other). Empty when the
-   * fragment's anchor (or, for a genesis-anchored fragment, a mid-prefix fork) cannot be spliced;
-   * a genesis-anchored fragment splices only onto an empty prefix (its fork point is genesis).
+   * Splice {@code base}'s prefix in front of {@code fragment} when {@code fragment.anchor()} lies
+   * on {@code base}: the result is anchored at {@code base.anchor()} and its points are the base
+   * blocks up to and including {@code fragment.anchor()} (i.e. {@code
+   * base.fullSequence().subList(base.anchor().isPresent() ? 1 : 0, at + 1)}, where {@code at} is
+   * the anchor's index in {@code base.fullSequence()}) followed by {@code fragment.points()}. This
+   * is the immutable-tip splice that makes sliding-anchor fragments comparable (upstream {@code
+   * cross}). Empty when the anchor does not lie on {@code base}, when a genesis-anchored fragment
+   * meets a non-genesis base, or when an empty fragment would need a tip view its spliced last
+   * point cannot supply. A genesis-anchored fragment splices only onto a genesis base (its fork
+   * point is genesis).
+   */
+  public static Optional<AnchoredFragmentView> splicePrefix(
+      AnchoredFragmentView base, AnchoredFragmentView fragment) {
+    Objects.requireNonNull(base, "base");
+    Objects.requireNonNull(fragment, "fragment");
+    if (fragment.anchor().isEmpty()) {
+      return base.anchor().isEmpty() ? Optional.of(fragment) : Optional.empty();
+    }
+    FragmentPoint anchor = fragment.anchor().orElseThrow();
+    List<FragmentPoint> baseSeq = base.fullSequence();
+    int at = -1;
+    for (int i = baseSeq.size() - 1; i >= 0; i--) {
+      if (baseSeq.get(i).sameBlockAs(anchor)) {
+        at = i;
+        break;
+      }
+    }
+    if (at < 0) {
+      return Optional.empty();
+    }
+    int from = base.anchor().isPresent() ? 1 : 0;
+    List<FragmentPoint> points = new ArrayList<>();
+    if (at + 1 > from) {
+      points.addAll(baseSeq.subList(from, at + 1));
+    }
+    points.addAll(fragment.points());
+    if (points.isEmpty()) {
+      return Optional.of(AnchoredFragmentView.emptyAt(base.anchor()));
+    }
+    if (fragment.isEmpty()) {
+      // The spliced tip is a base point; only base's own tip view can describe it.
+      if (base.tipView().isPresent()
+          && !baseSeq.isEmpty()
+          && baseSeq.get(baseSeq.size() - 1).sameBlockAs(points.get(points.size() - 1))) {
+        return Optional.of(new AnchoredFragmentView(base.anchor(), points, base.tipView()));
+      }
+      return Optional.empty();
+    }
+    return Optional.of(new AnchoredFragmentView(base.anchor(), points, fragment.tipView()));
+  }
+
+  /**
+   * List form of {@link #splicePrefix(AnchoredFragmentView, AnchoredFragmentView)}: {@code
+   * prefixOldestFirst} is a base fragment's full sequence (its first element is the base anchor,
+   * unless the prefix is empty). The result is anchored at that first element (when present) with
+   * points {@code prefix[1 .. at]} followed by the fragment's points, exactly as the base form.
    */
   public static Optional<AnchoredFragmentView> splicePrefix(
       List<FragmentPoint> prefixOldestFirst, AnchoredFragmentView fragment) {
@@ -226,6 +279,9 @@ public final class PerasChainOrder {
     Objects.requireNonNull(fragment, "fragment");
     if (fragment.anchor().isEmpty()) {
       return prefixOldestFirst.isEmpty() ? Optional.of(fragment) : Optional.empty();
+    }
+    if (prefixOldestFirst.isEmpty()) {
+      return Optional.empty();
     }
     FragmentPoint anchor = fragment.anchor().orElseThrow();
     int at = -1;
@@ -239,19 +295,25 @@ public final class PerasChainOrder {
       return Optional.empty();
     }
     List<FragmentPoint> points = new ArrayList<>();
-    points.addAll(prefixOldestFirst.subList(at + 1, prefixOldestFirst.size()));
-    points.addAll(fragment.points());
-    if (points.isEmpty()) {
-      return Optional.of(AnchoredFragmentView.emptyAt(fragment.anchor()));
+    if (at >= 1) {
+      points.addAll(prefixOldestFirst.subList(1, at + 1));
     }
-    return Optional.of(new AnchoredFragmentView(fragment.anchor(), points, fragment.tipView()));
+    points.addAll(fragment.points());
+    Optional<FragmentPoint> resultAnchor = Optional.of(prefixOldestFirst.get(0));
+    if (points.isEmpty()) {
+      return Optional.of(AnchoredFragmentView.emptyAt(resultAnchor));
+    }
+    if (fragment.isEmpty()) {
+      return Optional.empty();
+    }
+    return Optional.of(new AnchoredFragmentView(resultAnchor, points, fragment.tipView()));
   }
 
   /**
    * The length-based rollback guard (CON-22): adopting a candidate that diverges from ours after
-   * {@code commonAnchor} rolls back {@code oursSuffixLength} of our blocks; allowed iff that
-   * length is at most {@code k}. Weight plays no part — a boosted fork deeper than {@code k} is
-   * refused exactly like an unboosted one.
+   * {@code commonAnchor} rolls back {@code oursSuffixLength} of our blocks; allowed iff that length
+   * is at most {@code k}. Weight plays no part — a boosted fork deeper than {@code k} is refused
+   * exactly like an unboosted one.
    */
   public static boolean withinRollbackLength(int oursSuffixLength, int k) {
     if (k < 0) {
@@ -264,8 +326,8 @@ public final class PerasChainOrder {
    * Evaluate a candidate fragment against ours: normalize to the common anchor, enforce the
    * length-based {@code k} rollback cap, then apply the weighted order (empty candidate suffix
    * keeps ours; empty ours suffix with a non-empty candidate is a strict extension and switches;
-   * otherwise total-weight-then-Praos-tiebreak, upstream {@code WithEmptyFragment} +
-   * {@code WeightedSelectView}).
+   * otherwise total-weight-then-Praos-tiebreak, upstream {@code WithEmptyFragment} + {@code
+   * WeightedSelectView}).
    *
    * @param k the length-based security parameter (e.g. {@code ChainDb.maxRollbackDepth()})
    */
@@ -300,7 +362,9 @@ public final class PerasChainOrder {
    * false} (keep the incumbent), never an invented order.
    */
   public boolean preferCandidateOver(
-      PerasWeightSnapshot snapshot, AnchoredFragmentView incumbent, AnchoredFragmentView challenger) {
+      PerasWeightSnapshot snapshot,
+      AnchoredFragmentView incumbent,
+      AnchoredFragmentView challenger) {
     Objects.requireNonNull(snapshot, "snapshot");
     Optional<NormalizedPair> normalized = normalizeToCommonAnchor(incumbent, challenger);
     if (normalized.isEmpty()) {
@@ -312,8 +376,7 @@ public final class PerasChainOrder {
     if (challengerView.isEmpty()) {
       return false;
     }
-    Optional<WeightedSelectView> incumbentView =
-        WeightedSelectView.of(snapshot, pair.oursSuffix());
+    Optional<WeightedSelectView> incumbentView = WeightedSelectView.of(snapshot, pair.oursSuffix());
     if (incumbentView.isEmpty()) {
       return true;
     }
@@ -323,7 +386,8 @@ public final class PerasChainOrder {
   /**
    * The normalized total weights of {@code ours} vs {@code cand} for diagnostics/gates: {@code
    * {oursTotal, candTotal}} over the diverging suffixes (anchor block numbers cancel), or empty
-   * when disjoint. Suffix-empty sides weigh their anchor's block number (an extension's base).
+   * when disjoint. Weights are relative suffix weights ({@code points.size() + suffixBoost}), so an
+   * empty genesis suffix (0) is strictly lighter than {@code [block 0]} (1).
    */
   public static Optional<long[]> normalizedTotalWeights(
       PerasWeightSnapshot snapshot, AnchoredFragmentView ours, AnchoredFragmentView cand) {
@@ -335,17 +399,17 @@ public final class PerasChainOrder {
     NormalizedPair pair = normalized.orElseThrow();
     return Optional.of(
         new long[] {
-          suffixTotalWeight(snapshot, pair.oursSuffix()), suffixTotalWeight(snapshot, pair.candidateSuffix())
+          suffixTotalWeight(snapshot, pair.oursSuffix()),
+          suffixTotalWeight(snapshot, pair.candidateSuffix())
         });
   }
 
   private static long suffixTotalWeight(PerasWeightSnapshot snapshot, AnchoredFragmentView suffix) {
-    Optional<WeightedSelectView> view = WeightedSelectView.of(snapshot, suffix);
-    if (view.isPresent()) {
-      return view.orElseThrow().totalWeight();
-    }
-    // Empty suffix: the chain IS the anchor; its weight is the anchor block number (boosts on or
-    // before the anchor are common to both sides and cancel).
-    return suffix.anchorBlockNo() < 0 ? 0L : suffix.anchorBlockNo();
+    // Relative suffix weight: points + boost. On contiguous chains after a common anchor the
+    // anchor block number cancels identically on both sides, so this preserves every comparison
+    // while distinguishing empty genesis (0) from [block 0] (1) and avoiding anchor overflow.
+    long boost =
+        WeightedSelectView.of(snapshot, suffix).map(WeightedSelectView::weightBoost).orElse(0L);
+    return PerasWeightSnapshot.saturatingAdd(suffix.points().size(), boost);
   }
 }

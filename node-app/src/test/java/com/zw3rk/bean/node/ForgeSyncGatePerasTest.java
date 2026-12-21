@@ -26,10 +26,9 @@ import java.util.Arrays;
 import org.junit.jupiter.api.Test;
 
 /**
- * Wave P2: {@link ForgeSyncGate} weighted overloads — the forge gate must agree with weighted
- * fork choice (never forge a born-orphan onto a lighter chain; never let a longer-but-lighter
- * candidate suppress forging on our heavier chain), with INACTIVE boosts delegating to legacy
- * bit-for-bit.
+ * Wave P2: {@link ForgeSyncGate} weighted overloads — the forge gate must agree with weighted fork
+ * choice (never forge a born-orphan onto a lighter chain; never let a longer-but-lighter candidate
+ * suppress forging on our heavier chain), with INACTIVE boosts delegating to legacy bit-for-bit.
  */
 final class ForgeSyncGatePerasTest {
 
@@ -66,8 +65,7 @@ final class ForgeSyncGatePerasTest {
         ForgeSyncGate.onBestValidatedChain(ours, cand, true, order),
         "legacy control: raw-height gate forges (we are ahead by blockNo)");
     assertTrue(
-        ForgeSyncGate.behindNetworkByHeight(
-            ours, cand, true, active(0, 10)),
+        ForgeSyncGate.behindNetworkByHeight(ours, cand, true, active(0, 10)),
         "weighted behind-by-height counts the heavier shorter candidate");
     assertFalse(
         ForgeSyncGate.behindNetworkByHeight(ours, cand, true),
@@ -86,8 +84,7 @@ final class ForgeSyncGatePerasTest {
     assertFalse(
         ForgeSyncGate.onBestValidatedChain(ours, cand, true, order),
         "legacy control: two+ behind by height skips");
-    assertFalse(
-        ForgeSyncGate.behindNetworkByHeight(ours, cand, true, active(10, 0)));
+    assertFalse(ForgeSyncGate.behindNetworkByHeight(ours, cand, true, active(10, 0)));
   }
 
   @Test
@@ -105,14 +102,11 @@ final class ForgeSyncGatePerasTest {
     // Equal totals (100 vs 98+2), in-window, candidate VRF smaller → policy ON skips,
     // policy OFF forges (legacy equal-height treatment).
     ForgeSyncGate.BestCandidateTip candLow = best(view(98, 101, 0xB0, 0x40));
-    assertFalse(
-        ForgeSyncGate.onBestValidatedChain(ours, candLow, true, order, active(0, 2)));
-    assertTrue(
-        ForgeSyncGate.onBestValidatedChain(ours, candLow, false, order, active(0, 2)));
+    assertFalse(ForgeSyncGate.onBestValidatedChain(ours, candLow, true, order, active(0, 2)));
+    assertTrue(ForgeSyncGate.onBestValidatedChain(ours, candLow, false, order, active(0, 2)));
     // Candidate VRF larger → policy ON still forges (we win the tiebreak).
     ForgeSyncGate.BestCandidateTip candHigh = best(view(98, 101, 0xB0, 0x90));
-    assertTrue(
-        ForgeSyncGate.onBestValidatedChain(ours, candHigh, true, order, active(0, 2)));
+    assertTrue(ForgeSyncGate.onBestValidatedChain(ours, candHigh, true, order, active(0, 2)));
   }
 
   @Test
@@ -156,5 +150,43 @@ final class ForgeSyncGatePerasTest {
         ForgeSyncGate.LegacySkip.TIP_TOO_STALE,
         skip,
         "heavier candidate >=2 ahead trips the weighted peer-ahead floor first");
+  }
+
+  @Test
+  void candidateTotalZeroNeverReportsBehind() {
+    // HIGH-1: candTotal == 0 (genesis candidate, no boost) must not underflow to unsigned max.
+    SelectView ours = view(100, 100, 0xA0, 0x10);
+    ForgeSyncGate.BestCandidateTip cand = best(view(0, 1, 0xB0, 0xFF));
+    assertFalse(
+        ForgeSyncGate.behindNetworkByHeight(ours, cand, true, active(0, 0)),
+        "candTotal 0 is NOT two-or-more heavier than ours");
+    assertTrue(ForgeSyncGate.onBestValidatedChain(ours, cand, true, order, active(0, 0)));
+  }
+
+  @Test
+  void ourTotalAtLongMaxSaturatesInsteadOfOverflowing() {
+    // HIGH-1: ourBoost == Long.MAX_VALUE saturates (never wraps), so we never falsely skip.
+    SelectView ours = view(100, 100, 0xA0, 0x10);
+    ForgeSyncGate.BestCandidateTip cand = best(view(101, 101, 0xB0, 0x01));
+    assertTrue(
+        ForgeSyncGate.onBestValidatedChain(ours, cand, true, order, active(Long.MAX_VALUE, 0)),
+        "saturated ourTotal stays maximal: forge");
+    assertFalse(ForgeSyncGate.behindNetworkByHeight(ours, cand, true, active(Long.MAX_VALUE, 0)));
+    // Symmetric: a saturated candidate total IS at least two heavier than a small ours.
+    assertFalse(
+        ForgeSyncGate.onBestValidatedChain(ours, cand, true, order, active(0, Long.MAX_VALUE)));
+  }
+
+  @Test
+  void boostsBoundToAnotherTipHashDoNotApply() {
+    // CRITICAL-5: forTip drops boosts computed against a different our-tip.
+    byte[] hashA = filled(32, 0xAA);
+    byte[] hashB = filled(32, 0xBB);
+    var boosts = new ForgeSyncGate.WeightedBoosts(0, 10, true, hashA);
+    assertEquals(boosts, boosts.forTip(hashA));
+    assertEquals(ForgeSyncGate.WeightedBoosts.INACTIVE, boosts.forTip(hashB));
+    var snapshot = new ForgeSyncGate.ForgeGateSnapshot(null, boosts, hashA);
+    assertEquals(boosts, snapshot.boostsForCurrentTip(hashA));
+    assertEquals(ForgeSyncGate.WeightedBoosts.INACTIVE, snapshot.boostsForCurrentTip(hashB));
   }
 }

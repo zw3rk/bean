@@ -49,8 +49,21 @@ final class LateForgeSpinner {
    * the block number) per iteration. {@link #NONE} is the no-tip sentinel (both {@code MIN_VALUE}),
    * matching the old {@code orElse(Long.MIN_VALUE)} on an empty tip.
    */
-  record TipView(long slotNo, long blockNo) {
-    static final TipView NONE = new TipView(Long.MIN_VALUE, Long.MIN_VALUE);
+  record TipView(long slotNo, long blockNo, byte[] tipHash) {
+    TipView {
+      tipHash = tipHash == null ? null : tipHash.clone();
+    }
+
+    TipView(long slotNo, long blockNo) {
+      this(slotNo, blockNo, null);
+    }
+
+    @Override
+    public byte[] tipHash() {
+      return tipHash == null ? null : tipHash.clone();
+    }
+
+    static final TipView NONE = new TipView(Long.MIN_VALUE, Long.MIN_VALUE, null);
   }
 
   /**
@@ -168,8 +181,11 @@ final class LateForgeSpinner {
       // both the slot and the block number from that single snapshot.
       TipView t = tip.get();
       long bestBlockNo = bestCandidateBlockNo.getAsLong();
-      ForgeSyncGate.WeightedBoosts boosts =
-          weightedBoosts == null ? null : weightedBoosts.get();
+      ForgeSyncGate.WeightedBoosts boosts = weightedBoosts == null ? null : weightedBoosts.get();
+      if (boosts != null) {
+        // CRITICAL-5: stale boosts computed against a previous our-tip must not gate this tip.
+        boosts = boosts.forTip(t.tipHash());
+      }
       boolean forkChoiceOk;
       if (boosts != null
           && boosts.active()

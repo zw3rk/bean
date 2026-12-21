@@ -139,7 +139,9 @@ public final class ForgePendingWait {
 
   private ForgePendingWait() {}
 
-  /** Whether a bound of {@code waitMs} wires the wait at all ({@link #wrap} returns inner if not). */
+  /**
+   * Whether a bound of {@code waitMs} wires the wait at all ({@link #wrap} returns inner if not).
+   */
   public static boolean active(long waitMs) {
     return waitMs > 0;
   }
@@ -195,6 +197,36 @@ public final class ForgePendingWait {
       long waitMs,
       Stats stats,
       boolean innerWaitsForGap) {
+    return wrap(
+        inner,
+        chainDb,
+        candidate,
+        slotRemainingNanos,
+        buildNanos,
+        readiness,
+        waitMs,
+        stats,
+        innerWaitsForGap,
+        null);
+  }
+
+  /**
+   * As the overload above, plus the follower's normalized boosts: when active (and bound to the
+   * current tip), pending/skip decisions compare TOTAL WEIGHT, so a shorter-but-heavier boosted
+   * chain is never forge-suppressed by raw blockNo and a longer-but-lighter candidate never blocks
+   * forging on our heavier chain.
+   */
+  public static ForgeLoop.ForgeableGate wrap(
+      ForgeLoop.ForgeableGate inner,
+      ChainDb chainDb,
+      Supplier<ForgeSyncGate.BestCandidateTip> candidate,
+      LongUnaryOperator slotRemainingNanos,
+      LongSupplier buildNanos,
+      Readiness readiness,
+      long waitMs,
+      Stats stats,
+      boolean innerWaitsForGap,
+      Supplier<ForgeSyncGate.WeightedBoosts> weightedBoosts) {
     if (!active(waitMs)) {
       return inner;
     }
@@ -213,7 +245,8 @@ public final class ForgePendingWait {
                 readiness,
                 waitMs,
                 stats,
-                innerWaitsForGap);
+                innerWaitsForGap,
+                weightedBoosts);
         if (o.skip()) {
           return ForgeLoop.Verdict.skip();
         }
@@ -224,6 +257,18 @@ public final class ForgePendingWait {
   }
 
   private record Outcome(Optional<StoredBlock> tip, boolean skip) {}
+
+  private static ForgeSyncGate.WeightedBoosts weightedBoostsOf(
+      Supplier<ForgeSyncGate.WeightedBoosts> weightedBoosts, Optional<StoredBlock> tip) {
+    if (weightedBoosts == null) {
+      return null;
+    }
+    ForgeSyncGate.WeightedBoosts boosts = weightedBoosts.get();
+    if (boosts == null) {
+      return null;
+    }
+    return tip.isPresent() ? boosts.forTip(tip.orElseThrow().hash()) : boosts;
+  }
 
   private static long blockNo(Optional<StoredBlock> tip) {
     return tip.map(StoredBlock::blockNo).orElse(Long.MIN_VALUE);
@@ -239,21 +284,58 @@ public final class ForgePendingWait {
       Readiness readiness,
       long waitMs,
       Stats stats,
-      boolean innerWaitsForGap) {
+      boolean innerWaitsForGap,
+      Supplier<ForgeSyncGate.WeightedBoosts> weightedBoosts) {
     ForgeSyncGate.BestCandidateTip best = candidate.get();
     long tipBlock = blockNo(tip);
-    if (best == null || tip.isEmpty() || best.view().blockNo() <= tipBlock) {
+    ForgeSyncGate.WeightedBoosts boosts = weightedBoostsOf(weightedBoosts, tip);
+    boolean weighted = boosts != null && boosts.active();
+    long ourTotal = weighted ? ForgeSyncGate.saturatingAdd(tipBlock, boosts.ourBoost()) : 0L;
+    long candTotal =
+        weighted && best != null
+            ? ForgeSyncGate.saturatingAdd(best.view().blockNo(), boosts.candBoost())
+            : 0L;
+    if (best == null || tip.isEmpty()) {
+      stats.none.incrementAndGet();
+      return new Outcome(tip, false);
+    }
+    if (weighted) {
+      if (Long.compareUnsigned(candTotal, ourTotal) <= 0) {
+        stats.none.incrementAndGet(); // not heavier: never suppress forging on our heavier chain
+        return new Outcome(tip, false);
+      }
+      if (ForgeSyncGate.atLeastTwoHeavier(candTotal, ourTotal)) {
+        if (innerWaitsForGap) {
+          stats.none.incrementAndGet();
+          return new Outcome(tip, false);
+        }
+        stats.skipped.incrementAndGet();
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "⚒️  slot %d: candidate weight %d is >=2 above tip weight %d (block %d vs %d),"
+                    + " skipping rather than forging a born-orphan",
+                leaderSlot, candTotal, ourTotal, best.view().blockNo(), tipBlock));
+        return new Outcome(tip, true);
+      }
+      // Exactly one weight ahead: a fair battle. Only the linear +1-block pending case waits
+      // for adoption below; a shorter-but-heavier-by-one fork forges now.
+      if (best.view().blockNo() != tipBlock + 1) {
+        stats.none.incrementAndGet();
+        return new Outcome(tip, false);
+      }
+    } else if (best.view().blockNo() <= tipBlock) {
       stats.none.incrementAndGet();
       return new Outcome(tip, false);
     }
     long target = best.view().blockNo();
-    if (target > tipBlock + 1 && innerWaitsForGap) {
+    if (!weighted && target > tipBlock + 1 && innerWaitsForGap) {
       // E15 (f): the ENFORCE late-spin owns this case and can wait for the tip to catch up; hand
       // it the slot instead of skipping before it ever runs.
       stats.none.incrementAndGet();
       return new Outcome(tip, false);
     }
-    if (target > tipBlock + 1) {
+    if (!weighted && target > tipBlock + 1) {
       // Waiting cannot catch up: a block on this tip is a sure orphan (the #101/#177 class).
       stats.skipped.incrementAndGet();
       LOG.log(
@@ -357,7 +439,17 @@ public final class ForgePendingWait {
       return new Outcome(cur, false);
     }
     ForgeSyncGate.BestCandidateTip after = candidate.get();
-    if (after != null && after.view().blockNo() > blockNo(cur) + 1) {
+    ForgeSyncGate.WeightedBoosts afterBoosts = weightedBoostsOf(weightedBoosts, cur);
+    boolean afterSkips;
+    if (afterBoosts != null && afterBoosts.active() && after != null && cur.isPresent()) {
+      long curTotal = ForgeSyncGate.saturatingAdd(blockNo(cur), afterBoosts.ourBoost());
+      long afterTotal =
+          ForgeSyncGate.saturatingAdd(after.view().blockNo(), afterBoosts.candBoost());
+      afterSkips = ForgeSyncGate.atLeastTwoHeavier(afterTotal, curTotal);
+    } else {
+      afterSkips = after != null && after.view().blockNo() > blockNo(cur) + 1;
+    }
+    if (after != null && afterSkips) {
       stats.skipped.incrementAndGet();
       LOG.log(
           System.Logger.Level.INFO,

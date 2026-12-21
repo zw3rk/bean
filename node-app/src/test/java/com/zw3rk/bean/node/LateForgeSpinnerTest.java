@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.consensus.SelectView;
 import com.zw3rk.bean.node.LateForgeSpinner.Result;
 import com.zw3rk.bean.node.LateForgeSpinner.TipView;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -148,7 +149,8 @@ final class LateForgeSpinnerTest {
   @Timeout(10)
   void waitsWhileBehindAValidatedPeerChainThenForgesOnCatchUp() throws Exception {
     AtomicLong tipSlot = new AtomicLong(S - 5); // fresh by wall-clock...
-    AtomicLong tipBlockNo = new AtomicLong(498); // ...but two blocks behind the best validated chain
+    AtomicLong tipBlockNo =
+        new AtomicLong(498); // ...but two blocks behind the best validated chain
     // (vetoge2: one behind is a fair slot battle that forges at once, so the WAIT path needs a
     // gap of two — Leios slot 3819712 forged from one behind without waiting).
     TipEvents bus = new TipEvents();
@@ -169,5 +171,56 @@ final class LateForgeSpinnerTest {
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
     }
+  }
+
+  @Test
+  @Timeout(10)
+  void staleBoundBoostsDoNotGateAFreshTipButBoundBoostsDo() {
+    // CRITICAL-5: boosts published against a PREVIOUS our-tip hash must be dropped (forTip);
+    // the same boosts bound to the current tip hash gate the forge.
+    byte[] tipHash = new byte[32];
+    java.util.Arrays.fill(tipHash, (byte) 0xAA);
+    byte[] staleHash = new byte[32];
+    java.util.Arrays.fill(staleHash, (byte) 0xBB);
+    SelectView ours = new SelectView(500, S - 5, new byte[28], 0, new byte[64]);
+    SelectView cand = new SelectView(498, S - 4, new byte[28], 0, new byte[64]);
+    java.util.function.Supplier<ForgeSyncGate.WeightedBoosts> stale =
+        () -> new ForgeSyncGate.WeightedBoosts(0, 10, true, staleHash);
+    java.util.function.Supplier<ForgeSyncGate.WeightedBoosts> fresh =
+        () -> new ForgeSyncGate.WeightedBoosts(0, 10, true, tipHash);
+    Result staleResult =
+        LateForgeSpinner.awaitForgeableTip(
+            S,
+            K,
+            2_000,
+            () -> WALL,
+            System::currentTimeMillis,
+            () -> new TipView(S - 5, 500, tipHash),
+            () -> 500,
+            false,
+            new TipEvents(),
+            () -> ours,
+            () -> new ForgeSyncGate.BestCandidateTip(cand, new byte[32]),
+            true,
+            com.zw3rk.bean.consensus.ChainOrder.conway(),
+            stale);
+    assertTrue(staleResult.shouldForge(), "stale-bound boosts are ignored: legacy height forges");
+    Result freshResult =
+        LateForgeSpinner.awaitForgeableTip(
+            S,
+            K,
+            2_000,
+            () -> WALL,
+            System::currentTimeMillis,
+            () -> new TipView(S - 5, 500, tipHash),
+            () -> 500,
+            false,
+            new TipEvents(),
+            () -> ours,
+            () -> new ForgeSyncGate.BestCandidateTip(cand, new byte[32]),
+            true,
+            com.zw3rk.bean.consensus.ChainOrder.conway(),
+            fresh);
+    assertFalse(freshResult.shouldForge(), "bound candidate >=2 heavier: weighted gate skips");
   }
 }

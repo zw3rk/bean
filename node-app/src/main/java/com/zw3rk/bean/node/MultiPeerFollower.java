@@ -218,10 +218,10 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
   /**
    * The live mux-backed factory <b>with diffusion</b> (plan {@code n2n-multipeer-diffusion.md}
    * Stage 1): same connect + handshake + ChainSync/BlockFetch initiators, but also starts the
-   * {@link com.zw3rk.bean.node.relay.N2nDuplex} bundle on each peer's mux — so every one of
-   * the N outbound connections also <em>serves our chain</em> (forged blocks diffuse) and
-   * pushes/pulls the shared {@code mempool}. {@code reader} (e.g. {@code ChainDbChainReader} over
-   * the shared ChainDb) and {@code mempool} are nullable; when {@code reader} is null this is the
+   * {@link com.zw3rk.bean.node.relay.N2nDuplex} bundle on each peer's mux — so every one of the N
+   * outbound connections also <em>serves our chain</em> (forged blocks diffuse) and pushes/pulls
+   * the shared {@code mempool}. {@code reader} (e.g. {@code ChainDbChainReader} over the shared
+   * ChainDb) and {@code mempool} are nullable; when {@code reader} is null this is the
    * initiator-only factory above. (Glue over the same setup {@code NodeFollower} uses; exercised by
    * the live soak — the diffusion bundle itself is unit-tested by {@code N2nDuplexTest}.)
    */
@@ -857,8 +857,8 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
    * 3/6/9. With the snapshot's {@code active = hot < established = connected}, the governor's
    * over-active {@code DemoteHot} fires against the HOT set by quality whenever it exceeds the
    * ceiling — the warm/hot quality trim. (The big trio is not read by {@link
-   * com.zw3rk.bean.network.protocols.peerselection.PeerSelectionGovernor#decide}; it documents
-   * the intended backbone reservation.)
+   * com.zw3rk.bean.network.protocols.peerselection.PeerSelectionGovernor#decide}; it documents the
+   * intended backbone reservation.)
    */
   static PeerSelectionTargets warmPoolTargets(int hotTarget) {
     int active = Math.max(1, hotTarget);
@@ -928,6 +928,7 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
   void setRedialSleeperForTest(RedialSleeper sleeper) {
     redialSleeper = java.util.Objects.requireNonNull(sleeper, "sleeper");
   }
+
   // FOLLOW-9 (2026-07-13 review §A): the dynamic reconcile loop's liveness heartbeat — incremented
   // once per tick. It is the monotonic proof that the loop carrying ALL the recovery machinery
   // (the #69/#88/#136/#177 stall watchdogs + health-tick eviction + reconnect) is actually running;
@@ -1012,7 +1013,8 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
   // as bestCandidateBlockNoCache (selectAndMaybeSwitch, under selectionMonitor). null until the
   // first
   // selection (no candidate ⇒ the gate fails open, exactly as an empty scan did).
-  private volatile ForgeSyncGate.BestCandidateTip bestCandidateViewCache;
+  private volatile ForgeSyncGate.ForgeGateSnapshot forgeGateSnapshotCache =
+      new ForgeSyncGate.ForgeGateSnapshot(null, ForgeSyncGate.WeightedBoosts.INACTIVE, null);
   // SHADOW-stage governor: last wall-clock at which a "quiescent" shadow summary was logged.
   // Touched only by the single reconcile-loop thread (like lastReconcileAtMillis), so a plain long
   // is safe — no cross-thread sharing.
@@ -1394,8 +1396,8 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
    * #stallProgressVersion} (before the delivery baseline, on {@code tipVersion} — a partitioned
    * producer with no baseline yet still resets on its own forges, exactly as before), while the
    * adopt-stuck alarm and the #23 liveness shed keep {@code tipVersion} by contract. The follow
-   * loop reads this stamp to judge the network-delivery DROUGHT independently of tip movement
-   * (see the partition-watch block in {@link #follow}).
+   * loop reads this stamp to judge the network-delivery DROUGHT independently of tip movement (see
+   * the partition-watch block in {@link #follow}).
    *
    * <p>{@code appendsAtStamp} is {@link ChainDb#appendCount()} when the stamp was taken, so bean's
    * own forges since then are counted directly ({@link #selfForgedSince}) instead of as tip height
@@ -1460,12 +1462,12 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
   /**
    * F5: the generic (#69) watchdog's progress input — the TIP version, deliberately NOT the
    * delivery-keyed {@link #stallProgressVersion}. #69 escalates to the blunt {@code
-   * forceReconnectAll}, which is only safe when the node makes no progress at all; a self-forge
-   * IS progress for this gate (it keeps the diffusion duplexes warm and may still land), so it
-   * must reset the window — otherwise every forging partition storm-reconnects once per window
-   * (d2: ~24 over 65 min). The evidence-gated fast paths (#177 peer-ahead, #28 delivery-drought)
-   * and the partition watch stay delivery-keyed: the partition class is theirs. A named seam (not
-   * a bare {@code tipVersion} at the call site) so the decision is pinned by {@code
+   * forceReconnectAll}, which is only safe when the node makes no progress at all; a self-forge IS
+   * progress for this gate (it keeps the diffusion duplexes warm and may still land), so it must
+   * reset the window — otherwise every forging partition storm-reconnects once per window (d2: ~24
+   * over 65 min). The evidence-gated fast paths (#177 peer-ahead, #28 delivery-drought) and the
+   * partition watch stay delivery-keyed: the partition class is theirs. A named seam (not a bare
+   * {@code tipVersion} at the call site) so the decision is pinned by {@code
    * Regression_partition_self_forge_watchdog_blindness} and a future re-keying must touch — and
    * re-justify — this line.
    *
@@ -1535,8 +1537,7 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
         if (view.isEmpty() || hash.isEmpty()) {
           continue;
         }
-        List<com.zw3rk.bean.network.protocols.chainsync.BlockHeader> headers =
-            fragment.headers();
+        List<com.zw3rk.bean.network.protocols.chainsync.BlockHeader> headers = fragment.headers();
         int after = 0;
         for (int i = headers.size() - 1; i >= 0 && headers.get(i).slot() > afterSlot; i--) {
           after++;
@@ -1583,9 +1584,9 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
    * REJECTED_TOO_DEEP}), or a branch the enforcing ledger gate held as unjudgeable ({@code
    * HELD_UNJUDGED}) or refused ({@code REJECTED_INVALID}), C5. Written by {@link
    * #selectAndMaybeSwitch} under {@code selectionMonitor}; cleared to {@code null} on any SWITCHED
-   * adoption (so a success immediately marks "not failing"). A benign {@code KEPT} (the candidate did not out-score us) is deliberately NOT
-   * recorded, so it can never clobber a recent real failure. Read by the follow loop's adopt-stuck
-   * tick. Volatile single reference ⇒ never torn.
+   * adoption (so a success immediately marks "not failing"). A benign {@code KEPT} (the candidate
+   * did not out-score us) is deliberately NOT recorded, so it can never clobber a recent real
+   * failure. Read by the follow loop's adopt-stuck tick. Volatile single reference ⇒ never torn.
    */
   record AdoptOutcomeStamp(
       long atMillis, ChainSelection.Outcome outcome, long ourTipBlockNo, String peer) {}
@@ -1779,11 +1780,12 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
       MultiPeerSelection.CrossingRejoinMode.parse(System.getProperty(CROSSING_REJOIN_MODE_PROP));
 
   /**
-   * F2 MONITOR throttle: the last reported would-be rejoin target (peer + height), so the soak
-   * line logs once per NEW decision instead of every selection tick while a crossing persists.
-   * Written only under {@code selectionMonitor} (the selection call sites hold it).
+   * F2 MONITOR throttle: the last reported would-be rejoin target (peer + height), so the soak line
+   * logs once per NEW decision instead of every selection tick while a crossing persists. Written
+   * only under {@code selectionMonitor} (the selection call sites hold it).
    */
   private String lastCrossingMonitorPeer;
+
   private long lastCrossingMonitorHeight = Long.MIN_VALUE;
 
   /**
@@ -1894,9 +1896,9 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
 
   /**
    * The fetch-failure kind of the last body-fetch attempt the reorg executor ran (set by {@link
-   * #branchBuilderFor} on every failed attempt, read by {@link #selectAndMaybeSwitchUnguarded} right
-   * after the attempt, under {@code selectionMonitor} both ways — so no race). Distinguishes a
-   * server-side SHORT batch (the peer answered {@code MsgNoBlocks} for headers it advertised — a
+   * #branchBuilderFor} on every failed attempt, read by {@link #selectAndMaybeSwitchUnguarded}
+   * right after the attempt, under {@code selectionMonitor} both ways — so no race). Distinguishes
+   * a server-side SHORT batch (the peer answered {@code MsgNoBlocks} for headers it advertised — a
    * stale/tip-flap advertisement) from a TIMEOUT (slow peer, budget expiry), a SINGLE_FLIGHT skip
    * (a prior read still live on the session), and a VERIFY_FAIL (a body that failed its check — the
    * connection is already ended by {@link #checkOnFetchTask}). Only SHORT feeds the
@@ -1912,10 +1914,10 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
 
   /**
    * The last failed body-fetch attempt: which peer's session ran it, that session object, the
-   * candidate tip it tried to fetch, and how the fetch failed. Written by {@link
-   * #branchBuilderFor} before it returns empty; consumed once by the selection pass that ran it.
-   * The session identity lets the re-handshake close exactly the session that served the stale
-   * advertisement — never a fresh session a reconnect has since opened.
+   * candidate tip it tried to fetch, and how the fetch failed. Written by {@link #branchBuilderFor}
+   * before it returns empty; consumed once by the selection pass that ran it. The session identity
+   * lets the re-handshake close exactly the session that served the stale advertisement — never a
+   * fresh session a reconnect has since opened.
    */
   private record FetchFailureMark(
       String peer, PeerSession session, String tipHashHex, FetchFailureKind kind) {}
@@ -1939,11 +1941,11 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
   /**
    * How many consecutive SHORT-fetch failures on the IDENTICAL (peer session, candidate tip) force
    * a targeted re-handshake of that peer (drop its stale fragment, close its session so {@code
-   * runPeer} reconnects with backoff and re-intersects). At the 200 ms selection cadence this is
-   * ~1 s of identical stale retries — long enough for a transient header-before-body race to
-   * resolve on its own, short enough that a 1-block reorg wedge (which every height-gated
-   * watchdog is blind to) recovers in seconds instead of wedging. Bounded: the reconnect pays the
-   * usual {@code reconnectBackoffMillis}, and nothing is ever banned on this path.
+   * runPeer} reconnects with backoff and re-intersects). At the 200 ms selection cadence this is ~1
+   * s of identical stale retries — long enough for a transient header-before-body race to resolve
+   * on its own, short enough that a 1-block reorg wedge (which every height-gated watchdog is blind
+   * to) recovers in seconds instead of wedging. Bounded: the reconnect pays the usual {@code
+   * reconnectBackoffMillis}, and nothing is ever banned on this path.
    */
   static final int STALE_SHORT_REHANDSHAKE_AFTER = 5;
 
@@ -2152,10 +2154,10 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
 
   /**
    * adoption-latency.md Part B / Increment 3: a {@code servedAtMillis}-shaped stickiness signal
-   * derived from tip-delivery lag, for {@link com.zw3rk.bean.node.p2p.StickyPeers} under
-   * {@code --peer-rank tip-delivery}. A peer with a reported EWMA looks "served" {@code lag} millis
-   * ago — so the fastest deliverer (lag≈0) looks freshly served (protected from churn) and a slow
-   * one looks stale (churned first) once its lag exceeds the wrapper's hot-window. No sample yet ⇒
+   * derived from tip-delivery lag, for {@link com.zw3rk.bean.node.p2p.StickyPeers} under {@code
+   * --peer-rank tip-delivery}. A peer with a reported EWMA looks "served" {@code lag} millis ago —
+   * so the fastest deliverer (lag≈0) looks freshly served (protected from churn) and a slow one
+   * looks stale (churned first) once its lag exceeds the wrapper's hot-window. No sample yet ⇒
    * {@link Long#MIN_VALUE} (cold — falls back to the wrapper's FIFO grace for a fresh peer).
    * Encodes only the lag, not staleness, so a sparse-but-fast network (blocks 20&nbsp;s apart)
    * still reads every prompt deliverer as hot; true silence is the {@code EVICT_SILENT} gate's job.
@@ -2268,19 +2270,28 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
   private volatile java.util.function.Supplier<PerasWeightSnapshot> perasSnapshots =
       () -> PerasWeightSnapshot.EMPTY;
 
-  /** Peras Wave P2: fingerprint last acted on by the wakeup/ticker (init: the EMPTY fingerprint). */
+  /**
+   * Peras Wave P2: fingerprint last acted on by the wakeup/ticker (init: the EMPTY fingerprint).
+   */
   private volatile long lastPerasFingerprint = PerasWeightSnapshot.EMPTY.fingerprint();
 
-  /** Peras Wave P2: set by {@link #onPerasWeightSnapshotChanged}; the ticker skips its idle sleep. */
-  private final java.util.concurrent.atomic.AtomicBoolean perasWakePending =
-      new java.util.concurrent.atomic.AtomicBoolean(false);
+  // HIGH-2: dedicated lock+condition wakeup (mirrors ChainDb.tipLock/tipChanged). The ticker
+  // captures perasWakeGen before a tick and awaits only while the generation is unchanged;
+  // onPerasWeightSnapshotChanged signals it and NEVER interrupts the ticker thread.
+  private final java.util.concurrent.locks.ReentrantLock perasWakeLock =
+      new java.util.concurrent.locks.ReentrantLock();
+  private final java.util.concurrent.locks.Condition perasWakeCond = perasWakeLock.newCondition();
+  private volatile long perasWakeGen = 0L;
+  private volatile boolean selectionIdleSleepCustom = false;
 
-  /** Peras Wave P2: the selection ticker thread (interrupt wakeup; null before it starts). */
+  /** Peras Wave P2: the selection ticker thread (diagnostics; never interrupted for wakeup). */
   private volatile Thread selectionTickerThread;
 
-  /** Peras Wave P2: normalized boosts for the forge gate (INACTIVE ⇒ legacy gate). */
-  private volatile ForgeSyncGate.WeightedBoosts weightedBoostsCache =
-      ForgeSyncGate.WeightedBoosts.INACTIVE;
+  /** MEDIUM-1: weighted peer-ahead published by the selection tick for watchdog/liveness. */
+  private volatile boolean weightedPeerAheadCache = false;
+
+  /** Throttle for the fail-closed Peras view-build warning (CRITICAL-1). */
+  private volatile long lastPerasFailClosedLogMillis = 0L;
 
   /** Peras Wave P2: install the live weight-snapshot source on this follower AND its selection. */
   void perasWeightSnapshots(java.util.function.Supplier<PerasWeightSnapshot> snapshots) {
@@ -2288,7 +2299,9 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
         snapshots == null ? () -> PerasWeightSnapshot.EMPTY : snapshots;
     this.perasSnapshots = source;
     selection.perasSnapshots(source);
-    lastPerasFingerprint = currentPerasSnapshot().fingerprint();
+    // Do NOT stamp lastPerasFingerprint here: a pre-populated supplier must trigger immediate
+    // re-evaluation on the next onPerasWeightSnapshotChanged()/tick (HIGH-2).
+    onPerasWeightSnapshotChanged();
   }
 
   /** Peras Wave P2: the current weight snapshot (never null). */
@@ -2299,7 +2312,18 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
 
   /** Peras Wave P2: the forge gate's normalized boosts (INACTIVE with Peras off). */
   ForgeSyncGate.WeightedBoosts weightedBoosts() {
-    return weightedBoostsCache;
+    ForgeSyncGate.ForgeGateSnapshot snap = forgeGateSnapshotCache;
+    return snap == null ? ForgeSyncGate.WeightedBoosts.INACTIVE : snap.boosts();
+  }
+
+  /** CRITICAL-5: the atomic (best candidate, boosts, ourTipHash) forge-gate snapshot. */
+  ForgeSyncGate.ForgeGateSnapshot forgeGateSnapshot() {
+    return forgeGateSnapshotCache;
+  }
+
+  /** MEDIUM-1: whether a validated peer beats ours under weighted selection (else by height). */
+  boolean weightedPeerAhead() {
+    return weightedPeerAheadCache;
   }
 
   /**
@@ -2307,19 +2331,29 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
    * fingerprint; the selection ticker must re-evaluate existing {@code CandidateFragment}s
    * immediately — even with no new ChainSync RollForward. Cheap no-op when Peras is off (empty
    * snapshot) or the fingerprint is unchanged. Wakes the ticker by flag + interrupt (the ticker's
-   * idle {@code Thread.sleep} ends and the stray-interrupt absorber lets the loop re-tick at
-   * once); before the ticker starts, the next tick observes the new fingerprint itself.
+   * idle {@code Thread.sleep} ends and the stray-interrupt absorber lets the loop re-tick at once);
+   * before the ticker starts, the next tick observes the new fingerprint itself.
    */
   void onPerasWeightSnapshotChanged() {
     PerasWeightSnapshot snapshot = currentPerasSnapshot();
-    if (snapshot.isEmpty() || snapshot.fingerprint() == lastPerasFingerprint) {
+    // No isEmpty early return: prune-to-empty must wake too (its fingerprint differs from the
+    // last non-empty one). A wake is a generation bump + signal — never Thread.interrupt().
+    if (snapshot.fingerprint() == lastPerasFingerprint) {
       return;
     }
-    perasWakePending.set(true);
-    Thread ticker = selectionTickerThread;
-    if (ticker != null) {
-      ticker.interrupt();
+    perasWakeLock.lock();
+    try {
+      lastPerasFingerprint = snapshot.fingerprint();
+      perasWakeGen++;
+      perasWakeCond.signalAll();
+    } finally {
+      perasWakeLock.unlock();
     }
+  }
+
+  /** Test seam: the monotonic Peras wake generation. */
+  long perasWakeGen() {
+    return perasWakeGen;
   }
 
   /** The selection ticker's thread name (thread dumps, {@link StrayInterrupt}'s count). */
@@ -2330,6 +2364,7 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
 
   void useSelectionIdleSleep(SelectionIdleSleep sleep) {
     this.selectionIdleSleep = sleep;
+    this.selectionIdleSleepCustom = true;
   }
 
   /**
@@ -2387,6 +2422,7 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
             if (!StrayInterrupt.absorbPending(SELECT_TICKER_NAME, running.getAsBoolean())) {
               return;
             }
+            long seenGen = perasWakeGen; // HIGH-2: capture before the tick
             long tipBefore = chainDb.tip().map(StoredBlock::blockNo).orElse(Long.MIN_VALUE);
             runSelectionTick(this::selectAndMaybeSwitch);
             long tipAfter = chainDb.tip().map(StoredBlock::blockNo).orElse(Long.MIN_VALUE);
@@ -2397,9 +2433,23 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
             }
             burst = 0;
             try {
-              // Peras P2: a cert wakeup skips the idle sleep (immediate re-evaluation).
-              if (!perasWakePending.getAndSet(false)) {
-                selectionIdleSleep.await(SELECTION_TICK_MILLIS);
+              // HIGH-2: await on the condition only while the wake generation is unchanged.
+              // A custom test sleeper (installed via useSelectionIdleSleep) is honoured when
+              // no wake arrived during the tick; production uses the condition directly.
+              if (perasWakeGen == seenGen) {
+                if (selectionIdleSleepCustom) {
+                  selectionIdleSleep.await(SELECTION_TICK_MILLIS);
+                } else {
+                  perasWakeLock.lock();
+                  try {
+                    if (perasWakeGen == seenGen) {
+                      perasWakeCond.await(
+                          SELECTION_TICK_MILLIS, java.util.concurrent.TimeUnit.MILLISECONDS);
+                    }
+                  } finally {
+                    perasWakeLock.unlock();
+                  }
+                }
               }
             } catch (InterruptedException ie) {
               if (!StrayInterrupt.absorb(SELECT_TICKER_NAME, running.getAsBoolean())) {
@@ -2703,7 +2753,10 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
       // makes it exact.
       long beanTipBlockNoNow = chainDbTipView().map(SelectView::blockNo).orElse(Long.MIN_VALUE);
       long bestPeerBlockNoNow = maxBlockNo(registry.candidateTips());
-      boolean peerAhead = peerAheadByHeight(beanTipBlockNoNow, bestPeerBlockNoNow);
+      boolean peerAhead =
+          currentPerasSnapshot().isEmpty()
+              ? peerAheadByHeight(beanTipBlockNoNow, bestPeerBlockNoNow)
+              : weightedPeerAheadCache; // MEDIUM-1: weighted, not raw height, under --peras
       // FOLLOW-4: require the peer-ahead signal to PERSIST across two consecutive ticks — a
       // one-tick
       // transient (a header arrived but is not yet adopted, ~0.1-1 s) must not fire the blunt
@@ -3301,7 +3354,10 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     // lead to hold across two consecutive ticks means it must persist ≥ one full tick period, which
     // the adoption lag never does, while a genuinely sustained lead still corroborates one tick
     // later.
-    boolean peerAheadNow = peerAheadByHeight(ourTipBlockNo, bestPeerBlockNo);
+    boolean peerAheadNow =
+        currentPerasSnapshot().isEmpty()
+            ? peerAheadByHeight(ourTipBlockNo, bestPeerBlockNo)
+            : weightedPeerAheadCache; // MEDIUM-1
     boolean peerAheadForAFullTick = peerAheadPersisted(peerAheadNow, prevLivenessPeerAhead);
     prevLivenessPeerAhead = peerAheadNow;
     boolean corroborated =
@@ -3889,8 +3945,8 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
 
   /**
    * Sessions open now (the 📶 sync status line) — and the F3 liveness input of the forge-side
-   * no-delivery veto ({@link ForgeSyncGate.DeliveryDroughtView#connectedPeerCount}): peers
-   * present RIGHT NOW, never a sticky ever-observed flag.
+   * no-delivery veto ({@link ForgeSyncGate.DeliveryDroughtView#connectedPeerCount}): peers present
+   * RIGHT NOW, never a sticky ever-observed flag.
    */
   @Override
   public int connectedPeerCount() {
@@ -4590,9 +4646,9 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
   }
 
   /**
-   * Round 8 item 2: the failure count for the next redial — reset when the session just lived
-   * at least the bound (a healthy session's drop, not a flap), else grown by one (clamped so
-   * the shift in {@link #reconnectDelayMillis} can never overflow).
+   * Round 8 item 2: the failure count for the next redial — reset when the session just lived at
+   * least the bound (a healthy session's drop, not a flap), else grown by one (clamped so the shift
+   * in {@link #reconnectDelayMillis} can never overflow).
    */
   static int nextQuickFailures(long livedMillis, long capMillis, int consecutiveQuickFailures) {
     if (livedMillis >= capMillis) {
@@ -5023,12 +5079,12 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
    * the settled headers up to a real stored anchor. F10 adds one more no-op: the empty anchor is
    * also accepted while the immutable tip is still genesis (settledTip empty) with a
    * genesis-compatible seed, so an offered Origin anchors at genesis. Returns {@code false}
-   * <em>fail-loud</em>
-   * (incident #52, gap 2) when the anchor is non-empty, is NOT the fallback-start, and is absent
-   * from the chain store: there is nothing to fast-forward to, so seeding a validator at it and
-   * adopting off it would mis-seed against a chain that does not descend from ours — the caller
-   * must reject the fragment and ban the peer rather than silently follow a mis-seeded validator.
-   * Costs one walk of the stored chain from the seed per peer connect.
+   * <em>fail-loud</em> (incident #52, gap 2) when the anchor is non-empty, is NOT the
+   * fallback-start, and is absent from the chain store: there is nothing to fast-forward to, so
+   * seeding a validator at it and adopting off it would mis-seed against a chain that does not
+   * descend from ours — the caller must reject the fragment and ban the peer rather than silently
+   * follow a mis-seeded validator. Costs one walk of the stored chain from the seed per peer
+   * connect.
    *
    * <p>{@code fallbackStart} is the seed point: the boot seed, or the live seed of {@link #seedFor}
    * (RT2). The settled catch-up stage seeds its validating validator over a stored chain with this
@@ -5050,8 +5106,7 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
       // chain from block 0, as upstream's genesis-anchored fragment does until k blocks are
       // immutable. (tip() empty implies settledTip() empty, so the old empty-store cases still
       // pass through this same condition.)
-      return chainDb.settledTip().isEmpty()
-          && (fallbackStart == null || fallbackStart.isOrigin());
+      return chainDb.settledTip().isEmpty() && (fallbackStart == null || fallbackStart.isOrigin());
     }
     if (fallbackStart != null && Arrays.equals(anchorHash, fallbackStart.hash())) {
       return true; // bootstrap from the seed-point anchor: the seed state is already right
@@ -5533,86 +5588,93 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
       // one
       // consistent snapshot, so the forge gate can VRF-tiebreak an equal-height fork (not just
       // compare heights). Read on this same follow path, off the forge thread.
-      bestCandidateViewCache = bestCandidateSnapshot(tips);
+      // CRITICAL-5: publish the atomic forge-gate snapshot (best candidate + boosts + ourTipHash)
+      // in ONE volatile write; per-iteration weighted publication below overwrites before use.
+      PerasWeightSnapshot perasSnap = currentPerasSnapshot();
+      forgeGateSnapshotCache = buildForgeGateSnapshot(perasSnap, tips);
       if (tips.isEmpty()) {
+        weightedPeerAheadCache = false;
         maybeReanchorStaleOwnFork(ourTip, tips);
         return;
       }
+      Map<String, AnchoredFragmentView> remainingCandViews = new java.util.HashMap<>();
 
-      // Peras Wave P2: weighted fragment views + winner (only with a non-empty snapshot; ANY
-      // build failure falls back to the legacy tip fold below — adoption safety never depends on
-      // view construction). AUDIT: maxBlockNo/bestCandidateSnapshot above stay raw-blockNo
-      // DIAGNOSTICS for the cadence/stall signals; the ADOPTION decision below is weighted.
-      PerasWeightSnapshot perasSnap = currentPerasSnapshot();
-      AnchoredFragmentView perasOurView = null;
-      Map<String, AnchoredFragmentView> perasCandViews = Map.of();
-      Optional<String> perasWinner = Optional.empty();
-      if (!perasSnap.isEmpty()) {
-        try {
-          perasOurView = ourFragmentView().orElse(null);
-          if (perasOurView != null) {
-            Map<String, AnchoredFragmentView> views = new java.util.HashMap<>();
-            for (String peer : tips.keySet()) {
-              candidateFragmentView(peer).ifPresent(v -> views.put(peer, v));
-            }
-            perasCandViews = views;
-            if (!views.isEmpty()) {
-              perasWinner =
-                  selection.bestPeerWeighted(
-                      perasOurView, views, chainDb.maxRollbackDepth());
-            }
-          }
-        } catch (RuntimeException viewFailure) {
-          perasOurView = null;
-          perasCandViews = Map.of();
-          perasWinner = Optional.empty();
-        }
-      }
-      // Peras P2: publish normalized boosts for the forge gate (INACTIVE ⇒ legacy gate).
-      weightedBoostsCache =
-          computeWeightedBoosts(perasSnap, perasOurView, perasCandViews, tips);
-      boolean perasWinnerConsumed = false;
-
-      // PERF-DS-R3-04: share the registry map until the first removal — most ticks remove
-      // nothing and previously paid a full copy up front.
-      // PERF-DS-R3-04: share the registry map until the first removal — most ticks remove
-      // nothing and previously paid a full copy up front. Each removal below detaches first.
       Map<String, SelectView> remainingTips = tips;
       while (!remainingTips.isEmpty()) {
-        // F2: phase 2c runs only as the configured CrossingRejoinMode directs (default OFF —
-        // byte-identical to the pre-2c path). MONITOR evaluates the would-be rejoin and logs it
-        // against the kept-ours outcome without acting (soak-then-enforce).
         final SelectView tipForDecision = ourTip; // ourTip is re-read after a switch below
-        // Peras P2: the weighted winner (computed once for this tick, common-anchor normalized)
-        // decides the FIRST adoption attempt; later iterations (after switches/removals re-read
-        // ourTip) run the legacy fold, exactly as before.
-        Optional<String> winner =
-            (perasWinner.isPresent() && !perasWinnerConsumed)
-                ? perasWinner
-                : selection.bestPeer(
-                tipForDecision,
-                remainingTips,
-                crossingRejoinMode,
-                cross -> {
-                  // Throttled to one line per NEW would-be target: a persisting crossing must not
-                  // spam every selection tick while the soak collects it.
-                  if (!cross.peer().equals(lastCrossingMonitorPeer)
-                      || cross.candidate().blockNo() != lastCrossingMonitorHeight) {
-                    lastCrossingMonitorPeer = cross.peer();
-                    lastCrossingMonitorHeight = cross.candidate().blockNo();
-                    LOG.log(
-                        System.Logger.Level.WARNING,
-                        String.format(
-                            "[crossing-rejoin MONITOR] would rejoin to peer %s at height %d slot"
-                                + " %d (out-of-window smaller VRF, no mirror); outcome: kept ours"
-                                + " at height %d (monitor — no adopt)",
-                            cross.peer(),
-                            cross.candidate().blockNo(),
-                            cross.candidate().slot(),
-                            tipForDecision.blockNo()));
-                  }
-                });
-        perasWinnerConsumed = true; // Peras P2: weighted verdict applies once per tick
+        java.util.function.Consumer<MultiPeerSelection.CrossingRejoinDecision> crossingMonitor =
+            cross -> {
+              // Throttled to one line per NEW would-be target: a persisting crossing must not
+              // spam every selection tick while the soak collects it.
+              if (!cross.peer().equals(lastCrossingMonitorPeer)
+                  || cross.candidate().blockNo() != lastCrossingMonitorHeight) {
+                lastCrossingMonitorPeer = cross.peer();
+                lastCrossingMonitorHeight = cross.candidate().blockNo();
+                LOG.log(
+                    System.Logger.Level.WARNING,
+                    String.format(
+                        "[crossing-rejoin MONITOR] would rejoin to peer %s at height %d slot"
+                            + " %d (out-of-window smaller VRF, no mirror); outcome: kept ours"
+                            + " at height %d (monitor — no adopt)",
+                        cross.peer(),
+                        cross.candidate().blockNo(),
+                        cross.candidate().slot(),
+                        tipForDecision.blockNo()));
+              }
+            };
+        Optional<String> winner;
+        if (!perasSnap.isEmpty()) {
+          // CRITICAL-1: evaluate weighted selection INSIDE the loop on EVERY iteration, over
+          // views rebuilt for the current tip/peers. NEVER fall through to legacy bestPeer.
+          AnchoredFragmentView perasOurView = null;
+          Map<String, AnchoredFragmentView> candViews = new java.util.HashMap<>();
+          try {
+            perasOurView = ourFragmentView().orElse(null);
+            if (perasOurView != null) {
+              candViews = splicedCandViews(perasOurView, remainingTips.keySet());
+            }
+          } catch (RuntimeException viewFailure) {
+            perasOurView = null;
+            candViews = new java.util.HashMap<>();
+          }
+          if (perasOurView == null) {
+            // Fail closed: keep ours, publish INACTIVE forge boosts, throttled warning.
+            weightedPeerAheadCache = false;
+            forgeGateSnapshotCache =
+                buildForgeGateSnapshot(PerasWeightSnapshot.EMPTY, remainingTips);
+            long nowMs = System.currentTimeMillis();
+            if (nowMs - lastPerasFailClosedLogMillis >= 15_000L) {
+              lastPerasFailClosedLogMillis = nowMs;
+              LOG.log(
+                  System.Logger.Level.WARNING,
+                  "[multipeer] Peras weighted views unavailable — failing closed (keeping ours,"
+                      + " no legacy raw-blockNo adoption)");
+            }
+            return;
+          }
+          remainingCandViews = candViews;
+          forgeGateSnapshotCache =
+              forgeSnapshotFromViews(perasSnap, perasOurView, candViews, remainingTips);
+          winner =
+              selection.bestPeerWeighted(
+                  perasOurView,
+                  candViews,
+                  chainDb.maxRollbackDepth(),
+                  crossingRejoinMode,
+                  crossingMonitor);
+          weightedPeerAheadCache = winner.isPresent(); // MEDIUM-1
+        } else {
+          winner =
+              selection.bestPeer(
+                  tipForDecision, remainingTips, crossingRejoinMode, crossingMonitor);
+          weightedPeerAheadCache =
+              peerAheadByHeight(ourTip.blockNo(), maxBlockNo(remainingTips)); // MEDIUM-1
+          forgeGateSnapshotCache =
+              new ForgeSyncGate.ForgeGateSnapshot(
+                  bestCandidateSnapshot(remainingTips),
+                  ForgeSyncGate.WeightedBoosts.INACTIVE,
+                  currentTipHash());
+        }
         if (winner.isEmpty()) {
           // Fix 1 (adopt-side fork-lock escape): bestPeer kept bean's own chain. On the leios
           // producer
@@ -5643,12 +5705,18 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
         // lighter trusted sibling at the same height — gateTrustedRedirect refuses the redirect
         // when the seed's normalized total weight is strictly below the winner's (empty
         // snapshot: legacy). Single assignment keeps `peer` effectively final for the lambdas.
+        String trustedChosen = preferTrustedSeedAtEqualHeight(winner.get(), remainingTips);
         String peer =
-            gateTrustedRedirect(
-                preferTrustedSeedAtEqualHeight(winner.get(), remainingTips),
-                winner.get(),
-                perasSnap,
-                perasCandViews);
+            gateTrustedRedirect(trustedChosen, winner.get(), perasSnap, remainingCandViews);
+        if (!peer.equals(winner.get())) {
+          // HIGH-4: warn only AFTER gateTrustedRedirect approves the redirect.
+          LOG.log(
+              System.Logger.Level.WARNING,
+              String.format(
+                  "[multipeer] equal-height divergence at block %d: preferring trusted seed %s over"
+                      + " untrusted %s (converge on canonical, not a minority fork; #184)",
+                  remainingTips.get(winner.get()).blockNo(), peer, winner.get()));
+        }
         CandidateFragment fragment = registry.fragment(peer).orElse(null);
         PeerSession session = sessions.get(peer);
         if (fragment == null || session == null) {
@@ -5656,6 +5724,7 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
             remainingTips = new HashMap<>(tips);
           }
           remainingTips.remove(peer);
+          remainingCandViews.remove(peer);
           continue; // the peer vanished mid-decision
         }
         // FOLLOW-3 (2026-07-13 review §A): take the (anchorHash, headers) pair ATOMICALLY. Reading
@@ -5681,6 +5750,7 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
             remainingTips = new HashMap<>(tips);
           }
           remainingTips.remove(peer);
+          remainingCandViews.remove(peer);
           continue;
         }
         ChainDbReorgExecutor executor =
@@ -5816,6 +5886,7 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
             remainingTips = new HashMap<>(tips);
           }
           remainingTips.remove(peer);
+          remainingCandViews.remove(peer);
           continue;
         }
         // outcome == ChainSelection.Outcome.SWITCHED:
@@ -5945,18 +6016,15 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
       try {
         Optional<AnchoredFragmentView> ours = ourFragmentView();
         if (ours.isPresent()) {
-          Map<String, AnchoredFragmentView> views = new java.util.HashMap<>();
-          for (String peer : tips.keySet()) {
-            candidateFragmentView(peer).ifPresent(v -> views.put(peer, v));
-          }
           decision =
               selection.staleForkReanchorWeighted(
                   ours.orElseThrow(),
-                  views,
+                  splicedCandViews(ours.orElseThrow(), tips.keySet()),
                   wcSlot,
                   STALE_FORK_MAX_SLOTS_BEHIND_WALLCLOCK,
                   droughtMillis,
-                  STALL_DELIVERY_DROUGHT_MILLIS);
+                  STALL_DELIVERY_DROUGHT_MILLIS,
+                  chainDb.maxRollbackDepth());
         }
       } catch (RuntimeException viewFailure) {
         decision = Optional.empty();
@@ -6094,9 +6162,9 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
    * candidate re-checks the SAME policy that selected it against the LIVE tip — which is
    * byte-identical to the old strict predicate whenever the abandon policy is off (every follower /
    * relayed producer), and on the abandon path re-validates that clause's own precondition (equal
-   * height, a different block, inside the {@link com.zw3rk.bean.consensus.ChainOrder} VRF
-   * window). The forge race FOLLOW-5 exists to catch is preserved on both paths: a forge that lands
-   * a strictly-HIGHER block during the fetch leaves the candidate neither strictly preferred nor
+   * height, a different block, inside the {@link com.zw3rk.bean.consensus.ChainOrder} VRF window).
+   * The forge race FOLLOW-5 exists to catch is preserved on both paths: a forge that lands a
+   * strictly-HIGHER block during the fetch leaves the candidate neither strictly preferred nor
    * equal-height, so the switch still aborts. Uses the selection itself, never a re-invented
    * comparator. Called under {@code selectionMonitor}.
    */
@@ -6107,16 +6175,25 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     // snapshot (or unbuildable views) ⇒ legacy re-check below, byte-identical.
     PerasWeightSnapshot snap = currentPerasSnapshot();
     if (!snap.isEmpty()) {
+      // HIGH-3: fail closed on unavailable/throwing views; otherwise the SAME weighted
+      // selection (incl. producer abandon/crossing) that chose the switch re-validates it.
       try {
         Optional<AnchoredFragmentView> ours = ourFragmentView();
-        Optional<AnchoredFragmentView> cand = candidateFragmentView(peer);
-        if (ours.isPresent() && cand.isPresent()) {
-          return selection.perasOrder().evaluate(
-                  snap, ours.orElseThrow(), cand.orElseThrow(), chainDb.maxRollbackDepth())
-              == PerasChainOrder.FragmentDecision.PREFER_CANDIDATE;
+        Optional<AnchoredFragmentView> cand =
+            ours.isPresent() ? splicedCandidateView(ours.orElseThrow(), peer) : Optional.empty();
+        if (ours.isEmpty() || cand.isEmpty()) {
+          return false;
         }
+        return selection
+            .bestPeerWeighted(
+                ours.orElseThrow(),
+                Map.of(peer, cand.orElseThrow()),
+                chainDb.maxRollbackDepth(),
+                crossingRejoinMode,
+                null)
+            .isPresent();
       } catch (RuntimeException viewFailure) {
-        // fall through to the legacy re-check
+        return false;
       }
     }
     SelectView currentTip = chainDbTipView().orElse(GENESIS_FLOOR);
@@ -6149,14 +6226,6 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
                     tips.get(peer),
                     registry.fragment(peer).flatMap(CandidateFragment::tipWithHash)),
             TrustedPeerReanchorPolicy.hashTieEnforced());
-    if (!chosen.equals(winner)) {
-      LOG.log(
-          System.Logger.Level.WARNING,
-          String.format(
-              "[multipeer] equal-height divergence at block %d: preferring trusted seed %s over"
-                  + " untrusted %s (converge on canonical, not a minority fork; #184)",
-              tips.get(winner).blockNo(), chosen, winner));
-    }
     return chosen;
   }
 
@@ -6181,9 +6250,9 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
    * @return {@link ChainSelection.Outcome#SWITCHED} and the deep report if the re-anchor adopted
    *     the trusted chain, {@link ChainSelection.Outcome#HELD_UNJUDGED} when the enforcing ledger
    *     gate could not judge it (C5), else {@link ChainSelection.Outcome#REJECTED_TOO_DEEP} (held,
-   *     never banned). The deep report is kept either way: a rejection's retained prefix is
-   *     traced here; a switch's committed tip was already traced post-commit by the coordinator
-   *     (round 11 item 2). A backoff returns no report.
+   *     never banned). The deep report is kept either way: a rejection's retained prefix is traced
+   *     here; a switch's committed tip was already traced post-commit by the coordinator (round 11
+   *     item 2). A backoff returns no report.
    */
   private ReanchorResult reAnchorToTrustedPeer(
       String peer,
@@ -6281,8 +6350,8 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
         reason =
             String.format(
                 "the ledger gate cannot judge the trusted chain from its ancestor (block %d, depth"
-                    + " %d): the ledger state there is not retained, so it is HELD unjudged (needs a"
-                    + " re-sync, or -D%s=monitor to adopt it unjudged)",
+                    + " %d): the ledger state there is not retained, so it is HELD unjudged (needs"
+                    + " a re-sync, or -D%s=monitor to adopt it unjudged)",
                 report.ancestorBlockNo(),
                 report.rollbackDepth(),
                 MultiPeerBranchLedgerGate.MODE_PROPERTY);
@@ -6357,8 +6426,8 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
    * the caller goes on to the next candidate. Called under {@code selectionMonitor}.
    *
    * <p>The one exception is the Leios enforce park ({@link
-   * com.zw3rk.bean.node.leios.LeiosCertRbParkedException}): its fallback guard needs the same
-   * block presented again for a whole window, so it keeps its existing handling and is rethrown.
+   * com.zw3rk.bean.node.leios.LeiosCertRbParkedException}): its fallback guard needs the same block
+   * presented again for a whole window, so it keeps its existing handling and is rethrown.
    *
    * <p>Upstream: an invalid block ends its candidate, goes into the invalid set, and chain
    * selection continues with the other candidates ({@code ChainSel.hs:1160-1183}, {@code
@@ -6369,8 +6438,7 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
    */
   private void onBranchBlockRejected(
       String peer, PeerSession session, ReorgCoordinator.RejectedBlock rejected) {
-    if (rejected.cause()
-        instanceof com.zw3rk.bean.node.leios.LeiosCertRbParkedException park) {
+    if (rejected.cause() instanceof com.zw3rk.bean.node.leios.LeiosCertRbParkedException park) {
       throw park;
     }
     HashKey key = new HashKey(rejected.point().hash());
@@ -6394,7 +6462,7 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     // The forge gate reads these: they must stop advertising the candidate just dropped.
     Map<String, SelectView> live = registry.candidateTips();
     bestCandidateBlockNoCache = maxBlockNo(live);
-    bestCandidateViewCache = bestCandidateSnapshot(live);
+    forgeGateSnapshotCache = buildForgeGateSnapshot(currentPerasSnapshot(), live);
   }
 
   /** #184b (LF-4): throttle for {@link #logStuckAdopt} (once per this window). */
@@ -6494,11 +6562,10 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
 
   /**
    * Round 11 item 2: the post-hoc half of the adoption trace. The success case is emitted at the
-   * post-commit ({@link ReorgCoordinator}, one committed switch is one event); this covers only
-   * a rejected branch's kept prefix (the coordinator cannot emit there — the fold threw before
-   * the commit point). Nothing when the attempt appended nothing (already on chain, restored our
-   * chain, or the
-   * rejected block was first). A kept forward prefix is {@code AddedToCurrentChain}; a kept
+   * post-commit ({@link ReorgCoordinator}, one committed switch is one event); this covers only a
+   * rejected branch's kept prefix (the coordinator cannot emit there — the fold threw before the
+   * commit point). Nothing when the attempt appended nothing (already on chain, restored our chain,
+   * or the rejected block was first). A kept forward prefix is {@code AddedToCurrentChain}; a kept
    * prefix of a displacing branch is {@code SwitchedToAFork}.
    */
   static void traceCommitted(ChainDbReorgExecutor.ExecReport report) {
@@ -6724,8 +6791,7 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
                       arrived[i] = block.arrivedAt();
                     }
                   }
-                  return checkOnFetchTask(
-                      session, headers, bodies, arrived, alreadyStored, remote);
+                  return checkOnFetchTask(session, headers, bodies, arrived, alreadyStored, remote);
                 } finally {
                   session.disarmLocliFetch();
                 }
@@ -6821,14 +6887,13 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     if (headers == null || headers.isEmpty()) {
       return;
     }
-    String tipHex =
-        HexFormat.of().formatHex(headers.get(headers.size() - 1).headerHash());
+    String tipHex = HexFormat.of().formatHex(headers.get(headers.size() - 1).headerHash());
     lastFetchFailure = new FetchFailureMark(peer, session, tipHex, kind);
   }
 
   /**
-   * Fold this attempt's fetch-failure mark into the per-peer stale-SHORT streak, and re-handshake
-   * a peer whose IDENTICAL (session, fragment, candidate tip) SHORT-failed {@link
+   * Fold this attempt's fetch-failure mark into the per-peer stale-SHORT streak, and re-handshake a
+   * peer whose IDENTICAL (session, fragment, candidate tip) SHORT-failed {@link
    * #STALE_SHORT_REHANDSHAKE_AFTER} times running.
    *
    * <p><b>Why this exists.</b> A 1-block competing fork at equal height is invisible to every
@@ -6905,8 +6970,8 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
    * removals are conditional on the exact stale instance: the fragment is dropped only if the
    * registry still holds that fragment object, and the session mapping is removed only if it still
    * maps to that session object — a concurrent reconnect that already registered a fresh
-   * fragment/session keeps both (the fresh session is never closed; it gets its own streak).
-   * Never bans: an unfetchable advertisement is not a validation verdict. Called under {@code
+   * fragment/session keeps both (the fresh session is never closed; it gets its own streak). Never
+   * bans: an unfetchable advertisement is not a validation verdict. Called under {@code
    * selectionMonitor}; closing unblocks the peer thread exactly like the health-evict path.
    * Package-visible so the race regression drives it directly.
    */
@@ -6949,9 +7014,9 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     record Rejected(BlockHeader at, Throwable cause) implements CheckedFetch {}
 
     /**
-     * Every body matched the header that named it, in order. {@code fetchTaskDoneNanos} stamps
-     * when the fetch task finished the check (round 11 item 3: the follow.handoff span); 0 when
-     * the timers are off, so the resume side pays no clock read.
+     * Every body matched the header that named it, in order. {@code fetchTaskDoneNanos} stamps when
+     * the fetch task finished the check (round 11 item 3: the follow.handoff span); 0 when the
+     * timers are off, so the resume side pays no clock read.
      */
     record Verified(List<FetchedBlockVerifier.VerifiedBlock> blocks, long fetchTaskDoneNanos)
         implements CheckedFetch {}
@@ -6960,8 +7025,8 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
   /**
    * Round 11 item 3: attribute the fetch task → follow thread handoff to {@link
    * SyncTimers.Phase#FOLLOW_HANDOFF} for {@code blocks} blocks. A zero stamp (timers off) returns
-   * without reading the clock, so the resume side is free when off; {@code recordWait} itself is
-   * a no-op when off. Package-visible for tests.
+   * without reading the clock, so the resume side is free when off; {@code recordWait} itself is a
+   * no-op when off. Package-visible for tests.
    */
   public static void recordHandoff(SyncTimers timers, long fetchTaskDoneNanos, int blocks) {
     if (fetchTaskDoneNanos == 0L) {
@@ -7124,11 +7189,11 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
    * handled by the fragment re-intersect path). A {@code true} verdict means the peer is offering a
    * k+-deep fork honest Praos never produces — reject it fail-closed rather than truncate.
    *
-   * <p>HC62: depth is measured from the store's high-water mark ({@link
-   * ChainDb#highWaterBlockNo}), as the authoritative CON-22 gate in {@code ChainDb} does — upstream
-   * likewise refuses a rollback past the immutable tip, which never moves back. Measured from the
-   * momentary tip, this pre-screen was weaker exactly after a rollback had lowered the tip: a
-   * chained walk of {@code <= k} rollbacks passed here while the store refused it.
+   * <p>HC62: depth is measured from the store's high-water mark ({@link ChainDb#highWaterBlockNo}),
+   * as the authoritative CON-22 gate in {@code ChainDb} does — upstream likewise refuses a rollback
+   * past the immutable tip, which never moves back. Measured from the momentary tip, this
+   * pre-screen was weaker exactly after a rollback had lowered the tip: a chained walk of {@code <=
+   * k} rollbacks passed here while the store refused it.
    */
   private boolean rollbackDeeperThanK(Point target) {
     long highWater = chainDb.highWaterBlockNo();
@@ -7155,13 +7220,14 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
    * P1.1 (#143): the best validated cross-peer candidate as a torn-free (view, hash) snapshot, or
    * {@code null} if no candidate is known yet. The producer's VRF-aware forge gate ({@link
    * ForgeSyncGate#onBestValidatedChain(com.zw3rk.bean.consensus.SelectView,
-   * ForgeSyncGate.BestCandidateTip, boolean, com.zw3rk.bean.consensus.ChainOrder)}) compares
-   * bean's own tip against this to resolve an equal-height fork by the Praos tiebreak — so it never
-   * forges a sibling the selector would reject on the VRF. O(1) volatile read; the value is
-   * maintained on the follow path (selectAndMaybeSwitch), never recomputed on the forge thread.
+   * ForgeSyncGate.BestCandidateTip, boolean, com.zw3rk.bean.consensus.ChainOrder)}) compares bean's
+   * own tip against this to resolve an equal-height fork by the Praos tiebreak — so it never forges
+   * a sibling the selector would reject on the VRF. O(1) volatile read; the value is maintained on
+   * the follow path (selectAndMaybeSwitch), never recomputed on the forge thread.
    */
   public ForgeSyncGate.BestCandidateTip bestCandidateView() {
-    return bestCandidateViewCache;
+    ForgeSyncGate.ForgeGateSnapshot snap = forgeGateSnapshotCache;
+    return snap == null ? null : snap.best();
   }
 
   /**
@@ -7173,66 +7239,126 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
    */
   // ============================================================ Peras Wave P2: fragment views
 
+  private static final PerasChainOrder UNRESTRICTED_PERAS_ORDER =
+      new PerasChainOrder(
+          new com.zw3rk.bean.consensus.ChainOrder(
+              new com.zw3rk.bean.consensus.VrfTiebreakerFlavor.Unrestricted()));
+
   private static FragmentPoint pointOf(StoredBlock block) {
     return new FragmentPoint(block.slotNo(), block.hash(), block.blockNo());
   }
 
   /**
-   * Our chain as an anchored fragment view: the settled tip (or first block) as anchor, then the
-   * volatile walk to our tip (bounded by the rollback depth + slack). Empty only when no chain
-   * exists at all (genesis-empty view) or the tip view cannot be projected.
+   * Our chain as an anchored fragment view (CRITICAL-4). The tip {@link StoredBlock} is sampled
+   * ONCE; the walk starts at the settled tip when it is within {@code k + 1} of that tip, else at
+   * {@code chainDb.atNumber(tip.blockNo() - k - 1)} so the points ALWAYS reach the sampled tip, and
+   * the tip {@link SelectView} is decoded from the LAST WALKED block (never a second tip read — no
+   * async-settle truncation, no concurrent self-forge TOCTOU). On a young from-genesis chain (no
+   * settled tip + holds genesis) the view is Origin-anchored with points {@code [block0 .. tip]}.
    */
   private Optional<AnchoredFragmentView> ourFragmentView() {
-    Optional<StoredBlock> start = chainDb.settledTip();
-    if (start.isEmpty()) {
-      start = chainDb.firstBlock();
-    }
-    if (start.isEmpty()) {
+    Optional<StoredBlock> tipBlockOpt = chainDb.tip();
+    if (tipBlockOpt.isEmpty()) {
       return Optional.of(AnchoredFragmentView.emptyAt(Optional.empty()));
     }
-    List<FragmentPoint> seq = new ArrayList<>();
-    seq.add(pointOf(start.orElseThrow()));
-    byte[] cursor = start.orElseThrow().hash();
-    int cap = chainDb.maxRollbackDepth() + 2;
-    while (seq.size() <= cap) {
-      Optional<StoredBlock> next = chainDb.next(cursor);
-      if (next.isEmpty()) {
-        break;
+    StoredBlock tipBlock = tipBlockOpt.orElseThrow();
+    long tipNo = tipBlock.blockNo();
+    int k = chainDb.maxRollbackDepth();
+    boolean genesisYoung = chainDb.settledTip().isEmpty() && chainDb.holdsGenesis();
+    Optional<FragmentPoint> anchor;
+    List<FragmentPoint> points = new ArrayList<>();
+    StoredBlock lastWalked;
+    if (genesisYoung) {
+      anchor = Optional.empty();
+      Optional<StoredBlock> first = chainDb.atNumber(0L);
+      if (first.isEmpty()) {
+        return Optional.empty();
       }
-      seq.add(pointOf(next.orElseThrow()));
-      cursor = next.orElseThrow().hash();
+      points.add(pointOf(first.orElseThrow()));
+      lastWalked = first.orElseThrow();
+      byte[] cursor = lastWalked.hash();
+      while (lastWalked.blockNo() < tipNo) {
+        Optional<StoredBlock> next = chainDb.next(cursor);
+        if (next.isEmpty()) {
+          break;
+        }
+        points.add(pointOf(next.orElseThrow()));
+        lastWalked = next.orElseThrow();
+        cursor = lastWalked.hash();
+      }
+    } else {
+      Optional<StoredBlock> settled = chainDb.settledTip();
+      StoredBlock startBlock;
+      if (settled.isPresent() && tipNo - settled.orElseThrow().blockNo() <= (long) k + 1L) {
+        startBlock = settled.orElseThrow();
+      } else {
+        long startNo = Math.max(0L, tipNo - (long) k - 1L);
+        Optional<StoredBlock> at = chainDb.atNumber(startNo);
+        if (at.isEmpty()) {
+          at = chainDb.firstBlock();
+        }
+        if (at.isEmpty()) {
+          return Optional.empty();
+        }
+        startBlock = at.orElseThrow();
+      }
+      anchor = Optional.of(pointOf(startBlock));
+      lastWalked = startBlock;
+      byte[] cursor = startBlock.hash();
+      while (lastWalked.blockNo() < tipNo) {
+        Optional<StoredBlock> next = chainDb.next(cursor);
+        if (next.isEmpty()) {
+          break;
+        }
+        points.add(pointOf(next.orElseThrow()));
+        lastWalked = next.orElseThrow();
+        cursor = lastWalked.hash();
+      }
     }
-    FragmentPoint anchor = seq.get(0);
-    List<FragmentPoint> points = seq.subList(1, seq.size());
     if (points.isEmpty()) {
-      return Optional.of(AnchoredFragmentView.emptyAt(Optional.of(anchor)));
+      return Optional.of(AnchoredFragmentView.emptyAt(anchor));
     }
-    Optional<SelectView> tip = chainDbTipView();
-    if (tip.isEmpty()) {
+    if (lastWalked.blockNo() != tipNo
+        || !java.util.Arrays.equals(lastWalked.hash(), tipBlock.hash())) {
+      return Optional.empty(); // chain moved mid-walk: fail closed, never a torn view
+    }
+    Optional<SelectView> tipView;
+    try {
+      tipView = Optional.of(SelectView.from(BlockHeader.decode(lastWalked.header())));
+    } catch (RuntimeException undecodable) {
       return Optional.empty();
     }
-    return Optional.of(new AnchoredFragmentView(Optional.of(anchor), points, tip));
+    return Optional.of(new AnchoredFragmentView(anchor, points, tipView));
   }
 
-  /** A peer's {@code CandidateFragment} as an anchored view; empty when its anchor is unpositioned. */
+  /**
+   * A peer's {@code CandidateFragment} as an anchored view; empty when its anchor is unpositioned.
+   */
   private Optional<AnchoredFragmentView> candidateFragmentView(String peer) {
     CandidateFragment fragment = registry.fragment(peer).orElse(null);
     if (fragment == null) {
       return Optional.empty();
     }
     CandidateFragment.Snapshot snap = fragment.snapshot();
-    Optional<FragmentPoint> anchor = anchorPointOf(snap.anchorHash());
+    Optional<FragmentPoint> anchor;
+    if (snap.anchorHash() != null
+        && isOriginAnchor(snap.anchorHash())
+        && chainDb.settledTip().isEmpty()) {
+      anchor = Optional.empty(); // CRITICAL-4: valid genesis anchor on a young chain
+    } else {
+      anchor = anchorPointOf(snap.anchorHash());
+    }
     List<FragmentPoint> points = new ArrayList<>(snap.headers().size());
     for (com.zw3rk.bean.network.protocols.chainsync.BlockHeader h : snap.headers()) {
       points.add(new FragmentPoint(h.slot(), h.headerHash(), h.blockNo()));
     }
     if (points.isEmpty()) {
-      return anchor.isPresent()
-          ? Optional.of(AnchoredFragmentView.emptyAt(anchor))
-          : Optional.empty();
+      return Optional.of(AnchoredFragmentView.emptyAt(anchor));
     }
-    if (anchor.isEmpty()) {
-      return Optional.empty(); // sliding anchor below our stored chain: unbuildable → fallback
+    if (anchor.isEmpty() && !chainDb.settledTip().isEmpty()) {
+      // Genesis-anchored candidate against a settled-start chain: only buildable when a shared
+      // point exists in the sequences (checked at normalization); keep the view so normalization
+      // can still find the intersection. (anchor==empty is the genesis anchor itself.)
     }
     var last = snap.headers().get(snap.headers().size() - 1);
     if (!last.isParsed()) {
@@ -7243,8 +7369,34 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
   }
 
   /**
-   * Peras P2: refuse a trusted-seed redirect to a strictly lighter candidate over a heavier
-   * winner (normalized totals over the two candidates' common anchor). Identity otherwise.
+   * CRITICAL-3: prefix-splice {@code peer}'s candidate onto {@code ourView} when its anchor lies on
+   * {@code ourView}, so every spliced candidate shares {@code ourView.anchor()} before entering
+   * weighted selection / reanchor / redirect gating. Unanchorable candidates keep their raw view
+   * (normalization refuses disjoint pairs).
+   */
+  private Optional<AnchoredFragmentView> splicedCandidateView(
+      AnchoredFragmentView ourView, String peer) {
+    Optional<AnchoredFragmentView> cand = candidateFragmentView(peer);
+    if (cand.isEmpty()) {
+      return cand;
+    }
+    return PerasChainOrder.splicePrefix(ourView, cand.orElseThrow()).or(() -> cand);
+  }
+
+  /** {@link #splicedCandidateView} for many peers (mutable map, absent peers omitted). */
+  private Map<String, AnchoredFragmentView> splicedCandViews(
+      AnchoredFragmentView ourView, java.util.Collection<String> peers) {
+    Map<String, AnchoredFragmentView> views = new java.util.HashMap<>();
+    for (String peer : peers) {
+      splicedCandidateView(ourView, peer).ifPresent(v -> views.put(peer, v));
+    }
+    return views;
+  }
+
+  /**
+   * HIGH-4: refuse a trusted-seed redirect to a strictly lighter candidate over a heavier winner.
+   * Fail closed under Peras: redirect ONLY if both views exist, normalize cleanly, and the seed is
+   * at least as heavy as the winner; otherwise keep {@code winner}.
    */
   private static String gateTrustedRedirect(
       String chosen,
@@ -7257,15 +7409,20 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     AnchoredFragmentView winnerView = candViews.get(winner);
     AnchoredFragmentView seedView = candViews.get(chosen);
     if (winnerView == null || seedView == null) {
-      return chosen;
-    }
-    Optional<long[]> pairTotals =
-        PerasChainOrder.normalizedTotalWeights(snapshot, winnerView, seedView);
-    if (pairTotals.isPresent()
-        && Long.compareUnsigned(pairTotals.orElseThrow()[1], pairTotals.orElseThrow()[0]) < 0) {
       return winner;
     }
-    return chosen;
+    Optional<long[]> pairTotals;
+    try {
+      pairTotals = PerasChainOrder.normalizedTotalWeights(snapshot, winnerView, seedView);
+    } catch (RuntimeException viewFailure) {
+      return winner;
+    }
+    if (pairTotals.isEmpty()) {
+      return winner;
+    }
+    return Long.compareUnsigned(pairTotals.orElseThrow()[1], pairTotals.orElseThrow()[0]) >= 0
+        ? chosen
+        : winner;
   }
 
   /** The positioned point for a stored/settled hash, if we know its slot + block number. */
@@ -7283,27 +7440,49 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     return Optional.empty();
   }
 
+  /** The current chain tip hash (null when no tip) — binds published forge boosts to a tip. */
+  private byte[] currentTipHash() {
+    return chainDb.tip().map(StoredBlock::hash).orElse(null);
+  }
+
+  /** The tip hash a fragment view describes (last point, else anchor, else current tip). */
+  private byte[] tipHashOf(AnchoredFragmentView view) {
+    if (view == null) {
+      return currentTipHash();
+    }
+    if (!view.points().isEmpty()) {
+      return view.points().get(view.points().size() - 1).hash();
+    }
+    return view.anchor().map(FragmentPoint::hash).orElseGet(this::currentTipHash);
+  }
+
   /**
-   * Peras P2: normalized suffix boosts (ours vs the strict-best candidate, mirroring {@link
-   * #bestCandidateSnapshot}'s peer) for the forge gate. INACTIVE unless the snapshot is non-empty
-   * and the pair normalizes — the gate then delegates to legacy exactly.
+   * CRITICAL-5: the best validated candidate by WEIGHT — the unrestricted Peras order over the
+   * prefix-spliced candidate views (deterministic sorted fold), NOT raw blockNo.
    */
-  private ForgeSyncGate.WeightedBoosts computeWeightedBoosts(
-      PerasWeightSnapshot snapshot,
-      AnchoredFragmentView ourView,
-      Map<String, AnchoredFragmentView> candViews,
-      Map<String, SelectView> tips) {
-    if (snapshot.isEmpty() || ourView == null || candViews.isEmpty()) {
-      return ForgeSyncGate.WeightedBoosts.INACTIVE;
+  private Optional<String> bestWeightedCandidatePeer(
+      PerasWeightSnapshot snapshot, Map<String, AnchoredFragmentView> candViews) {
+    List<Map.Entry<String, AnchoredFragmentView>> sorted = new ArrayList<>(candViews.entrySet());
+    sorted.sort(Map.Entry.comparingByKey());
+    String bestPeer = null;
+    AnchoredFragmentView bestFragment = null;
+    for (Map.Entry<String, AnchoredFragmentView> e : sorted) {
+      AnchoredFragmentView cand = e.getValue();
+      if (cand == null || cand.isEmpty()) {
+        continue;
+      }
+      if (bestFragment == null
+          || UNRESTRICTED_PERAS_ORDER.preferCandidateOver(snapshot, bestFragment, cand)) {
+        bestPeer = e.getKey();
+        bestFragment = cand;
+      }
     }
-    Optional<String> best = selection.strictBestCandidate(tips);
-    if (best.isEmpty()) {
-      return ForgeSyncGate.WeightedBoosts.INACTIVE;
-    }
-    AnchoredFragmentView candView = candViews.get(best.orElseThrow());
-    if (candView == null) {
-      return ForgeSyncGate.WeightedBoosts.INACTIVE;
-    }
+    return Optional.ofNullable(bestPeer);
+  }
+
+  /** Normalized suffix boosts for {@code candView} vs {@code ourView} (INACTIVE when disjoint). */
+  private ForgeSyncGate.WeightedBoosts computeWeightedBoostsFor(
+      PerasWeightSnapshot snapshot, AnchoredFragmentView ourView, AnchoredFragmentView candView) {
     Optional<PerasChainOrder.NormalizedPair> pair =
         PerasChainOrder.normalizeToCommonAnchor(ourView, candView);
     if (pair.isEmpty()) {
@@ -7317,7 +7496,79 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
         WeightedSelectView.of(snapshot, pair.orElseThrow().candidateSuffix())
             .map(WeightedSelectView::weightBoost)
             .orElse(0L);
-    return new ForgeSyncGate.WeightedBoosts(ourBoost, candBoost, true);
+    return new ForgeSyncGate.WeightedBoosts(ourBoost, candBoost, true, tipHashOf(ourView));
+  }
+
+  /**
+   * CRITICAL-5: build the atomic forge-gate snapshot from already-built weighted views — the
+   * weighted-best candidate (view+hash read under its fragment monitor) together with ITS
+   * normalized boosts and our tip hash, as one immutable value.
+   */
+  private ForgeSyncGate.ForgeGateSnapshot forgeSnapshotFromViews(
+      PerasWeightSnapshot snapshot,
+      AnchoredFragmentView ourView,
+      Map<String, AnchoredFragmentView> candViews,
+      Map<String, SelectView> tips) {
+    if (snapshot.isEmpty() || ourView == null || candViews.isEmpty()) {
+      return new ForgeSyncGate.ForgeGateSnapshot(
+          bestCandidateSnapshot(tips), ForgeSyncGate.WeightedBoosts.INACTIVE, currentTipHash());
+    }
+    Optional<String> bestPeer = bestWeightedCandidatePeer(snapshot, candViews);
+    if (bestPeer.isEmpty()) {
+      return new ForgeSyncGate.ForgeGateSnapshot(
+          bestCandidateSnapshot(tips), ForgeSyncGate.WeightedBoosts.INACTIVE, currentTipHash());
+    }
+    ForgeSyncGate.BestCandidateTip bestTip = bestCandidateSnapshotForPeer(bestPeer.orElseThrow());
+    AnchoredFragmentView candView = candViews.get(bestPeer.orElseThrow());
+    if (bestTip == null || candView == null) {
+      return new ForgeSyncGate.ForgeGateSnapshot(
+          bestCandidateSnapshot(tips), ForgeSyncGate.WeightedBoosts.INACTIVE, currentTipHash());
+    }
+    ForgeSyncGate.WeightedBoosts boosts = computeWeightedBoostsFor(snapshot, ourView, candView);
+    return new ForgeSyncGate.ForgeGateSnapshot(bestTip, boosts, tipHashOf(ourView));
+  }
+
+  /**
+   * Build (and the caller publishes) the atomic forge-gate snapshot for {@code tips}: raw best +
+   * INACTIVE with an empty snapshot; weighted-best + its boosts under Peras (views built here);
+   * INACTIVE + raw best when views are unavailable (forge gate fails open to legacy).
+   */
+  private ForgeSyncGate.ForgeGateSnapshot buildForgeGateSnapshot(
+      PerasWeightSnapshot snapshot, Map<String, SelectView> tips) {
+    if (snapshot.isEmpty()) {
+      return new ForgeSyncGate.ForgeGateSnapshot(
+          bestCandidateSnapshot(tips), ForgeSyncGate.WeightedBoosts.INACTIVE, currentTipHash());
+    }
+    try {
+      Optional<AnchoredFragmentView> ourView = ourFragmentView();
+      if (ourView.isEmpty()) {
+        return new ForgeSyncGate.ForgeGateSnapshot(
+            bestCandidateSnapshot(tips), ForgeSyncGate.WeightedBoosts.INACTIVE, currentTipHash());
+      }
+      Map<String, AnchoredFragmentView> views =
+          splicedCandViews(ourView.orElseThrow(), tips.keySet());
+      if (views.isEmpty()) {
+        return new ForgeSyncGate.ForgeGateSnapshot(
+            bestCandidateSnapshot(tips), ForgeSyncGate.WeightedBoosts.INACTIVE, currentTipHash());
+      }
+      return forgeSnapshotFromViews(snapshot, ourView.orElseThrow(), views, tips);
+    } catch (RuntimeException viewFailure) {
+      return new ForgeSyncGate.ForgeGateSnapshot(
+          bestCandidateSnapshot(tips), ForgeSyncGate.WeightedBoosts.INACTIVE, currentTipHash());
+    }
+  }
+
+  private ForgeSyncGate.BestCandidateTip bestCandidateSnapshotForPeer(String peer) {
+    CandidateFragment fragment = registry.fragment(peer).orElse(null);
+    if (fragment == null) {
+      return null;
+    }
+    Optional<SelectView> view = fragment.tip();
+    Optional<byte[]> hash = fragment.tipHash();
+    if (view.isEmpty() || hash.isEmpty()) {
+      return null;
+    }
+    return new ForgeSyncGate.BestCandidateTip(view.get(), hash.get());
   }
 
   private ForgeSyncGate.BestCandidateTip bestCandidateSnapshot(Map<String, SelectView> tips) {
@@ -7325,16 +7576,7 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     if (best.isEmpty()) {
       return null; // no candidate ⇒ the gate fails open (single-peer / sole-producer)
     }
-    CandidateFragment fragment = registry.fragment(best.get()).orElse(null);
-    if (fragment == null) {
-      return null; // the peer vanished between the tips snapshot and here
-    }
-    Optional<SelectView> view = fragment.tip();
-    Optional<byte[]> hash = fragment.tipHash();
-    if (view.isEmpty() || hash.isEmpty()) {
-      return null; // the fragment emptied (a rollback) between the snapshot and here
-    }
-    return new ForgeSyncGate.BestCandidateTip(view.get(), hash.get());
+    return bestCandidateSnapshotForPeer(best.orElseThrow());
   }
 
   /**
