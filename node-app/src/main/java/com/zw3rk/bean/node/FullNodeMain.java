@@ -769,13 +769,32 @@ public final class FullNodeMain {
     // A peerless target has no host. List.of rejects null, and a null host is not an egress root.
     java.util.List<String> targetHosts =
         target.isPeerless() ? java.util.List.of() : java.util.List.of(target.host());
+    // H-2: the Peras session (if armed) closes on JVM shutdown AND on any boot/run failure via
+    // the finally below — stores' file locks and the registry must never leak into a later boot.
+    Thread perasShutdownHook = null;
+    if (bootConfig.perasSession().isPresent()) {
+      perasShutdownHook = new Thread(bootConfig::closePerasSession, "peras-session-close");
+      Runtime.getRuntime().addShutdownHook(perasShutdownHook);
+    }
     try (com.zw3rk.bean.node.egress.EgressWiring egress =
         com.zw3rk.bean.node.egress.EgressWiring.start(
             com.zw3rk.bean.node.egress.EgressSettings.resolve(bootConfig.nodeConfig()),
             localRootSpecs(cfg),
             targetHosts,
             egressUncharged(cfg.leiosWire()))) {
-      runWithEgress(bootConfig, hooks, egress);
+      try {
+        runWithEgress(bootConfig, hooks, egress);
+      } finally {
+        bootConfig.closePerasSession();
+      }
+    } finally {
+      if (perasShutdownHook != null) {
+        try {
+          Runtime.getRuntime().removeShutdownHook(perasShutdownHook);
+        } catch (IllegalStateException shuttingDown) {
+          // JVM already shutting down: the hook itself performs the same close.
+        }
+      }
     }
   }
 

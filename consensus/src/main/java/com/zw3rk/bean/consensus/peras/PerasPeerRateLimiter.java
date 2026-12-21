@@ -30,6 +30,10 @@ import java.util.function.LongSupplier;
  */
 public final class PerasPeerRateLimiter {
 
+  /** Hard bound on tracked peer buckets (H-1): overflow evicts refilled-to-full buckets first,
+   * then arbitrary eldest entries — the map can never grow without bound under port churn. */
+  public static final int MAX_TRACKED_PEERS = 4_096;
+
   private static final class Bucket {
     private double tokens;
     private long lastRefillNanos;
@@ -46,8 +50,10 @@ public final class PerasPeerRateLimiter {
   private final ConcurrentHashMap<String, Bucket> buckets = new ConcurrentHashMap<>();
 
   public PerasPeerRateLimiter(double capacity, double refillPerSecond, LongSupplier nanoTime) {
-    if (capacity < 1 || refillPerSecond < 0) {
-      throw new IllegalArgumentException("capacity must be >= 1 and refillPerSecond >= 0");
+    if (!Double.isFinite(capacity) || capacity < 1 || !Double.isFinite(refillPerSecond)
+        || refillPerSecond < 0) {
+      throw new IllegalArgumentException(
+          "capacity must be finite and >= 1, refillPerSecond finite and >= 0");
     }
     this.capacity = capacity;
     this.refillPerSecond = refillPerSecond;
@@ -67,12 +73,11 @@ public final class PerasPeerRateLimiter {
     Objects.requireNonNull(peer, "peer");
     long now = nanoTime.getAsLong();
     Bucket bucket = buckets.computeIfAbsent(peer, p -> new Bucket(capacity, now));
+    if (buckets.size() > MAX_TRACKED_PEERS) {
+      evictOverflow(peer, now);
+    }
     synchronized (bucket) {
-      long elapsed = now - bucket.lastRefillNanos;
-      if (elapsed > 0) {
-        bucket.tokens = Math.min(capacity, bucket.tokens + elapsed * refillPerSecond / 1_000_000_000.0);
-        bucket.lastRefillNanos = now;
-      }
+      refill(bucket, now);
       if (bucket.tokens >= 1.0) {
         bucket.tokens -= 1.0;
         return true;
@@ -81,9 +86,77 @@ public final class PerasPeerRateLimiter {
     }
   }
 
-  /** Drop {@code peer}'s bucket (call on session end). */
+  /** Drop {@code peer}'s bucket (call on session end). Prefer {@link #removePeerIfFull} on
+   * disconnect so a reconnecting attacker cannot reset a depleted bucket to a fresh burst. */
   public void removePeer(String peer) {
     buckets.remove(peer);
+  }
+
+  /**
+   * Drop {@code peer}'s bucket only when it has refilled to full (H-1): disconnecting while
+   * depleted keeps the bucket, so port churn from the same canonical host cannot buy a second
+   * burst; idle eviction reclaims the entry once it refills. Returns whether it was removed.
+   */
+  public boolean removePeerIfFull(String peer) {
+    Objects.requireNonNull(peer, "peer");
+    Bucket bucket = buckets.get(peer);
+    if (bucket == null) {
+      return false;
+    }
+    long now = nanoTime.getAsLong();
+    synchronized (bucket) {
+      refill(bucket, now);
+      if (bucket.tokens >= capacity) {
+        return buckets.remove(peer, bucket);
+      }
+      return false;
+    }
+  }
+
+  private void refill(Bucket bucket, long now) {
+    long elapsed = now - bucket.lastRefillNanos;
+    if (elapsed > 0) {
+      bucket.tokens =
+          Math.min(capacity, bucket.tokens + elapsed * refillPerSecond / 1_000_000_000.0);
+      bucket.lastRefillNanos = now;
+    }
+  }
+
+  /** Evict until within {@link #MAX_TRACKED_PEERS}: refilled-to-full buckets first (never the
+   * just-added peer), then arbitrary entries as a last resort. */
+  private void evictOverflow(String justAdded, long now) {
+    for (String key : buckets.keySet()) {
+      if (buckets.size() <= MAX_TRACKED_PEERS) {
+        return;
+      }
+      if (key.equals(justAdded)) {
+        continue;
+      }
+      Bucket candidate = buckets.get(key);
+      if (candidate == null) {
+        continue;
+      }
+      synchronized (candidate) {
+        refill(candidate, now);
+        if (candidate.tokens >= capacity) {
+          buckets.remove(key, candidate);
+        }
+      }
+    }
+    while (buckets.size() > MAX_TRACKED_PEERS) {
+      boolean removedAny = false;
+      for (String key : buckets.keySet()) {
+        if (key.equals(justAdded)) {
+          continue;
+        }
+        buckets.remove(key);
+        removedAny = true;
+        break;
+      }
+      if (!removedAny) {
+        return;
+      }
+    }
   }
 
   /** Live buckets (diagnostics/tests). */

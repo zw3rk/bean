@@ -130,6 +130,9 @@ public final class MuxChannel {
   private int readPos;
   private int writePos;
   private boolean closed;
+  /** Close listeners (guarded by {@link #lock}); fired once by {@link #closeChannel()}/{@link
+   * #retire()} outside the lock, or immediately on registration when already closed. */
+  private final java.util.List<Runnable> closeListeners = new java.util.ArrayList<>();
   private final int maxMessageBytes;
 
   /**
@@ -191,6 +194,60 @@ public final class MuxChannel {
   }
 
   /** Whether the channel is still open (the bearer has not torn down) — for blocking-wait loops. */
+  /**
+   * Register {@code listener} to run once when this channel closes (mux teardown via {@code
+   * Mux.ingressLoop}'s finally / {@code Mux.close()}, or {@link #retire()}); if already closed it
+   * runs immediately on the registering thread. Returns a handle whose {@code close()} unregisters
+   * the listener (idempotent). Listener exceptions are swallowed so one faulty listener cannot
+   * block teardown of the others.
+   */
+  public AutoCloseable onClose(Runnable listener) {
+    java.util.Objects.requireNonNull(listener, "listener");
+    boolean runNow;
+    lock.lock();
+    try {
+      runNow = closed;
+      if (!runNow) {
+        closeListeners.add(listener);
+      }
+    } finally {
+      lock.unlock();
+    }
+    if (runNow) {
+      fireCloseListener(listener);
+    }
+    return () -> {
+      lock.lock();
+      try {
+        closeListeners.remove(listener);
+      } finally {
+        lock.unlock();
+      }
+    };
+  }
+
+  private void fireCloseListeners() {
+    java.util.List<Runnable> toFire;
+    lock.lock();
+    try {
+      toFire = new java.util.ArrayList<>(closeListeners);
+      closeListeners.clear();
+    } finally {
+      lock.unlock();
+    }
+    for (Runnable listener : toFire) {
+      fireCloseListener(listener);
+    }
+  }
+
+  private static void fireCloseListener(Runnable listener) {
+    try {
+      listener.run();
+    } catch (RuntimeException ignored) {
+      // A close listener must never break channel/mux teardown.
+    }
+  }
+
   public boolean isOpen() {
     lock.lock();
     try {
@@ -552,6 +609,7 @@ public final class MuxChannel {
     } finally {
       lock.unlock();
     }
+    fireCloseListeners();
   }
 
   /**
@@ -584,7 +642,7 @@ public final class MuxChannel {
     }
   }
 
-  // Called by the mux on teardown.
+  // Called by the mux on teardown (Mux.close() and Mux.ingressLoop's finally).
   void closeChannel() {
     lock.lock();
     try {
@@ -593,6 +651,7 @@ public final class MuxChannel {
     } finally {
       lock.unlock();
     }
+    fireCloseListeners();
   }
 
   /**

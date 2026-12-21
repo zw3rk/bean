@@ -17,7 +17,6 @@
 package com.zw3rk.bean.network.protocols.handshake;
 
 import com.zw3rk.bean.network.mux.MuxChannel;
-import com.zw3rk.bean.network.protocols.objectdiffusion.PerasSessionRegistry;
 
 /**
  * Drives the initiator side of the handshake: propose our supported versions over the handshake
@@ -167,8 +166,9 @@ public final class HandshakeClient {
       boolean initiatorOnly,
       int peerSharing,
       long responseTimeoutNanos) {
-    // Wave P4: the default offer comes from the boot-installed Peras session registry
-    // (--peras only; false and byte-identical when nothing is installed).
+    // H-5: the default offer is perasSupport=false, always. Peras-capable paths pass
+    // PerasSessionRegistry.localPerasSupport() explicitly next to their allowedProtocols
+    // widening, so unrelated dialers never advertise Peras on a --peras boot.
     return negotiate(
         handshakeChannel,
         networkMagic,
@@ -176,7 +176,7 @@ public final class HandshakeClient {
         maxVersion,
         initiatorOnly,
         peerSharing,
-        PerasSessionRegistry.localPerasSupport(),
+        false,
         responseTimeoutNanos);
   }
 

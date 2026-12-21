@@ -62,7 +62,9 @@ final class RelayUpstreamProtocolsTest {
             MiniProtocolId.RELAY_UPSTREAM_AUTH.number(),
             MiniProtocolId.RELAY_BLOCK_PUSH.number(),
             DemoLeiosNotify.MINI_PROTOCOL_ID,
-            DemoLeiosFetch.MINI_PROTOCOL_ID),
+            DemoLeiosFetch.MINI_PROTOCOL_ID,
+            MiniProtocolId.PERAS_CERT.number(),
+            MiniProtocolId.PERAS_VOTE.number()),
         RelayUpstreamProtocols.PROTOCOLS,
         "the backhaul's admitted set changed — both ends must ship before anything uses it");
   }

@@ -189,4 +189,26 @@ final class PerasDiffusionWiringTest {
     }
     assertFalse(PerasSessionRegistry.localPerasSupport(), "registry cleared after the test");
   }
+
+  // ---- H-1 canonical rate-limit key ----
+
+  @Test
+  void canonicalPeerKeyStripsEphemeralPortAndIsUniqueWhenUnknown() {
+    Mux a = new Mux(new IdleBearer());
+    Mux b = new Mux(new IdleBearer());
+    try {
+      assertEquals("1.2.3.4", PerasDiffusionWiring.canonicalPeerKey("in 1.2.3.4:55555", a));
+      assertEquals("1.2.3.4", PerasDiffusionWiring.canonicalPeerKey("inbound:/1.2.3.4:55556", a));
+      assertEquals("relay.example", PerasDiffusionWiring.canonicalPeerKey("out relay.example:3001", a));
+      assertEquals("relay.example", PerasDiffusionWiring.canonicalPeerKey("outbound:relay.example:3001", a));
+      String unknownA = PerasDiffusionWiring.canonicalPeerKey("?", a);
+      String unknownB = PerasDiffusionWiring.canonicalPeerKey("?", b);
+      assertFalse(unknownA.equals("?"), "unknown label must not collapse peers");
+      assertFalse(unknownA.equals(unknownB), "distinct unknown peers need distinct keys");
+      assertEquals(unknownA, PerasDiffusionWiring.canonicalPeerKey("?", a), "same mux, same key");
+    } finally {
+      a.close();
+      b.close();
+    }
+  }
 }

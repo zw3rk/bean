@@ -28,8 +28,8 @@ import java.util.function.Supplier;
  *
  * <ol>
  *   <li><b>Encoded-size cap</b> ({@value #CERT_MAX_ENCODED_BYTES} B cert / {@value
- *       #VOTE_MAX_ENCODED_BYTES} B vote, the upstream ObjectDiffusion ingress queues) checked
- *       before full decode on the {@code *Encoded} entry points;</li>
+ *       #VOTE_MAX_ENCODED_BYTES} B vote single-object caps, M-7) checked before full decode on
+ *       the {@code *Encoded} entry points;</li>
  *   <li><b>CBOR syntax &amp; canonical bitmap</b> — decode via {@link PerasCert#decode} /
  *       {@link PerasVote#decode}, whose bitmap reader rejects non-zero trailing bits;</li>
  *   <li><b>Round window &amp; future-slot bounds</b> (anti-{@code tweag#218}): {@code roundNo ∈
@@ -62,11 +62,17 @@ import java.util.function.Supplier;
  */
 public final class PerasObjectAdmission {
 
-  /** Encoded cert cap (upstream ingress queue: 10 × 20_000 B + 10% margin). */
-  public static final int CERT_MAX_ENCODED_BYTES = 220_000;
+  /**
+   * Encoded single-cert cap (M-7): one certificate object bounded at 20_000 B. The 220_000 B
+   * upstream figure is the 10-cert batch ingress queue (10 × 20_000 + 10%), not a per-object cap.
+   */
+  public static final int CERT_MAX_ENCODED_BYTES = 20_000;
 
-  /** Encoded vote cap (upstream ingress queue: 50 × 1_000 B + 10% margin). */
-  public static final int VOTE_MAX_ENCODED_BYTES = 55_000;
+  /**
+   * Encoded single-vote cap (M-7): one vote object bounded at 1_000 B. The 55_000 B figure is
+   * the 50-vote batch ingress queue (50 × 1_000 + 10%).
+   */
+  public static final int VOTE_MAX_ENCODED_BYTES = 1_000;
 
   /** Typed pipeline outcome; peer floods are values, not exceptions. */
   public enum Outcome {
@@ -172,13 +178,14 @@ public final class PerasObjectAdmission {
 
   /**
    * Admit one already-decoded cert (the ObjectDiffusion inbound path, where the typed codec has
-   * decoded the object): the encoded-size cap is re-checked against the canonical re-encoding,
-   * and every later stage is identical. Never throws on peer data.
+   * decoded the object): the wire decoder already enforced the single-object cap on the raw
+   * slice before allocating voters (M-7), so no throwaway re-encoding happens here — size 0
+   * skips the re-check. Never throws on peer data.
    */
   public Outcome admitCert(String peer, PerasCert cert) {
     Objects.requireNonNull(cert, "cert");
     metrics.certReceived();
-    return admitCertPipeline(peer, cert, cert.encode().length);
+    return admitCertPipeline(peer, cert, 0);
   }
 
   private Outcome admitCertPipeline(String peer, PerasCert cert, int encodedSize) {
@@ -200,8 +207,14 @@ public final class PerasObjectAdmission {
       return rejectCert(Outcome.REJECTED_STORE, PerasMetrics.RejectReason.STORE);
     }
     // Dedup BEFORE crypto (but a conflicting cert for a live round proceeds to crypto so only
-    // cryptographically valid conflicts ever raise DUPLICATE_WINNER).
-    PerasCertStore.AddOutcome preview = certStore.previewAddCert(cert);
+    // cryptographically valid conflicts ever raise DUPLICATE_WINNER). M-2: a closed store is a
+    // typed rejection here, never an escaped IllegalStateException.
+    PerasCertStore.AddOutcome preview;
+    try {
+      preview = certStore.previewAddCert(cert);
+    } catch (IllegalStateException storeClosed) {
+      return rejectCert(Outcome.REJECTED_STORE, PerasMetrics.RejectReason.STORE);
+    }
     switch (preview.status()) {
       case DUPLICATE_IDENTICAL -> {
         return rejectCert(Outcome.REJECTED_DUPLICATE, PerasMetrics.RejectReason.DUPLICATE);
@@ -225,6 +238,7 @@ public final class PerasObjectAdmission {
     if (!valid) {
       return rejectCert(Outcome.REJECTED_CRYPTO, PerasMetrics.RejectReason.CRYPTO);
     }
+    long duplicateAlertsBefore = certStore.duplicateWinnerCount();
     PerasCertStore.AddOutcome outcome;
     try {
       outcome = certStore.addCert(cert, arrivalRelativeNanos.getAsLong());
@@ -244,7 +258,11 @@ public final class PerasObjectAdmission {
         yield Outcome.ADMITTED_CERT;
       }
       case DUPLICATE_WINNER -> {
-        metrics.duplicateWinnerAlert();
+        // M-3: count only when the store actually recorded a NEW alert (a raced replay that
+        // the store deduped must not inflate the metric past the store count).
+        if (certStore.duplicateWinnerCount() > duplicateAlertsBefore) {
+          metrics.duplicateWinnerAlert();
+        }
         yield Outcome.DUPLICATE_WINNER;
       }
       case DUPLICATE_IDENTICAL ->
@@ -272,11 +290,12 @@ public final class PerasObjectAdmission {
     return admitVotePipeline(peer, vote, encoded.length);
   }
 
-  /** Admit one already-decoded vote (the ObjectDiffusion inbound path). Never throws. */
+  /** Admit one already-decoded vote (the ObjectDiffusion inbound path; M-7: no re-encode, the
+   * wire decoder enforced the single-object cap). Never throws. */
   public Outcome admitVote(String peer, PerasVote vote) {
     Objects.requireNonNull(vote, "vote");
     metrics.voteReceived();
-    return admitVotePipeline(peer, vote, vote.encode().length);
+    return admitVotePipeline(peer, vote, 0);
   }
 
   private Outcome admitVotePipeline(String peer, PerasVote vote, int encodedSize) {
@@ -300,7 +319,12 @@ public final class PerasObjectAdmission {
     // Dedup BEFORE crypto via the store's read-only preview. An equivocating (conflicting)
     // vote still proves itself cryptographically before admit() records it — unauthenticated
     // equivocation records are never created.
-    PerasVoteStore.Admission preview = voteStore.preCheck(vote);
+    PerasVoteStore.Admission preview;
+    try {
+      preview = voteStore.preCheck(vote);
+    } catch (IllegalStateException storeClosed) {
+      return rejectVote(Outcome.REJECTED_STORE, PerasMetrics.RejectReason.STORE);
+    }
     switch (preview) {
       case DUPLICATE_IDENTICAL -> {
         return rejectVote(Outcome.REJECTED_DUPLICATE, PerasMetrics.RejectReason.DUPLICATE);
@@ -333,6 +357,7 @@ public final class PerasObjectAdmission {
     if (!valid) {
       return rejectVote(Outcome.REJECTED_CRYPTO, PerasMetrics.RejectReason.CRYPTO);
     }
+    long equivocationsBefore = voteStore.equivocationCount();
     PerasVoteStore.Admission admitted = voteStore.admit(vote);
     return switch (admitted) {
       case ADMITTED -> {
@@ -340,7 +365,10 @@ public final class PerasObjectAdmission {
         yield Outcome.ADMITTED_VOTE;
       }
       case EQUIVOCATION_RECORDED -> {
-        metrics.voteEquivocation();
+        // M-3: count only a genuinely new equivocation record.
+        if (voteStore.equivocationCount() > equivocationsBefore) {
+          metrics.voteEquivocation();
+        }
         yield Outcome.EQUIVOCATION_RECORDED;
       }
       case DUPLICATE_IDENTICAL ->
@@ -392,8 +420,10 @@ public final class PerasObjectAdmission {
     long roundStart;
     try {
       roundStart = context.roundStartSlot(round);
-    } catch (RuntimeException outOfContext) {
-      return false; // contained() was checked by resolve(); treat residue as verifier-stage
+    } catch (RuntimeException uncomputable) {
+      // L-3 alignment (fail-closed): uncomputable round start = future slot, matching
+      // PerasVoteStore and PerasCertVerifier.
+      return true;
     }
     return Long.compareUnsigned(boostedBlock.point().get().slot(), roundStart) > 0;
   }

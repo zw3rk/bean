@@ -134,8 +134,15 @@ public record PerasStatusSnapshot(
     PerasRoundNo min = PerasRoundNo.readFrom(r);
     long latestRaw = r.readUInt();
     boolean hasLatest = r.readBool();
-    int certs = (int) r.readUInt();
-    int votes = (int) r.readUInt();
+    long certsRaw = r.readUInt();
+    long votesRaw = r.readUInt();
+    if (Long.compareUnsigned(certsRaw, Integer.MAX_VALUE) > 0
+        || Long.compareUnsigned(votesRaw, Integer.MAX_VALUE) > 0) {
+      throw new com.zw3rk.bean.cbor.CborException(
+          "PerasStatusSnapshot: cert/vote count out of int range");
+    }
+    int certs = (int) certsRaw;
+    int votes = (int) votesRaw;
     long dups = r.readUInt();
     long equivs = r.readUInt();
     long fingerprint = r.readUInt();

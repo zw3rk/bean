@@ -188,18 +188,23 @@ public final class PerasMetrics {
     counter(out, "bean_peras_votes_admitted_total", "Peras votes admitted to the vote store", votesAdmitted.get());
     counter(out, "bean_peras_duplicate_winner_alerts_total", "MultipleWinnersInRound alerts (valid conflicting certs quarantined)", duplicateWinnerAlerts.get());
     counter(out, "bean_peras_vote_equivocations_total", "Equivocating votes recorded (valid, refused from quorum)", voteEquivocations.get());
-    out.append("# HELP bean_peras_precrypto_rejected_total Peras objects rejected by the admission pipeline, by stage\n");
-    out.append("# TYPE bean_peras_precrypto_rejected_total counter\n");
+    out.append("# HELP bean_peras_admission_rejected_total Peras objects rejected by the admission pipeline, by stage\n");
+    out.append("# TYPE bean_peras_admission_rejected_total counter\n");
     for (RejectReason reason : RejectReason.values()) {
       String label = reason.name().toLowerCase(Locale.ROOT);
-      out.append("bean_peras_precrypto_rejected_total{kind=\"cert\",reason=\"").append(label).append("\"} ")
+      out.append("bean_peras_admission_rejected_total{kind=\"cert\",reason=\"").append(label).append("\"} ")
           .append(certRejected.get(reason).get()).append('\n');
-      out.append("bean_peras_precrypto_rejected_total{kind=\"vote\",reason=\"").append(label).append("\"} ")
+      out.append("bean_peras_admission_rejected_total{kind=\"vote\",reason=\"").append(label).append("\"} ")
           .append(voteRejected.get(reason).get()).append('\n');
     }
     gauge(out, "bean_peras_current_round", "Current Peras round (unsigned)", Long.toUnsignedString(currentRound.get()));
     gauge(out, "bean_peras_latest_cert_round", "Latest admitted Peras cert round (unsigned)", Long.toUnsignedString(latestCertRound.get()));
-    gauge(out, "bean_peras_weight_snapshot_fingerprint", "Peras weight snapshot fingerprint", Long.toUnsignedString(weightSnapshotFingerprint.get()));
+    // L-2: a 64-bit fingerprint exported as float64 silently drops its low bits; the hex-label
+    // info series carries the exact value (value 1 is the conventional info-metric payload).
+    out.append("# HELP bean_peras_weight_snapshot_info Peras weight snapshot fingerprint (hex label; exact 64-bit)\n");
+    out.append("# TYPE bean_peras_weight_snapshot_info gauge\n");
+    out.append("bean_peras_weight_snapshot_info{fingerprint=\"0x")
+        .append(String.format("%016x", weightSnapshotFingerprint.get())).append("\"} 1\n");
     gauge(out, "bean_peras_active_peers", "Peers with a live Peras diffusion session", Long.toString(activePeers.get()));
     return out.toString();
   }

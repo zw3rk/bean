@@ -16,7 +16,12 @@
  */
 package com.zw3rk.bean.consensus.peras;
 
+import com.zw3rk.bean.cbor.CborException;
+import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
+import com.zw3rk.bean.network.protocols.era.Era;
+import java.lang.foreign.MemorySegment;
+import java.util.TreeMap;
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.objectdiffusion.ObjectDiffusion;
@@ -41,16 +46,54 @@ public final class PerasVoteDiffusion {
   /** Upstream caps: maxUnacked = perasVoteDiffusionMaxObjectsUnacknowledged (50), 50/50. */
   public static final ObjectDiffusion.Caps CAPS = new ObjectDiffusion.Caps(50, 50, 50);
 
-  /** Frame/encoded cap (upstream ingress queue 50 × 1_000 + 10%). */
-  public static final int FRAME_CAP_BYTES = PerasObjectAdmission.VOTE_MAX_ENCODED_BYTES;
+  /** Frame cap (upstream ingress queue 50 × 1_000 + 10%): the mux-level batch bound. */
+  public static final int FRAME_CAP_BYTES = 55_000;
 
-  /** The typed codec: vote-id ids, vote objects. */
+  /** Single-object cap (M-7): one {@code [7, vote]} envelope bounded at 1_000 B on decode. */
+  public static final int SINGLE_OBJECT_CAP_BYTES = PerasObjectAdmission.VOTE_MAX_ENCODED_BYTES;
+
+  /** Dijkstra era index for the HardFork {@code [era, payload]} envelope (C-1). */
+  public static final int ERA_INDEX = Era.DIJKSTRA.telescopeIndex();
+
+  /**
+   * The typed codec: vote-id ids (bare {@code [roundNo, seatIndex]}, no era tag upstream), vote
+   * objects wrapped in the {@code OneEraPerasVote} envelope {@code [7, vote]} (C-1), with the
+   * single-object bound enforced on the raw slice before decode (M-7).
+   */
   public static ObjectDiffusion.Codec<PerasVoteId, PerasVote> codec() {
     return new ObjectDiffusion.Codec<>(
         (w, id) -> id.writeTo(w),
         PerasVoteId::readFrom,
-        (w, vote) -> vote.writeTo(w),
-        PerasVote::readFrom);
+        (w, vote) -> {
+          w.writeArrayHeader(2);
+          w.writeUInt(ERA_INDEX);
+          vote.writeTo(w);
+        },
+        r -> {
+          MemorySegment raw = r.readRawItem();
+          if (raw.byteSize() > SINGLE_OBJECT_CAP_BYTES) {
+            throw new CborException(
+                "PerasVote wire object exceeds single-object cap: "
+                    + raw.byteSize()
+                    + " > "
+                    + SINGLE_OBJECT_CAP_BYTES);
+          }
+          CborReader inner = new CborReader(raw);
+          long arity = inner.readArrayHeader();
+          if (arity != 2) {
+            throw new CborException(
+                "OneEraPerasVote: expected [eraIndex, vote] array of length 2, got " + arity);
+          }
+          long era = inner.readUInt();
+          if (era != ERA_INDEX) {
+            throw new CborException(
+                "OneEraPerasVote: expected Dijkstra era index "
+                    + ERA_INDEX
+                    + ", got "
+                    + Long.toUnsignedString(era));
+          }
+          return PerasVote.readFrom(inner);
+        });
   }
 
   /** The ticket-cursor reader over {@code store} (upstream {@code makePerasVotePoolReader…}). */
@@ -68,14 +111,27 @@ public final class PerasVoteDiffusion {
       }
 
       @Override
+      public boolean isClosed() {
+        return store.isClosed();
+      }
+
+      @Override
       public NavigableMap<Long, PerasVote> objectsAfter(long ticket, int max) {
-        return store.getVotesAfter(ticket, max);
+        try {
+          return store.getVotesAfter(ticket, max);
+        } catch (IllegalStateException storeClosed) {
+          return new TreeMap<>();
+        }
       }
 
       @Override
       public NavigableMap<Long, PerasVote> awaitObjectsAfter(long ticket, int max)
           throws InterruptedException {
-        return store.awaitVotesAfter(ticket, max);
+        try {
+          return store.awaitVotesAfter(ticket, max);
+        } catch (IllegalStateException storeClosed) {
+          return new TreeMap<>();
+        }
       }
     };
   }
@@ -91,7 +147,8 @@ public final class PerasVoteDiffusion {
 
       @Override
       public boolean hasObject(PerasVoteId id) {
-        return store.containsVote(id.roundNo(), id.seatIndex());
+        // M-2: a closed vote store pre-acks everything so inbound exits cleanly on shutdown.
+        return store.isClosed() || store.containsVote(id.roundNo(), id.seatIndex());
       }
 
       @Override

@@ -106,6 +106,8 @@ public final class PerasVoteStore {
    */
   private final NavigableMap<Long, SeatKey> ticketIndex = new TreeMap<>();
   private long lastTicketNo;
+  /** Set by {@link #close()}; guarded by this store's monitor (all methods synchronized). */
+  private boolean closed;
 
   /**
    * @param retainedRounds rounds kept behind the current round ({@code > 0})
@@ -176,7 +178,28 @@ public final class PerasVoteStore {
    */
   public synchronized Admission preCheck(PerasVote vote) {
     Objects.requireNonNull(vote, "vote");
+    // M-3: a replay of an already-recorded equivocation is a known duplicate — refuse it
+    // pre-crypto (DUPLICATE_IDENTICAL) instead of re-verifying and re-counting. The mutating
+    // admit() path keeps EQUIVOCATION_RECORDED semantics for the first recording.
+    SeatKey seatKey = new SeatKey(vote.roundNo(), vote.seatIndex());
+    if (equivocatedSeats.contains(seatKey)) {
+      PerasVote existing = bySeat.get(seatKey);
+      if (existing != null && !existing.equals(vote)) {
+        return Admission.DUPLICATE_IDENTICAL;
+      }
+    }
     return evaluateLocked(vote, false);
+  }
+
+  /** Close the store: wake every {@link #awaitVotesAfter} waiter (they return empty). Idempotent. */
+  public synchronized void close() {
+    closed = true;
+    notifyAll();
+  }
+
+  /** Whether {@link #close()} has run (outbound drivers exit cleanly on it). */
+  public synchronized boolean isClosed() {
+    return closed;
   }
 
   private Admission evaluateLocked(PerasVote vote, boolean mutate) {
@@ -204,8 +227,10 @@ public final class PerasVoteStore {
       long roundStart;
       try {
         roundStart = context.roundStartSlot(round);
-      } catch (RuntimeException outOfContext) {
-        return Admission.REJECTED_NO_CONTEXT;
+      } catch (RuntimeException uncomputable) {
+        // L-3 alignment: an uncomputable round-start (unsigned overflow or out-of-context) is
+        // fail-closed future-slot in the vote store, admission and cert verifier alike.
+        return Admission.REJECTED_FUTURE_SLOT;
       }
       if (Long.compareUnsigned(boostedSlot, roundStart) > 0) {
         return Admission.REJECTED_FUTURE_SLOT;
@@ -429,10 +454,13 @@ public final class PerasVoteStore {
    */
   public synchronized NavigableMap<Long, PerasVote> awaitVotesAfter(long ticket, int max)
       throws InterruptedException {
+    if (max <= 0) {
+      return new TreeMap<>(); // L-3: never park for a zero-size read
+    }
     while (true) {
       NavigableMap<Long, PerasVote> ready = getVotesAfter(ticket, max);
-      if (!ready.isEmpty()) {
-        return ready;
+      if (!ready.isEmpty() || closed) {
+        return ready; // empty only on close: the outbound driver exits cleanly, never throws
       }
       wait();
     }

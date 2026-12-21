@@ -43,17 +43,12 @@ import java.util.Objects;
  *   [3, *objectId]  (indefinite)           MsgRequestObjects
  *   [4, *object]    (indefinite)           MsgReplyObjects
  *   [5]                                    MsgDone
- *   [6]                                    MsgServerIdle
- *   [7]                                    MsgAwaitReply
  * </pre>
  *
- * <p>A <em>blocking</em> {@code MsgRequestObjectIds} (used when nothing is unacknowledged)
- * must be answered with a non-empty {@code MsgReplyObjectIds} — possibly preceded by {@code
- * MsgAwaitReply} (the server will reply after waiting) and followed instead by {@code
- * MsgServerIdle} (the wait ended with nothing to reply; agency returns to idle). A
- * non-blocking reply may be empty. Our responder (upstream consensus {@code Outbound.hs}
- * parity) never emits {@code MsgAwaitReply}/{@code MsgServerIdle}: it blocks internally on its
- * pool. Our initiator accepts both, for interop with servers that do emit them.
+ * <p>Upstream defines exactly tags {@code 0..5} (ouroboros-network {@code Type.hs}/{@code
+ * Codec.hs}); there is no {@code MsgServerIdle}/{@code MsgAwaitReply} on this wire — a blocking
+ * responder waits internally and always eventually replies non-empty, and this codec rejects
+ * any tag {@code >= 6} (H-3).
  *
  * <p>Encoding is strict-upstream: lists are indefinite-length ({@code 0x9F … 0xFF}, upstream
  * {@code encodeListLenIndef}). Decoding accepts definite lists too (Bean's lenient reader);
@@ -116,12 +111,6 @@ public sealed interface ObjectDiffusion<I, O> {
 
   /** {@code [5]} — inbound ends the protocol from idle. */
   record Done<I, O>() implements ObjectDiffusion<I, O> {}
-
-  /** {@code [6]} — after {@code MsgAwaitReply}, the server goes idle without replying. */
-  record ServerIdle<I, O>() implements ObjectDiffusion<I, O> {}
-
-  /** {@code [7]} — blocking reply pending: the server is waiting for fresh objects. */
-  record AwaitReply<I, O>() implements ObjectDiffusion<I, O> {}
 
   /** Encodes ids to a CBOR writer (the upstream {@code enc} half of the typed codec). */
   @FunctionalInterface
@@ -193,10 +182,6 @@ public sealed interface ObjectDiffusion<I, O> {
         w.writeBreak();
       } else if (message instanceof Done) {
         w.writeArrayHeader(1).writeUInt(5);
-      } else if (message instanceof ServerIdle) {
-        w.writeArrayHeader(1).writeUInt(6);
-      } else if (message instanceof AwaitReply) {
-        w.writeArrayHeader(1).writeUInt(7);
       } else {
         throw new IllegalArgumentException("unknown ObjectDiffusion message: " + message);
       }
@@ -207,7 +192,7 @@ public sealed interface ObjectDiffusion<I, O> {
     public ObjectDiffusion<I, O> decode(CborReader r) {
       long arity = r.readArrayHeader();
       long tagRaw = r.readUInt();
-      if (Long.compareUnsigned(tagRaw, 7L) > 0) {
+      if (Long.compareUnsigned(tagRaw, 5L) > 0) {
         throw new ProtocolException(
             "codecObjectDiffusion: unknown message tag " + Long.toUnsignedString(tagRaw));
       }
@@ -239,14 +224,6 @@ public sealed interface ObjectDiffusion<I, O> {
         case 5 -> {
           requireArity(arity, 1, "MsgDone");
           yield new Done<>();
-        }
-        case 6 -> {
-          requireArity(arity, 1, "MsgServerIdle");
-          yield new ServerIdle<>();
-        }
-        case 7 -> {
-          requireArity(arity, 1, "MsgAwaitReply");
-          yield new AwaitReply<>();
         }
         default -> throw new ProtocolException("codecObjectDiffusion: unknown tag " + tag);
       };

@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import java.lang.foreign.MemorySegment;
@@ -28,8 +29,8 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
- * Golden wire vectors for ObjectDiffusion, taken from upstream {@code Codec.hs} (tags 0–7,
- * indefinite lists, Word16 ack/req). Ids and objects are bare unsigned ints in this fixture.
+ * Golden wire vectors for ObjectDiffusion, taken from upstream {@code Codec.hs} (tags 0–5
+ * only, H-3; indefinite lists, Word16 ack/req). Ids and objects are bare unsigned ints here.
  */
 final class ObjectDiffusionCodecTest {
 
@@ -72,8 +73,6 @@ final class ObjectDiffusionCodecTest {
         bytes(0x82, 0x04, 0x9F, 0x18, 0x2A, 0xFF),
         CODEC.encode(new ObjectDiffusion.ReplyObjects<>(List.of(42L))));
     assertArrayEquals(bytes(0x81, 0x05), CODEC.encode(new ObjectDiffusion.Done<>()));
-    assertArrayEquals(bytes(0x81, 0x06), CODEC.encode(new ObjectDiffusion.ServerIdle<>()));
-    assertArrayEquals(bytes(0x81, 0x07), CODEC.encode(new ObjectDiffusion.AwaitReply<>()));
   }
 
   @Test
@@ -92,8 +91,6 @@ final class ObjectDiffusionCodecTest {
     assertEquals(
         new ObjectDiffusion.ReplyObjects<>(List.of(42L)), decode(bytes(0x82, 0x04, 0x9F, 0x18, 0x2A, 0xFF)));
     assertTrue(decode(bytes(0x81, 0x05)) instanceof ObjectDiffusion.Done);
-    assertTrue(decode(bytes(0x81, 0x06)) instanceof ObjectDiffusion.ServerIdle);
-    assertTrue(decode(bytes(0x81, 0x07)) instanceof ObjectDiffusion.AwaitReply);
   }
 
   @Test
@@ -108,14 +105,21 @@ final class ObjectDiffusionCodecTest {
   void malformedEncodingsRejected() {
     // Unknown tag 8.
     assertThrows(ProtocolException.class, () -> decode(bytes(0x81, 0x08)));
+    // H-3: fabricated upstream-absent tags 6 (MsgServerIdle) and 7 (MsgAwaitReply) rejected.
+    assertThrows(ProtocolException.class, () -> decode(bytes(0x81, 0x06)));
+    assertThrows(ProtocolException.class, () -> decode(bytes(0x81, 0x07)));
     // MsgRequestObjectIds with wrong arity (3 instead of 4).
     assertThrows(ProtocolException.class, () -> decode(bytes(0x83, 0x01, 0xF5, 0x03)));
     // MsgInit with wrong arity.
     assertThrows(ProtocolException.class, () -> decode(bytes(0x82, 0x00, 0x00)));
-    // ack out of Word16 range (70000 = 0x19 0x01 0x11 0x70).
-    assertThrows(
-        RuntimeException.class,
-        () -> decode(bytes(0x84, 0x01, 0xF5, 0x19, 0x01, 0x11, 0x70, 0x0A)));
+    // ack out of Word16 range (70000 as uint32: 0x1A 0x00 0x01 0x11 0x70) — L-1 fixed vector.
+    CborException word16 =
+        assertThrows(
+            CborException.class,
+            () -> decode(bytes(0x84, 0x01, 0xF5, 0x1A, 0x00, 0x01, 0x11, 0x70, 0x0A)));
+    assertTrue(
+        word16.getMessage().contains("Word16"),
+        "overflow must name Word16, got: " + word16.getMessage());
     // Truncated indefinite list (no break): reader underflows.
     assertThrows(RuntimeException.class, () -> decode(bytes(0x82, 0x02, 0x9F, 0x07)));
   }
@@ -130,9 +134,7 @@ final class ObjectDiffusionCodecTest {
             new ObjectDiffusion.ReplyObjectIds<>(List.of(1L, 2L, 3L)),
             new ObjectDiffusion.RequestObjects<>(List.of()),
             new ObjectDiffusion.ReplyObjects<>(List.of(100L, 200L)),
-            new ObjectDiffusion.Done<>(),
-            new ObjectDiffusion.ServerIdle<>(),
-            new ObjectDiffusion.AwaitReply<>());
+            new ObjectDiffusion.Done<>());
     for (ObjectDiffusion<Long, Long> message : messages) {
       assertEquals(message, decode(CODEC.encode(message)), "round-trip failed for " + message);
     }

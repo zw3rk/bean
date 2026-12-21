@@ -16,7 +16,11 @@
  */
 package com.zw3rk.bean.consensus.peras;
 
+import com.zw3rk.bean.cbor.CborException;
+import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
+import com.zw3rk.bean.network.protocols.era.Era;
+import java.lang.foreign.MemorySegment;
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.objectdiffusion.ObjectDiffusion;
@@ -42,16 +46,55 @@ public final class PerasCertDiffusion {
   /** Upstream caps: maxUnacked = perasCertDiffusionMaxObjectsUnacknowledged (10), 10/10. */
   public static final ObjectDiffusion.Caps CAPS = new ObjectDiffusion.Caps(10, 10, 10);
 
-  /** Frame/encoded cap (upstream ingress queue 10 × 20_000 + 10%). */
-  public static final int FRAME_CAP_BYTES = PerasObjectAdmission.CERT_MAX_ENCODED_BYTES;
+  /** Frame cap (upstream ingress queue 10 × 20_000 + 10%): the mux-level batch bound. */
+  public static final int FRAME_CAP_BYTES = 220_000;
 
-  /** The typed codec: round-no ids, cert objects. */
+  /** Single-object cap (M-7): one {@code [7, cert]} envelope bounded at 20_000 B on decode. */
+  public static final int SINGLE_OBJECT_CAP_BYTES = PerasObjectAdmission.CERT_MAX_ENCODED_BYTES;
+
+  /** Dijkstra era index for the HardFork {@code [era, payload]} envelope (C-1). */
+  public static final int ERA_INDEX = Era.DIJKSTRA.telescopeIndex();
+
+  /**
+   * The typed codec: round-no ids (bare, no era tag upstream), cert objects wrapped in the
+   * HardFork Combinator {@code OneEraPerasCert} envelope {@code [7, cert]} (C-1, upstream {@code
+   * encodeNS}/{@code decodeNS}), with the single-object bound enforced on the raw slice before
+   * any voters map is allocated (M-7).
+   */
   public static ObjectDiffusion.Codec<PerasRoundNo, PerasCert> codec() {
     return new ObjectDiffusion.Codec<>(
         (w, id) -> id.writeTo(w),
         PerasRoundNo::readFrom,
-        (w, cert) -> cert.writeTo(w),
-        PerasCert::readFrom);
+        (w, cert) -> {
+          w.writeArrayHeader(2);
+          w.writeUInt(ERA_INDEX);
+          cert.writeTo(w);
+        },
+        r -> {
+          MemorySegment raw = r.readRawItem();
+          if (raw.byteSize() > SINGLE_OBJECT_CAP_BYTES) {
+            throw new CborException(
+                "PerasCert wire object exceeds single-object cap: "
+                    + raw.byteSize()
+                    + " > "
+                    + SINGLE_OBJECT_CAP_BYTES);
+          }
+          CborReader inner = new CborReader(raw);
+          long arity = inner.readArrayHeader();
+          if (arity != 2) {
+            throw new CborException(
+                "OneEraPerasCert: expected [eraIndex, cert] array of length 2, got " + arity);
+          }
+          long era = inner.readUInt();
+          if (era != ERA_INDEX) {
+            throw new CborException(
+                "OneEraPerasCert: expected Dijkstra era index "
+                    + ERA_INDEX
+                    + ", got "
+                    + Long.toUnsignedString(era));
+          }
+          return PerasCert.readFrom(inner);
+        });
   }
 
   /** The ticket-cursor reader over {@code store} (upstream {@code makePerasCertPoolReader…}). */
@@ -69,9 +112,18 @@ public final class PerasCertDiffusion {
       }
 
       @Override
+      public boolean isClosed() {
+        return store.isClosed();
+      }
+
+      @Override
       public NavigableMap<Long, PerasCert> objectsAfter(long ticket, int max) {
         NavigableMap<Long, PerasCert> out = new TreeMap<>();
-        store.getCertsAfter(ticket, max).forEach((t, stored) -> out.put(t, stored.cert()));
+        try {
+          store.getCertsAfter(ticket, max).forEach((t, stored) -> out.put(t, stored.cert()));
+        } catch (IllegalStateException storeClosed) {
+          return out; // C-3/M-2: a closed store reads as empty; the driver exits on isClosed()
+        }
         return out;
       }
 
@@ -79,7 +131,11 @@ public final class PerasCertDiffusion {
       public NavigableMap<Long, PerasCert> awaitObjectsAfter(long ticket, int max)
           throws InterruptedException {
         NavigableMap<Long, PerasCert> out = new TreeMap<>();
-        store.awaitCertsAfter(ticket, max).forEach((t, stored) -> out.put(t, stored.cert()));
+        try {
+          store.awaitCertsAfter(ticket, max).forEach((t, stored) -> out.put(t, stored.cert()));
+        } catch (IllegalStateException storeClosed) {
+          return out;
+        }
         return out;
       }
     };
@@ -96,8 +152,12 @@ public final class PerasCertDiffusion {
 
       @Override
       public boolean hasObject(PerasRoundNo id) {
-        return store.cert(id).isPresent()
-            || store.latestCertSeen().map(s -> s.roundNo().equals(id)).orElse(false);
+        try {
+          // M-6: pruned rounds (summaries + floor) count as known, not as downloadable.
+          return store.hasKnownRound(id);
+        } catch (IllegalStateException storeClosed) {
+          return true; // M-2: closed store pre-acks everything; inbound must not crash on shutdown
+        }
       }
 
       @Override

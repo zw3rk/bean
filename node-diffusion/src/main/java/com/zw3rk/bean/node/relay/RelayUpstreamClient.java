@@ -387,7 +387,12 @@ public final class RelayUpstreamClient {
         // N-HS: initiatorOnly=false. This bearer runs the responder bundle below (the relay
         // follows our chain over it), so it is InitiatorAndResponderDiffusionMode.
         HandshakeResult handshake =
-            HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), networkMagic, false);
+            HandshakeClient.negotiate(
+                mux.channel(MiniProtocolId.HANDSHAKE),
+                networkMagic,
+                false,
+                0,
+                PerasSessionRegistry.localPerasSupport());
         if (handshake instanceof HandshakeResult.Accepted) {
           // N-PROMO: watch for promotion evidence BEFORE the response goes out, so the relay's
           // first post-promotion SDU cannot slip past the watch.

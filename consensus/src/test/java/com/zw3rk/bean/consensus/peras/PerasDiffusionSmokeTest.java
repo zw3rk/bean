@@ -228,15 +228,94 @@ final class PerasDiffusionSmokeTest {
     clientMux.close();
     serverMux.close();
     for (Thread t : threads) {
-      t.join(TimeUnit.SECONDS.toMillis(5));
+      t.join(TimeUnit.SECONDS.toMillis(1));
     }
     serverCerts.close();
     clientCerts.close();
-    // Inbound/outbound drivers exit on mux close; a server parked in a blocking ticket await is
-    // a daemon virtual thread and may outlive the join — the store assertions above are the
-    // contract. The client (initiator) threads must have terminated.
-    assertEquals(Thread.State.TERMINATED, threads.get(2).getState(), "cert inbound must exit on close");
-    assertEquals(Thread.State.TERMINATED, threads.get(3).getState(), "vote inbound must exit on close");
+    // C-3: ALL drivers — including outbound responders parked in the stores' blocking ticket
+    // await — must have terminated within 1 s of the mux close (close-hook interrupt).
+    for (int i = 0; i < threads.size(); i++) {
+      assertEquals(
+          Thread.State.TERMINATED,
+          threads.get(i).getState(),
+          "driver " + i + " (" + threads.get(i).getName() + ") must exit within 1s of mux close");
+    }
+    assertEquals(null, serverError.get(), "server driver failed");
+    assertEquals(null, clientError.get(), "client driver failed");
+  }
+
+  @Test
+  @Timeout(60)
+  void outboundResponderExitsOnPeerDisconnectWithin1s() throws Exception {
+    connect();
+    PerasCertStore serverCerts =
+        PerasCertStore.open(dir.resolve("disc-certs"), PerasParams.DEFAULT_CONSENSUS);
+    AtomicReference<Throwable> error = new AtomicReference<>();
+    Thread outbound =
+        Thread.ofVirtual()
+            .name("disc-cert-outbound")
+            .uncaughtExceptionHandler((t, e) -> error.compareAndSet(null, e))
+            .start(
+                PerasCertDiffusion.outbound(
+                        serverMux.responderChannel(MiniProtocolId.PERAS_CERT),
+                        serverCerts,
+                        "disc-server",
+                        ProtocolViolationLog.shared())
+                    ::run);
+    // Peer sends MsgInit + a blocking ids request, then vanishes (TCP/mux disconnect).
+    var codec = PerasCertDiffusion.codec();
+    clientMux
+        .channel(MiniProtocolId.PERAS_CERT)
+        .send(codec.encode(new com.zw3rk.bean.network.protocols.objectdiffusion.ObjectDiffusion.Init<>()));
+    clientMux
+        .channel(MiniProtocolId.PERAS_CERT)
+        .send(
+            codec.encode(
+                new com.zw3rk.bean.network.protocols.objectdiffusion.ObjectDiffusion.RequestObjectIds<>(
+                    true, 0, 10)));
+    Thread.sleep(300); // let the responder park in awaitCertsAfter
+    clientMux.close();
+    outbound.join(TimeUnit.SECONDS.toMillis(1));
+    assertEquals(
+        Thread.State.TERMINATED, outbound.getState(), "outbound must exit <1s on peer disconnect");
+    assertEquals(null, error.get(), "clean disconnect must not surface as a driver error");
+    serverCerts.close();
+  }
+
+  @Test
+  @Timeout(60)
+  void outboundResponderExitsOnStoreCloseWithin1s() throws Exception {
+    connect();
+    PerasCertStore serverCerts =
+        PerasCertStore.open(dir.resolve("close-certs"), PerasParams.DEFAULT_CONSENSUS);
+    AtomicReference<Throwable> error = new AtomicReference<>();
+    Thread outbound =
+        Thread.ofVirtual()
+            .name("close-cert-outbound")
+            .uncaughtExceptionHandler((t, e) -> error.compareAndSet(null, e))
+            .start(
+                PerasCertDiffusion.outbound(
+                        serverMux.responderChannel(MiniProtocolId.PERAS_CERT),
+                        serverCerts,
+                        "close-server",
+                        ProtocolViolationLog.shared())
+                    ::run);
+    var codec = PerasCertDiffusion.codec();
+    clientMux
+        .channel(MiniProtocolId.PERAS_CERT)
+        .send(codec.encode(new com.zw3rk.bean.network.protocols.objectdiffusion.ObjectDiffusion.Init<>()));
+    clientMux
+        .channel(MiniProtocolId.PERAS_CERT)
+        .send(
+            codec.encode(
+                new com.zw3rk.bean.network.protocols.objectdiffusion.ObjectDiffusion.RequestObjectIds<>(
+                    true, 0, 10)));
+    Thread.sleep(300); // parked in awaitCertsAfter with the channel still OPEN
+    serverCerts.close(); // C-3: must wake the waiter cleanly (no IllegalStateException escape)
+    outbound.join(TimeUnit.SECONDS.toMillis(1));
+    assertEquals(
+        Thread.State.TERMINATED, outbound.getState(), "outbound must exit <1s on store close");
+    assertEquals(null, error.get(), "store close must not surface as a driver error");
   }
 
   @Test

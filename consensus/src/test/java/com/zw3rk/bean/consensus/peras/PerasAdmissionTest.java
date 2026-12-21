@@ -17,6 +17,8 @@
 package com.zw3rk.bean.consensus.peras;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
@@ -26,6 +28,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
@@ -39,6 +42,21 @@ import org.junit.jupiter.api.io.TempDir;
 final class PerasAdmissionTest {
 
   @TempDir Path dir;
+
+  /** Every cert store opened by a harness/test (L-1: closed in @AfterEach; locks must not leak). */
+  private final java.util.List<PerasCertStore> openedStores = new java.util.ArrayList<>();
+
+  @AfterEach
+  void closeStores() {
+    for (PerasCertStore store : openedStores) {
+      try {
+        store.close();
+      } catch (java.io.IOException ignored) {
+        // close is idempotent; a test that already closed its store lands here never
+      }
+    }
+    openedStores.clear();
+  }
 
   private static PerasBoostedBlock boostedAt(long slot) {
     byte[] hash = new byte[32];
@@ -93,6 +111,7 @@ final class PerasAdmissionTest {
             1_000_000,
             new PerasRoundNo(currentRound));
     PerasCertStore certs = PerasCertStore.open(dir.resolve("certs-" + System.nanoTime()), PerasParams.DEFAULT_CONSENSUS);
+    openedStores.add(certs);
     PerasMetrics metrics = new PerasMetrics();
     AtomicInteger certCrypto = new AtomicInteger();
     AtomicInteger voteCrypto = new AtomicInteger();
@@ -203,7 +222,7 @@ final class PerasAdmissionTest {
     assertEquals(0, h.certCrypto().get());
     assertEquals(0, h.voteCrypto().get());
     assertTrue(
-        h.metrics().prometheus().contains("bean_peras_precrypto_rejected_total{kind=\"vote\",reason=\"future_slot\"} 1"));
+        h.metrics().prometheus().contains("bean_peras_admission_rejected_total{kind=\"vote\",reason=\"future_slot\"} 1"));
   }
 
   @Test
@@ -350,6 +369,7 @@ final class PerasAdmissionTest {
             1_000_000,
             new PerasRoundNo(round));
     PerasCertStore certs = PerasCertStore.open(dir.resolve("real"), PerasParams.DEFAULT_CONSENSUS);
+    openedStores.add(certs);
     AtomicInteger wakeups = new AtomicInteger();
     PerasObjectAdmission admission =
         new PerasObjectAdmission(
@@ -431,4 +451,52 @@ final class PerasAdmissionTest {
         PerasObjectAdmission.Outcome.ADMITTED_CERT,
         h.admission().admitCertEncoded("peer", certAt(5, (byte) 0x11).encode()));
   }
+
+  // ---- L-3/H-1: rate limiter validation, bound, removePeerIfFull; M-2 closed store ----
+
+  @Test
+  @Timeout(30)
+  void rateLimiterRejectsNonFiniteAndBoundsTrackedPeers() {
+    assertThrows(
+        IllegalArgumentException.class, () -> new PerasPeerRateLimiter(Double.NaN, 1, () -> 0L));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new PerasPeerRateLimiter(1, Double.POSITIVE_INFINITY, () -> 0L));
+    assertThrows(
+        IllegalArgumentException.class, () -> new PerasPeerRateLimiter(0.5, 1, () -> 0L));
+
+    PerasPeerRateLimiter bounded = new PerasPeerRateLimiter(1, 0, () -> 0L);
+    for (int i = 0; i < 5_000; i++) {
+      bounded.tryAcquire("peer-" + i);
+    }
+    assertTrue(
+        bounded.trackedPeers() <= PerasPeerRateLimiter.MAX_TRACKED_PEERS,
+        "bucket map must stay bounded, got " + bounded.trackedPeers());
+  }
+
+  @Test
+  @Timeout(30)
+  void removePeerIfFullKeepsDepletedBucket() {
+    AtomicLong now = new AtomicLong();
+    PerasPeerRateLimiter limiter = new PerasPeerRateLimiter(2, 1, now::get);
+    assertTrue(limiter.tryAcquire("attacker"));
+    assertTrue(limiter.tryAcquire("attacker"));
+    assertFalse(limiter.tryAcquire("attacker"), "burst of 2 spent");
+    assertFalse(limiter.removePeerIfFull("attacker"), "depleted bucket must survive disconnect");
+    assertEquals(1, limiter.trackedPeers());
+    now.addAndGet(2_000_000_000L); // 2 s at 1/s refills the burst of 2
+    assertTrue(limiter.removePeerIfFull("attacker"), "refilled bucket is evictable");
+    assertEquals(0, limiter.trackedPeers());
+  }
+
+  @Test
+  @Timeout(30)
+  void closedCertStoreRejectsAsStoreOutcomeNeverThrows() throws Exception {
+    Harness h = harness(10, 0);
+    h.certs().close();
+    assertEquals(
+        PerasObjectAdmission.Outcome.REJECTED_STORE,
+        h.admission().admitCert("peer", certAt(5, (byte) 0x11)));
+  }
+
 }

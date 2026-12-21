@@ -86,6 +86,11 @@ public final class ObjectDiffusionInbound<I, O> {
   private final String peer;
   private final ProtocolViolationLog violations;
   private final BooleanSupplier terminateRequested;
+  /** M-1 shortWait: deadline for non-blocking/object replies (upstream {@code shortWait} 10 s). */
+  private final long shortWaitNanos;
+
+  /** Upstream {@code shortWait} default for {@code StObjects}/{@code StNonBlocking} (10 s). */
+  public static final long DEFAULT_SHORT_WAIT_NANOS = 10_000_000_000L;
 
   // InboundSt (upstream): all guarded by this driver's single thread.
   private int numIdsInFlight;
@@ -112,6 +117,31 @@ public final class ObjectDiffusionInbound<I, O> {
     this.violations = Objects.requireNonNull(violations, "violations");
     this.terminateRequested =
         terminateRequested == null ? () -> false : terminateRequested;
+    this.shortWaitNanos = DEFAULT_SHORT_WAIT_NANOS;
+  }
+
+  /** As the primary constructor with an explicit {@code shortWaitNanos} (tests shrink it). */
+  public ObjectDiffusionInbound(
+      MuxChannel channel,
+      ObjectDiffusion.Codec<I, O> codec,
+      ObjectDiffusion.Caps caps,
+      PoolWriter<I, O> writer,
+      String peer,
+      ProtocolViolationLog violations,
+      BooleanSupplier terminateRequested,
+      long shortWaitNanos) {
+    this.channel = Objects.requireNonNull(channel, "channel");
+    this.codec = Objects.requireNonNull(codec, "codec");
+    this.caps = Objects.requireNonNull(caps, "caps");
+    this.writer = Objects.requireNonNull(writer, "writer");
+    this.peer = Objects.requireNonNull(peer, "peer");
+    this.violations = Objects.requireNonNull(violations, "violations");
+    this.terminateRequested =
+        terminateRequested == null ? () -> false : terminateRequested;
+    if (shortWaitNanos <= 0) {
+      throw new IllegalArgumentException("shortWaitNanos must be positive");
+    }
+    this.shortWaitNanos = shortWaitNanos;
   }
 
   /** Convenience form: no violations sink needed beyond the shared log, never terminates. */
@@ -224,26 +254,7 @@ public final class ObjectDiffusionInbound<I, O> {
 
   private void collectOne() {
     Expected<I> head = expected.peekFirst();
-    ObjectDiffusion<I, O> msg = receive();
-    if (msg instanceof ObjectDiffusion.AwaitReply) {
-      if (!(head instanceof Expected.Ids<?> ids) || !ids.blocking()) {
-        throw new ProtocolException("ObjectDiffusion: MsgAwaitReply outside a blocking ids wait");
-      }
-      ObjectDiffusion<I, O> next = receive();
-      if (next instanceof ObjectDiffusion.ServerIdle) {
-        expected.pollFirst();
-        onReplyObjectIds(ids.reqCount(), List.of(), true);
-        return;
-      }
-      if (next instanceof ObjectDiffusion.ReplyObjectIds<I, O> reply) {
-        expected.pollFirst();
-        onReplyObjectIds(ids.reqCount(), reply.ids(), true);
-        return;
-      }
-      throw new ProtocolException(
-          "ObjectDiffusion: expected MsgReplyObjectIds/MsgServerIdle after MsgAwaitReply, got "
-              + next);
-    }
+    ObjectDiffusion<I, O> msg = receiveFor(head);
     if (msg instanceof ObjectDiffusion.ReplyObjectIds<I, O> reply) {
       if (!(head instanceof Expected.Ids<?> ids)) {
         throw new ProtocolException("ObjectDiffusion: unexpected MsgReplyObjectIds (none expected)");
@@ -265,20 +276,33 @@ public final class ObjectDiffusionInbound<I, O> {
     throw new ProtocolException("ObjectDiffusion inbound: unexpected message from server: " + msg);
   }
 
-  /** Consume one raw reply message without state checks (drain path). */
+  /**
+   * Consume one pipelined reply on the drain path, validated against {@code head} exactly like
+   * {@link #collectOne()} (M-5): an out-of-state message during drain is a protocol error, not
+   * silently dropped.
+   */
   private void receiveReply() {
-    ObjectDiffusion<I, O> msg = receive();
-    Expected<I> head = expected.pollFirst();
-    if (msg instanceof ObjectDiffusion.AwaitReply) {
-      ObjectDiffusion<I, O> next = receive();
-      if (next instanceof ObjectDiffusion.ReplyObjectIds<I, O> reply && head instanceof Expected.Ids<?> ids) {
-        onReplyObjectIds(ids.reqCount(), reply.ids(), ids.blocking());
-      } else if (!(next instanceof ObjectDiffusion.ServerIdle)) {
-        throw new ProtocolException("ObjectDiffusion: bad message after MsgAwaitReply");
-      } else if (head instanceof Expected.Ids<?> ids) {
-        onReplyObjectIds(ids.reqCount(), List.of(), true);
-      }
+    Expected<I> head = expected.peekFirst();
+    if (head == null) {
+      return;
     }
+    ObjectDiffusion<I, O> msg = receiveFor(head);
+    if (msg instanceof ObjectDiffusion.ReplyObjectIds<I, O> reply
+        && head instanceof Expected.Ids<?> ids) {
+      expected.pollFirst();
+      onReplyObjectIds(ids.reqCount(), reply.ids(), ids.blocking());
+      return;
+    }
+    if (msg instanceof ObjectDiffusion.ReplyObjects<I, O> reply
+        && head instanceof Expected.Objs<?> objs) {
+      expected.pollFirst();
+      @SuppressWarnings("unchecked")
+      Set<I> requestedIds = ((Expected.Objs<I>) objs).requestedIds();
+      onReplyObjects(requestedIds, reply.objects());
+      return;
+    }
+    throw new ProtocolException(
+        "ObjectDiffusion inbound (drain): unexpected message for head " + head + ": " + msg);
   }
 
   private void onReplyObjectIds(int numRequested, List<I> collectedIds, boolean blocking) {
@@ -349,7 +373,28 @@ public final class ObjectDiffusionInbound<I, O> {
   private void onReplyObjects(Set<I> requestedIds, List<O> collectedObjects) {
     Set<I> obtainedIds = new HashSet<>();
     for (O object : collectedObjects) {
-      obtainedIds.add(writer.idOf(object));
+      // M-5: duplicate objects for one requested id are a protocol error (the pending map
+      // would silently overwrite the earlier object) — never accept a second copy.
+      if (!obtainedIds.add(writer.idOf(object))) {
+        throw new ObjectDiffusionProtocolException(
+            ObjectDiffusionProtocolException.Kind.OBJECTS_DIFFERENT_THAN_REQUESTED,
+            "ObjectDiffusion: peer replied with duplicate objects for id "
+                + writer.idOf(object)
+                + " (requested "
+                + requestedIds.size()
+                + " objects, received "
+                + collectedObjects.size()
+                + ")");
+      }
+    }
+    if (collectedObjects.size() != requestedIds.size()) {
+      throw new ObjectDiffusionProtocolException(
+          ObjectDiffusionProtocolException.Kind.OBJECTS_DIFFERENT_THAN_REQUESTED,
+          "ObjectDiffusion: peer replied with a different number of objects than requested:"
+              + " requested "
+              + requestedIds.size()
+              + ", received "
+              + collectedObjects.size());
     }
     if (!obtainedIds.equals(requestedIds)) {
       Set<I> reqNotRecv = new HashSet<>(requestedIds);
@@ -389,7 +434,15 @@ public final class ObjectDiffusionInbound<I, O> {
     channel.send(codec.encode(message));
   }
 
-  private ObjectDiffusion<I, O> receive() {
-    return channel.receive(codec::decode);
+  /**
+   * Receive the reply owed for {@code head} (M-1): untimed only for a blocking ids wait
+   * (upstream {@code waitForever}); {@code shortWait} for object replies and non-blocking ids
+   * replies, so a peer that goes silent on 16/17 while answering KeepAlive cannot park us.
+   */
+  private ObjectDiffusion<I, O> receiveFor(Expected<I> head) {
+    if (head instanceof Expected.Ids<?> ids && ids.blocking()) {
+      return channel.receive(codec::decode);
+    }
+    return channel.receive(codec::decode, shortWaitNanos);
   }
 }

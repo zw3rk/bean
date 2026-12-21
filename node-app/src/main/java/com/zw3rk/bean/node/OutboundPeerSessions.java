@@ -29,6 +29,7 @@ import com.zw3rk.bean.network.protocols.keepalive.KeepAlive;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveRunner;
 import com.zw3rk.bean.network.protocols.keepalive.RttTracker;
+import com.zw3rk.bean.network.protocols.objectdiffusion.PerasSessionRegistry;
 import java.util.function.BooleanSupplier;
 import java.util.function.IntSupplier;
 
@@ -205,7 +206,9 @@ final class OutboundPeerSessions {
                   // address with others — more nodes discover and follow us, so our forged
                   // blocks reach more peers (the diffusion-reach lever). The inbound RelayServer
                   // advertises + serves the responder to match.
-                  1)
+                  1,
+                  // C-2 path 4: this duplex dial offers Peras explicitly when armed.
+                  PerasSessionRegistry.localPerasSupport())
               .mux();
     } catch (PeerConnectionException e) {
       // #130: a wrong-network / version-data mismatch (e.g. a Preview-registered DNS relay that
@@ -249,6 +252,9 @@ final class OutboundPeerSessions {
                 new com.zw3rk.bean.node.relay.MempoolTxConsumer(mempool)),
             diffuseEraIndex);
       }
+      // C-2 path 4: pull Peras from the peer and answer its pull on this duplex (no-op flag-off).
+      PerasSessionRegistry.startInitiator(mux);
+      PerasSessionRegistry.startResponder(mux);
       chainSync = ChainSyncClient.forPeer(mux.channel(MiniProtocolId.CHAIN_SYNC), trustable);
       blockFetch = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));
       // Keep the connection alive across a long catch-up: the relay resets a connection whose

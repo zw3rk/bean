@@ -26,6 +26,11 @@ import com.zw3rk.bean.consensus.peras.PerasVoteDiffusion;
 import com.zw3rk.bean.consensus.peras.PerasVoteStore;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
+import com.zw3rk.bean.network.mux.MuxChannel;
+import java.util.Collections;
+import java.util.Map;
+import java.util.WeakHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.node.perf.MetricsSections;
 import java.util.Objects;
@@ -56,6 +61,14 @@ public final class PerasDiffusionWiring {
 
   private PerasDiffusionWiring() {}
 
+  /**
+   * Live Peras muxes and their Peras driver refcount (M-4): cert+vote × initiator+responder all
+   * share one slot count per mux, so a duplex connection counts as ONE active peer and
+   * {@code peerDisconnected} fires only when every Peras driver on that mux has exited.
+   */
+  private static final Map<Mux, AtomicInteger> ACTIVE_PEERS =
+      Collections.synchronizedMap(new WeakHashMap<>());
+
   /** A live Peras diffusion session: the two stores plus the admission pipeline over them. */
   public record Session(
       PerasCertStore certStore, PerasVoteStore voteStore, PerasObjectAdmission admission) {
@@ -69,11 +82,97 @@ public final class PerasDiffusionWiring {
     public PerasMetrics metrics() {
       return admission.metrics();
     }
+
+    /**
+     * Close the session (H-2): wake parked outbound awaiters via the vote-store close, close the
+     * durable cert store (releasing its file lock), and clear the process-wide registry so no
+     * later boot in this JVM inherits armed Peras state. Idempotent at the store level.
+     */
+    public void close() {
+      voteStore.close();
+      try {
+        certStore.close();
+      } catch (java.io.IOException closeFailure) {
+        System.getLogger(PerasDiffusionWiring.class.getName())
+            .log(System.Logger.Level.WARNING, "Peras cert store close failed", closeFailure);
+      }
+      com.zw3rk.bean.network.protocols.objectdiffusion.PerasSessionRegistry.clear();
+    }
+  }
+
+  /**
+   * Canonical rate-limit key for a mux (H-1): the remote host/IP with any ephemeral port and
+   * direction prefix stripped, so reconnect churn from one host shares one bucket; an unknown
+   * label ({@code "?"}) gets a unique per-connection identity so unrelated peers never collide.
+   */
+  static String canonicalPeerKey(String peerLabel, Mux mux) {
+    String label = peerLabel == null ? "" : peerLabel.trim();
+    for (String prefix : new String[] {"inbound:", "outbound:", "in ", "out "}) {
+      if (label.startsWith(prefix)) {
+        label = label.substring(prefix.length()).trim();
+        break;
+      }
+    }
+    int slash = label.lastIndexOf('/');
+    if (slash >= 0) {
+      label = label.substring(slash + 1);
+    }
+    int colon = label.lastIndexOf(':');
+    if (colon > 0) {
+      String tail = label.substring(colon + 1);
+      if (!tail.isEmpty() && tail.chars().allMatch(Character::isDigit)) {
+        label = label.substring(0, colon);
+      }
+    }
+    label = label.trim();
+    if (label.isEmpty() || label.equals("?")) {
+      return "mux-" + System.identityHashCode(mux);
+    }
+    return label;
+  }
+
+  /** Take one driver slot on {@code mux}; {@code true} iff this is the first (peerConnected). */
+  private static boolean registerPeer(Mux mux) {
+    synchronized (ACTIVE_PEERS) {
+      AtomicInteger count = ACTIVE_PEERS.get(mux);
+      if (count == null) {
+        count = new AtomicInteger();
+        ACTIVE_PEERS.put(mux, count);
+      }
+      return count.getAndIncrement() == 0;
+    }
+  }
+
+  /** Release one driver slot; {@code true} iff the last one went away (peerDisconnected). */
+  private static boolean releasePeer(Mux mux) {
+    synchronized (ACTIVE_PEERS) {
+      AtomicInteger count = ACTIVE_PEERS.get(mux);
+      if (count == null) {
+        return false;
+      }
+      if (count.decrementAndGet() <= 0) {
+        ACTIVE_PEERS.remove(mux);
+        return true;
+      }
+      return false;
+    }
+  }
+
+  private static Runnable peerExit(Mux mux, Session session, String rateKey) {
+    return () -> {
+      if (releasePeer(mux)) {
+        session.metrics().peerDisconnected();
+        // H-1: only a refilled-to-full bucket may be dropped on disconnect (never reset an
+        // attacker's depleted bucket); idle eviction in the limiter handles the rest.
+        session.admission().rateLimiter().removePeerIfFull(rateKey);
+      }
+    };
   }
 
   /**
    * Start the responder (outbound) drivers for certs and votes on {@code mux}, iff Peras was
-   * negotiated on this connection.
+   * negotiated on this connection. Channels are acquired BEFORE the peer is registered (M-4),
+   * so a channel failure can never leak a {@code peerConnected} count.
    *
    * @return {@code true} iff any driver was spawned
    */
@@ -83,28 +182,35 @@ public final class PerasDiffusionWiring {
     if (!mux.acceptedPerasSupport()) {
       return false;
     }
-    String peer = mux.peerLabel();
-    session.metrics().peerConnected();
+    String rateKey = canonicalPeerKey(mux.peerLabel(), mux);
+    MuxChannel certChannel;
+    MuxChannel voteChannel;
+    try {
+      certChannel = mux.responderChannel(MiniProtocolId.PERAS_CERT);
+      voteChannel = mux.responderChannel(MiniProtocolId.PERAS_VOTE);
+    } catch (RuntimeException channelFailure) {
+      System.getLogger(PerasDiffusionWiring.class.getName())
+          .log(System.Logger.Level.WARNING, "Peras responder channel acquisition failed", channelFailure);
+      return false;
+    }
+    if (registerPeer(mux)) {
+      session.metrics().peerConnected();
+    }
+    Runnable onExit = peerExit(mux, session, rateKey);
     spawn(
         "peras-cert-outbound",
         () ->
             PerasCertDiffusion.outbound(
-                    mux.responderChannel(MiniProtocolId.PERAS_CERT),
-                    session.certStore(),
-                    peer,
-                    ProtocolViolationLog.shared())
+                    certChannel, session.certStore(), rateKey, ProtocolViolationLog.shared())
                 .run(),
-        () -> session.metrics().peerDisconnected());
+        onExit);
     spawn(
         "peras-vote-outbound",
         () ->
             PerasVoteDiffusion.outbound(
-                    mux.responderChannel(MiniProtocolId.PERAS_VOTE),
-                    session.voteStore(),
-                    peer,
-                    ProtocolViolationLog.shared())
+                    voteChannel, session.voteStore(), rateKey, ProtocolViolationLog.shared())
                 .run(),
-        null);
+        onExit);
     return true;
   }
 
@@ -112,6 +218,8 @@ public final class PerasDiffusionWiring {
    * Start the initiator (inbound) drivers for certs and votes on {@code mux}, iff Peras was
    * negotiated on this connection. {@code terminateRequested} is polled between pipeline steps
    * (the upstream control-message seam); {@code null} means run until the connection ends.
+   * Channels are acquired before peer registration (M-4); admission is keyed by the canonical
+   * host key (H-1).
    *
    * @return {@code true} iff any driver was spawned
    */
@@ -121,32 +229,45 @@ public final class PerasDiffusionWiring {
     if (!mux.acceptedPerasSupport()) {
       return false;
     }
-    String peer = mux.peerLabel();
-    session.metrics().peerConnected();
+    String rateKey = canonicalPeerKey(mux.peerLabel(), mux);
+    MuxChannel certChannel;
+    MuxChannel voteChannel;
+    try {
+      certChannel = mux.channel(MiniProtocolId.PERAS_CERT);
+      voteChannel = mux.channel(MiniProtocolId.PERAS_VOTE);
+    } catch (RuntimeException channelFailure) {
+      System.getLogger(PerasDiffusionWiring.class.getName())
+          .log(System.Logger.Level.WARNING, "Peras initiator channel acquisition failed", channelFailure);
+      return false;
+    }
+    if (registerPeer(mux)) {
+      session.metrics().peerConnected();
+    }
+    Runnable onExit = peerExit(mux, session, rateKey);
     spawn(
         "peras-cert-inbound",
         () ->
             PerasCertDiffusion.inbound(
-                    mux.channel(MiniProtocolId.PERAS_CERT),
+                    certChannel,
                     session.certStore(),
                     session.admission(),
-                    peer,
+                    rateKey,
                     ProtocolViolationLog.shared(),
                     terminateRequested)
                 .run(),
-        () -> session.metrics().peerDisconnected());
+        onExit);
     spawn(
         "peras-vote-inbound",
         () ->
             PerasVoteDiffusion.inbound(
-                    mux.channel(MiniProtocolId.PERAS_VOTE),
+                    voteChannel,
                     session.voteStore(),
                     session.admission(),
-                    peer,
+                    rateKey,
                     ProtocolViolationLog.shared(),
                     terminateRequested)
                 .run(),
-        null);
+        onExit);
     return true;
   }
 
@@ -161,9 +282,23 @@ public final class PerasDiffusionWiring {
   public static Session openSession(
       java.nio.file.Path dir, com.zw3rk.bean.consensus.peras.PerasEpochContextResolver resolver)
       throws java.io.IOException {
+    return openSession(dir, resolver, PerasParams.DEFAULT_CONSENSUS);
+  }
+
+  /**
+   * As {@link #openSession(java.nio.file.Path, PerasEpochContextResolver)} with explicit {@code
+   * params} (H-2: the boot wires {@link PerasParams} from the Dijkstra genesis when present,
+   * falling back to {@link PerasParams#DEFAULT_CONSENSUS} only when absent).
+   */
+  public static Session openSession(
+      java.nio.file.Path dir,
+      com.zw3rk.bean.consensus.peras.PerasEpochContextResolver resolver,
+      PerasParams params)
+      throws java.io.IOException {
     java.util.Objects.requireNonNull(dir, "dir");
     java.util.Objects.requireNonNull(resolver, "resolver");
-    PerasCertStore certStore = PerasCertStore.open(dir, PerasParams.DEFAULT_CONSENSUS);
+    java.util.Objects.requireNonNull(params, "params");
+    PerasCertStore certStore = PerasCertStore.open(dir, params);
     PerasVoteStore voteStore =
         new PerasVoteStore(
             round -> resolver.resolve(round).resolvedContext().filter(ctx -> ctx.contains(round)),
@@ -176,7 +311,7 @@ public final class PerasDiffusionWiring {
             certStore,
             voteStore,
             resolver,
-            PerasObjectAdmission.certVerifier(PerasParams.DEFAULT_CONSENSUS),
+            PerasObjectAdmission.certVerifier(params),
             PerasObjectAdmission.voteVerifier(),
             new PerasMetrics(),
             voteStore::currentRound,
@@ -195,9 +330,9 @@ public final class PerasDiffusionWiring {
 
   /**
    * Arm a boot session process-wide: install it in the {@code PerasSessionRegistry} (local
-   * offer + gated starters) and register its metrics section. Returns the metrics registration;
-   * a boot keeps it for the process lifetime (deliberately never closed). Called only on a
-   * {@code --peras} boot — flag-off boots install nothing and behave exactly as before.
+   * offer + gated starters) and register its metrics section. Returns the metrics registration,
+   * which the boot carries on its config and closes on shutdown (H-2). Called only on a {@code
+   * --peras} boot — flag-off boots install nothing and behave exactly as before.
    */
   public static MetricsSections.Registration armBootSession(Session session) {
     java.util.Objects.requireNonNull(session, "session");

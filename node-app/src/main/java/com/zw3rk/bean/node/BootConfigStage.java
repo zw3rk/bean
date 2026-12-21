@@ -154,11 +154,69 @@ final class BootConfigStage {
       // rc-2026w44: the network's node config, read ONCE here (NodeConfigFile); the egress budget
       // and the other node settings bean honours read it.
       NodeConfigFile nodeConfig,
-      // Peras Wave P0: --peras (default off) and its resolved cert-enforce posture
-      // (-Dcardano.bean.peras.cert.enforce, default true with --peras on). Wave P0 arms codecs
-      // and snapshot decoding only; no stage acts on these beyond the fail-closed genesis gate.
+      // Peras: --peras (default off), its cert-enforce posture, and (H-2) the live diffusion
+      // session + metrics registration it opened, carried so shutdown/boot-failure closes them
+      // (stores' file locks + the process-wide registry) instead of leaking them.
       boolean peras,
-      boolean perasCertEnforce) {}
+      boolean perasCertEnforce,
+      Optional<PerasDiffusionWiring.Session> perasSession,
+      Optional<com.zw3rk.bean.node.perf.MetricsSections.Registration> perasMetricsRegistration) {
+
+    /** Close the Peras session (if any): metrics section, stores, registry. Idempotent. */
+    void closePerasSession() {
+      perasMetricsRegistration.ifPresent(
+          registration -> {
+            try {
+              registration.close();
+            } catch (Exception closeFailure) {
+              LOG.log(System.Logger.Level.WARNING, "peras metrics close failed", closeFailure);
+            }
+          });
+      perasSession.ifPresent(PerasDiffusionWiring.Session::close);
+    }
+  }
+
+  /**
+   * Peras parameters from the Dijkstra genesis (H-2): the W41 genesis carries block-min slots
+   * ({@code perasMinCandidateBlockAge}), boost weight ({@code perasCertBoost}), committee size,
+   * safety margin and bootstrap round; the remaining fields (ignorance/cooldown/cert-max/
+   * arrival/quorum) have no genesis key and keep {@link PerasParams#DEFAULT_CONSENSUS}. Absent
+   * W41 values (or non-positive overrides) fall back cleanly per-field.
+   */
+  static com.zw3rk.bean.consensus.peras.PerasParams perasParamsFromGenesis(
+      Optional<com.zw3rk.bean.node.genesis.DijkstraGenesis> dijkstraGenesis) {
+    var base = com.zw3rk.bean.consensus.peras.PerasParams.DEFAULT_CONSENSUS;
+    if (dijkstraGenesis.isEmpty() || dijkstraGenesis.get().w41().isEmpty()) {
+      return base;
+    }
+    var w41 = dijkstraGenesis.get().w41().get();
+    long blockMin = w41.perasMinCandidateBlockAge() > 0 ? w41.perasMinCandidateBlockAge() : base.blockMinSlots();
+    long weight = w41.perasCertBoost() > 0 ? w41.perasCertBoost() : base.weight().value();
+    long committee =
+        w41.perasTargetCommitteeSize() > 0 ? w41.perasTargetCommitteeSize() : base.targetCommitteeSize();
+    com.zw3rk.bean.consensus.peras.PerasRational margin = base.quorumWeightThresholdSafetyMargin();
+    try {
+      var ratio = w41.perasQuorumThresholdSafetyMargin();
+      margin =
+          new com.zw3rk.bean.consensus.peras.PerasRational(ratio.numerator(), ratio.denominator());
+    } catch (RuntimeException badMargin) {
+      // keep the consensus default margin
+    }
+    var params =
+        new com.zw3rk.bean.consensus.peras.PerasParams(
+            base.ignoranceRounds(),
+            base.cooldownRounds(),
+            blockMin,
+            base.certMaxRounds(),
+            base.certArrivalThreshold(),
+            new com.zw3rk.bean.consensus.peras.PerasWeight(weight),
+            base.quorumWeightThreshold(),
+            margin,
+            committee,
+            base.roundLength(),
+            w41.perasBootstrapRound());
+    return params;
+  }
 
   /**
    * Peras Wave P0 fail-closed gate: {@code --peras} without a Dijkstra genesis beside the shelley
@@ -278,8 +336,7 @@ final class BootConfigStage {
           System.Logger.Level.WARNING,
           "🍐 peras: ON (--peras) — dijkstra-genesis present, cert.enforce="
               + cfg.perasCertEnforce()
-              + " (Wave P0: codecs/snapshot foundation only; no voting, chain-selection or wire"
-              + " change yet)");
+              + " (diffusion session armed below; voting/chain-selection wiring is P5)");
     }
     // LF2 (step 5, gate G4): the generation, the BLS round trip and the Dijkstra level projection
     // are armed only in a process that runs the Dijkstra era (--leios). Without it nothing is
@@ -545,18 +602,39 @@ final class BootConfigStage {
     if (socket.getParent() != null) {
       Files.createDirectories(socket.getParent());
     }
-    // Wave P4: a --peras boot opens the diffusion session (durable stores + admission) under
-    // the db dir and arms the process-wide registry + metrics section. Flag-off boots never
-    // reach this: no session, no offer, no responders — byte-identical to before Peras.
+    // Wave P4 (H-2): a --peras boot opens the diffusion session (durable stores + admission)
+    // under the db dir and arms the process-wide registry + metrics section, carried on the
+    // BootConfig so shutdown/boot-failure closes it. A --peras-OFF boot explicitly CLEARS any
+    // armed registry state a previous --peras boot left in this JVM, so flag-off invariance can
+    // never be inherited.
+    Optional<PerasDiffusionWiring.Session> perasSession = Optional.empty();
+    Optional<com.zw3rk.bean.node.perf.MetricsSections.Registration> perasMetricsRegistration =
+        Optional.empty();
     if (cfg.peras()) {
-      PerasDiffusionWiring.Session perasSession =
-          PerasDiffusionWiring.openSession(dbDir.resolve("peras"));
-      PerasDiffusionWiring.armBootSession(perasSession);
+      PerasDiffusionWiring.Session opened = null;
+      try {
+        opened =
+            PerasDiffusionWiring.openSession(
+                dbDir.resolve("peras"),
+                new com.zw3rk.bean.consensus.peras.PerasEpochContextResolver(),
+                perasParamsFromGenesis(dijkstraGenesis));
+        perasMetricsRegistration =
+            Optional.of(PerasDiffusionWiring.armBootSession(opened));
+        perasSession = Optional.of(opened);
+      } catch (Exception | Error bootFailure) {
+        if (opened != null) {
+          opened.close();
+        }
+        com.zw3rk.bean.network.protocols.objectdiffusion.PerasSessionRegistry.clear();
+        throw bootFailure;
+      }
       LOG.log(
           System.Logger.Level.WARNING,
           "🍐 peras: diffusion session armed under "
               + dbDir.resolve("peras")
               + " (epoch contexts pending P5 provisioning; objects defer until then)");
+    } else {
+      com.zw3rk.bean.network.protocols.objectdiffusion.PerasSessionRegistry.clear();
     }
     // P3-C: non-blocking background JIT warmup for the cold block #1. Strictly after
     // Ed25519.setBackend: installBootGuards (FullNodeMain.run, before this stage) installs the
@@ -605,7 +683,9 @@ final class BootConfigStage {
         com.zw3rk.bean.node.sync.SyncTimers.fromSystemProperty(),
         nodeConfig,
         cfg.peras(),
-        cfg.perasCertEnforce());
+        cfg.perasCertEnforce(),
+        perasSession,
+        perasMetricsRegistration);
   }
 
   /**

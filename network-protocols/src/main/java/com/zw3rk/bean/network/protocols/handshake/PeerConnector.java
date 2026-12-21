@@ -75,6 +75,24 @@ public final class PeerConnector {
   }
 
   /**
+   * As {@link #connect(String, int, int, long, boolean, int, boolean)} but with an explicit
+   * steady-state read timeout (ms) for the dialled connection (the {@code OutboundPeerSessions}
+   * 60 s reap).
+   */
+  public static Connected connect(
+      String host,
+      int port,
+      int connectTimeoutMillis,
+      int readTimeoutMillis,
+      long networkMagic,
+      boolean initiatorOnly,
+      int peerSharing,
+      boolean perasSupport) {
+    Mux mux = Mux.connectTcp(host, port, connectTimeoutMillis, readTimeoutMillis);
+    return negotiate(mux, host, port, networkMagic, initiatorOnly, peerSharing, perasSupport);
+  }
+
+  /**
    * As above, also requesting {@code peerSharing} (1 to ask the peer to share its known relays).
    */
   public static Connected connect(
@@ -135,6 +153,11 @@ public final class PeerConnector {
       boolean initiatorOnly,
       int peerSharing,
       boolean perasSupport) {
+    if (perasSupport) {
+      // C-2 path 4: admit 16/17 at the framing layer on this mux (the peras gate in Mux still
+      // fails closed unless the handshake actually negotiates perasSupport).
+      mux.allowedProtocols(Mux.N2N_PROTOCOLS);
+    }
     HandshakeResult hs;
     try {
       hs =

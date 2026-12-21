@@ -37,6 +37,8 @@ import java.util.function.Consumer;
  */
 public final class PerasSessionRegistry {
 
+  private static final System.Logger LOG = System.getLogger(PerasSessionRegistry.class.getName());
+
   private static volatile boolean localEnabled;
   private static volatile Consumer<Mux> responderStarter;
   private static volatile Consumer<Mux> initiatorStarter;
@@ -68,8 +70,8 @@ public final class PerasSessionRegistry {
 
   /**
    * Run the installed responder starter on {@code mux} iff one is installed AND the connection
-   * negotiated perasSupport. A faulty starter is swallowed (logged nowhere, fatal nowhere):
-   * Peras diffusion is additive and must never break connection setup.
+   * negotiated perasSupport. A faulty starter is logged at WARNING and swallowed (fatal
+   * nowhere): Peras diffusion is additive and must never break connection setup.
    *
    * @return {@code true} iff a starter ran
    */
@@ -83,6 +85,7 @@ public final class PerasSessionRegistry {
       starter.accept(mux);
       return true;
     } catch (RuntimeException starterFailure) {
+      LOG.log(System.Logger.Level.WARNING, "Peras responder starter failed", starterFailure);
       return false;
     }
   }
@@ -98,6 +101,7 @@ public final class PerasSessionRegistry {
       starter.accept(mux);
       return true;
     } catch (RuntimeException starterFailure) {
+      LOG.log(System.Logger.Level.WARNING, "Peras initiator starter failed", starterFailure);
       return false;
     }
   }

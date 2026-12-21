@@ -192,8 +192,9 @@ public final class PerasCertVerifier {
   /**
    * Whether {@code boostedBlock} names a non-Origin block at a slot after its round's first slot
    * (H-2): a block from the future relative to the round can never legitimately be boosted by
-   * that round's votes/certificate. An overflowing round-start slot is beyond every
-   * representable slot, so it cannot be exceeded.
+   * that round's votes/certificate. An uncomputable round-start slot (unsigned overflow or
+   * out-of-context) is fail-closed <b>true</b> here, in {@code PerasVoteStore} and in admission
+   * alike (L-3).
    */
   static boolean isBoostedBlockAfterRound(
       PerasEpochContextResolver.BoundedContext context,
@@ -205,8 +206,10 @@ public final class PerasCertVerifier {
     long roundStartSlot;
     try {
       roundStartSlot = context.roundStartSlot(roundNo);
-    } catch (ArithmeticException overflow) {
-      return false;
+    } catch (RuntimeException uncomputable) {
+      // L-3 alignment (fail-closed, same in vote store + admission): an uncomputable round
+      // start — unsigned overflow included — counts as after-the-round, never as admissible.
+      return true;
     }
     return Long.compareUnsigned(boostedBlock.point().get().slot(), roundStartSlot) > 0;
   }

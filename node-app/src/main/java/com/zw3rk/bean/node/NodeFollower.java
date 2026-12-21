@@ -264,10 +264,20 @@ public final class NodeFollower {
       String host, int port, long networkMagic, boolean initiatorOnly) {
     try {
       PeerConnector.Connected connected =
-          PeerConnector.connect(host, port, 10_000, networkMagic, initiatorOnly);
-      // Wave P4: pull Peras certs/votes from this peer iff negotiated + a boot session exists
-      // (the local offer itself rides PeerConnector's default negotiation, registry-fed).
+          PeerConnector.connect(
+              host,
+              port,
+              10_000,
+              networkMagic,
+              initiatorOnly,
+              0,
+              PerasSessionRegistry.localPerasSupport());
+      // Wave P4 (C-2 path 4): pull Peras certs/votes from this peer iff negotiated + a boot
+      // session exists; a duplex (serving) connection also answers the peer's Peras pull.
       PerasSessionRegistry.startInitiator(connected.mux());
+      if (!initiatorOnly) {
+        PerasSessionRegistry.startResponder(connected.mux());
+      }
       return connected;
     } catch (PeerConnectionException e) {
       throw new ProtocolException("handshake refused: " + e.result());

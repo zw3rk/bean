@@ -592,14 +592,18 @@ public final class PerasCertStore implements AutoCloseable {
     immTipSlot = slot; // publish data before the flag: unsynchronized readers never see stale 0
     immTipKnown = true;
     Iterator<Map.Entry<PerasRoundNo, StoredCert>> it = byRound.entrySet().iterator();
+    java.util.Set<PerasRoundNo> prunedRounds = new java.util.HashSet<>();
     while (it.hasNext()) {
       var entry = it.next();
       if (isSettledBelowSlot(entry.getValue().cert(), slot)) {
         recordPrunedSummaryLocked(entry.getKey(), summaryOf(entry.getValue()));
-        PerasRoundNo prunedRound = entry.getKey();
-        ticketToRound.values().removeIf(prunedRound::equals);
+        prunedRounds.add(entry.getKey());
         it.remove();
       }
+    }
+    // L-3: single-pass ticket eviction for the whole pruned batch (was O(P*N) per round).
+    if (!prunedRounds.isEmpty()) {
+      ticketToRound.values().removeIf(prunedRounds::contains);
     }
     // Duplicate-winner alerts age out of their bounded FIFO on their own; latestCertSeen is
     // deliberately retained (point lookup for hasCertOnChain after GC).
@@ -1045,8 +1049,13 @@ public final class PerasCertStore implements AutoCloseable {
    */
   public java.util.NavigableMap<Long, StoredCert> awaitCertsAfter(long ticket, int max)
       throws InterruptedException {
+    if (max <= 0) {
+      return new TreeMap<>(); // L-3: never park for a zero-size read
+    }
     synchronized (stateLock) {
-      ensureOpenLocked();
+      // C-3: no ensureOpenLocked() here — a waiter woken by close() (or a fresh call after
+      // close) returns what is ready (empty when nothing is) instead of throwing
+      // IllegalStateException into the outbound driver.
       while (true) {
         java.util.NavigableMap<Long, StoredCert> ready = getCertsAfterLocked(ticket, max);
         if (!ready.isEmpty() || closed) {
@@ -1054,6 +1063,34 @@ public final class PerasCertStore implements AutoCloseable {
         }
         stateLock.wait();
       }
+    }
+  }
+
+  /** Whether {@link #close()} has run (outbound/inbound drivers exit cleanly on it, M-2/C-3). */
+  public boolean isClosed() {
+    synchronized (stateLock) {
+      return closed;
+    }
+  }
+
+  /**
+   * Whether {@code roundNo} is already known (M-6): retained in {@code byRound}, the latest
+   * cert seen, a retained pruned summary, or at/below the durable pruned floor.
+   */
+  public boolean hasKnownRound(PerasRoundNo roundNo) {
+    Objects.requireNonNull(roundNo, "roundNo");
+    synchronized (stateLock) {
+      ensureOpenLocked();
+      if (byRound.containsKey(roundNo)) {
+        return true;
+      }
+      if (latestCertSeen != null && latestCertSeen.roundNo().equals(roundNo)) {
+        return true;
+      }
+      if (prunedSummaries.containsKey(roundNo)) {
+        return true;
+      }
+      return prunedFloorRound != null && roundNo.compareTo(prunedFloorRound) <= 0;
     }
   }
 
@@ -1067,6 +1104,14 @@ public final class PerasCertStore implements AutoCloseable {
     Objects.requireNonNull(cert, "cert");
     synchronized (stateLock) {
       ensureOpenLocked();
+      // M-3: a replay of an already-recorded conflict (round, digest) is a known duplicate —
+      // refuse it pre-crypto as DUPLICATE_IDENTICAL instead of re-verifying/re-counting. The
+      // mutating addCert path keeps DUPLICATE_WINNER semantics (store tests pin that).
+      AlertKey alertKey = new AlertKey(cert.roundNo(), Blake2b.hash256(cert.encode()));
+      DuplicateWinnerAlert known = duplicateAlerts.get(alertKey);
+      if (known != null) {
+        return new AddOutcome(AddOutcome.Status.DUPLICATE_IDENTICAL, known.canonical(), false);
+      }
       AddOutcome preview = checkAddLocked(new StoredCert(cert, 0L));
       return preview != null ? preview : new AddOutcome(AddOutcome.Status.ADDED, cert, false);
     }

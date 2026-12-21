@@ -44,7 +44,7 @@ import java.util.TreeMap;
  * objects are served from the FIFO itself, so an object can be requested iff it was announced
  * and not yet acknowledged. Blocking ids requests wait on {@link PoolReader#awaitObjectsAfter}
  * — upstream's STM {@code retry} — and loop if the awaited content was garbage-collected before
- * it could be read (it never emits {@code MsgAwaitReply}/{@code MsgServerIdle}).
+ * it could be read.
  *
  * <p>All seven upstream {@code ObjectDiffusionOutboundError} checks throw {@link
  * ObjectDiffusionProtocolException} with the matching {@link
@@ -77,6 +77,11 @@ public final class ObjectDiffusionOutbound<I, O> {
      * empty). Upstream parity: the STM layer retries until content is signalled.
      */
     NavigableMap<Long, O> awaitObjectsAfter(long ticket, int max) throws InterruptedException;
+
+    /** Whether the pool is closed (C-3): a closed pool ends the outbound loop cleanly. */
+    default boolean isClosed() {
+      return false;
+    }
   }
 
   private final MuxChannel channel;
@@ -87,6 +92,8 @@ public final class ObjectDiffusionOutbound<I, O> {
   private final ProtocolViolationLog violations;
 
   private final Deque<O> outstandingFifo = new ArrayDeque<>();
+  /** H-4 at-most-once: ids already served via MsgRequestObjects and not yet acknowledged. */
+  private final Set<I> alreadyRequested = new HashSet<>();
   private long lastTicketNo;
 
   public ObjectDiffusionOutbound(
@@ -136,6 +143,9 @@ public final class ObjectDiffusionOutbound<I, O> {
    * @throws ProtocolException on an out-of-state or malformed message
    */
   public void run() {
+    // C-3: peer/mux disconnect closes the channel -> interrupt this thread out of the pool
+    // await (the store monitors cannot be woken by channel close alone alone). Unregistered on exit.
+    AutoCloseable closeHandle = channel.onClose(Thread.currentThread()::interrupt);
     try {
       runLoop();
     } catch (ObjectDiffusionProtocolException violation) {
@@ -152,6 +162,12 @@ public final class ObjectDiffusionOutbound<I, O> {
       // Peer disconnect or our own close: clean end.
     } catch (InterruptedException interrupted) {
       Thread.currentThread().interrupt();
+    } finally {
+      try {
+        closeHandle.close();
+      } catch (Exception ignored) {
+        // unregister is best-effort; the listener set is per-channel and dies with the channel
+      }
     }
   }
 
@@ -172,7 +188,9 @@ public final class ObjectDiffusionOutbound<I, O> {
         return;
       }
       if (msg instanceof ObjectDiffusion.RequestObjectIds<I, O> request) {
-        onRequestObjectIds(request);
+        if (!onRequestObjectIds(request)) {
+          return; // clean C-3 exit: closed channel/pool, never an empty blocking reply
+        }
       } else if (msg instanceof ObjectDiffusion.RequestObjects<I, O> request) {
         onRequestObjects(request.ids());
       } else {
@@ -182,7 +200,8 @@ public final class ObjectDiffusionOutbound<I, O> {
     }
   }
 
-  private void onRequestObjectIds(ObjectDiffusion.RequestObjectIds<I, O> request)
+  /** @return false when the loop must end cleanly (channel closed / pool closed mid-block). */
+  private boolean onRequestObjectIds(ObjectDiffusion.RequestObjectIds<I, O> request)
       throws InterruptedException {
     int ack = request.ack();
     int req = request.req();
@@ -201,7 +220,10 @@ public final class ObjectDiffusionOutbound<I, O> {
               + maxUnacked);
     }
     for (int i = 0; i < ack; i++) {
-      outstandingFifo.pollFirst();
+      O polled = outstandingFifo.pollFirst();
+      if (polled != null) {
+        alreadyRequested.remove(reader.idOf(polled)); // H-4: ack frees the at-most-once slot
+      }
     }
     if (request.blocking()) {
       if (req == 0) {
@@ -216,6 +238,11 @@ public final class ObjectDiffusionOutbound<I, O> {
                 + " unacknowledged objectIds remain; it should have used a non-blocking request");
       }
       NavigableMap<Long, O> content = awaitContent(req);
+      if (content.isEmpty()) {
+        // C-3: channel closed or pool closed while blocked — end the loop WITHOUT sending an
+        // (illegal) empty blocking reply on a retired channel.
+        return false;
+      }
       List<O> fresh = advertise(content);
       send(new ObjectDiffusion.ReplyObjectIds<>(idsOf(fresh)));
     } else {
@@ -234,17 +261,27 @@ public final class ObjectDiffusionOutbound<I, O> {
       List<O> fresh = advertise(content == null ? new TreeMap<>() : content);
       send(new ObjectDiffusion.ReplyObjectIds<>(idsOf(fresh)));
     }
+    return true;
   }
 
-  /** Block until fresh content exists (looping over GC-raced empty reads, upstream parity). */
+  /** Block until fresh content exists (looping over GC-raced empty reads, upstream parity).
+   * Returns empty only when the channel or pool closed underneath the wait (C-3). */
   private NavigableMap<Long, O> awaitContent(int req) throws InterruptedException {
-    while (channel.isOpen()) {
-      NavigableMap<Long, O> content = reader.awaitObjectsAfter(lastTicketNo, req);
+    while (channel.isOpen() && !reader.isClosed()) {
+      NavigableMap<Long, O> content;
+      try {
+        content = reader.awaitObjectsAfter(lastTicketNo, req);
+      } catch (IllegalStateException poolClosed) {
+        return new TreeMap<>(); // closed-pool race: clean empty, caller ends the loop
+      }
       if (content != null && !content.isEmpty()) {
         return content;
       }
       if (Thread.currentThread().isInterrupted()) {
         throw new InterruptedException();
+      }
+      if (reader.isClosed()) {
+        return new TreeMap<>();
       }
     }
     return new TreeMap<>();
@@ -270,6 +307,21 @@ public final class ObjectDiffusionOutbound<I, O> {
   }
 
   private void onRequestObjects(List<I> requestedIds) {
+    if (requestedIds.isEmpty()) {
+      throw new ObjectDiffusionProtocolException(
+          ObjectDiffusionProtocolException.Kind.REQUESTED_NOTHING,
+          "ObjectDiffusion: peer requested zero objects");
+    }
+    // H-4 at-most-once: re-requesting an already-served (unacked) id is the 10,000x egress
+    // amplification vector — refuse it exactly like a never-announced id.
+    for (I id : requestedIds) {
+      if (alreadyRequested.contains(id)) {
+        throw new ObjectDiffusionProtocolException(
+            ObjectDiffusionProtocolException.Kind.REQUESTED_UNAVAILABLE_OBJECT,
+            "ObjectDiffusion: peer requested an object which is not available (never announced,"
+                + " already acknowledged, or already requested): " + requestedIds);
+      }
+    }
     Set<I> requested = new HashSet<>(requestedIds);
     if (requested.size() != requestedIds.size()) {
       throw new ObjectDiffusionProtocolException(
@@ -288,6 +340,7 @@ public final class ObjectDiffusionOutbound<I, O> {
           "ObjectDiffusion: peer requested an object which is not available (never announced,"
               + " already acknowledged, or already requested): " + requestedIds);
     }
+    alreadyRequested.addAll(requested);
     send(new ObjectDiffusion.ReplyObjects<>(found));
   }
 

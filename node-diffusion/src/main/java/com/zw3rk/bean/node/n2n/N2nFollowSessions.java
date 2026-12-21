@@ -121,7 +121,8 @@ public final class N2nFollowSessions {
               mux.channel(MiniProtocolId.HANDSHAKE),
               settings.networkMagic(),
               HANDSHAKE_INITIATOR_ONLY,
-              HANDSHAKE_PEER_SHARING);
+              HANDSHAKE_PEER_SHARING,
+              PerasSessionRegistry.localPerasSupport());
     } catch (RuntimeException failed) {
       mux.close();
       throw failed;
@@ -224,14 +225,24 @@ public final class N2nFollowSessions {
   }
 
   private static Set<Integer> protocolsFor(TxProvider txForward) {
+    java.util.Set<Integer> base;
     if (txForward == null) {
-      return ALLOWED_PROTOCOLS;
+      base = new java.util.HashSet<>(ALLOWED_PROTOCOLS);
+    } else {
+      base =
+          new java.util.HashSet<>(
+              Set.of(
+                  MiniProtocolId.HANDSHAKE.number(),
+                  MiniProtocolId.CHAIN_SYNC.number(),
+                  MiniProtocolId.BLOCK_FETCH.number(),
+                  MiniProtocolId.KEEP_ALIVE.number(),
+                  MiniProtocolId.TX_SUBMISSION2.number()));
     }
-    return Set.of(
-        MiniProtocolId.HANDSHAKE.number(),
-        MiniProtocolId.CHAIN_SYNC.number(),
-        MiniProtocolId.BLOCK_FETCH.number(),
-        MiniProtocolId.KEEP_ALIVE.number(),
-        MiniProtocolId.TX_SUBMISSION2.number());
+    if (PerasSessionRegistry.localPerasSupport()) {
+      // C-2 path 2: admit 16/17 when Peras is locally armed (gate still fails closed).
+      base.add(MiniProtocolId.PERAS_CERT.number());
+      base.add(MiniProtocolId.PERAS_VOTE.number());
+    }
+    return Set.copyOf(base);
   }
 }

@@ -27,7 +27,10 @@ import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.StreamBearer;
+import com.zw3rk.bean.network.protocols.ProtocolViolation;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
+import com.zw3rk.bean.network.protocols.ProtocolViolationType;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.io.IOException;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
@@ -54,6 +57,9 @@ final class ObjectDiffusionProtocolErrorsTest {
 
   private Mux clientMux;
   private Mux serverMux;
+  /** L-1: per-test counting violation log — every typed error must record exactly one violation. */
+  private ProtocolViolationLog violations;
+  private final List<ProtocolViolation> recordedViolations = new CopyOnWriteArrayList<>();
 
   @AfterEach
   void tearDown() {
@@ -66,6 +72,8 @@ final class ObjectDiffusionProtocolErrorsTest {
   }
 
   private void connect() throws IOException {
+    recordedViolations.clear();
+    violations = ProtocolViolationLog.counting(recordedViolations::add);
     PipedInputStream aIn = new PipedInputStream(1 << 16);
     PipedInputStream bIn = new PipedInputStream(1 << 16);
     PipedOutputStream aOut = new PipedOutputStream(bIn);
@@ -155,7 +163,7 @@ final class ObjectDiffusionProtocolErrorsTest {
   private Thread startInbound(ObjectDiffusion.Caps caps, AtomicReference<Throwable> error) {
     ObjectDiffusionInbound<Long, Long> inbound =
         new ObjectDiffusionInbound<Long, Long>(
-            clientChannel(), CODEC, caps, sink(), "rogue-server", ProtocolViolationLog.shared(), null);
+            clientChannel(), CODEC, caps, sink(), "rogue-server", violations, null);
     return Thread.ofVirtual()
         .name("rogue-test-inbound")
         .uncaughtExceptionHandler((t, e) -> error.compareAndSet(null, e))
@@ -166,20 +174,24 @@ final class ObjectDiffusionProtocolErrorsTest {
   private Thread startOutbound(int maxUnacked, List<Long> objects, AtomicReference<Throwable> error) {
     ObjectDiffusionOutbound<Long, Long> outbound =
         new ObjectDiffusionOutbound<Long, Long>(
-            serverChannel(), CODEC, maxUnacked, pool(objects), "rogue-client", ProtocolViolationLog.shared());
+            serverChannel(), CODEC, maxUnacked, pool(objects), "rogue-client", violations);
     return Thread.ofVirtual()
         .name("rogue-test-outbound")
         .uncaughtExceptionHandler((t, e) -> error.compareAndSet(null, e))
         .start(outbound::run);
   }
 
-  private static ObjectDiffusionProtocolException.Kind awaitKind(
+  private ObjectDiffusionProtocolException.Kind awaitKind(
       Thread driver, AtomicReference<Throwable> error) throws InterruptedException {
     driver.join(TimeUnit.SECONDS.toMillis(10));
     assertEquals(Thread.State.TERMINATED, driver.getState(), "driver thread must have exited");
     Throwable thrown = error.get();
     ObjectDiffusionProtocolException typed =
         assertInstanceOf(ObjectDiffusionProtocolException.class, thrown, "driver threw: " + thrown);
+    // L-1: the detecting driver must have recorded exactly one PROTOCOL_STATE violation.
+    assertEquals(1, violations.total(), "exactly one violation recorded: " + recordedViolations);
+    assertEquals(1, violations.count(ProtocolViolationType.PROTOCOL_STATE));
+    assertEquals("PROTOCOL_STATE", recordedViolations.get(0).type().name());
     return typed.kind();
   }
 
@@ -381,5 +393,85 @@ final class ObjectDiffusionProtocolErrorsTest {
     assertEquals(Thread.State.TERMINATED, server.getState());
     assertTrue(error.get() != null, "driver must fail on a missing MsgInit");
     assertFalse(serverChannel().isOpen());
+  }
+
+  // ---- H-4/M-5/M-1 regressions -----------------------------------------------------------
+
+  @Test
+  @Timeout(20)
+  void outboundReRequestOfAlreadyServedObjectRejected() throws Exception {
+    connect();
+    AtomicReference<Throwable> error = new AtomicReference<>();
+    Thread server = startOutbound(10, List.of(100L), error);
+    sendClient(new ObjectDiffusion.Init<>());
+    sendClient(new ObjectDiffusion.RequestObjectIds<>(true, 0, 1));
+    assertInstanceOf(ObjectDiffusion.ReplyObjectIds.class, recvClient());
+    sendClient(new ObjectDiffusion.RequestObjects<>(List.of(100L)));
+    assertInstanceOf(ObjectDiffusion.ReplyObjects.class, recvClient());
+    // H-4: same id again without ack — the 10,000x amplification vector must be refused.
+    sendClient(new ObjectDiffusion.RequestObjects<>(List.of(100L)));
+    assertEquals(
+        ObjectDiffusionProtocolException.Kind.REQUESTED_UNAVAILABLE_OBJECT, awaitKind(server, error));
+  }
+
+  @Test
+  @Timeout(20)
+  void outboundEmptyRequestObjectsRejected() throws Exception {
+    connect();
+    AtomicReference<Throwable> error = new AtomicReference<>();
+    Thread server = startOutbound(10, List.of(100L), error);
+    sendClient(new ObjectDiffusion.Init<>());
+    sendClient(new ObjectDiffusion.RequestObjectIds<>(true, 0, 1));
+    assertInstanceOf(ObjectDiffusion.ReplyObjectIds.class, recvClient());
+    sendClient(new ObjectDiffusion.RequestObjects<>(List.of()));
+    assertEquals(
+        ObjectDiffusionProtocolException.Kind.REQUESTED_NOTHING, awaitKind(server, error));
+  }
+
+  @Test
+  @Timeout(20)
+  void inboundDuplicateObjectsForOneIdRejected() throws Exception {
+    connect();
+    AtomicReference<Throwable> error = new AtomicReference<>();
+    Thread client = startInbound(new ObjectDiffusion.Caps(10, 10, 10), error);
+    assertInstanceOf(ObjectDiffusion.Init.class, recvServer());
+    recvServer(); // blocking ids request
+    sendServer(new ObjectDiffusion.ReplyObjectIds<>(List.of(1L)));
+    assertInstanceOf(ObjectDiffusion.RequestObjects.class, recvServer()); // [1]
+    recvServer(); // pipelined ids request
+    sendServer(new ObjectDiffusion.ReplyObjects<>(List.of(1L, 1L))); // M-5 duplicate copies
+    assertEquals(
+        ObjectDiffusionProtocolException.Kind.OBJECTS_DIFFERENT_THAN_REQUESTED,
+        awaitKind(client, error));
+  }
+
+  @Test
+  @Timeout(20)
+  void inboundShortWaitTimesOutOnSilentServer() throws Exception {
+    connect();
+    AtomicReference<Throwable> error = new AtomicReference<>();
+    // M-1: 300 ms shortWait for the objects reply the rogue server never sends.
+    ObjectDiffusionInbound<Long, Long> inbound =
+        new ObjectDiffusionInbound<Long, Long>(
+            clientChannel(),
+            CODEC,
+            new ObjectDiffusion.Caps(10, 10, 10),
+            sink(),
+            "rogue-server",
+            violations,
+            null,
+            300_000_000L);
+    Thread client =
+        Thread.ofVirtual()
+            .name("rogue-test-inbound-shortwait")
+            .uncaughtExceptionHandler((t, e) -> error.compareAndSet(null, e))
+            .start(inbound::run);
+    assertInstanceOf(ObjectDiffusion.Init.class, recvServer());
+    recvServer(); // blocking ids request
+    sendServer(new ObjectDiffusion.ReplyObjectIds<>(List.of(1L)));
+    assertInstanceOf(ObjectDiffusion.RequestObjects.class, recvServer()); // [1] — then silence
+    client.join(TimeUnit.SECONDS.toMillis(5));
+    assertEquals(Thread.State.TERMINATED, client.getState(), "shortWait must end the wait");
+    assertEquals(null, error.get(), "a shortWait timeout is a clean mux end, not a violation");
   }
 }

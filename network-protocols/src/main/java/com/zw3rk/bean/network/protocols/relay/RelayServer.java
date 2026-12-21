@@ -1473,6 +1473,12 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
     served.add(MiniProtocolId.CHAIN_SYNC.number());
     served.add(MiniProtocolId.BLOCK_FETCH.number());
     served.add(MiniProtocolId.KEEP_ALIVE.number());
+    if (PerasSessionRegistry.localPerasSupport()) {
+      // C-2 path 1: admit Peras 16/17 inbound when locally armed (Mux's peras gate still
+      // fails closed unless this peer negotiated perasSupport).
+      served.add(MiniProtocolId.PERAS_CERT.number());
+      served.add(MiniProtocolId.PERAS_VOTE.number());
+    }
     List<NetworkBinding> candidates = new java.util.ArrayList<>(bindings.values());
     candidates.add(effectiveBinding(networkMagic)); // the primary, with its live volatiles overlaid
     for (NetworkBinding binding : candidates) {

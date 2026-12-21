@@ -22,13 +22,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.MuxBearer;
 import com.zw3rk.bean.network.mux.MuxException;
+import com.zw3rk.bean.network.protocols.objectdiffusion.PerasSessionRegistry;
+import org.junit.jupiter.api.AfterEach;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 /**
- * Wave P4 flag-off safety at the responder bundle: {@link N2nResponders#startPeras} spawns
- * nothing unless the handshake negotiated perasSupport on the connection (the default with
- * {@code --peras} off), so a flag-off node is byte-identical to before Peras existed.
+ * Wave P4 flag-off safety at the responder bundle (L-1: the dead {@code N2nResponders.startPeras}
+ * is gone; the live seam is {@link PerasSessionRegistry#startResponder}): nothing spawns unless
+ * the handshake negotiated perasSupport on the connection (the default with {@code --peras} off),
+ * so a flag-off node is byte-identical to before Peras existed.
  */
 final class PerasResponderGateTest {
 
@@ -45,17 +48,33 @@ final class PerasResponderGateTest {
     public void close() {}
   }
 
+  @AfterEach
+  void clearRegistry() {
+    PerasSessionRegistry.clear();
+  }
+
   @Test
   void perasStarterRunsOnlyWhenNegotiated() {
     Mux mux = new Mux(new IdleBearer()); // ingress never started; gate state only
     AtomicInteger runs = new AtomicInteger();
+    PerasSessionRegistry.install(true, m -> runs.incrementAndGet(), null);
     assertFalse(mux.acceptedPerasSupport(), "default must be unnegotiated (flag-off)");
-    assertFalse(N2nResponders.startPeras(mux, runs::incrementAndGet));
+    assertFalse(PerasSessionRegistry.startResponder(mux));
     assertEquals0(runs);
 
     mux.acceptedPerasSupport(true);
-    assertTrue(N2nResponders.startPeras(mux, runs::incrementAndGet));
+    assertTrue(PerasSessionRegistry.startResponder(mux));
     assertEquals1(runs);
+    mux.close();
+  }
+
+  @Test
+  void noStarterInstalledSpawnsNothingEvenWhenNegotiated() {
+    Mux mux = new Mux(new IdleBearer());
+    mux.acceptedPerasSupport(true);
+    assertFalse(PerasSessionRegistry.startResponder(mux), "flag-off: nothing installed");
+    assertFalse(PerasSessionRegistry.startInitiator(mux), "flag-off: nothing installed");
+    assertFalse(PerasSessionRegistry.localPerasSupport());
     mux.close();
   }
 

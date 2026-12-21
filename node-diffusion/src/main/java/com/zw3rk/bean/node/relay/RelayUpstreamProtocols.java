@@ -67,7 +67,11 @@ public final class RelayUpstreamProtocols {
           MiniProtocolId.RELAY_UPSTREAM_AUTH.number(),
           MiniProtocolId.RELAY_BLOCK_PUSH.number(),
           DemoLeiosNotify.MINI_PROTOCOL_ID,
-          DemoLeiosFetch.MINI_PROTOCOL_ID);
+          DemoLeiosFetch.MINI_PROTOCOL_ID,
+          // C-2 path 3: Peras 16/17 admitted at the framing layer; the Mux peras gate still
+          // fails closed unless perasSupport was negotiated on this connection.
+          MiniProtocolId.PERAS_CERT.number(),
+          MiniProtocolId.PERAS_VOTE.number());
 
   /**
    * N-PROMO: the ids an authenticating relay admits <em>before</em> it promotes the bearer to
