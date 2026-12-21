@@ -291,6 +291,35 @@ public final class BlsVote {
     /** Reference {@code check_pop}. */
     boolean verifyLeiosPop(byte[] publicKey, byte[] pop);
 
+    /**
+     * Whether {@code publicKey} decodes as a G2 public key: 96 compressed bytes naming a point in
+     * the prime-order subgroup (the identity included), with no pairing. Callers that must refuse
+     * the identity check its encoding themselves. Default throws: a backend without curve
+     * arithmetic cannot answer.
+     */
+    default boolean isPublicKeyPoint(byte[] publicKey) {
+      throw new UnsupportedOperationException(
+          getClass().getName() + " cannot decode a BLS12-381 G2 point");
+    }
+
+    /**
+     * Multi-scalar multiplication over G1: {@code Σ scalars[i]·points[i]} (48-byte compressed
+     * points in and out). Default throws: a backend without curve arithmetic cannot answer.
+     */
+    default byte[] g1MultiScalarMul(BigInteger[] scalars, byte[][] points) {
+      throw new UnsupportedOperationException(
+          getClass().getName() + " cannot compute a BLS12-381 G1 multi-scalar multiplication");
+    }
+
+    /**
+     * Multi-scalar multiplication over G2: {@code Σ scalars[i]·points[i]} (96-byte compressed
+     * points in and out). Default throws: a backend without curve arithmetic cannot answer.
+     */
+    default byte[] g2MultiScalarMul(BigInteger[] scalars, byte[][] points) {
+      throw new UnsupportedOperationException(
+          getClass().getName() + " cannot compute a BLS12-381 G2 multi-scalar multiplication");
+    }
+
     /** Aggregate signatures by point addition in G1. */
     byte[] aggregateSignatures(List<byte[]> signatures);
 
@@ -476,6 +505,21 @@ public final class BlsVote {
 
     @Override
     public boolean verifyLeiosPop(byte[] publicKey, byte[] pop) {
+      throw missing();
+    }
+
+    @Override
+    public boolean isPublicKeyPoint(byte[] publicKey) {
+      throw missing();
+    }
+
+    @Override
+    public byte[] g1MultiScalarMul(BigInteger[] scalars, byte[][] points) {
+      throw missing();
+    }
+
+    @Override
+    public byte[] g2MultiScalarMul(BigInteger[] scalars, byte[][] points) {
       throw missing();
     }
 
@@ -1082,6 +1126,44 @@ public final class BlsVote {
       return false;
     }
     return use().verifyLeiosPop(publicKey, pop);
+  }
+
+  /**
+   * Whether {@code publicKey} is a 96-byte compressed G2 point in the prime-order subgroup (the
+   * identity included). No pairing. A backend without curve arithmetic cannot answer.
+   */
+  public static boolean isPublicKeyPoint(byte[] publicKey) {
+    return use().isPublicKeyPoint(publicKey);
+  }
+
+  /**
+   * Multi-scalar multiplication over G1, {@code Σ scalars[i]·points[i]}: the arrays must have
+   * equal non-zero length, every point must decode, and every scalar is reduced mod the group
+   * order by the backend. Returns the 48-byte compressed point, possibly the identity.
+   */
+  public static byte[] g1MultiScalarMul(BigInteger[] scalars, byte[][] points) {
+    Objects.requireNonNull(scalars, "scalars");
+    Objects.requireNonNull(points, "points");
+    if (scalars.length == 0 || scalars.length != points.length) {
+      throw new IllegalArgumentException(
+          "G1 multi-scalar multiplication needs equal non-zero scalar/point counts");
+    }
+    return use().g1MultiScalarMul(scalars, points);
+  }
+
+  /**
+   * Multi-scalar multiplication over G2, {@code Σ scalars[i]·points[i]}: the arrays must have
+   * equal non-zero length, every point must decode, and every scalar is reduced mod the group
+   * order by the backend. Returns the 96-byte compressed point, possibly the identity.
+   */
+  public static byte[] g2MultiScalarMul(BigInteger[] scalars, byte[][] points) {
+    Objects.requireNonNull(scalars, "scalars");
+    Objects.requireNonNull(points, "points");
+    if (scalars.length == 0 || scalars.length != points.length) {
+      throw new IllegalArgumentException(
+          "G2 multi-scalar multiplication needs equal non-zero scalar/point counts");
+    }
+    return use().g2MultiScalarMul(scalars, points);
   }
 
   /** Aggregate signatures (same message) by point addition in G1. The list must be non-empty. */

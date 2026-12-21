@@ -488,6 +488,21 @@ public final class SodiumBlsVote implements BlsVote.Backend {
     }
   }
 
+  @Override
+  public boolean isPublicKeyPoint(byte[] publicKey) {
+    return Bls12381.g2IsSubgroupPoint(publicKey);
+  }
+
+  @Override
+  public byte[] g1MultiScalarMul(BigInteger[] scalars, byte[][] points) {
+    return Bls12381.g1MultiScalarMul(scalars, points);
+  }
+
+  @Override
+  public byte[] g2MultiScalarMul(BigInteger[] scalars, byte[][] points) {
+    return Bls12381.g2MultiScalarMul(scalars, points);
+  }
+
   /**
    * Aggregate signatures (same message) by point addition in G1. The list must be non-empty.
    * Returns {@code null} when the inputs cancel to the identity point (CRY33-1).

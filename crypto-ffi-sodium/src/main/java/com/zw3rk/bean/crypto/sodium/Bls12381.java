@@ -544,6 +544,28 @@ public final class Bls12381 {
    * g1_generator · sk} ({@code scalar_to_pk_in_g1}); this exposes the base point the same way
    * {@link #g2Generator()} exposes the G2 generator.
    */
+  /**
+   * Whether {@code bytes} is a 96-byte compressed G2 point in the prime-order subgroup: the G2
+   * twin of {@link #g1IsSubgroupPoint}. The identity is accepted, as there; callers that must refuse
+   * it check the infinity flag first. No exception on the reject path.
+   */
+  public static boolean g2IsSubgroupPoint(byte[] bytes) {
+    if (bytes == null || bytes.length != COMP_G2) {
+      return false;
+    }
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment in = arena.allocate(COMP_G2);
+      MemorySegment.copy(bytes, 0, in, ValueLayout.JAVA_BYTE, 0, COMP_G2);
+      MemorySegment affine = arena.allocate(P2_AFFINE);
+      if ((int) P2_UNCOMPRESS.invokeExact(affine, in) != BLST_SUCCESS) {
+        return false;
+      }
+      return (boolean) P2_AFFINE_IN_G2.invokeExact(affine);
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_G2_isSubgroupPoint", t);
+    }
+  }
+
   public static byte[] g1Generator() {
     try (Arena arena = Arena.ofConfined()) {
       MemorySegment gen = (MemorySegment) P1_GENERATOR.invokeExact();
