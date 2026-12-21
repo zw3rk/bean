@@ -49,10 +49,17 @@ public enum EgressPriority {
   HIGH,
 
   /**
-   * Peras ObjectDiffusion: PerasCert(16) and PerasVote(17), below {@link #HIGH} (KeepAlive /
-   * ChainSync never wait behind a cert or vote) and above block/tx bulk in {@link #NORMAL} /
-   * {@link #LOW}, so a round cert/vote is not starved behind bulk block/EB transfers (a late cert
-   * misses the VR-1A voting window) while a vote flood still cannot starve ChainSync/KeepAlive.
+   * Peras certificates: PerasCert(16) only, ahead of {@link #ELEVATED} votes so a PerasVote(17)
+   * flood can never starve the round certificate (a late cert misses the VR-1A voting window,
+   * whereas votes are numerous and individually dispensable). Below {@link #HIGH}: KeepAlive /
+   * ChainSync never wait behind a cert.
+   */
+  PERAS_CERT,
+
+  /**
+   * Peras votes: PerasVote(17), below {@link #PERAS_CERT} / {@link #HIGH} and above block/tx bulk
+   * in {@link #NORMAL} / {@link #LOW}, so a vote is not starved behind bulk block/EB transfers
+   * while a vote flood still cannot starve ChainSync/KeepAlive or the Peras certificate.
    */
   ELEVATED,
 
@@ -74,7 +81,8 @@ public enum EgressPriority {
   /**
    * The egress class of the given mini-protocol number, by explicit switch over protocol ids
    * (never a contiguous range: 16..19 spans Peras 16/17 and demo Leios 18/19 since Wave P0.5):
-   * PerasCert(16)/PerasVote(17) are {@link #ELEVATED}; BlockFetch(3) is {@link #NORMAL};
+   * PerasCert(16) is {@link #PERAS_CERT} (ahead of votes, so a vote flood cannot starve the round
+   * cert); PerasVote(17) is {@link #ELEVATED}; BlockFetch(3) is {@link #NORMAL};
    * TxSubmission2(4), DemoLeiosNotify(18), DemoLeiosFetch(19) and the bean-local Leios ids
    * (0x4C01..0x4C04; see {@link MiniProtocolId}) are {@link #LOW}; everything else is {@link
    * #HIGH}. Total and
@@ -82,7 +90,8 @@ public enum EgressPriority {
    */
   public static EgressPriority of(int protocolId) {
     return switch (protocolId) {
-      case 16, 17 -> ELEVATED; // PERAS_CERT, PERAS_VOTE (MiniProtocolId)
+      case 16 -> PERAS_CERT; // PERAS_CERT (MiniProtocolId)
+      case 17 -> ELEVATED; // PERAS_VOTE (MiniProtocolId)
       case 3 -> NORMAL; // BLOCK_FETCH (bulk bodies)
       case 4, 18, 19, 0x4C01, 0x4C02, 0x4C03, 0x4C04 -> LOW;
       default -> HIGH;

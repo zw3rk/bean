@@ -85,6 +85,9 @@ final class EgressScheduler {
   EgressScheduler(EgressScheduling mode) {
     this.mode = mode;
     this.fifoTurn = lock.newCondition();
+    for (int i = 0; i < tierConditions.length; i++) {
+      tierConditions[i] = lock.newCondition();
+    }
   }
 
   /** The admission policy in force. */
@@ -100,7 +103,9 @@ final class EgressScheduler {
   private final ReentrantLock lock = new ReentrantLock();
   // Signalled when the bearer frees up (end / shutdown); every waiter re-checks its own class
   // gate, so a HIGH arrival still jumps the whole lower-priority backlog.
-  private final Condition available = lock.newCondition();
+  // Per-tier conditions (MEDIUM-4): each tier waits on its own Condition, so end() signals
+  // only the highest non-empty tier instead of waking every parked writer per SDU.
+  private final Condition[] tierConditions = new Condition[EgressPriority.values().length];
 
   // True while a writer holds the bearer. The core mutual-exclusion flag.
   private boolean busy;
@@ -113,8 +118,9 @@ final class EgressScheduler {
   // deterministic test can spin until a known number of LOW writers are parked before releasing the
   // bearer, then assert the admission order.
   private int waitingLow;
-  // Writers currently blocked in begin(), by EgressPriority ordinal (HIGH=0, ELEVATED=1,
-  // NORMAL=2, LOW=3): a writer yields to any waiter of a strictly higher class (lower ordinal).
+  // Writers currently blocked in begin(), by EgressPriority ordinal (HIGH=0, PERAS_CERT=1,
+  // ELEVATED=2, NORMAL=3, LOW=4): a writer yields to any waiter of a strictly higher class
+  // (lower ordinal).
   private final int[] waitingByOrdinal = new int[EgressPriority.values().length];
   // Set once the owning mux tears down. Parked writers are woken and fail fast (the bearer is dead)
   // rather than blocking forever — a HIGH flood could otherwise pin a LOW writer's virtual thread
@@ -148,14 +154,14 @@ final class EgressScheduler {
         // while-loop re-checks after every wakeup, so a wakeup race can never let a lower-class
         // writer slip past a still-waiting higher-class one.
         while ((busy || hasHigherWaiting(ordinal)) && !closed) {
-          available.awaitUninterruptibly();
+          tierConditions[ordinal].awaitUninterruptibly();
         }
         if (closed) {
           // Never grant a slot on a torn-down bearer: fail fast without marking busy, so we
           // cannot start two concurrent writes into a half-closed bearer at teardown. Wake the
           // waiters so a thread parked after shutdown's broadcast still fails fast instead of
           // hanging on a bearer that will never free up.
-          available.signalAll();
+          signalAllTiers();
           throw new MuxException("mux egress scheduler closed");
         }
         busy = true;
@@ -210,6 +216,13 @@ final class EgressScheduler {
     }
   }
 
+  /** Signal every tier condition (shutdown / closed-writer broadcast only; never per-SDU). */
+  private void signalAllTiers() {
+    for (Condition tier : tierConditions) {
+      tier.signalAll();
+    }
+  }
+
   void end() {
     lock.lock();
     try {
@@ -218,9 +231,14 @@ final class EgressScheduler {
         fifoTurn.signalAll(); // the next ticket's holder proceeds; the others re-wait
         return;
       }
-      // Wake every waiter: each re-checks its own class gate, so a waiting HIGH (then ELEVATED, then NORMAL)
-      // writer still wins the race against any lower-class writer for the freed bearer.
-      available.signalAll();
+      // MEDIUM-4: signal only the highest non-empty tier — the sole writer class that can
+      // proceed now — instead of signalAll() waking every parked writer on every SDU.
+      for (int ordinal = 0; ordinal < waitingByOrdinal.length; ordinal++) {
+        if (waitingByOrdinal[ordinal] > 0) {
+          tierConditions[ordinal].signal();
+          break;
+        }
+      }
     } finally {
       lock.unlock();
     }
@@ -235,7 +253,7 @@ final class EgressScheduler {
     lock.lock();
     try {
       closed = true;
-      available.signalAll();
+      signalAllTiers();
       fifoTurn.signalAll();
     } finally {
       lock.unlock();

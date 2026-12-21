@@ -388,22 +388,27 @@ final class BootConfigStage {
         shelleyGenesis
             .map(g -> g.pparamScalars().getOrDefault("maxBlockBodySize", DEFAULT_MAX_RB_BODY_SIZE))
             .orElse(DEFAULT_MAX_RB_BODY_SIZE);
+    // MEDIUM-3: the Dijkstra genesis feeds Leios wiring (params, schedule, ref-script caps)
+    // only under --leios. A --peras-only boot loads the sibling for the fail-closed presence
+    // check above but must never leak it into Conway reference-script caps or Leios params.
+    var leiosDijkstraGenesis =
+        cfg.leios() ? dijkstraGenesis : java.util.Optional.<com.zw3rk.bean.node.genesis.DijkstraGenesis>empty();
     final LeiosParams leiosParams =
-        resolveLeiosParams(leiosPrototype, dijkstraGenesis, slotLengthMs, maxRankingBlockBodySize);
+        resolveLeiosParams(leiosPrototype, leiosDijkstraGenesis, slotLengthMs, maxRankingBlockBodySize);
     // L-GOVPARAM: from W42 the Leios parameters are governed, so the genesis file is only where
     // they START. The schedule overlays every enacted ParameterChange (keys 40-48) per entering
     // epoch; the RATIFY monitor feeds it and the producer reads through it. Under w35 there is
     // nothing governed and the compiled parameters stand (identity source).
     final java.util.function.LongFunction<LeiosParams> leiosParamsForEpoch;
     final com.zw3rk.bean.node.leios.LeiosParamsSchedule leiosParamsSchedule =
-        leiosScheduleFor(leiosPrototype, dijkstraGenesis, slotLengthMs, maxRankingBlockBodySize);
+        leiosScheduleFor(leiosPrototype, leiosDijkstraGenesis, slotLengthMs, maxRankingBlockBodySize);
     leiosParamsForEpoch =
         leiosParamsSchedule != null ? leiosParamsSchedule::paramsFor : epoch -> leiosParams;
     // DIJKSTRA-PP31-FROMGENESIS: the governed reference-script caps (update keys 34/35) a
     // from-genesis boot has no served Dijkstra array for — the genesis values, then every enacted
     // change. Every generation carries them (w35's file is exactly the four ref-script keys).
     final RefScriptCapSchedule refScriptCapSchedule =
-        dijkstraGenesis.map(RefScriptCapSchedule::of).orElse(null);
+        leiosDijkstraGenesis.map(RefScriptCapSchedule::of).orElse(null);
     LOG.log(
         System.Logger.Level.WARNING,
         cfg.leios()

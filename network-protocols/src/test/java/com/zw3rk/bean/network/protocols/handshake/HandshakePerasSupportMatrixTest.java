@@ -124,6 +124,102 @@ final class HandshakePerasSupportMatrixTest {
     assertTrue(decodeOne(17, true).perasSupport());
   }
 
+  @Test
+  void fourFieldV16DecodesUnderBothGates() {
+    // HIGH-3: 4-field v16 (the W49/cardano-node TxOutboundV2 shape) must decode under the
+    // default gate 16 exactly as it does under gate 17; the fifth bool reads iff arity == 5.
+    useGate(16);
+    assertFalse(
+        decodeOne(16, true, 4).perasSupport(), "4-field v16 under gate 16: stored false, no throw");
+    assertTrue(decodeOne(16, true, 5).perasSupport(), "5-field v16 under gate 16 stores the bool");
+    useGate(17);
+    assertFalse(
+        decodeOne(16, true, 4).perasSupport(), "4-field v16 under gate 17: stored false, no throw");
+    assertTrue(decodeOne(16, true, 5).perasSupport(), "5-field v16 under gate 17 stores the bool");
+  }
+
+  @Test
+  @Timeout(30)
+  void backToBackAcceptAndPerasSduSurvivesOnClient() throws Exception {
+    // HIGH-2 (client): a responder that sends MsgAcceptVersion and an initial proto-16 SDU
+    // back-to-back must not lose the connection to the post-handshake race; with
+    // perasSupport=true proposed, the SDU is delivered after negotiation completes.
+    useGate(16);
+    connect();
+    Thread server =
+        Thread.ofVirtual()
+            .start(
+                () -> {
+                  HandshakeResult result =
+                      HandshakeServer.respond(
+                          serverMux.responderChannel(MiniProtocolId.HANDSHAKE),
+                          MAGIC,
+                          16,
+                          16,
+                          0,
+                          HandshakeServer.DEFAULT_PROPOSAL_TIMEOUT_NANOS,
+                          true);
+                  if (result instanceof HandshakeResult.Accepted) {
+                    serverMux
+                        .channel(MiniProtocolId.PERAS_CERT)
+                        .send(new CborWriter().writeUInt(42).toByteArray());
+                  }
+                });
+    HandshakeResult client =
+        HandshakeClient.negotiate(
+            clientMux.channel(MiniProtocolId.HANDSHAKE),
+            MAGIC,
+            16,
+            16,
+            true,
+            0,
+            true,
+            HandshakeClient.DEFAULT_RESPONSE_TIMEOUT_NANOS);
+    assertTrue(
+        assertInstanceOf(HandshakeResult.Accepted.class, client).acceptedPerasSupport());
+    server.join(15_000);
+    long received =
+        clientMux.responderChannel(MiniProtocolId.PERAS_CERT).receive(r -> r.readUInt());
+    assertEquals(42L, received, "back-to-back proto-16 SDU delivered after MsgAcceptVersion");
+  }
+
+  @Test
+  @Timeout(30)
+  void perasSduBeforeAcceptTearsDownClient() throws Exception {
+    // HIGH-2 (client enforcement): a 16/17 SDU demuxed before any handshake response is a
+    // protocol violation even when the proposal was perasSupport=true; negotiation rejects it.
+    useGate(16);
+    connect();
+    Thread server =
+        Thread.ofVirtual()
+            .start(
+                () -> {
+                  var handshake = serverMux.responderChannel(MiniProtocolId.HANDSHAKE);
+                  handshake.receive(Handshake::decodeOffers);
+                  // Peras SDU first (before MsgAcceptVersion): violation on the wire.
+                  serverMux
+                      .channel(MiniProtocolId.PERAS_CERT)
+                      .send(new CborWriter().writeUInt(42).toByteArray());
+                  handshake.send(
+                      Handshake.acceptVersion(
+                          16, new VersionData(MAGIC, true, 0, false, true)));
+                });
+    assertThrows(
+        HandshakeException.class,
+        () ->
+            HandshakeClient.negotiate(
+                clientMux.channel(MiniProtocolId.HANDSHAKE),
+                MAGIC,
+                16,
+                16,
+                true,
+                0,
+                true,
+                HandshakeClient.DEFAULT_RESPONSE_TIMEOUT_NANOS),
+        "pre-accept Peras SDU must be rejected at finalize");
+    server.join(15_000);
+  }
+
   /** Decode a one-version proposal for {@code version} carrying perasSupport when arity allows. */
   private static VersionData decodeOne(int version, boolean peras) {
     int arity = version >= Handshake.perasSupportFromVersion() ? 5 : 4;

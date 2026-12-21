@@ -72,7 +72,8 @@ final class Regression_handshake_versiondata_arity5_rejected {
 
   /**
    * HC83: arity is keyed on the version. A v14 offer with five fields, or with the pre-v11 two,
-   * is malformed for that version (and only that version); a v16 offer with four is malformed.
+   * is malformed for that version (and only that version). HIGH-3: a v16 offer with four must
+   * decode in every generation (W49/TxOutboundV2 peers propose it to default nodes).
    */
   @Test
   void anArityThatDoesNotMatchItsVersionIsMalformed() {
@@ -91,10 +92,13 @@ final class Regression_handshake_versiondata_arity5_rejected {
     w.writeUInt(16);
     w.writeArrayHeader(4).writeUInt(164).writeBool(false).writeUInt(0).writeBool(false);
     var versions = Handshake.decodeOffers(new CborReader(MemorySegment.ofArray(w.toByteArray())));
-    for (int v : new int[] {14, 15, 16}) {
+    for (int v : new int[] {14, 15}) {
       assertTrue(versions.get(v).malformed(), "v" + v + " with the wrong arity is malformed");
       assertTrue(versions.get(v).decodeError().contains("arity"), versions.get(v).decodeError());
     }
+    assertFalse(versions.get(16).malformed(), "4-field v16 decodes (HIGH-3)");
+    assertEquals(164, versions.get(16).networkMagic());
+    assertFalse(versions.get(16).perasSupport(), "no fifth field on the wire at 4-field v16");
   }
 
   /** The client path hits the same decoder: an accept reply with v16's arity-5 data must parse. */

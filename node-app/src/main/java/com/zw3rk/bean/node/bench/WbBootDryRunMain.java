@@ -25,8 +25,8 @@ import java.util.List;
  * Launcher entry point for the workbench-substitution boot smoke (step 0).
  *
  * <p>Usage: {@code WbBootDryRunMain --genesis-dir <dir> --keys-dir <dir> --peers
- * <host:port,...> --listen <port> --socket <path> --network <name> [--leios] [--db-dir <dir>]
- * [--boot]}. {@code --keys-dir} may be omitted for relay/follower mode.
+ * <host:port,...> --listen <port> --socket <path> --network <name> [--leios] [--peras]
+ * [--db-dir <dir>] [--boot]}. {@code --keys-dir} may be omitted for relay/follower mode.
  *
  * <p>Without {@code --boot} this only resolves and validates: it prints the {@code FullNodeMain}
  * argv and the findings, and exits 0 when the argv is plausible (no findings), 1 on warnings,
@@ -49,7 +49,7 @@ public final class WbBootDryRunMain {
     } catch (IllegalArgumentException e) {
       System.err.println("usage: WbBootDryRunMain --genesis-dir <dir> [--keys-dir <dir>]"
           + " --peers <host:port,...> --listen <port> --socket <path> --network <name>"
-          + " [--leios] [--db-dir <dir>] [--boot]");
+          + " [--leios] [--peras] [--db-dir <dir>] [--boot]");
       System.err.println("error: " + e.getMessage());
       System.exit(2);
       return;

@@ -39,12 +39,10 @@ public record PerasRational(BigInteger numerator, BigInteger denominator) {
   public PerasRational {
     Objects.requireNonNull(numerator, "numerator");
     Objects.requireNonNull(denominator, "denominator");
-    if (denominator.signum() == 0) {
-      throw new IllegalArgumentException("rational denominator must be non-zero");
-    }
-    if (denominator.signum() < 0) {
-      numerator = numerator.negate();
-      denominator = denominator.negate();
+    // Upstream FromCBOR Rational rejects d <= 0 on decode; the canonical constructor rejects
+    // too — signs are never flipped to rescue a negative denominator.
+    if (denominator.signum() <= 0) {
+      throw new IllegalArgumentException("rational denominator must be positive");
     }
     BigInteger gcd = numerator.gcd(denominator);
     if (!gcd.equals(BigInteger.ONE)) {
@@ -66,8 +64,12 @@ public record PerasRational(BigInteger numerator, BigInteger denominator) {
 
   public static PerasRational readFrom(CborReader r) {
     PerasCbor.requireArray(r, 2, "PerasRational");
-    BigInteger numerator = r.readBigInteger();
-    BigInteger denominator = r.readBigInteger();
+    // readInteger supports CBOR Tag 2/3 bignums, so large Integer rationals round-trip.
+    BigInteger numerator = r.readInteger();
+    BigInteger denominator = r.readInteger();
+    if (denominator.signum() <= 0) {
+      throw new CborException("PerasRational: denominator must be positive (upstream rejects d <= 0)");
+    }
     try {
       return new PerasRational(numerator, denominator);
     } catch (IllegalArgumentException invalid) {

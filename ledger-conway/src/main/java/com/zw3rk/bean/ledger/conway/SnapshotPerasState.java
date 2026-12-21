@@ -31,9 +31,10 @@ import java.util.OptionalLong;
  * <p>The epoch-context resolver is kept as its verbatim encoded CBOR item: reconstructing the
  * two-epoch committee contexts from it is Wave P1 work, and keeping the bytes verbatim means a
  * snapshot written by a newer consensus round-trips through this reader without invention. The
- * {@code StrictMaybe} is CBOR {@code null} (absent) or an unsigned 64-bit {@code PerasRoundNo}; it
- * is rollback-coupled ledger state (the youngest Peras certificate round on the preferred chain),
- * not a monotonic side variable.
+ * {@code StrictMaybe} uses upstream {@code encodeStrictMaybe} (= {@code encodeMaybe}): {@code
+ * SNothing} is {@code []} ({@code 0x80}) and {@code SJust r} is {@code [r]} ({@code 0x81 <uint64>});
+ * it is rollback-coupled ledger state (the youngest Peras certificate round on the preferred
+ * chain), not a monotonic side variable.
  *
  * @param resolverRaw the verbatim CBOR encoding of {@code PerasEpochContextResolver} (never null)
  * @param latestPerasCertOnChainRound the youngest on-chain Peras certificate round, if any
@@ -42,12 +43,14 @@ public record SnapshotPerasState(byte[] resolverRaw, OptionalLong latestPerasCer
 
   /**
    * The upstream default {@code PerasState} for a legacy arity-2 {@code ExtLedgerState}:
-   * {@code PerasEpochContextResolver NoPerasEnabled NoPerasEnabled} — CBOR {@code [1, null, null]}
-   * (tag 1 = the resolver's two-epoch form; each {@code PerasEnabled} is {@code encodeMaybe}) —
-   * and no cert round on chain.
+   * {@code PerasEpochContextResolver NoPerasEnabled NoPerasEnabled} — CBOR {@code [1, [], []]}
+   * ({@code 83 01 80 80}; tag 1 = the resolver's two-epoch form; each {@code PerasEnabled} is
+   * {@code encodeMaybe} of a {@code Maybe}: {@code NoPerasEnabled} = {@code []}, {@code
+   * PerasEnabled ctx} = {@code [ctx]}) — and no cert round on chain (the {@code StrictMaybe}
+   * {@code SNothing} = {@code []}, giving the golden trailing {@code 82 83 01 80 80 80}).
    */
   public static final SnapshotPerasState DEFAULT =
-      new SnapshotPerasState(new byte[] {(byte) 0x83, 0x01, (byte) 0xF6, (byte) 0xF6},
+      new SnapshotPerasState(new byte[] {(byte) 0x83, 0x01, (byte) 0x80, (byte) 0x80},
           OptionalLong.empty());
 
   public SnapshotPerasState {

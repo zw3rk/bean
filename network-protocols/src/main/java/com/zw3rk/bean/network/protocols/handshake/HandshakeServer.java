@@ -302,11 +302,14 @@ public final class HandshakeServer {
         VersionData ours =
             new VersionData(
                 networkMagic, agreedInitiatorOnly, agreedPeerSharing, false, agreedPerasSupport);
-        handshakeChannel.send(Handshake.acceptVersion(version, ours));
         HandshakeResult.Accepted accepted = new HandshakeResult.Accepted(version, ours);
+        // HIGH-2: record the negotiated Peras support on the mux BEFORE sending
+        // MsgAcceptVersion — a fast initiator sends its first 16/17 SDU immediately on receipt,
+        // and that SDU must not race this flag and be torn down as unnegotiated.
         if (handshakeChannel.mux() != null) {
           handshakeChannel.mux().acceptedPerasSupport(accepted.acceptedPerasSupport());
         }
+        handshakeChannel.send(Handshake.acceptVersion(version, ours));
         return accepted;
       }
       // HS-MAGIC-FALLBACK: `version` IS the greatest common version (the first one offered,

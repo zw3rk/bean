@@ -88,6 +88,10 @@ final class CborIntegerTest {
     return new CborReader(MemorySegment.ofArray(bytes)).readBigInteger();
   }
 
+  private static BigInteger readInt(byte[] bytes) {
+    return new CborReader(MemorySegment.ofArray(bytes)).readInteger();
+  }
+
   @Test
   void readsBigIntegerAcrossTheFullSignedAndUnsignedRange() {
     // major 0: unsigned, so the 2^63..2^64-1 range stays positive (the H-1 fix).
@@ -100,6 +104,29 @@ final class CborIntegerTest {
     assertEquals(BigInteger.valueOf(-10), readBig(hex("29")));
     assertEquals(
         new BigInteger("-18446744073709551616"), readBig(hex("3bffffffffffffffff"))); // -2^64
+  }
+
+  @Test
+  void readsTag2AndTag3BignumsExactly() {
+    // RFC 8949 Appendix A: 18446744073709551616 = 0xC2 0x49 0x010000000000000000 (tag 2, 2^64),
+    // -18446744073709551617 = 0xC3 0x49 0x010000000000000000 (tag 3).
+    assertEquals(
+        new BigInteger("18446744073709551616"),
+        readInt(hex("c249010000000000000000")));
+    assertEquals(
+        new BigInteger("-18446744073709551617"),
+        readInt(hex("c349010000000000000000")));
+    // readBigInteger (Word64/asset domain) still refuses bignum tags.
+    assertThrows(CborException.class, () -> readBig(hex("c249010000000000000000")));
+    assertThrows(CborException.class, () -> readBig(hex("c349010000000000000000")));
+    // Writer round-trip beyond +/-2^64 (HardFork RelativeTime picoseconds, Rational parts).
+    for (String v : new String[] {"219000000000000000000", "-18446744073709551617", "70500000000000000000"}) {
+      BigInteger parsed = new BigInteger(v);
+      byte[] enc = new CborWriter().writeInteger(parsed).toByteArray();
+      assertEquals(parsed, readInt(enc), "bignum round-trip " + v);
+    }
+    // Other tags are still refused as integers.
+    assertThrows(CborException.class, () -> readInt(hex("c100"))); // tag 1 wrapping uint
   }
 
   @Test

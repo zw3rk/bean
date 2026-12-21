@@ -52,26 +52,27 @@ final class PerasVoteCertTest {
     return b;
   }
 
-  // [7, null, 3, [0], bstr48(0xAA)]
+  // [7, [], 3, [0], bstr48(0xAA)] — Origin is [] (encodeMaybe), not null
   private static final String VOTE_ORIGIN_PERSISTENT_HEX =
-      "8507f60381005830" + "aa".repeat(48);
-  // [9, [100, bstr32(0xBB)], 5, [1, bstr48(0xDD)], bstr48(0xCC)]
+      "8507800381005830" + "aa".repeat(48);
+  // [9, [[100, bstr32(0xBB)]], 5, [1, bstr48(0xDD)], bstr48(0xCC)] — NotOrigin(point) = [[slot, hash]]
   private static final String VOTE_POINT_NONPERSISTENT_HEX =
-      "85098218645820"
+      "8509818218645820"
           + "bb".repeat(32)
           + "0582015830"
           + "dd".repeat(48)
           + "5830"
           + "cc".repeat(48);
-  // [7, [100, bstr32(0xBB)], [[5, bstr(0x25)], [bstr48(0xCC), bstr48(0xDD)]], bstr48(0xEE)]
+  // [7, [[100, bstr32(0xBB)]], [[5, bstr(0x25)], 0x9F bstr48(0xCC) bstr48(0xDD) 0xFF], bstr48(0xEE)]
+  // nonPersistentSigs is an indefinite-length array (Cardano.Binary ToCBOR [a]).
   private static final String CERT_HEX =
-      "84078218645820"
+      "8407818218645820"
           + "bb".repeat(32)
-          + "8282054125825830"
+          + "82820541259f5830"
           + "cc".repeat(48)
           + "5830"
           + "dd".repeat(48)
-          + "5830"
+          + "ff5830"
           + "ee".repeat(48);
 
   private static PerasVote voteOriginPersistent() {
@@ -140,7 +141,7 @@ final class PerasVoteCertTest {
         new CborWriter()
             .writeArrayHeader(4)
             .writeUInt(7)
-            .writeNull()
+            .writeArrayHeader(0)
             .writeUInt(3)
             .writeBytes(filled(0xAA))
             .toByteArray();
@@ -149,7 +150,7 @@ final class PerasVoteCertTest {
         new CborWriter()
             .writeArrayHeader(6)
             .writeUInt(7)
-            .writeNull()
+            .writeArrayHeader(0)
             .writeUInt(3)
             .writeArrayHeader(1)
             .writeUInt(0)
@@ -177,7 +178,7 @@ final class PerasVoteCertTest {
         new CborWriter()
             .writeArrayHeader(5)
             .writeUInt(7)
-            .writeNull()
+            .writeArrayHeader(0)
             .writeUInt(3)
             .writeArrayHeader(1)
             .writeUInt(0)
@@ -193,7 +194,7 @@ final class PerasVoteCertTest {
         new CborWriter()
             .writeArrayHeader(5)
             .writeUInt(7)
-            .writeNull()
+            .writeArrayHeader(0)
             .writeUInt(3)
             .writeArrayHeader(2)
             .writeUInt(0)
@@ -216,19 +217,20 @@ final class PerasVoteCertTest {
   void certWithMoreVrfSigsThanVotersIsRejected() {
     // Bitmap {1} (one voter) but two non-persistent sigs.
     byte[] tooMany = HEX.parseHex(CERT_HEX);
-    // Rebuild by hand: [7, null, [[1, bstr(0x02)],[cc, dd]], bstr48(ee)]
+    // Rebuild by hand: [7, [], [[1, bstr(0x02)], 0x9F cc dd 0xFF], bstr48(ee)]
     byte[] rebuilt =
         new CborWriter()
             .writeArrayHeader(4)
             .writeUInt(7)
-            .writeNull()
+            .writeArrayHeader(0)
             .writeArrayHeader(2)
             .writeArrayHeader(2)
             .writeUInt(1)
             .writeBytes(new byte[] {0x02})
-            .writeArrayHeader(2)
+            .beginIndefiniteArray()
             .writeBytes(filled(0xCC))
             .writeBytes(filled(0xDD))
+            .writeBreak()
             .writeBytes(filled(0xEE))
             .toByteArray();
     assertThrows(RuntimeException.class, () -> PerasCert.decode(rebuilt));
@@ -241,12 +243,13 @@ final class PerasVoteCertTest {
         new CborWriter()
             .writeArrayHeader(4)
             .writeUInt(7)
-            .writeNull()
+            .writeArrayHeader(0)
             .writeArrayHeader(2)
             .writeArrayHeader(2)
             .writeUInt(0)
             .writeBytes(new byte[] {0})
-            .writeArrayHeader(0)
+            .beginIndefiniteArray()
+            .writeBreak()
             .writeBytes(filled(0xEE))
             .toByteArray();
     assertThrows(RuntimeException.class, () -> PerasCert.decode(emptyBitmap));
@@ -283,6 +286,53 @@ final class PerasVoteCertTest {
             null, java.util.List.of(), java.util.Optional.empty(), java.util.Optional.empty(), true);
     assertTrue(bare.decodedPerasCert().isEmpty());
     assertTrue(bare.carriesPerasCert() == false);
+  }
+
+  @Test
+  void votersPreserveAscendingSeatOrder() {
+    PerasCert decoded = PerasCert.decode(HEX.parseHex(CERT_HEX));
+    assertEquals(
+        List.of(0, 2, 5), List.copyOf(decoded.voters().voters().keySet()), "ascending seat order");
+    assertTrue(
+        decoded.voters().voters() instanceof java.util.NavigableMap,
+        "voters() is order-preserving, not Map.copyOf");
+  }
+
+  @Test
+  void certWithDefiniteLengthNonPersistentSigsIsRejected() {
+    // FromCBOR [a] is decodeListLenIndef: a definite array here is refused even with a valid count.
+    byte[] definite =
+        new CborWriter()
+            .writeArrayHeader(4)
+            .writeUInt(7)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeUInt(100)
+            .writeBytes(hash32(0xBB))
+            .writeArrayHeader(2)
+            .writeArrayHeader(2)
+            .writeUInt(5)
+            .writeBytes(new byte[] {0x25})
+            .writeArrayHeader(2)
+            .writeBytes(filled(0xCC))
+            .writeBytes(filled(0xDD))
+            .writeBytes(filled(0xEE))
+            .toByteArray();
+    assertThrows(RuntimeException.class, () -> PerasCert.decode(definite));
+  }
+
+  @Test
+  void certWithOnlyPersistentVotersEncodesEmptyIndefiniteSigs() {
+    // ToCBOR [a] for [] is 0x9F 0xFF.
+    TreeMap<Integer, PerasVoteEligibilityProof> voters = new TreeMap<>();
+    voters.put(0, PerasVoteEligibilityProof.persistent());
+    voters.put(1, PerasVoteEligibilityProof.persistent());
+    PerasCert cert =
+        new PerasCert(
+            new PerasRoundNo(7), PerasBoostedBlock.origin(), new PerasCertVoters(voters), filled(0xEE));
+    String hex = HEX.formatHex(cert.encode());
+    assertTrue(hex.contains("9fff"), "empty non-persistent sigs encode as 9f ff: " + hex);
+    assertEquals(cert, PerasCert.decode(cert.encode()));
   }
 
   @Test

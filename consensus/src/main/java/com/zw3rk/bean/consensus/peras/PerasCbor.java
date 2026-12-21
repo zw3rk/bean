@@ -62,6 +62,15 @@ final class PerasCbor {
     return (int) v;
   }
 
+  /** Read a Word8: an unsigned integer in {@code [0, 255]}. */
+  static int readWord8(CborReader r, String what) {
+    long v = r.readUInt();
+    if (v < 0 || v > 0xFF) {
+      throw new CborException(what + ": value out of Word8 range: " + Long.toUnsignedString(v));
+    }
+    return (int) v;
+  }
+
   /** Read a byte string that must be exactly {@code expectedLen} bytes (a BLS signature / hash). */
   static byte[] readFixedBytes(CborReader r, int expectedLen, String what) {
     byte[] bytes = CborSegments.bytes(r.readByteString());

@@ -34,9 +34,12 @@ import java.util.OptionalLong;
  * cumulative-tx-bytes counter).
  *
  * <p>The epoch-context resolver (the two-epoch committee window; upstream {@code
- * PerasEpochContextResolver} in {@code Peras/Context.hs}: {@code [0, reasonText]} for the error
- * form, {@code [1, curr, prev]} for the two-epoch form, each epoch {@code PerasEnabled} being
- * {@code null} or a bounded context) is kept as its <b>verbatim encoded CBOR item</b> in Wave P0;
+ * PerasEpochContextResolver} in {@code Peras/Context.hs}: {@code [0, reasonBytes]} for the error
+ * form — the reason is a CBOR <b>byte string</b> ({@code ByteString.pack reason}), major type 2 —
+ * {@code [1, curr, prev]} for the two-epoch form, each epoch {@code PerasEnabled} being {@code
+ * []} ({@code NoPerasEnabled}) or {@code [ctx]} ({@code PerasEnabled ctx}), per the derived
+ * {@code ToCBOR}/{@code FromCBOR} of {@code Maybe}) is kept as its <b>verbatim encoded CBOR
+ * item</b> in Wave P0;
  * decoding its committee contents is Wave P1 work. The shape check here is exactly the upstream
  * tag/length discipline and nothing deeper, so a resolver written by any consensus version
  * round-trips byte-identically until then.
@@ -46,7 +49,7 @@ import java.util.OptionalLong;
  */
 public record PerasState(byte[] resolverRaw, OptionalLong latestPerasCertOnChainRound) {
 
-  /** The {@code NoPerasEnabled/NoPerasEnabled} resolver encoding: {@code [1, null, null]}. */
+  /** The {@code NoPerasEnabled/NoPerasEnabled} resolver encoding: {@code [1, [], []]} ({@code 83 01 80 80}). */
   public static final byte[] DEFAULT_RESOLVER_RAW = SnapshotPerasState.DEFAULT.resolverRaw();
 
   /** Upstream's {@code defaultPerasState}: disabled resolver, no cert round on chain yet. */
@@ -81,8 +84,9 @@ public record PerasState(byte[] resolverRaw, OptionalLong latestPerasCertOnChain
 
   /**
    * The shallow upstream shape discipline on a resolver item: a definite array of length 2 with
-   * tag 0 (then a text reason) or of length 3 with tag 1 (then two epoch items, each {@code null}
-   * or an array). Anything else — including trailing bytes — is refused.
+   * tag 0 (then a byte-string reason) or of length 3 with tag 1 (then two epoch items, each a
+   * 0-element array {@code []} for {@code NoPerasEnabled} or a 1-element array {@code [ctx]} for
+   * {@code PerasEnabled ctx}). Anything else — including trailing bytes — is refused.
    */
   static void validateResolverShape(byte[] raw) {
     CborReader r = new CborReader(MemorySegment.ofArray(raw));
@@ -90,13 +94,22 @@ public record PerasState(byte[] resolverRaw, OptionalLong latestPerasCertOnChain
       long arity = r.readArrayHeader();
       long tag = r.readUInt();
       if (arity == 2 && tag == 0) {
-        r.readTextString();
+        // PerasEpochContextResolverError reason: ByteString.pack reason — a CBOR byte string.
+        if (r.peekMajorType() != 2) {
+          throw new IllegalArgumentException(
+              "PerasEpochContextResolver error reason must be a byte string");
+        }
+        r.readByteString();
       } else if (arity == 3 && tag == 1) {
         for (int i = 0; i < 2; i++) {
           byte[] epoch = CborSegments.bytes(r.readRawItem());
-          if (!PerasCbor.isNullItem(epoch) && (epoch[0] & 0xE0) != 0x80) {
+          CborReader epochReader = new CborReader(MemorySegment.ofArray(epoch));
+          long epochArity = epochReader.readArrayHeader();
+          if (epochArity != 0 && epochArity != 1) {
             throw new IllegalArgumentException(
-                "PerasEpochContextResolver epoch must be null or an array");
+                "PerasEpochContextResolver epoch must be [] (NoPerasEnabled) or [ctx]"
+                    + " (PerasEnabled), got arity "
+                    + (epochArity < 0 ? "indefinite" : epochArity));
           }
         }
       } else {
@@ -117,10 +130,10 @@ public record PerasState(byte[] resolverRaw, OptionalLong latestPerasCertOnChain
   public CborWriter writeTo(CborWriter w) {
     w.writeArrayHeader(2);
     w.writeEncoded(resolverRaw);
+    // encodeStrictMaybe = encodeMaybe: SNothing = [], SJust r = [r].
+    w.writeArrayHeader(latestPerasCertOnChainRound.isPresent() ? 1 : 0);
     if (latestPerasCertOnChainRound.isPresent()) {
       w.writeUInt(latestPerasCertOnChainRound.getAsLong());
-    } else {
-      w.writeNull(); // StrictMaybe SNothing = encodeMaybe Nothing = null
     }
     return w;
   }
@@ -128,12 +141,16 @@ public record PerasState(byte[] resolverRaw, OptionalLong latestPerasCertOnChain
   public static PerasState readFrom(CborReader r) {
     PerasCbor.requireArray(r, 2, "PerasState");
     byte[] resolverRaw = CborSegments.bytes(r.readRawItem());
+    long maybeArity = r.readArrayHeader();
     OptionalLong latest;
-    if (r.peekHeadByte() == 0xF6) {
-      r.readNull();
-      latest = OptionalLong.empty();
+    if (maybeArity == 0) {
+      latest = OptionalLong.empty(); // [] = SNothing
+    } else if (maybeArity == 1) {
+      latest = OptionalLong.of(r.readUInt()); // [r] = SJust r
     } else {
-      latest = OptionalLong.of(r.readUInt());
+      throw new CborException(
+          "PerasState: StrictMaybe latestPerasCertOnChainRound must be [] or [round], got "
+              + (maybeArity < 0 ? "an indefinite-length array" : maybeArity));
     }
     try {
       return new PerasState(resolverRaw, latest);

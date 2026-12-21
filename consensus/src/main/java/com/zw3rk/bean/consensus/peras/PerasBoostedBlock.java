@@ -25,10 +25,11 @@ import java.util.Optional;
 /**
  * The block a Peras vote or certificate boosts: upstream {@code PerasBoostedBlock} ({@code
  * Peras/Types.hs}), a newtype over {@code WithOrigin Bytes32RealPoint}. Its CBOR form is the
- * upstream {@code encodeWithOrigin} (i.e. {@code encodeMaybe}): CBOR {@code null} for {@code
- * Origin} (the genesis point), otherwise the point as its own item — {@code [slotNo, hash32]} ({@code
+ * upstream {@code encodeWithOrigin} (i.e. {@code Cardano.Binary.encodeMaybe}): an empty array
+ * {@code []} ({@code 0x80}) for {@code Origin} (the genesis point), otherwise a 1-element array
+ * wrapping the point — {@code [[slotNo, hash32]]} ({@code 0x81 0x82 ...}; {@code
  * Bytes32RealPoint}, {@code Block/RealPoint.hs}: a 2-element array whose hash is enforced to be
- * exactly 32 bytes on decode).
+ * exactly 32 bytes on decode). This is {@code encodeMaybe}, not {@code encodeNullMaybe}.
  *
  * @param point the boosted block's point, or empty for {@code Origin}
  */
@@ -77,19 +78,25 @@ public record PerasBoostedBlock(Optional<Point> point) {
 
   public CborWriter writeTo(CborWriter w) {
     if (point.isEmpty()) {
-      return w.writeNull(); // encodeWithOrigin Origin = encodeMaybe Nothing = null
+      return w.writeArrayHeader(0); // encodeWithOrigin Origin = encodeMaybe Nothing = []
     }
     Point p = point.get();
-    w.writeArrayHeader(2);
+    w.writeArrayHeader(1); // encodeMaybe (Just point) = [point]
+    w.writeArrayHeader(2); // Bytes32RealPoint = [slot, hash32]
     w.writeUInt(p.slot());
     w.writeBytes(p.hash());
     return w;
   }
 
   public static PerasBoostedBlock readFrom(CborReader r) {
-    if (r.peekHeadByte() == 0xF6) {
-      r.readNull(); // decodeWithOrigin: null = Origin
-      return origin();
+    long arity = r.readArrayHeader();
+    if (arity == 0) {
+      return origin(); // [] = Origin
+    }
+    if (arity != 1) {
+      throw new com.zw3rk.bean.cbor.CborException(
+          "PerasBoostedBlock: expected array of length 0 or 1, got "
+              + (arity < 0 ? "an indefinite-length array" : arity));
     }
     PerasCbor.requireArray(r, 2, "PerasBoostedBlock point");
     long slot = r.readUInt();

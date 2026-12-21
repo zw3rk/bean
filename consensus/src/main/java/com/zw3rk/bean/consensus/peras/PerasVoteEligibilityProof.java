@@ -95,7 +95,17 @@ public sealed interface PerasVoteEligibilityProof
 
   static PerasVoteEligibilityProof readProofFrom(CborReader r) {
     long len = r.readArrayHeader();
-    int tag = PerasCbor.readWord16(r, "PerasVoteEligibilityProof tag");
+    // Validate the length BEFORE reading the tag (upstream Word8 tag): an empty array []
+    // must be refused without reading past it.
+    if (len != 1 && len != 2) {
+      throw new CborException(
+          "PerasVoteEligibilityProof: invalid length/tag: (" + len + ", <none>)");
+    }
+    int tag = PerasCbor.readWord8(r, "PerasVoteEligibilityProof tag");
+    if (!((len == 1 && tag == 0) || (len == 2 && tag == 1))) {
+      throw new CborException(
+          "PerasVoteEligibilityProof: invalid length/tag: (" + len + ", " + tag + ")");
+    }
     if (len == 1 && tag == 0) {
       return new Persistent();
     }

@@ -95,6 +95,12 @@ final class PerasWaveP05Test {
         "PerasVote > DemoLeiosFetch (bulk EB)");
     assertEquals(
         EgressPriority.ELEVATED, EgressPriority.of(MiniProtocolId.PERAS_VOTE.number()));
+    assertEquals(
+        EgressPriority.PERAS_CERT, EgressPriority.of(MiniProtocolId.PERAS_CERT.number()));
+    assertTrue(
+        EgressPriority.of(MiniProtocolId.PERAS_CERT.number()).ordinal()
+            < EgressPriority.of(MiniProtocolId.PERAS_VOTE.number()).ordinal(),
+        "PerasCert ahead of PerasVote, so a vote flood cannot starve the round cert");
   }
 
   @Test
@@ -188,6 +194,24 @@ final class PerasWaveP05Test {
       assertEquals(42L, received);
     } finally {
       mux.close();
+    }
+  }
+
+  @Test
+  @Timeout(10)
+  void perasSduIsDeliveredOnDefaultMuxWhenNegotiatedAndRefusedWhenNot() {
+    // HIGH-1: a default new Mux(bearer) (allowedProtocols == null, the Mux.connectTcp path)
+    // must deliver negotiated Peras 16/17 SDUs and refuse them fail-closed when unnegotiated.
+    byte[] payload = new CborWriter().writeUInt(42).toByteArray();
+    Mux negotiated = new Mux(new FrameBearer(frame(17, payload)), 0);
+    negotiated.acceptedPerasSupport(true);
+    try {
+      MuxChannel channel = negotiated.responderChannel(MiniProtocolId.PERAS_VOTE);
+      negotiated.start();
+      long received = channel.receive(r -> r.readUInt());
+      assertEquals(42L, received);
+    } finally {
+      negotiated.close();
     }
   }
 

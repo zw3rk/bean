@@ -409,10 +409,14 @@ public final class Handshake {
   private static VersionData decodeVersionData(CborReader r, int version) {
     long arity = r.readArrayHeader();
     int perasFrom = perasSupportFromVersion();
+    // HIGH-3: v16 accepts four OR five fields in every generation, regardless of whether the
+    // perasSupport field's home version is 16 (prototype line) or 17 (rc-2026w49 pin) — the
+    // 4-field form is what a W49/TxOutboundV2 peer proposes at v16 to a default node.
     boolean v16Five = version == 16 && arity == 5;
+    boolean v16Four = version == 16 && arity == 4;
     int expected =
         version >= perasFrom ? 5 : version >= PEER_SHARING_FROM ? 4 : 2;
-    if (arity != expected && !v16Five) {
+    if (arity != expected && !v16Five && !v16Four) {
       throw new HandshakeException(
           "versionData for v" + version + ": expected arity " + expected + ", got " + arity);
     }
@@ -420,7 +424,7 @@ public final class Handshake {
     boolean initiatorOnly = r.readBool();
     int peerSharing = 0;
     boolean query = false;
-    if (expected >= 4 || v16Five) {
+    if (expected >= 4 || v16Five || v16Four) {
       // NET4-1: peerSharing is a 0/1 flag; a wider uint narrowing onto 0/1 is malformed.
       long peerSharingWire = r.readUInt();
       if (peerSharingWire < 0 || peerSharingWire > 1) {
@@ -430,7 +434,7 @@ public final class Handshake {
       query = r.readBool();
     }
     boolean perasSupport = false;
-    if (expected == 5 || v16Five) {
+    if (arity == 5) { // the fifth bool is present iff the wire form carried five fields
       perasSupport = r.readBool(); // perasSupport: must be a bool; stored for negotiation
     }
     return new VersionData(magic, initiatorOnly, peerSharing, query, perasSupport);

@@ -102,7 +102,7 @@ public record PerasParams(
     Objects.requireNonNull(quorumWeightThreshold, "quorumWeightThreshold");
     Objects.requireNonNull(quorumWeightThresholdSafetyMargin, "quorumWeightThresholdSafetyMargin");
     Objects.requireNonNull(bootstrapRound, "bootstrapRound");
-    if (roundLength == 0) {
+    if (roundLength <= 0) {
       throw new IllegalArgumentException("peras round length must be positive");
     }
     if (bootstrapRound.isPresent()

@@ -160,6 +160,13 @@ public final class Mux implements AutoCloseable {
   private static final Integer LEIOS_VOTES_RESPONDER_KEY =
       key(MiniProtocolId.LEIOS_VOTES.number(), true);
 
+  private static final Integer LEIOS_ANNOUNCE_PROTOCOL_ID =
+      MiniProtocolId.LEIOS_ANNOUNCE.number();
+  private static final Integer LEIOS_BLOCK_NOTIFY_PROTOCOL_ID =
+      MiniProtocolId.LEIOS_BLOCK_NOTIFY.number();
+  private static final Integer LEIOS_FETCH_PROTOCOL_ID = MiniProtocolId.LEIOS_FETCH.number();
+  private static final Integer LEIOS_VOTES_PROTOCOL_ID = MiniProtocolId.LEIOS_VOTES.number();
+
   /**
    * N-SINK — the channel <b>direction(s)</b> this side of a bearer actually drains.
    *
@@ -239,6 +246,21 @@ public final class Mux implements AutoCloseable {
   // are SDUs on PERAS_CERT(16)/PERAS_VOTE(17) admitted; otherwise they are a fatal framing
   // violation (fail-closed, channels 16/17 are never registered). Default false.
   private volatile boolean acceptedPerasSupport;
+  // HIGH-2 client race: while a perasSupport=true MsgProposeVersions is in flight (before
+  // MsgAcceptVersion is processed), 16/17 SDUs are provisionally admitted — a conforming
+  // responder sends MsgAcceptVersion first, so a back-to-back accept+16/17 pair demuxes the
+  // accept (proto 0) before the Peras SDU and must not be torn down merely because the
+  // handshake thread has not yet resumed. The admission is enforced at finalize: see
+  // provisionalPerasSupport(boolean).
+  private volatile boolean provisionalPerasSupport;
+  // Set when an inbound handshake (proto 0) SDU is demuxed while a Peras proposal is in flight:
+  // on the wire, any following 16/17 SDU arrived after the handshake response.
+  private volatile boolean handshakeResponseSeen;
+  // Set when a 16/17 SDU is demuxed before any handshake response (a protocol violation), and
+  // when any 16/17 SDU is demuxed during the provisional window (to tear down if the final
+  // agreed support is false).
+  private volatile boolean perasSduBeforeHandshakeAccept;
+  private volatile boolean perasSduDuringProvisional;
   private volatile long maxIngressBufferedBytes = DEFAULT_MAX_INGRESS_BUFFERED_BYTES;
   // NET-6: steady-state idle deadline (ms) with no traffic in EITHER direction; 0 disables.
   // The per-SDU watchdog above only bounds a STARTED frame, and the wait for the first header
@@ -349,12 +371,48 @@ public final class Mux implements AutoCloseable {
    */
   public Mux acceptedPerasSupport(boolean accepted) {
     this.acceptedPerasSupport = accepted;
+    this.provisionalPerasSupport = false;
     return this;
   }
 
   /** Whether this connection negotiated Peras support (see {@link #acceptedPerasSupport(boolean)}). */
   public boolean acceptedPerasSupport() {
     return acceptedPerasSupport;
+  }
+
+  /**
+   * Declare that a {@code perasSupport=true} handshake proposal is in flight on this connection
+   * (client side, HIGH-2): inbound Peras 16/17 SDUs are provisionally admitted until the
+   * handshake finalizes via {@link #acceptedPerasSupport(boolean)} — which clears this flag —
+   * because a responder's back-to-back {@code MsgAcceptVersion} + first Peras SDU would otherwise
+   * race the handshake thread and be torn down before it can record the negotiated support. A
+   * 16/17 SDU demuxed before any handshake response, or any such SDU when the final agreed
+   * support is false, is a protocol violation the handshake client enforces at finalize (see
+   * {@link #perasSduBeforeHandshakeAccept()} / {@link #perasSduDuringProvisional()}).
+   */
+  public Mux provisionalPerasSupport(boolean proposed) {
+    this.provisionalPerasSupport = proposed;
+    if (proposed) {
+      this.handshakeResponseSeen = false;
+      this.perasSduBeforeHandshakeAccept = false;
+      this.perasSduDuringProvisional = false;
+    }
+    return this;
+  }
+
+  /** Whether a Peras proposal is provisionally in flight (see {@link #provisionalPerasSupport}). */
+  public boolean provisionalPerasSupport() {
+    return provisionalPerasSupport;
+  }
+
+  /** Whether a 16/17 SDU arrived before any handshake response during a Peras proposal. */
+  public boolean perasSduBeforeHandshakeAccept() {
+    return perasSduBeforeHandshakeAccept;
+  }
+
+  /** Whether any 16/17 SDU arrived during the provisional Peras-proposal window. */
+  public boolean perasSduDuringProvisional() {
+    return perasSduDuringProvisional;
   }
 
   /**
@@ -1021,6 +1079,18 @@ public final class Mux implements AutoCloseable {
     if (protocolId == MiniProtocolId.RELAY_BLOCK_PUSH.number()) {
       return RELAY_PUSH_PROTOCOL_ID;
     }
+    if (protocolId == MiniProtocolId.LEIOS_ANNOUNCE.number()) {
+      return LEIOS_ANNOUNCE_PROTOCOL_ID;
+    }
+    if (protocolId == MiniProtocolId.LEIOS_BLOCK_NOTIFY.number()) {
+      return LEIOS_BLOCK_NOTIFY_PROTOCOL_ID;
+    }
+    if (protocolId == MiniProtocolId.LEIOS_FETCH.number()) {
+      return LEIOS_FETCH_PROTOCOL_ID;
+    }
+    if (protocolId == MiniProtocolId.LEIOS_VOTES.number()) {
+      return LEIOS_VOTES_PROTOCOL_ID;
+    }
     return protocolId;
   }
 
@@ -1273,15 +1343,30 @@ public final class Mux implements AutoCloseable {
       // a fatal framing violation: tear the whole connection down (propagates to the outer
       // catch). The trusted path (allowedProtocols == null) admits every assigned id plus the
       // 18/19 and bean-local Leios 0x4C01..0x4C04. Peras 16/17 require negotiated perasSupport.
+      if (protocolId == 0 && provisionalPerasSupport) {
+        // The handshake response is being demuxed now (wire order): a following 16/17 SDU
+        // arrived after MsgAcceptVersion/Refused, not before it.
+        handshakeResponseSeen = true;
+      }
       if (isPerasProtocol(protocolId) && !acceptedPerasSupport) {
-        throw new MuxException(
-            "SDU for Peras mini-protocol " + protocolId + " sent without negotiated perasSupport"
-                + " (protocol violation; channels 16/17 are not registered on this connection)");
+        if (provisionalPerasSupport) {
+          // Provisional window (client handshake in flight): admit for now, record for the
+          // finalize-time enforcement in the handshake client.
+          perasSduDuringProvisional = true;
+          if (!handshakeResponseSeen) {
+            perasSduBeforeHandshakeAccept = true;
+          }
+        } else {
+          throw new MuxException(
+              "SDU for Peras mini-protocol " + protocolId + " sent without negotiated perasSupport"
+                  + " (protocol violation; channels 16/17 are not registered on this connection)");
+        }
       }
       boolean valid =
           allowedProtocols != null
               ? allowedProtocols.contains(boxedProtocolId(protocolId))
               : protocolId <= MAX_KNOWN_PROTOCOL
+                  || isPerasProtocol(protocolId)
                   || protocolId == MiniProtocolId.DEMO_LEIOS_NOTIFY.number()
                   || protocolId == MiniProtocolId.DEMO_LEIOS_FETCH.number()
                   || isBeanLocalLeios(protocolId);

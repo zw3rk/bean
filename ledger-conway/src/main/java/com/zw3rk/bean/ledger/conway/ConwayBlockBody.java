@@ -1054,6 +1054,10 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
     r.skipValue(); // transactions: skipped whole, never materialised
     r.skipValue(); // leios_certificate
     byte[] slot = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+    if (r.hasRemaining()) {
+      throw new IllegalStateException(
+          "extractPerasCert: trailing bytes after the block_body peras_certificate slot");
+    }
     return isNull(slot) ? java.util.Optional.empty() : java.util.Optional.of(slot);
   }
 

@@ -153,13 +153,15 @@ public final class WbBootDryRun {
         }
       }
       checkConwaySibling(shelleyFile, warnings, errors);
-      if (inputs.leios()) {
-        checkDijkstraSibling(shelleyFile, errors, "--leios");
-      }
-      if (inputs.peras()) {
-        // Peras Wave P0 fail-closed, mirroring --leios and BootConfigStage.requirePerasGenesis:
-        // without the Dijkstra sibling the real boot refuses, so the dry-run suppresses the argv.
-        checkDijkstraSibling(shelleyFile, errors, "--peras");
+      if (inputs.leios() || inputs.peras()) {
+        // Fail-closed, mirroring --leios/--peras and BootConfigStage.requirePerasGenesis:
+        // without the Dijkstra sibling the real boot refuses, so the dry-run suppresses the
+        // argv. Reported once even when both flags are passed (no duplicate errors).
+        String flag =
+            inputs.leios() && inputs.peras()
+                ? "--leios and --peras"
+                : inputs.leios() ? "--leios" : "--peras";
+        checkDijkstraSibling(shelleyFile, errors, flag);
       }
     }
     if (shelley != null) {

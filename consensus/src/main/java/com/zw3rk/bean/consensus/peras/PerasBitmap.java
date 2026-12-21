@@ -33,10 +33,14 @@ import java.util.Objects;
  * byte {@code i / 8}; {@code maxIx} is the inclusive logical upper bound, stored explicitly so the
  * encoding round-trips exactly. Indices iterate in strictly ascending order.
  *
- * <p>Decode is <b>strictly canonical</b> — stricter than upstream, deliberately (review finding:
- * upstream silently ignores non-zero padding bits, letting a peer mint distinct raw bytes for one
- * logical certificate): the byte-string length must be exactly {@code (maxIx/8)+1}, {@code maxIx}
- * must fit a {@code Word16}, and every bit above {@code maxIx} in the final byte must be zero.
+ * <p>Decode is <b>strictly canonical</b> (Wave P0 contract, kept deliberately): upstream {@code
+ * rawDeserialise} silently ignores non-zero padding bits, and honest upstream nodes always
+ * zero-fill them ([Util/Bitmap.hs]), so this strictness only ever refuses non-canonical encodings
+ * a conforming producer never emits — the byte-string length must be exactly {@code (maxIx/8)+1},
+ * {@code maxIx} must fit a {@code Word16}, and every bit above {@code maxIx} in the final byte
+ * must be zero. Revisit explicitly before any Wave P1 block-level certificate validation accepts
+ * third-party blocks, since a peer embedding non-zero padding bits would be accepted upstream
+ * and refused here.
  *
  * @param maxIx the inclusive logical upper bound (0..65535)
  * @param bytes the packed bits, exactly {@code (maxIx/8)+1} bytes

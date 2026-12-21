@@ -193,21 +193,55 @@ public final class HandshakeClient {
       int peerSharing,
       boolean perasSupport,
       long responseTimeoutNanos) {
-    handshakeChannel.send(
-        Handshake.proposeVersions(
-            networkMagic, minVersion, maxVersion, initiatorOnly, peerSharing, perasSupport));
-    HandshakeResult result =
-        handshakeChannel.receive(Handshake::decodeResponse, responseTimeoutNanos);
-    HandshakeResult negotiated =
-        combineCapabilities(
-            validateAccepted(result, networkMagic, minVersion, maxVersion),
-            initiatorOnly,
-            peerSharing,
-            perasSupport);
-    if (negotiated instanceof HandshakeResult.Accepted accepted && handshakeChannel.mux() != null) {
-      handshakeChannel.mux().acceptedPerasSupport(accepted.acceptedPerasSupport());
+    // HIGH-2: when proposing perasSupport=true, provisionally admit inbound 16/17 SDUs on the
+    // mux while the proposal is in flight — a responder's back-to-back MsgAcceptVersion + first
+    // Peras SDU otherwise races this thread (mux-ingress delivers proto 0, then reads proto
+    // 16/17 before negotiate() resumes) and tears down a valid connection. Enforced at finalize
+    // below: a 16/17 SDU that arrived before MsgAcceptVersion, or any such SDU when the final
+    // agreed support is false, tears the connection down as a protocol violation.
+    var mux = handshakeChannel.mux();
+    if (perasSupport && mux != null) {
+      mux.provisionalPerasSupport(true);
     }
-    return negotiated;
+    try {
+      handshakeChannel.send(
+          Handshake.proposeVersions(
+              networkMagic, minVersion, maxVersion, initiatorOnly, peerSharing, perasSupport));
+      HandshakeResult result =
+          handshakeChannel.receive(Handshake::decodeResponse, responseTimeoutNanos);
+      HandshakeResult negotiated =
+          combineCapabilities(
+              validateAccepted(result, networkMagic, minVersion, maxVersion),
+              initiatorOnly,
+              peerSharing,
+              perasSupport);
+      if (negotiated instanceof HandshakeResult.Accepted accepted && mux != null) {
+        boolean agreed = accepted.acceptedPerasSupport();
+        boolean beforeAccept = mux.perasSduBeforeHandshakeAccept();
+        boolean duringProvisional = mux.perasSduDuringProvisional();
+        mux.acceptedPerasSupport(agreed);
+        if (beforeAccept) {
+          mux.close();
+          throw new HandshakeException(
+              "Peras mini-protocol SDU arrived before MsgAcceptVersion (protocol violation;"
+                  + " connection torn down)");
+        }
+        if (!agreed && duringProvisional) {
+          mux.close();
+          throw new HandshakeException(
+              "Peras mini-protocol SDU received but perasSupport was not negotiated (protocol"
+                  + " violation; connection torn down)");
+        }
+      } else if (mux != null && perasSupport) {
+        mux.provisionalPerasSupport(false);
+      }
+      return negotiated;
+    } catch (RuntimeException e) {
+      if (mux != null && perasSupport) {
+        mux.provisionalPerasSupport(false);
+      }
+      throw e;
+    }
   }
 
   /** Negotiate over the full range declaring diffusion mode, peerSharing and perasSupport. */

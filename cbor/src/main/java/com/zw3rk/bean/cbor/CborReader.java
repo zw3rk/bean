@@ -193,12 +193,36 @@ public final class CborReader {
   private static final BigInteger TWO_POW_64 = BigInteger.ONE.shiftLeft(64);
 
   /**
+   * Read a CBOR {@code Integer} as an exact {@link BigInteger}: major type 0 (unsigned), major
+   * type 1 ({@code -1 - n}), or a bignum — tag 2 (positive, {@code 0xC2 <bstr>}) / tag 3
+   * (negative, {@code 0xC3 <bstr>}, value {@code -1 - magnitude}) wrapping the big-endian magnitude
+   * byte string. This is cborg/{@code Cardano.Binary decodeInteger}'s domain, and the reader
+   * paired with {@link CborWriter#writeInteger(BigInteger)}: values beyond {@code ±2^64} (HardFork
+   * {@code RelativeTime} picoseconds on chains older than ~213.5 days, large {@code Rational}
+   * components) round-trip exactly. Positions whose upstream grammar admits only major 0/1 terms
+   * (e.g. Word64 ledger terms) keep using {@link #readBigInteger()}, which refuses tags.
+   */
+  public BigInteger readInteger() {
+    if (pos < limit && peekMajorType() == 6) {
+      long tag = readTag();
+      if (tag != 2 && tag != 3) {
+        throw new CborException("expected integer bignum tag 2/3 but found tag " + tag);
+      }
+      byte[] magnitude = readByteString().toArray(ValueLayout.JAVA_BYTE);
+      BigInteger n = magnitude.length == 0 ? BigInteger.ZERO : new BigInteger(1, magnitude);
+      return tag == 2 ? n : BigInteger.valueOf(-1).subtract(n);
+    }
+    return readBigInteger();
+  }
+
+  /**
    * Read an integer (major 0/1) as an exact {@link BigInteger}. A major-0 value is treated as an
    * <em>unsigned</em> 64-bit number, so {@code 2^63 .. 2^64-1} are positive (not wrapped to a
    * negative {@code long}); a major-1 value is the negative {@code -1 - n}. Asset quantities
    * ({@code positive_coin} on outputs, {@code nonZeroInt64} on mint) need the full unsigned range,
    * which a signed {@code long} cannot hold — using one silently corrupts value conservation.
-   * Bignums (tags 2/3) are out of range for asset quantities and are not accepted here.
+   * Bignums (tags 2/3) are out of range for asset quantities and are not accepted here; use
+   * {@link #readInteger()} where the upstream grammar is a CBOR {@code Integer}.
    */
   public BigInteger readBigInteger() {
     int initial = readRawByte() & 0xFF;

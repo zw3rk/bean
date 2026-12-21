@@ -36,9 +36,11 @@ final class EgressPriorityTest {
 
   @Test
   void perasIsElevatedBelowHighAndAboveBulk() {
-    assertEquals(EgressPriority.ELEVATED, EgressPriority.of(MiniProtocolId.PERAS_CERT.number()));
+    // MEDIUM-4: PerasCert(16) sits in its own tier ahead of PerasVote(17), so a vote flood
+    // cannot starve the round certificate.
+    assertEquals(EgressPriority.PERAS_CERT, EgressPriority.of(MiniProtocolId.PERAS_CERT.number()));
     assertEquals(EgressPriority.ELEVATED, EgressPriority.of(MiniProtocolId.PERAS_VOTE.number()));
-    assertEquals(EgressPriority.ELEVATED, EgressPriority.of(16));
+    assertEquals(EgressPriority.PERAS_CERT, EgressPriority.of(16));
     assertEquals(EgressPriority.ELEVATED, EgressPriority.of(17));
     assertEquals(EgressPriority.NORMAL, EgressPriority.of(MiniProtocolId.BLOCK_FETCH.number()));
     assertTrue(
@@ -46,7 +48,7 @@ final class EgressPriorityTest {
             < EgressPriority.ELEVATED.ordinal()
             && EgressPriority.ELEVATED.ordinal() < EgressPriority.NORMAL.ordinal()
             && EgressPriority.NORMAL.ordinal() < EgressPriority.LOW.ordinal(),
-        "tier order HIGH > Peras(ELEVATED) > BlockFetch(NORMAL) > LOW");
+        "tier order HIGH > PerasCert > PerasVote(ELEVATED) > BlockFetch(NORMAL) > LOW");
   }
 
   @Test

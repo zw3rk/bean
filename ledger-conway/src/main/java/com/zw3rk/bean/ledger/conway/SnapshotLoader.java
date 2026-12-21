@@ -127,8 +127,9 @@ public final class SnapshotLoader {
   /**
    * Decode one {@code PerasState} item ({@code [perasEpochContextResolver,
    * StrictMaybe(latestPerasCertOnChainRound)]}, {@code Ledger.Peras#decodePerasState}): the
-   * resolver is captured as its verbatim encoded CBOR item, and the cert round is CBOR {@code
-   * null} (absent) or an unsigned 64-bit round number.
+   * resolver is captured as its verbatim encoded CBOR item, and the cert round is a {@code
+   * StrictMaybe} via {@code encodeMaybe}: {@code SNothing} = {@code []} ({@code 0x80}), {@code
+   * SJust r} = {@code [r]} ({@code 0x81 <uint64>}).
    */
   static SnapshotPerasState readPerasState(CborReader r) {
     long arity = r.readArrayHeader();
@@ -138,12 +139,16 @@ public final class SnapshotLoader {
               + (arity < 0 ? "an indefinite-length array" : arity));
     }
     byte[] resolverRaw = CborSegments.bytes(r.readRawItem());
+    long maybeArity = r.readArrayHeader();
     java.util.OptionalLong latestCertRound;
-    if (r.peekHeadByte() == 0xF6) {
-      r.readNull(); // StrictMaybe SNothing
-      latestCertRound = java.util.OptionalLong.empty();
+    if (maybeArity == 0) {
+      latestCertRound = java.util.OptionalLong.empty(); // [] = SNothing
+    } else if (maybeArity == 1) {
+      latestCertRound = java.util.OptionalLong.of(r.readUInt()); // [r] = SJust r
     } else {
-      latestCertRound = java.util.OptionalLong.of(r.readUInt());
+      throw new IllegalStateException(
+          "PerasState: StrictMaybe latestPerasCertOnChainRound must be [] or [round], got "
+              + (maybeArity < 0 ? "an indefinite-length array" : maybeArity));
     }
     return new SnapshotPerasState(resolverRaw, latestCertRound);
   }

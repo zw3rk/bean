@@ -330,6 +330,10 @@ public record DijkstraBlock(
     CborReader probe = new CborReader(MemorySegment.ofArray(raw));
     if (probe.peekMajorType() == 2) {
       certCbor = probe.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      if (probe.hasRemaining()) {
+        throw new com.zw3rk.bean.cbor.CborException(
+            "DijkstraBlock peras_cert slot: trailing bytes after the byte-string slot");
+      }
     }
     return Optional.of(com.zw3rk.bean.consensus.peras.PerasCert.decode(certCbor));
   }

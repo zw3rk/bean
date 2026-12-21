@@ -104,11 +104,11 @@ final class SnapshotLoaderPerasWaveTest {
 
   private static void writePerasState(CborWriter w, OptionalLong latestRound) {
     w.writeArrayHeader(2);
-    w.writeEncoded(HEX.parseHex("8301f6f6")); // resolver [1, null, null]
+    w.writeEncoded(HEX.parseHex("83018080")); // resolver [1, [], []]
+    // StrictMaybe via encodeMaybe: SNothing = [], SJust r = [r].
+    w.writeArrayHeader(latestRound.isPresent() ? 1 : 0);
     if (latestRound.isPresent()) {
       w.writeUInt(latestRound.getAsLong());
-    } else {
-      w.writeNull();
     }
   }
 
@@ -172,7 +172,7 @@ final class SnapshotLoaderPerasWaveTest {
   void perasStatePresentInArityThreeAndAbsentInArityTwo() {
     assertTrue(SnapshotLoader.loadPerasState(snapshotWithHeader(2, 3)).isEmpty());
     var present = SnapshotLoader.loadPerasState(snapshotWithHeader(3, 4)).orElseThrow();
-    assertArrayEquals(HEX.parseHex("8301f6f6"), present.resolverRaw());
+    assertArrayEquals(HEX.parseHex("83018080"), present.resolverRaw());
     assertEquals(42, present.latestPerasCertOnChainRound().getAsLong());
   }
 
@@ -185,6 +185,64 @@ final class SnapshotLoaderPerasWaveTest {
     writePerasState(w, OptionalLong.empty());
     var state = SnapshotLoader.loadPerasState(w.toByteArray()).orElseThrow();
     assertTrue(state.latestPerasCertOnChainRound().isEmpty());
+  }
+
+  @Test
+  void boundTimeBeyondUint64AsTag2BignumLoadsCleanly() {
+    // Real Mainnet/Preprod/Preview boundTime values are ~2.19e20 / 7.05e19 / 5.62e19 ps, all
+    // > 2^64, encoded as CBOR Tag-2 bignums (0xC2 <bstr>). Snapshot loading decodes the bound
+    // unconditionally (with --peras OFF and ON alike), so this must never throw.
+    for (String ps : new String[] {"219000000000000000000", "70500000000000000000", "56200000000000000000"}) {
+      java.math.BigInteger boundTime = new java.math.BigInteger(ps);
+      HardForkBound bound = new HardForkBound(boundTime, 20, 30, 40);
+      byte[] encoded = bound.encode();
+      assertEquals(0xC2, encoded[1] & 0xFF, "boundTime encodes as Tag-2 bignum: " + ps);
+      CborReader r = new CborReader(MemorySegment.ofArray(encoded));
+      assertEquals(bound, HardForkBound.readBound(r), "boundTime ps=" + ps);
+      // And through the snapshot nonce walk (the unconditional default path).
+      PraosNonces nonces = SnapshotLoader.loadNonces(snapshotWithBoundTime(boundTime));
+      assertArrayEquals(nonceBytes(0x33), nonces.previousEpochNonce().value());
+      // The Peras surface of the same snapshot also loads (the --peras ON path shares it).
+      assertTrue(SnapshotLoader.loadPerasState(snapshotWithBoundTime(boundTime)).isPresent());
+    }
+  }
+
+  private static byte[] snapshotWithBoundTime(java.math.BigInteger boundTime) {
+    CborWriter w = new CborWriter(256);
+    w.writeArrayHeader(2).writeUInt(1);
+    w.writeArrayHeader(3);
+    w.writeUInt(0);
+    w.writeArrayHeader(2);
+    w.writeUInt(0);
+    w.writeArrayHeader(1);
+    w.writeArrayHeader(2);
+    w.writeArrayHeader(4).writeInteger(boundTime).writeUInt(20).writeUInt(30).writeUInt(40);
+    w.writeArrayHeader(2).writeUInt(0);
+    w.writeArrayHeader(8);
+    w.writeUInt(0);
+    w.writeMapHeader(0);
+    writeNonce(w, 0x11);
+    writeNonce(w, -1);
+    writeNonce(w, 0x22);
+    writeNonce(w, 0x33);
+    writeNonce(w, 0x44);
+    writeNonce(w, 0x55);
+    writePerasState(w, OptionalLong.of(42));
+    return w.toByteArray();
+  }
+
+  @Test
+  void perasStateMatchesUpstreamExtLedgerStateDijkstraGoldenTrailingBytes() {
+    // Verbatim trailing bytes of upstream golden ExtLedgerState_Dijkstra:
+    // 82 83 01 80 80 80 = [resolver [1, [], []], StrictMaybe SNothing []].
+    CborWriter w = new CborWriter(64);
+    w.writeArrayHeader(2).writeUInt(1); // [snapshotVersion, ExtLedgerState]
+    w.writeArrayHeader(3).writeUInt(0).writeUInt(0); // ledger/header stubs (skipped)
+    w.writeEncoded(HEX.parseHex("828301808080"));
+    var state = SnapshotLoader.loadPerasState(w.toByteArray()).orElseThrow();
+    assertArrayEquals(HEX.parseHex("83018080"), state.resolverRaw());
+    assertTrue(state.latestPerasCertOnChainRound().isEmpty());
+    assertArrayEquals(HEX.parseHex("83018080"), SnapshotPerasState.DEFAULT.resolverRaw());
   }
 
   @Test

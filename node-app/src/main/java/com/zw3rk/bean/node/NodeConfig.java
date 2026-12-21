@@ -204,14 +204,15 @@ public record NodeConfig(
   /**
    * The Leios wire bean opens on a follow link. {@code NONE} = open no Leios mini-protocols (forge
    * plain Dijkstra RBs only) — the conservative magic-164 setting (no Leios diffusion, just RB
-   * forging). {@code CIP} = the real CIP-0164 ids (16/17/18/19) for a bean↔bean Leios network.
+   * forging). {@code CIP} = the bean-local Leios split ids ({@code 0x4C01..0x4C04}) for a
+   * bean↔bean Leios network (ids 16/17 are PerasCert/PerasVote; 18/19 are the upstream demo pair).
    * {@code DEMO} = the magic-164 prototype's 2-protocol demo wire (DemoLeiosNotify mux 18 /
    * DemoLeiosFetch mux 19), over which bean diffuses its forged EBs to the prototype (#116).
    * Without {@code --leios} it is {@code NONE}, and any other value stops the boot (LF1); with
    * {@code --leios} the default is {@code CIP} (the bean↔bean devnet) and the magic-164 supervisor
    * sets {@code --leios-wire demo} for EB participation, or {@code none} to forge RBs only. NB:
-   * DEMO and CIP both use mux ids 18/19 with different semantics, so they are mutually exclusive on
-   * one link. See lode/research/leios/testnet-wire.md.
+   * DEMO (18/19) and CIP ({@code 0x4C01..0x4C04}) are mutually exclusive on one link. See
+   * lode/research/leios/testnet-wire.md.
    */
   public enum LeiosWire {
     NONE,

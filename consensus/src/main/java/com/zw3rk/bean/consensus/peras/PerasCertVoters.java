@@ -20,8 +20,10 @@ import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.NavigableMap;
 import java.util.Objects;
 import java.util.TreeMap;
 
@@ -73,9 +75,9 @@ public final class PerasCertVoters {
     this.voters = sorted;
   }
 
-  /** The voters by ascending seat index (unmodifiable). */
-  public Map<Integer, PerasVoteEligibilityProof> voters() {
-    return Map.copyOf(voters);
+  /** The voters by ascending seat index (unmodifiable, order-preserving). */
+  public NavigableMap<Integer, PerasVoteEligibilityProof> voters() {
+    return Collections.unmodifiableNavigableMap(voters);
   }
 
   /** The voter seat indices in ascending order. */
@@ -112,35 +114,40 @@ public final class PerasCertVoters {
   public CborWriter writeTo(CborWriter w) {
     w.writeArrayHeader(2);
     bitmap().writeTo(w);
+    // Cardano.Binary ToCBOR [a] always emits an indefinite-length array (0x9F ... 0xFF),
+    // even for the empty list (0x9F 0xFF).
     List<byte[]> sigs = nonPersistentSigs();
-    w.writeArrayHeader(sigs.size());
+    w.beginIndefiniteArray();
     for (byte[] sig : sigs) {
       w.writeBytes(sig);
     }
+    w.writeBreak();
     return w;
   }
 
   public static PerasCertVoters readFrom(CborReader r) {
     PerasCbor.requireArray(r, 2, "PerasCertVoters");
     PerasBitmap bitmap = PerasBitmap.readFrom(r);
-    long sigCount = r.readArrayHeader();
-    if (sigCount < 0) {
-      throw new CborException("PerasCertVoters: non-persistent sigs must be a definite array");
-    }
     List<Integer> seats = bitmap.toIndices();
     if (seats.isEmpty()) {
       throw new CborException("Invalid Peras certificate: empty voters bitmap");
     }
-    if (sigCount > seats.size()) {
+    long sigHeader = r.readArrayHeader();
+    if (sigHeader >= 0) {
       throw new CborException(
-          "Invalid Peras certificate: more non-persistent voter eligibility proofs ("
-              + sigCount
-              + ") than voters in the certificate ("
-              + seats.size()
-              + ")");
+          "PerasCertVoters: non-persistent sigs must be an indefinite-length array");
     }
-    List<byte[]> sigs = new ArrayList<>((int) sigCount);
-    for (long i = 0; i < sigCount; i++) {
+    // FromCBOR [a] = decodeListLenIndef: read until break, bounding count by seats.size()
+    // while reading so an attacker cannot OOM the list with a huge indefinite array.
+    List<byte[]> sigs = new ArrayList<>();
+    while (!r.tryReadBreak()) {
+      if (sigs.size() >= seats.size()) {
+        throw new CborException(
+            "Invalid Peras certificate: more non-persistent voter eligibility proofs than"
+                + " voters in the certificate ("
+                + seats.size()
+                + ")");
+      }
       sigs.add(PerasCbor.readFixedBytes(r, PerasCbor.BLS_SIG_LEN, "Peras VRF output"));
     }
     int persistentCount = seats.size() - sigs.size();
