@@ -363,6 +363,10 @@ final class DijkstraPhase2Test {
         decode(tx, LeiosPrototype.W42), utxo(), pparams(true), SLOTS, 12);
   }
 
+  private static Result evaluate(byte[] tx, LeiosPrototype generation) {
+    return DijkstraPhase2.evaluate(decode(tx, generation), utxo(), pparams(true), SLOTS, 12);
+  }
+
   // ---- a top-level guard ------------------------------------------------------------------------
 
   /**
@@ -742,6 +746,121 @@ final class DijkstraPhase2Test {
     Result result = evaluate(v3MintTransaction(extra));
     assertFalse(result.valid());
     return result.collectErrors().getFirst().contextErrorTag().orElseThrow();
+  }
+
+  // ---- #6382 tags follow the TRANSACTION's generation, not the armed global (senior-review P1) --
+
+  /** A non-empty starting-account-balance-intervals field (body key 27): {account => exact 50}. */
+  private static byte[] startingIntervals() {
+    return encoded(w -> w.writeMapHeader(1).writeBytes(keyAccount(KH_B)).writeUInt(50));
+  }
+
+  /**
+   * (−) A W51A-decoded PlutusV3 mint beside starting intervals is refused at tag 22
+   * ({@code StartingAccountBalanceIntervalsNotSupported}) even while the armed global generation
+   * is only W42 — the tag follows {@code top.prototype()}, not {@code LeiosPrototype.active()}.
+   */
+  @Test
+  void aW51aStartingIntervalsRefusalTags22WhileW42IsArmed() {
+    LeiosPrototype.arm(LeiosPrototype.W42);
+    try {
+      Result result =
+          evaluate(v3MintTransaction(Map.of(27, startingIntervals())), LeiosPrototype.W51A);
+      assertFalse(result.valid());
+      CollectError error = result.collectErrors().getFirst();
+      assertEquals(CollectFailure.BAD_TRANSLATION, error.failure());
+      assertEquals(OptionalInt.of(22), error.contextErrorTag());
+      assertEquals("StartingAccountBalanceIntervalsNotSupported", error.detail());
+      assertEquals(
+          22,
+          error.contextErrorCbor().orElseThrow()[1] & 0xff,
+          "the encoded summand agrees with the transaction's generation");
+    } finally {
+      LeiosPrototype.resetForTesting();
+    }
+  }
+
+  /**
+   * (+) A PlutusV4 script never reaches the legacy guard: a W51A top guard carrying starting
+   * intervals collects and runs (the field is visible to V4 contexts).
+   */
+  @Test
+  void aPlutusV4ScriptSeesStartingIntervalsAtTheTop() {
+    Map<Integer, byte[]> body = topFields(0);
+    body.put(14, guards(false, KH_K, true, WELLFORMED.scriptHash()));
+    body.put(27, startingIntervals());
+    byte[] tx = transaction(map(body), witnessSet(6, 1, WELLFORMED));
+    LeiosPrototype.arm(LeiosPrototype.W42);
+    try {
+      Result result = evaluate(tx, LeiosPrototype.W51A);
+      assertTrue(result.collected(), () -> result.collectErrors().toString());
+      assertTrue(result.valid(), () -> result.runs().toString());
+    } finally {
+      LeiosPrototype.resetForTesting();
+    }
+  }
+
+  /**
+   * (+) Only the TOP body is guarded for legacy scripts: a PlutusV3 top mint whose SUB-transaction
+   * alone carries account balance intervals still runs (upstream {@code UtxosSpec.hs}).
+   */
+  @Test
+  void aPlutusV3ScriptIgnoresStartingIntervalsInASubTransaction() {
+    Map<Integer, byte[]> subBody = new HashMap<>();
+    subBody.put(0, inputs(1));
+    subBody.put(1, outputs());
+    subBody.put(26, encoded(w -> w.writeMapHeader(1).writeBytes(keyAccount(KH_B)).writeUInt(50)));
+    byte[] sub =
+        encoded(
+            w ->
+                w.writeArrayHeader(3)
+                    .writeEncoded(map(subBody))
+                    .writeEncoded(map(Map.of()))
+                    .writeNull());
+    Result result =
+        evaluate(
+            v3MintTransaction(
+                Map.of(
+                    23,
+                    encoded(
+                        w -> w.writeTag(258).writeArrayHeader(1).writeEncoded(sub)))),
+            LeiosPrototype.W51A);
+    assertTrue(result.collected(), () -> result.collectErrors().toString());
+    assertTrue(result.valid(), () -> result.runs().toString());
+  }
+
+  /**
+   * (−) {@code ScriptHashNotFoundForPurpose} encodes at tag 25 for a W51A transaction even while
+   * W42 is armed: an extra spending redeemer on the key-locked input (a purpose with no script
+   * hash in the level's used map) fails the V4 context translation of the top guard.
+   */
+  @Test
+  void scriptHashNotFoundTags25ForAW51aTransactionWhileW42IsArmed() {
+    Map<Integer, byte[]> ws = new HashMap<>();
+    ws.put(5, encoded(w -> {
+      w.writeMapHeader(2);
+      w.writeArrayHeader(2).writeUInt(6).writeUInt(1);
+      w.writeArrayHeader(2).writeEncoded(REDEEMER).writeArrayHeader(2).writeUInt(MEM).writeUInt(STEPS);
+      w.writeArrayHeader(2).writeUInt(0).writeUInt(0);
+      w.writeArrayHeader(2).writeEncoded(REDEEMER).writeArrayHeader(2).writeUInt(MEM).writeUInt(STEPS);
+    }));
+    ws.put(8, scripts(WELLFORMED));
+    Map<Integer, byte[]> body = topFields(0);
+    body.put(14, guards(false, KH_K, true, WELLFORMED.scriptHash()));
+    byte[] tx = transaction(map(body), map(ws));
+    LeiosPrototype.arm(LeiosPrototype.W42);
+    try {
+      Result result = evaluate(tx, LeiosPrototype.W51A);
+      assertFalse(result.valid());
+      CollectError error = result.collectErrors().getFirst();
+      assertEquals(
+          CollectFailure.BAD_TRANSLATION, error.failure(), () -> result.collectErrors().toString());
+      assertEquals(OptionalInt.of(25), error.contextErrorTag());
+      // [2, 25, ...]: tag 25 encodes as the two-byte uint 0x18 0x19.
+      assertEquals(25, error.contextErrorCbor().orElseThrow()[2] & 0xff);
+    } finally {
+      LeiosPrototype.resetForTesting();
+    }
   }
 
   /** (+) A key-hash guard alone is no Dijkstra feature a PlutusV3 script must refuse. */

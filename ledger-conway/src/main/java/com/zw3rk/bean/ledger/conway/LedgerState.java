@@ -2081,6 +2081,12 @@ public final class LedgerState implements RewardAccountView {
       java.util.Set<String> priorReaped = lastReapedPools;
       recordUndo(() -> lastReapedPools = priorReaped);
       lastReapedPools = Set.copyOf(due);
+    } else {
+      // #6379 (P2): a Conway-rule tick reaps without the governance-vote cleanup, so it must not
+      // leave a stale set from an earlier Dijkstra tick readable as this boundary's reap.
+      java.util.Set<String> priorReaped = lastReapedPools;
+      recordUndo(() -> lastReapedPools = priorReaped);
+      lastReapedPools = Set.of();
     }
     for (String hex : due) {
       recordPoolPrior(hex);
@@ -6358,6 +6364,7 @@ public final class LedgerState implements RewardAccountView {
   public void restore(Snapshot snap) {
     // Replaced from the checkpoint below. Cleared first so a failed decode cannot leave the
     // previous state's stamps or delegators in place.
+    lastReapedPools = Set.of(); // #6379 (P2): a restored state carries no boundary reap
     poolRegistrationEpochs.clear();
     drepDelegators.clear();
     stakeDRep.clear();

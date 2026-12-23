@@ -76,32 +76,65 @@ final class GovernanceBoot {
    * header signal. A crossing into major 10 migrates once; the same major again does not.
    */
   /**
-   * #6379: drop the stake-pool votes of the pools the boundary just crossed retired, from {@code
-   * tracker}'s tabled proposals. Only the Dijkstra POOLREAP under {@code W51A} records a reaped set
-   * (and cleans the votes); every other boundary leaves the votes tabled, as the rc-2026w51 and
-   * Conway pins do.
+   * #6379: the stake-pool key hashes the boundary just crossed retired — {@code sigma}'s
+   * accumulation over every tick of its last advance (a multi-epoch jump must not lose a pool
+   * retired in an earlier, empty epoch to the last tick's empty set). Only the Dijkstra POOLREAP
+   * under {@code W51A} records a reaped set (and cleans the votes); every other boundary leaves the
+   * votes tabled, as the rc-2026w51 and Conway pins do. Empty when unreadable — logged, never
+   * silent: a swallowed failure here would resurrect a retired pool's vote unnoticed.
    */
-  private static void dropRetiredPoolVotes(LedgerStateTracker sigma, GovernanceTracker tracker) {
-    if (sigma == null || tracker == null) {
-      return;
+  private static java.util.List<byte[]> retiredPoolIds(LedgerStateTracker sigma) {
+    if (sigma == null) {
+      return java.util.List.of();
     }
     try {
       com.zw3rk.bean.ledger.conway.LedgerState ledger = sigma.ledgerState();
       if (ledger == null
           || !ledger.leiosPrototype().atLeast(com.zw3rk.bean.ledger.conway.LeiosPrototype.W51A)) {
-        return;
+        return java.util.List.of();
       }
-      java.util.Set<String> reaped = ledger.lastReapedPoolIds();
+      java.util.Set<String> reaped = sigma.reapedPoolIdsAtLastBoundary();
       if (reaped.isEmpty()) {
-        return;
+        return java.util.List.of();
       }
       java.util.List<byte[]> ids = new java.util.ArrayList<>(reaped.size());
       for (String hex : reaped) {
         ids.add(HexFormat.of().parseHex(hex));
       }
-      tracker.dropRetiredStakePoolVotes(ids);
+      return ids;
     } catch (RuntimeException unreadable) {
-      // A boundary must never cost the block its fold: the votes stay tabled this boundary.
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "governance: the boundary's retired-pool ids could not be read; its stake-pool votes"
+              + " stay tabled this boundary: "
+              + unreadable);
+      return java.util.List.of();
+    }
+  }
+
+  /**
+   * #6379: drop the stake-pool votes of the pools the boundary at {@code point} retired, from
+   * {@code tracker}'s tabled proposals (point-aware: the undo seals in {@code point}'s checkpoint,
+   * and the crossing block's own post-tick votes stand). A failure is logged, not swallowed — the
+   * votes staying tabled is a divergence the operator must see.
+   */
+  private static void dropRetiredPoolVotes(
+      LedgerStateTracker sigma, GovernanceTracker tracker, LedgerPoint point) {
+    if (sigma == null || tracker == null || point == null) {
+      return;
+    }
+    try {
+      java.util.List<byte[]> ids = retiredPoolIds(sigma);
+      if (!ids.isEmpty()) {
+        tracker.dropRetiredStakePoolVotes(point, ids);
+      }
+    } catch (RuntimeException unreadable) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "governance: dropping the retired pools' stake-pool votes at "
+              + point
+              + " failed; the votes stay tabled this boundary: "
+              + unreadable);
     }
   }
 
@@ -325,7 +358,7 @@ final class GovernanceBoot {
               // this boundary from every remaining proposal. The ledger tick that just ran
               // recorded them (Dijkstra rule only); the on-skip hook below carries the same drop
               // for a boundary whose tally is skipped.
-              dropRetiredPoolVotes(lst, governanceTracker);
+              dropRetiredPoolVotes(lst, governanceTracker, point);
               // WS48: then EPOCH intersects the committee state with the committee just put in
               // force (Conway/Rules/Epoch.hs:345-347, a8202cd7f3), reorg-exactly at this block.
               if (seed.committee() != null) {
@@ -368,18 +401,25 @@ final class GovernanceBoot {
           seed.committee()::restore,
           governanceTracker::committeeHotAuthorizations,
           seed.committeeMinSize());
-      // WS57 L1: the same committee-hot-key prune as onOutcome's above, for a boundary that skips
-      // onOutcome entirely (a missing prior pulser, or a tally throw). It needs only the CURRENT
-      // committee, not the skipped outcome, so it can run independently of pruneRatified.
-      ratifyMonitor.setPruneCommitteeHotKeysOnSkip(
-          point -> {
-            governanceTracker.pruneCommitteeHotKeys(point, seed.committee().members().keySet());
-            dropRetiredPoolVotes(lst, governanceTracker);
-          });
       // NDC-B18 fix4: publish the epoch the monitor has entered (after its adopt and prune) so the
       // committee view of a point in a later epoch is BOUNDARY_PENDING, not the old pair.
       ratifyMonitor.setEnteredEpochSink(seed.committee()::enteredEpoch);
     }
+    // WS57 L1 + #6379: the on-skip boundary cleanup — the committee-hot-key prune (needs only the
+    // CURRENT committee, not the skipped outcome) and the retired-pool vote drop — installed
+    // UNCONDITIONALLY, outside the committee gate above: a committee-less seed (or a boundary
+    // before the committee exists) still retires pools at POOLREAP, and their votes must go at
+    // that boundary all the same. Each half runs only when its input exists.
+    ratifyMonitor.setPruneCommitteeHotKeysOnSkip(
+        point -> {
+          if (seed.committee() != null) {
+            governanceTracker.pruneCommitteeHotKeys(point, seed.committee().members().keySet());
+          }
+          dropRetiredPoolVotes(lst, governanceTracker, point);
+        });
+    // #6379: the monitor's frozen pulser gets the same retired-pool vote drop (its pre-block
+    // capture predates σ's POOLREAP tick), reading σ's accumulated reap at the boundary.
+    ratifyMonitor.setRetiredPoolIdsAtBoundary(() -> retiredPoolIds(lst));
     // NDC fix5 (L2/R4): a boundary that skipped its tally leaves the committee view of its epoch
     // stale; the seam answers FALLBACK for those points until a tallied boundary or a sidecar.
     // C5-PP: and it leaves the protocol parameters unknown from that epoch on, since what the

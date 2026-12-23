@@ -128,6 +128,19 @@ public final class LedgerStateTracker
   private volatile LedgerPoint currentPoint;
 
   /**
+   * #6379: the pool ids (hex) reaped across every tick of the most recent {@link #advanceEpochTo}
+   * — the accumulation {@code LedgerState.lastReapedPoolIds()} cannot hold across a multi-epoch
+   * jump. Read by the boundary wiring after this tracker folds the crossing block; cleared on
+   * rollback (the next advance recomputes it).
+   */
+  private volatile java.util.Set<String> reapedPoolIdsAtLastAdvance = java.util.Set.of();
+
+  /** The pools the most recent {@link #advanceEpochTo} reaped, accumulated over all its ticks. */
+  public java.util.Set<String> reapedPoolIdsAtLastBoundary() {
+    return reapedPoolIdsAtLastAdvance;
+  }
+
+  /**
    * Mithril boot stall (2026-11-18): the point the SEEDED state is exactly at — the verified
    * snapshot's AnnTip — while nothing has been folded yet ({@link #currentPoint} {@code null}). The
    * point-exact reads ({@link #lookupAt}, {@link #certStateAt}) answer it from the live state, as
@@ -1655,6 +1668,11 @@ public final class LedgerStateTracker
     // NEWEPOCH no-ops on multi-epoch jumps rather than single-stepping, so single-stepping here
     // would not be upstream-exact either).
     RewardsCalculator.Result lastUpdate = null;
+    // #6379: the pools reaped across EVERY tick of this advance, accumulated. LedgerState records
+    // only its latest tick's reap (lastReapedPools), so a multi-epoch jump over an empty epoch
+    // would overwrite {P} retired in E with E+1's empty set before the boundary wiring (which
+    // runs after this whole advance) could read it.
+    java.util.Set<String> reapedThisAdvance = new java.util.LinkedHashSet<>();
     // HC18: the last block folded in the epoch being completed — the parent of the crossing block
     // for the first boundary; a further boundary of a multi-epoch advance completes an epoch with
     // no block at all.
@@ -1733,12 +1751,14 @@ public final class LedgerStateTracker
         applyEnactedParameterUpdates(ledgerState.currentEpoch());
         afterEpochTick.accept(ledgerState.currentEpoch());
       }
+      reapedThisAdvance.addAll(ledgerState.lastReapedPoolIds());
       EpochBoundaryObserver observer = epochBoundaryObserver;
       if (observer != null) {
         // After the tick, including the W35 post-SNAP deposit return, and before this block's txs.
         observer.onBoundary(ledgerState.currentEpoch(), slot, update);
       }
     }
+    reapedPoolIdsAtLastAdvance = java.util.Set.copyOf(reapedThisAdvance);
     return lastUpdate;
   }
 
@@ -1814,6 +1834,7 @@ public final class LedgerStateTracker
     // Precise undo: reverse every block newer than the point (plan item 4), then track the point so
     // a re-apply of the rolled-back range is not skipped by the idempotency guard.
     ledgerState.rollbackTo(point);
+    reapedPoolIdsAtLastAdvance = java.util.Set.of(); // #6379: the re-crossing advance recomputes it
     wrongEra.rollbackTo(point); // CN2: the era floor follows the chain back
     if (currentPoint == null || point.slot() < currentPoint.slot()) {
       currentPoint = point;

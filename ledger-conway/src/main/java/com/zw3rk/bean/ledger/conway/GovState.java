@@ -505,6 +505,19 @@ public final class GovState {
    * upstream and stay here. Returns {@code this} when no vote is removed.
    */
   public GovState withoutStakePoolVotes(java.util.Collection<byte[]> poolIds) {
+    return withoutStakePoolVotesExcept(poolIds, Map.of());
+  }
+
+  /**
+   * As {@link #withoutStakePoolVotes}, except that a vote listed in {@code keepByAction} for its
+   * action stands: the crossing block's own post-tick votes (cast after EPOCH/POOLREAP, so a pool
+   * that retired at the boundary and re-registered in that block voted legally). The exemption is
+   * per (action, voter): the pool's older vote on any other action is still removed. Returns
+   * {@code this} when no vote is removed.
+   */
+  public GovState withoutStakePoolVotesExcept(
+      java.util.Collection<byte[]> poolIds,
+      java.util.Map<GovActionId, ? extends java.util.Collection<Voter>> keepByAction) {
     if (poolIds.isEmpty() || votes.isEmpty()) {
       return this;
     }
@@ -515,8 +528,18 @@ public final class GovState {
       if (!votedByAny(table, voters)) {
         continue; // this action's table is shared with the receiver, untouched
       }
+      java.util.Collection<Voter> keep =
+          keepByAction == null ? null : keepByAction.get(entry.getKey());
       Map<Voter, Vote> left = table.toMap();
-      voters.forEach(left::remove);
+      int before = left.size();
+      for (Voter voter : voters) {
+        if (keep == null || !keep.contains(voter)) {
+          left.remove(voter);
+        }
+      }
+      if (left.size() == before) {
+        continue; // every vote of these pools on this action is kept
+      }
       if (newVotes == null) {
         newVotes = new LinkedHashMap<>(votes);
       }

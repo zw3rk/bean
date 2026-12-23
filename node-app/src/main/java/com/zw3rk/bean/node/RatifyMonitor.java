@@ -527,6 +527,45 @@ public final class RatifyMonitor implements BlockSink {
   }
 
   /**
+   * #6379: the stake-pool key hashes Dijkstra POOLREAP retired at the boundary {@link #applyBlock}
+   * is deciding — the ids {@link #freezePrunedProposals} must also drop from the stored freeze's
+   * governance, matching {@code LedgerAccountingGovernanceState.complete} and the live tracker's
+   * own drop. Read under this monitor's lock at the boundary (σ has ticked by then) and snapshotted
+   * into the pending prune, so a retry on a later block prunes with the boundary's own ids. Default
+   * empty (no generation retired a pool at this boundary). {@code null} restores the default.
+   */
+  private java.util.function.Supplier<java.util.Collection<byte[]>> retiredPoolIdsAtBoundary =
+      java.util.List::of;
+
+  synchronized void setRetiredPoolIdsAtBoundary(
+      java.util.function.Supplier<java.util.Collection<byte[]>> source) {
+    this.retiredPoolIdsAtBoundary = source != null ? source : java.util.List::of;
+  }
+
+  /** A deep-copied snapshot of {@link #retiredPoolIdsAtBoundary}'s current ids. */
+  private java.util.List<byte[]> retiredPoolIdsAtBoundarySnapshot() {
+    java.util.Collection<byte[]> ids;
+    try {
+      ids = retiredPoolIdsAtBoundary.get();
+    } catch (RuntimeException e) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "RATIFY-monitor: retired-pool ids at the boundary not read: " + e);
+      return java.util.List.of();
+    }
+    if (ids == null || ids.isEmpty()) {
+      return java.util.List.of();
+    }
+    java.util.List<byte[]> copy = new java.util.ArrayList<>(ids.size());
+    for (byte[] id : ids) {
+      if (id != null) {
+        copy.add(id.clone());
+      }
+    }
+    return java.util.List.copyOf(copy);
+  }
+
+  /**
    * NDC-B18 fix4: the sink told, lock-free for the reader, which epoch the monitor has entered. See
    * {@link #setEnteredEpochSink}.
    */
@@ -1549,13 +1588,21 @@ public final class RatifyMonitor implements BlockSink {
     final LedgerPoint point;
     final long epoch;
     final RatifyLoop.Outcome outcome;
+    /** #6379: the boundary's reaped pool ids, snapshotted when the boundary was decided. */
+    final java.util.List<byte[]> reapedPoolIds;
+
     boolean outcomeDone;
     boolean freezeDone;
 
-    PendingPrune(LedgerPoint point, long epoch, RatifyLoop.Outcome outcome) {
+    PendingPrune(
+        LedgerPoint point,
+        long epoch,
+        RatifyLoop.Outcome outcome,
+        java.util.List<byte[]> reapedPoolIds) {
       this.point = point;
       this.epoch = epoch;
       this.outcome = outcome;
+      this.reapedPoolIds = reapedPoolIds;
     }
   }
 
@@ -1576,7 +1623,7 @@ public final class RatifyMonitor implements BlockSink {
         p.outcomeDone = true;
       }
       if (!p.freezeDone) {
-        freezePrunedProposals(p.epoch, p.outcome);
+        freezePrunedProposals(p.epoch, p.outcome, p.reapedPoolIds);
         p.freezeDone = true;
       }
     } catch (RuntimeException e) {
@@ -2257,15 +2304,55 @@ public final class RatifyMonitor implements BlockSink {
    *
    * <p>WS49: its HOT KEYS are not re-read here, though — see {@link #postEnact}.
    */
-  private void freezePrunedProposals(long epoch, RatifyLoop.Outcome outcome) {
+  private void freezePrunedProposals(
+      long epoch, RatifyLoop.Outcome outcome, java.util.List<byte[]> reapedPoolIds) {
     PulserFreeze stored = rememberedFreeze(epoch);
     if (stored == null || stored.gov() == null) {
       return;
     }
     java.util.Set<GovActionId> removed = idsRemovedByThisOutcome(epoch, outcome);
     GovState gov = removed.isEmpty() ? stored.gov() : stored.gov().removeProposals(removed);
+    // #6379: the pre-block capture predates σ's POOLREAP tick, so the freeze still carries the
+    // retiring pools' votes. POOLREAP drops them from the pulser upstream
+    // (LedgerAccountingGovernanceState.complete does the same to the live state); without this,
+    // rememberedFreeze(epoch).gov() — what GetProposals/debug/sidecars serve all epoch — diverges.
+    if (reapedPoolIds != null && !reapedPoolIds.isEmpty()) {
+      gov = gov.withoutStakePoolVotes(reapedPoolIds);
+    }
     byte[] pp = outcome.pparams() != null ? outcome.pparams() : stored.pparams();
     rememberFreeze(epoch, postEnact(epoch, stored, outcome, gov, pp));
+  }
+
+  /**
+   * #6379, skipped-boundary twin of {@link #freezePrunedProposals}: drop the boundary's reaped
+   * pools' votes from the freeze stored for {@code epoch} (when one was stored — a tally that
+   * threw leaves its capture behind; a missing-pulser boundary may have none, and then there is
+   * nothing to prune). The live tracker's drop runs through the on-skip hook beside this.
+   */
+  private void pruneRetiredPoolVotesFromFreeze(long epoch) {
+    PulserFreeze stored = rememberedFreeze(epoch);
+    if (stored == null || stored.gov() == null) {
+      return;
+    }
+    java.util.List<byte[]> reaped = retiredPoolIdsAtBoundarySnapshot();
+    if (reaped.isEmpty()) {
+      return;
+    }
+    GovState gov = stored.gov().withoutStakePoolVotes(reaped);
+    if (gov == stored.gov()) {
+      return;
+    }
+    rememberFreeze(
+        epoch,
+        new PulserFreeze(
+            gov,
+            stored.inputs(),
+            stored.pparams(),
+            stored.relation(),
+            stored.committee(),
+            stored.treasuryNetOfWithdrawals(),
+            stored.constitution(),
+            stored.constitutionAnchor()));
   }
 
   /**
@@ -2882,6 +2969,9 @@ public final class RatifyMonitor implements BlockSink {
       // WS57 L1: onOutcome is skipped (there is no outcome), but the committee-hot-key prune does
       // not need one — run it anyway so a member dropped from the committee some other way is not
       // carried in the hot-key map until the next boundary that DOES tally.
+      // #6379: the stored freeze (if any) gets the same retired-pool vote drop, beside the live
+      // tracker's drop in the on-skip hook.
+      pruneRetiredPoolVotesFromFreeze(epoch);
       runPruneCommitteeHotKeysOnSkip(point);
       enterEpoch(epoch, Entry.SKIPPED);
       tapSkipped(epoch, point);
@@ -2917,7 +3007,8 @@ public final class RatifyMonitor implements BlockSink {
       // remembered above is still the pre-prune snapshot; drop enacted, expired, and
       // removedDueToEnactment from it now, or the next boundary ratifies them again.
       // The crossing block is not in this snapshot.
-      pendingPrune = new PendingPrune(point, epoch, outcome);
+      pendingPrune =
+          new PendingPrune(point, epoch, outcome, retiredPoolIdsAtBoundarySnapshot());
       if (!runPendingPrune()) {
         throw new IllegalStateException("boundary proposal prune incomplete (retrying)");
       }
@@ -2946,6 +3037,8 @@ public final class RatifyMonitor implements BlockSink {
       }
       // WS57 L1: same reasoning as the missing-pulser branch above — the tally threw, so there is
       // no outcome for pruneRatified, but the committee-hot-key prune is independent of it.
+      // #6379: the freeze this boundary's capture stored gets the retired-pool vote drop too.
+      pruneRetiredPoolVotesFromFreeze(epoch);
       runPruneCommitteeHotKeysOnSkip(point);
       enterEpoch(epoch, Entry.SKIPPED);
       tapSkipped(epoch, point);

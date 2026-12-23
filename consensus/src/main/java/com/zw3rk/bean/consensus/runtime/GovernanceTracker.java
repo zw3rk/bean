@@ -128,6 +128,10 @@ public final class GovernanceTracker implements BlockSink {
       // committee prune: a pre-tick EB-closure authorization for a non-member must not shield
       // the key. The undo map above keeps the pre-block values for rollback.
       java.util.Set<Credential> postTickCommitteeHot,
+      // #6379: the stake-pool votes folded by this checkpoint's block AFTER its epoch tick, per
+      // action. Upstream EPOCH/POOLREAP runs before the crossing block's body, so these votes were
+      // cast after the reap and the boundary prune must keep them (the postTickCommitteeHot twin).
+      java.util.Map<Governance.GovActionId, java.util.Set<Governance.Voter>> postTickPoolVotes,
 
       // L-GOVPRUNE: the whole GovState immediately before a boundary prune at this point, or null.
       // The deltas above restore every pruned id's CONTENT; this restores its POSITION. GovState is
@@ -238,6 +242,10 @@ public final class GovernanceTracker implements BlockSink {
    * #inPreTickClosure} set) are recorded in {@link #pendingCommitteeHot} for rollback but NOT here.
    */
   private java.util.Set<Credential> pendingPostTickCommitteeHot = new java.util.LinkedHashSet<>();
+
+  /** #6379: the open window's post-tick stake-pool votes, per action (see {@link Checkpoint}). */
+  private java.util.Map<Governance.GovActionId, java.util.Set<Governance.Voter>>
+      pendingPostTickPoolVotes = new java.util.LinkedHashMap<>();
 
   /** WS48 L2: whether the open window is currently folding the pre-tick EB closure. */
   private boolean inPreTickClosure = false;
@@ -1161,6 +1169,7 @@ public final class GovernanceTracker implements BlockSink {
         && pendingCommitteeHot.isEmpty()
         && pendingCommitteeAnchors.isEmpty()
         && pendingPostTickCommitteeHot.isEmpty()
+        && pendingPostTickPoolVotes.isEmpty()
         && pendingMajor == null
         && pendingDRepActivity == null) {
       return;
@@ -1200,6 +1209,7 @@ public final class GovernanceTracker implements BlockSink {
     pendingCommitteeHot = new java.util.LinkedHashMap<>();
     pendingCommitteeAnchors = new java.util.LinkedHashMap<>();
     pendingPostTickCommitteeHot = new java.util.LinkedHashSet<>();
+    pendingPostTickPoolVotes = new java.util.LinkedHashMap<>();
     pendingMajor = null;
     pendingDRepActivity = null;
     activityHole = false;
@@ -1496,20 +1506,109 @@ public final class GovernanceTracker implements BlockSink {
    * GovState#withoutStakePoolVotes}): Dijkstra POOLREAP's cleanup for the pools retiring at the
    * epoch boundary just crossed (cardano-ledger #6379). Called by the boundary wiring beside {@link
    * #pruneRatified} with the pools {@code LedgerState}'s reap retired at that boundary; the caller
-   * gates it on the generation ({@code W51A}). Reorg-exact like {@link #dropDRepVotes}: each
-   * changed action's votes first enter the open window's undo delta, so a rollback below the
-   * boundary block puts them back.
+   * gates it on the generation ({@code W51A}).
    *
+   * <p>Reorg-exact and point-aware, like {@link #pruneRatified} and {@link
+   * #pruneCommitteeHotKeys}: the boundary block at {@code point} has normally just been folded and
+   * committed by this tracker (the follow composite folds governance before the boundary sinks) —
+   * or, pre-commit, its fold is still the open window — so each changed action's pre-prune votes go
+   * into THAT checkpoint's undo delta (or the open window's), never into the next block's. A
+   * rollback below {@code point} therefore restores the retired pools' votes, and an intra-epoch
+   * rollback to {@code point} itself keeps them pruned. A {@code point} this tracker is already
+   * past is refused (nothing removed).
+   *
+   * <p>Upstream applies the crossing block after EPOCH/POOLREAP, so a pool that retired at the
+   * boundary and re-registered in that block may legally vote in it: the block's own post-tick
+   * stake-pool votes (see {@link Checkpoint#postTickPoolVotes}) are exempt, per (action, voter) —
+   * the pool's older votes on other actions are still removed.
+   *
+   * @param point the boundary (crossing) block
    * @param poolIds the retiring pools' key hashes
    */
-  public synchronized void dropRetiredStakePoolVotes(java.util.Collection<byte[]> poolIds) {
+  public synchronized void dropRetiredStakePoolVotes(
+      LedgerPoint point, java.util.Collection<byte[]> poolIds) {
+    java.util.Objects.requireNonNull(point, "point");
+    java.util.Objects.requireNonNull(poolIds, "poolIds");
+    if (decisionLog != null) {
+      java.util.List<byte[]> copy = new java.util.ArrayList<>(poolIds.size());
+      for (byte[] id : poolIds) {
+        copy.add(id == null ? null : id.clone());
+      }
+      decisionLog.govRetiredPoolPrune(currentPoint, point, copy);
+    }
     if (poolIds.isEmpty()) {
       return;
     }
-    for (Governance.GovActionId id : govState.actionsWithStakePoolVotes(poolIds)) {
-      pendingVotes.computeIfAbsent(id, govState::votesFor);
+    boolean atNewestCheckpoint =
+        currentPoint != null
+            && currentPoint.equals(point)
+            && !history.isEmpty()
+            && history.peekLast().point().equals(point);
+    if (!atNewestCheckpoint && currentPoint != null && point.slot() <= currentPoint.slot()) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "governance: refusing to drop retired stake-pool votes at "
+              + point
+              + " — the tracker is at "
+              + currentPoint
+              + "; the votes stay tabled");
+      return;
     }
-    govState = govState.withoutStakePoolVotes(poolIds);
+    Checkpoint newest = atNewestCheckpoint ? history.peekLast() : null;
+    // The crossing block's own post-tick votes: from its checkpoint when it was just committed,
+    // else from the open window when this call lands pre-commit. With neither (a boundary block
+    // this tracker did not fold) nothing is exempt.
+    java.util.Map<Governance.GovActionId, java.util.Set<Governance.Voter>> keep =
+        newest != null ? newest.postTickPoolVotes() : pendingPostTickPoolVotes;
+    GovState pruned = govState.withoutStakePoolVotesExcept(poolIds, keep);
+    if (pruned == govState) {
+      return;
+    }
+    // Whether a fold is in flight in the open window (this call landed pre-commit): then the
+    // priors below simply join that window, which seals with the crossing block. Captured before
+    // the priors are added, which would themselves make the window non-empty.
+    boolean openWindow =
+        !(pendingTabled.isEmpty()
+            && pendingMeta.isEmpty()
+            && pendingVotes.isEmpty()
+            && pendingDelegations.isEmpty()
+            && pendingRegistered.isEmpty()
+            && pendingDrepDelegs.isEmpty()
+            && pendingCommitteeHot.isEmpty()
+            && pendingCommitteeAnchors.isEmpty()
+            && pendingPostTickPoolVotes.isEmpty());
+    java.util.Map<Governance.GovActionId, java.util.Map<Governance.Voter, Governance.Vote>> votes =
+        newest != null ? newest.priorVotes() : pendingVotes;
+    for (Governance.GovActionId id : govState.actionsWithStakePoolVotes(poolIds)) {
+      votes.computeIfAbsent(id, govState::votesFor);
+    }
+    govState = pruned;
+    if (newest != null) {
+      // HC54: swap the newest checkpoint in place only once the work above has succeeded. The
+      // prior-votes map above is the checkpoint's own (mutated in place, as in pruneRatified).
+      history.removeLast();
+      history.addLast(
+          new Checkpoint(
+              newest.point(),
+              newest.priorTabled(),
+              newest.priorMeta(),
+              votes,
+              newest.priorDelegations(),
+              newest.priorRegistered(),
+              newest.priorDrepDelegs(),
+              newest.priorCommitteeHot(),
+              newest.priorCommitteeAnchors(),
+              newest.postTickCommitteeHot(),
+              newest.postTickPoolVotes(),
+              newest.prePrune(),
+              newest.priorMajor(),
+              newest.priorDRepActivity()));
+    } else if (!openWindow) {
+      // No open fold window and no committed checkpoint at the boundary (a boundary block this
+      // tracker did not fold, e.g. the settled replay): seal the undo at the boundary so a
+      // rollback below it restores the votes.
+      commitCheckpoint(point);
+    }
   }
 
   /** The undo delta of one batch, captured before the batch is folded. */
@@ -1711,6 +1810,7 @@ public final class GovernanceTracker implements BlockSink {
             pendingCommitteeHot,
             pendingCommitteeAnchors,
             pendingPostTickCommitteeHot,
+            pendingPostTickPoolVotes,
             prePrune,
             pendingMajor,
             pendingDRepActivity));
@@ -1726,6 +1826,7 @@ public final class GovernanceTracker implements BlockSink {
     pendingCommitteeHot = new java.util.LinkedHashMap<>();
     pendingCommitteeAnchors = new java.util.LinkedHashMap<>();
     pendingPostTickCommitteeHot = new java.util.LinkedHashSet<>();
+    pendingPostTickPoolVotes = new java.util.LinkedHashMap<>();
     pendingMajor = null;
     pendingDRepActivity = null;
     currentPoint = point;
@@ -1774,6 +1875,22 @@ public final class GovernanceTracker implements BlockSink {
                 perAction
                     .keySet()
                     .forEach(id -> pendingVotes.computeIfAbsent(id, govState::votesFor)));
+    if (!inPreTickClosure) {
+      // #6379: a stake-pool vote folded after the tick (the ranking block's own transactions, not
+      // the pre-tick EB closure) stands against the boundary's retired-pool prune.
+      for (java.util.Map.Entry<
+              Governance.Voter, java.util.Map<Governance.GovActionId, Governance.Vote>>
+          byVoter : gov.votes().entrySet()) {
+        if (byVoter.getKey().role() != Governance.Role.POOL_KEY) {
+          continue;
+        }
+        for (Governance.GovActionId id : byVoter.getValue().keySet()) {
+          pendingPostTickPoolVotes
+              .computeIfAbsent(id, k -> new java.util.LinkedHashSet<>())
+              .add(byVoter.getKey());
+        }
+      }
+    }
   }
 
   /** As {@link #recordPendingGovTouches}, for a fold's touched stakers / DRep credentials. */
@@ -1906,6 +2023,7 @@ public final class GovernanceTracker implements BlockSink {
               newest.priorCommitteeHot(),
               newest.priorCommitteeAnchors(),
               newest.postTickCommitteeHot(),
+              newest.postTickPoolVotes(),
               newest.prePrune() != null ? newest.prePrune() : before,
               newest.priorMajor(),
               newest.priorDRepActivity()));
@@ -2262,6 +2380,7 @@ public final class GovernanceTracker implements BlockSink {
     pendingCommitteeHot = new java.util.LinkedHashMap<>();
     pendingCommitteeAnchors = new java.util.LinkedHashMap<>();
     pendingPostTickCommitteeHot = new java.util.LinkedHashSet<>();
+    pendingPostTickPoolVotes = new java.util.LinkedHashMap<>();
     pendingMajor = null;
     pendingDRepActivity = null;
     activityHole = false;
@@ -2728,6 +2847,7 @@ public final class GovernanceTracker implements BlockSink {
               newest.priorCommitteeHot(),
               newest.priorCommitteeAnchors(),
               newest.postTickCommitteeHot(),
+              newest.postTickPoolVotes(),
               newest.prePrune(),
               priorMajor,
               newest.priorDRepActivity()));

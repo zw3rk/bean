@@ -684,6 +684,9 @@ public final class DijkstraPhase2 {
 
   /** One level's translation of the scripts it uses. */
   private interface LevelArgs {
+    /** The level's own generation ({@code top.prototype()} / {@code level.body().prototype()}). */
+    LeiosPrototype prototype();
+
     List<byte[]> arguments(Used used, WitnessSet.Redeemer redeemer);
 
     Optional<byte[]> encodeV4(V4TxInfoBuilder.ContextError error);
@@ -753,7 +756,7 @@ public final class DijkstraPhase2 {
                     e.reason()
                                 == V4TxInfoBuilder.ContextError.Reason
                                     .SCRIPT_HASH_NOT_FOUND_FOR_PURPOSE
-                            && LeiosPrototype.active().atLeast(LeiosPrototype.W51A)
+                            && context.prototype().atLeast(LeiosPrototype.W51A)
                         ? 25
                         : e.reason().dijkstraTag()),
                 e.getMessage(),
@@ -764,7 +767,7 @@ public final class DijkstraPhase2 {
             error(
                 CollectFailure.BAD_TRANSLATION,
                 script,
-                OptionalInt.of(e.refusal.dijkstraTagFor(LeiosPrototype.active())),
+                OptionalInt.of(e.refusal.dijkstraTagFor(context.prototype())),
                 e.refusal.upstreamName(),
                 Optional.of(context.encodeLegacy(e.refusal))));
         levelFailed = true;
@@ -1168,6 +1171,11 @@ public final class DijkstraPhase2 {
       this.topHashesUsed = hashesUsed(batch.topUsed());
     }
 
+    @Override
+    public LeiosPrototype prototype() {
+      return transaction.body().prototype();
+    }
+
     /** The arguments {@code used}'s script is applied to, or a context error. */
     @Override
     public List<byte[]> arguments(Used used, WitnessSet.Redeemer redeemer) {
@@ -1467,6 +1475,11 @@ public final class DijkstraPhase2 {
     }
 
     @Override
+    public LeiosPrototype prototype() {
+      return sub.sub().body().prototype();
+    }
+
+    @Override
     public List<byte[]> arguments(Used used, WitnessSet.Redeemer redeemer) {
       WitnessSet.PlutusScript.Language language = used.script().language();
       if (language != WitnessSet.PlutusScript.Language.V4) {
@@ -1521,6 +1534,7 @@ public final class DijkstraPhase2 {
 
     @Override
     public Optional<byte[]> encodeV4(V4TxInfoBuilder.ContextError error) {
+      ensureLevel();
       return Optional.ofNullable(encodeV4ContextErrorForLevel(error, level, List.of()));
     }
 
@@ -1577,8 +1591,9 @@ public final class DijkstraPhase2 {
   private static byte[] encodeLegacyRefusal(LegacyRefusal refusal, DijkstraTransaction top) {
     CborWriter w = new CborWriter();
     // #6382 renumbered the DijkstraContextError summands from 22 on under the 11.3.0 pin; the
-    // armed generation decides the tag, as the W42 set-form below already does.
-    int tag = refusal.dijkstraTagFor(LeiosPrototype.active());
+    // TRANSACTION's own generation decides the tag (not the armed global) — the refusal was judged
+    // on top.prototype(). (The required-guards payload SHAPE below stays on the armed pin.)
+    int tag = refusal.dijkstraTagFor(top.prototype());
     switch (refusal) {
       case DIRECT_DEPOSITS_NOT_SUPPORTED -> {
         List<DirectDeposits.Entry> entries =
@@ -1629,9 +1644,10 @@ public final class DijkstraPhase2 {
                 RequiredTopLevelGuards.Entry::credential, Credential.LEDGER_ORDER));
         w.writeArrayHeader(2).writeUInt(tag);
         // Phase 2 already requires a W42 transaction prototype (requireW41). The W41 map is the
-        // bytes while this process has not armed W42. cardano-ledger 9df9f98c Dijkstra/TxInfo.hs
-        // encodes this summand (23 below W51A, 24 from it, #6382) as NonEmptySet (Credential
-        // Guard): the V1–V3 refusal drops the datum
+        // bytes while this process has not armed W42 (the mempool W41 pin decodes at W42, so the
+        // payload SHAPE follows the armed pin, unlike the tag above). cardano-ledger 9df9f98c
+        // Dijkstra/TxInfo.hs encodes this summand (23 below W51A, 24 from it, #6382) as
+        // NonEmptySet (Credential Guard): the V1–V3 refusal drops the datum
         // (NES.fromSet $ Map.keysSet). The set is tag 258 plus the array, script credential first.
         if (LeiosPrototype.active().atLeast(LeiosPrototype.W42)) {
           w.writeTag(SET_TAG);
@@ -1730,8 +1746,13 @@ public final class DijkstraPhase2 {
       case SCRIPT_HASH_NOT_FOUND_FOR_PURPOSE -> {
         long[] ptr = parsePointer(detailAfterColon(e.getMessage()));
         // Tag 24 below W51A, 25 from it: #6382 inserted StartingAccountBalanceIntervalsNotSupported
-        // at 22 and shifted every following summand by one.
-        int scriptHashTag = LeiosPrototype.active().atLeast(LeiosPrototype.W51A) ? 25 : 24;
+        // at 22 and shifted every following summand by one. The LEVEL's own generation decides
+        // (level.body().prototype()), never the armed global.
+        int scriptHashTag =
+            level != null
+                    && level.body().prototype().atLeast(LeiosPrototype.W51A)
+                ? 25
+                : 24;
         yield new CborWriter()
             .writeArrayHeader(2)
             .writeUInt(scriptHashTag)

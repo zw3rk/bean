@@ -31,8 +31,10 @@ import com.zw3rk.bean.ledger.conway.PoolParameters;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.PoolRegistration;
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.TxStakeCerts;
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
+import java.math.BigInteger;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -141,6 +143,97 @@ final class Regression_w51a_replay_drops_retired_pool_votes {
     assertFalse(votes.containsKey(DYING_VOTER), "its vote is pruned at the boundary (#6379)");
     assertEquals(Governance.Vote.NO, votes.get(LIVE_VOTER), "the active pool keeps its vote");
     assertEquals(Governance.Vote.ABSTAIN, votes.get(DREP_VOTER), "DRep votes are untouched");
+  }
+
+  /** PV 10 with SPO hard-fork threshold 1/2 and every DRep threshold 0 (31-field array). */
+  private static byte[] pparamsSpoThresholdHalf() {
+    CborWriter w = new CborWriter().writeArrayHeader(31);
+    for (int i = 0; i < 31; i++) {
+      if (i == 12) {
+        w.writeArrayHeader(2).writeUInt(10).writeUInt(0);
+      } else if (i == 22) {
+        w.writeArrayHeader(5);
+        for (int k = 0; k < 5; k++) {
+          w.writeTag(30).writeArrayHeader(2).writeUInt(k == 3 ? 1 : 0).writeUInt(k == 3 ? 2 : 1);
+        }
+      } else if (i == 23) {
+        w.writeArrayHeader(10);
+        for (int k = 0; k < 10; k++) {
+          w.writeTag(30).writeArrayHeader(2).writeUInt(0).writeUInt(1);
+        }
+      } else {
+        w.writeUInt(i);
+      }
+    }
+    return w.toByteArray();
+  }
+
+  /**
+   * (+) First-boundary fallback ordering (senior-review P1 #6): when no frozen proposal set exists
+   * for {@code epoch - 1}, {@code runEnactment} tallies the live tracker — so the drop must land
+   * AFTER it: DYING's vote (the only SPO yes, threshold 1/2, all its stake) still enacts the
+   * HardForkInitiation for epoch 301, while DYING's vote on the other action is excluded from the
+   * post-boundary (frozen) state.
+   */
+  @Test
+  void theFirstBoundaryFallbackStillCountsTheRetiringPoolsVoteForEnactment() {
+    // HF action (DYING yes) + a second InfoAction also carrying DYING's vote.
+    Governance.GovActionId hf = ACTION;
+    Governance.GovActionId other = new Governance.GovActionId(filled(32, 0x02), 0);
+    byte[] rewardAccount = new byte[29];
+    rewardAccount[0] = (byte) 0xE1;
+    System.arraycopy(filled(28, 0xA1), 0, rewardAccount, 1, 28);
+    Map<Governance.GovActionId, Governance.ProposalProcedure> tabled = new LinkedHashMap<>();
+    tabled.put(
+        hf,
+        new Governance.ProposalProcedure(
+            100_000L,
+            rewardAccount,
+            new Governance.GovAction.HardForkInitiation(
+                Optional.empty(), new Governance.ProtocolVersion(11L, BigInteger.ZERO)),
+            Optional.empty()));
+    tabled.put(
+        other,
+        new Governance.ProposalProcedure(
+            100_000L, rewardAccount, new Governance.GovAction.InfoAction(), Optional.empty()));
+    GovState gov =
+        GovState.seeded(
+            tabled,
+            Map.of(
+                hf, Map.of(DYING_VOTER, Governance.Vote.YES),
+                other, Map.of(DYING_VOTER, Governance.Vote.YES)));
+    GovernanceTracker tracker = new GovernanceTracker(gov, VoteDelegationState.EMPTY);
+
+    LedgerState state = state(LeiosPrototype.W51A);
+    // The replay's expiry input reads the ledger's tracked deposits: seed both proposals with a
+    // far-future expiry, or the seeded tracker entries would read as expired at epoch 0.
+    state.seedProposalDeposits(tabled, Map.of(hf, 330L, other, 330L));
+    // DYING holds all the set-snapshot stake (one staker delegated to it), in every mark.
+    StakeSnapshot staked =
+        new StakeSnapshot(
+            Map.of(key(0xA1), 1_000L),
+            Map.of(key(0xA1), DYING),
+            Map.of(DYING_HEX, filled(32, 0xEB)));
+    state.seedSnapshots(staked, staked, staked, 300L);
+
+    GenesisStakingReplay replay =
+        new GenesisStakingReplay(state, tracker, EpochSchedule.fromGenesis(EPOCH_LENGTH));
+    replay.enableRatify(pparamsSpoThresholdHalf(), Map.of(), Ratio.ZERO, 30L, 0L);
+
+    replay.advanceEpochTo(301L * EPOCH_LENGTH);
+
+    assertEquals(301L, state.currentEpoch());
+    assertFalse(state.isPoolRegistered(DYING_HEX), "POOLREAP reaped DYING at 301");
+    assertTrue(
+        replay.lastCandidate() != null && replay.lastCandidate().enactedIds().contains(hf),
+        "the fallback tally still counts DYING's vote for epoch 301's enactment: "
+            + (replay.lastCandidate() == null ? null : replay.lastCandidate().enactedIds()));
+    assertFalse(
+        tracker.govState().votesFor(other).containsKey(DYING_VOTER),
+        "and the vote is excluded from the post-boundary frozen state");
+    assertTrue(
+        tracker.govState().tabledProposals().containsKey(other),
+        "the unenacted action stays tabled, minus the retired pool's vote");
   }
 
   /**

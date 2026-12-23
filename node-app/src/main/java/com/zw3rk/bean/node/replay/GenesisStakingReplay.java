@@ -680,16 +680,17 @@ public final class GenesisStakingReplay {
         // no-reward rotation (snapshots only)
         ledgerState.tickEpoch(null, Map.of(), List.of(), dijkstraEpochRule);
       }
-      // #6379 (W51A): Dijkstra POOLREAP drops the retiring pools' stake-pool votes from every
-      // proposal. The tick just recorded them (Dijkstra rule only); drop them from the live
-      // tracker now, beside the tick, so the frozenProposals snapshot below — the set the NEXT
-      // boundary ratifies by — never carries a retired pool's vote. The priors land in the
-      // tracker's pending undo delta and seal with the crossing block's checkpoint.
-      dropRetiredPoolVotesAtBoundary();
       applyPreConwayUpdatesAt(ledgerState.currentEpoch());
       if (servedPParams != null && ledgerState.currentEpoch() >= firstRatifyEpoch) {
         runEnactment(ledgerState.currentEpoch());
       }
+      // #6379 (W51A): Dijkstra POOLREAP drops the retiring pools' stake-pool votes from every
+      // proposal. AFTER runEnactment (which tallies the epoch just ended — on the first boundary
+      // after seeding its fallback reads the LIVE tracker, whose retiring-pool vote must still
+      // count for that tally) and immediately before the frozenProposals snapshot below — the set
+      // the NEXT boundary ratifies by — so that snapshot never carries a retired pool's vote. The
+      // priors land in the tracker's pending undo delta and seal with the crossing block.
+      dropRetiredPoolVotesAtBoundary(new LedgerPoint(slot, new byte[32]));
       // LED16-1: freeze the post-boundary proposal/vote set (after runEnactment pruned what this
       // boundary enacted/expired from the live tracker) for the NEXT boundary's RATIFY.
       frozenProposals = governance.govState();
@@ -704,7 +705,7 @@ public final class GenesisStakingReplay {
    * cleans the votes); every other boundary leaves the votes tabled, as the rc-2026w51 and Conway
    * pins do.
    */
-  private void dropRetiredPoolVotesAtBoundary() {
+  private void dropRetiredPoolVotesAtBoundary(LedgerPoint point) {
     if (!ledgerState.leiosPrototype().cleansRetiredStakePoolVotesAtBoundary()) {
       return;
     }
@@ -716,7 +717,7 @@ public final class GenesisStakingReplay {
     for (String hex : reaped) {
       ids.add(HexFormat.of().parseHex(hex));
     }
-    governance.dropRetiredStakePoolVotes(ids);
+    governance.dropRetiredStakePoolVotes(point, ids);
   }
 
   /**

@@ -84,6 +84,9 @@ public final class RatifyDecisionLog {
   /** WS48: the committee hot keys pruned to {@code members} at the boundary {@code point}. */
   private record CommitteePrune(LedgerPoint point, Set<Credential> members) implements Effect {}
 
+  /** #6379: the stake-pool votes of {@code poolIds} pruned at the boundary {@code point}. */
+  private record RetiredPoolVotePrune(LedgerPoint point, List<byte[]> poolIds) implements Effect {}
+
   /** Governance was told to count a dormant epoch ({@link GovernanceTracker#countDormantEpoch}). */
   private record DormantEpoch() implements Effect {}
 
@@ -298,6 +301,25 @@ public final class RatifyDecisionLog {
           List<Effect> into = placeFor(govAt, false);
           if (into != null) {
             into.add(new CommitteePrune(point, Set.copyOf(members == null ? Set.of() : members)));
+          }
+        });
+  }
+
+  /**
+   * #6379: governance, at {@code govAt}, was told to drop the stake-pool votes of {@code poolIds}
+   * at the boundary {@code point} (the pools Dijkstra POOLREAP retired there).
+   */
+  synchronized void govRetiredPoolPrune(
+      LedgerPoint govAt, LedgerPoint point, Collection<byte[]> poolIds) {
+    guarded(
+        () -> {
+          List<Effect> into = placeFor(govAt, false);
+          if (into != null) {
+            List<byte[]> copy = new ArrayList<>();
+            for (byte[] id : poolIds == null ? List.<byte[]>of() : poolIds) {
+              copy.add(id == null ? null : id.clone());
+            }
+            into.add(new RetiredPoolVotePrune(point, List.copyOf(copy)));
           }
         });
   }
@@ -798,6 +820,7 @@ public final class RatifyDecisionLog {
         case Prune p -> gov.pruneRatified(p.point(), p.enacted(), p.expired());
         case GovMajor m -> gov.setProtocolMajor(m.major());
         case CommitteePrune c -> gov.pruneCommitteeHotKeys(c.point(), c.members());
+        case RetiredPoolVotePrune r -> gov.dropRetiredStakePoolVotes(r.point(), r.poolIds());
         case DormantEpoch d -> gov.countDormantEpoch();
       }
     }
