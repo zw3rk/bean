@@ -57,6 +57,13 @@ import org.junit.jupiter.api.Test;
  * <p>Teeth: re-arm {@code ZERO_OR_EXACT_DRAIN} for W51 in {@code LedgerValidator.withdrawalRule}
  * (or in the hierarchy rule) and the W51 zero-withdrawal refusal fails; widen legacy mode to any
  * amount up to the balance and the partial-withdrawal refusal fails.
+ *
+ * <p><b>W51A (cardano-node 11.3.0).</b> The drop-in replacement's pin contains #6362, so the same
+ * transaction under {@link LeiosPrototype#W51A} takes {@code ZERO_OR_EXACT_DRAIN}: a zero
+ * withdrawal from a registered account passes whatever its balance (positive or zero) and leaves
+ * the balance unchanged, a partial non-zero withdrawal is still {@code IncompleteWithdrawals}, and
+ * an unregistered account is still {@code WithdrawalsMissingAccounts}. The W51 tests above stay as
+ * the pin regression: W51 remains the rc-2026w51 rules.
  */
 final class Cip0159WithdrawalW51Test {
 
@@ -158,8 +165,7 @@ final class Cip0159WithdrawalW51Test {
         ValidationException.class, () -> validator.validate(decode(tx, LeiosPrototype.W51)));
 
     byte[] drainInput = filled(32, 0xB7);
-    byte[] drainTx =
-        legacyTx(drainInput, BALANCE);
+    byte[] drainTx = legacyTx(drainInput, BALANCE);
     DijkstraLedgerValidator drainValidator = legacyValidator(fundedUtxo(drainInput), BALANCE);
     RewardAccountView.Overlay drainPass =
         LedgerValidator.openAccountsPass(
@@ -170,6 +176,104 @@ final class Cip0159WithdrawalW51Test {
 
     assertDoesNotThrow(() -> drainValidator.validate(decode(drainTx, LeiosPrototype.W51)));
     assertEquals(0L, drainPass.balanceOf(SCRIPT_ACCOUNT), "a full withdrawal drains to 0");
+  }
+
+  /**
+   * (+) W51A: the identical zero withdrawal now passes — CIP-0159 (#6362) is in the 11.3.0 pin, and
+   * a zero top-level withdrawal is allowed whatever the account balance.
+   */
+  @Test
+  void w51aAcceptsAZeroWithdrawalFromALegacyTransaction() {
+    byte[] input = filled(32, 0xC1);
+    byte[] tx = legacyTx(input, 0L);
+    assertDoesNotThrow(
+        () -> legacyValidator(fundedUtxo(input), BALANCE).validate(decode(tx, LeiosPrototype.W51A)),
+        "ZERO_OR_EXACT_DRAIN: declared 0 against a positive balance is a no-op");
+  }
+
+  /** (+) W51A: a zero withdrawal from a zero-balance registered account passes too. */
+  @Test
+  void w51aAcceptsAZeroWithdrawalFromAZeroBalanceAccount() {
+    byte[] input = filled(32, 0xC2);
+    byte[] tx = legacyTx(input, 0L);
+    assertDoesNotThrow(
+        () -> legacyValidator(fundedUtxo(input), 0L).validate(decode(tx, LeiosPrototype.W51A)));
+  }
+
+  /**
+   * (−) W51A: a partial non-zero withdrawal is still refused — only zero or the exact drain pass.
+   */
+  @Test
+  void w51aRejectsAPartialWithdrawalFromALegacyTransaction() {
+    byte[] input = filled(32, 0xC3);
+    byte[] tx =
+        withdrawalTx(input, scriptRewardAccount(V3.scriptHash()), PARTIAL, List.of(V3), List.of());
+    ValidationException refused =
+        assertThrows(
+            ValidationException.class,
+            () ->
+                legacyValidator(fundedUtxo(input), BALANCE)
+                    .validate(decode(tx, LeiosPrototype.W51A)));
+    assertInstanceOf(
+        ConwayApplyTxErr.IncompleteWithdrawals.class, refused.structuredError().orElseThrow());
+  }
+
+  /**
+   * (−) W51A: an overdrawn withdrawal fails as EXACT_DRAIN's mismatch does, never as up-to-balance.
+   */
+  @Test
+  void w51aRejectsAnOverdrawingWithdrawalFromALegacyTransaction() {
+    byte[] input = filled(32, 0xC4);
+    byte[] tx =
+        withdrawalTx(
+            input, scriptRewardAccount(V3.scriptHash()), BALANCE + 1, List.of(V3), List.of());
+    ValidationException refused =
+        assertThrows(
+            ValidationException.class,
+            () ->
+                legacyValidator(fundedUtxo(input), BALANCE)
+                    .validate(decode(tx, LeiosPrototype.W51A)));
+    assertInstanceOf(
+        ConwayApplyTxErr.IncompleteWithdrawals.class, refused.structuredError().orElseThrow());
+  }
+
+  /**
+   * (−) W51A: a zero withdrawal from an unregistered account is still a missing-account failure.
+   */
+  @Test
+  void w51aRejectsAZeroWithdrawalFromAnUnregisteredAccount() {
+    byte[] input = filled(32, 0xC5);
+    byte[] tx = legacyTx(input, 0L);
+    ValidationException refused =
+        assertThrows(
+            ValidationException.class,
+            () ->
+                validator(fundedUtxo(input), registeredAccounts(Map.of()))
+                    .validate(decode(tx, LeiosPrototype.W51A)));
+    assertInstanceOf(
+        ConwayApplyTxErr.WithdrawalsMissingAccounts.class,
+        refused.structuredError().orElseThrow(),
+        refused.getMessage());
+  }
+
+  /**
+   * (+) Application: under W51A the pass overlay admits the zero withdrawal and the account keeps
+   * its balance (a zero withdrawal is a no-op, unlike the W51 refusal above).
+   */
+  @Test
+  void thePassOverlayKeepsTheBalanceAfterAZeroWithdrawalUnderW51a() {
+    byte[] input = filled(32, 0xC6);
+    byte[] tx = legacyTx(input, 0L);
+    DijkstraLedgerValidator validator = legacyValidator(fundedUtxo(input), BALANCE);
+    RewardAccountView.Overlay pass =
+        LedgerValidator.openAccountsPass(
+            registeredAccounts(Map.of(SCRIPT_ACCOUNT, BALANCE)),
+            List.of(DijkstraLedgerValidator.conwayProjection(decode(tx, LeiosPrototype.W51A))));
+    pass.setWithdrawalPrototype(LeiosPrototype.W51A);
+    validator.pinAccounts(pass);
+
+    assertDoesNotThrow(() -> validator.validate(decode(tx, LeiosPrototype.W51A)));
+    assertEquals(BALANCE, pass.balanceOf(SCRIPT_ACCOUNT), "a zero withdrawal leaves the balance");
   }
 
   /** A standalone legacy (V3 witness script, script reward account) withdrawal transaction. */

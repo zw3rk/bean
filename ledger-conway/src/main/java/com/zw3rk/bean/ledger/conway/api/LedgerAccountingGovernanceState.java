@@ -977,6 +977,20 @@ final class LedgerAccountingGovernanceState {
     RatifyLoop.Outcome outcome = plan.outcome();
     java.util.LinkedHashSet<GovActionId> removed = plan.removed();
     GovState nextGov = govState.removeProposals(removed);
+    // #6379 (W51A): Dijkstra POOLREAP drops the retiring pools' stake-pool votes from every
+    // proposal (gasStakePoolVotes without the retiring ids). The ledger's tick this boundary ran
+    // recorded the pools it reaped in lastReapedPoolIds; a pool reaped under the Conway rule
+    // records nothing, matching upstream's Dijkstra-only PoolReap instance.
+    if (ledger.leiosPrototype().atLeast(com.zw3rk.bean.ledger.conway.LeiosPrototype.W51A)) {
+      java.util.Set<String> reaped = ledger.lastReapedPoolIds();
+      if (!reaped.isEmpty()) {
+        java.util.List<byte[]> reapedIds = new java.util.ArrayList<>(reaped.size());
+        for (String hex : reaped) {
+          reapedIds.add(java.util.HexFormat.of().parseHex(hex));
+        }
+        nextGov = nextGov.withoutStakePoolVotes(reapedIds);
+      }
+    }
     Map<GovActionId, Long> nextProposalExpiry = new LinkedHashMap<>(proposalExpiry);
     removed.forEach(nextProposalExpiry::remove);
     // T7: an epoch boundary that keeps no proposal to vote on counts one dormant epoch, and the
@@ -1323,8 +1337,7 @@ final class LedgerAccountingGovernanceState {
     // Gate 2: at arity 18 the 17th element is either the snapshot verdict or the null the
     // encoder writes when no verdict is held (major type 7); anything else was never written.
     SnapshotGovStateLoader.DecodedRatifyState ratify;
-    if (arity == TOP_ARITY + 2
-        || (arity == TOP_ARITY + 3 && reader.peekMajorType() != 7)) {
+    if (arity == TOP_ARITY + 2 || (arity == TOP_ARITY + 3 && reader.peekMajorType() != 7)) {
       ratify = readSnapshotRatify(reader);
     } else {
       if (arity == TOP_ARITY + 3) {
@@ -1609,18 +1622,19 @@ final class LedgerAccountingGovernanceState {
     return Long.compareUnsigned(epoch, termEpoch) <= 0;
   }
 
-  CommitteeState committeeState(
-      Map<Credential, Member> seats, long epoch, long minimumSize) {
+  CommitteeState committeeState(Map<Credential, Member> seats, long epoch, long minimumSize) {
     List<CommitteeMember> members = new ArrayList<>(seats.size());
     long active = 0L;
     // L5: the seats are an immutable hash map (Map.copyOf), whose iteration order differs from one
     // JVM run to the next. They are listed in the ledger's Map Credential order (a script before a
-    // key hash, then the hash bytes), so the committee a RATIFY tally sees is the same list on every
+    // key hash, then the hash bytes), so the committee a RATIFY tally sees is the same list on
+    // every
     // run and on every insertion order.
-    for (Member member : seats.entrySet().stream()
-        .sorted(Map.Entry.comparingByKey(Credential.LEDGER_ORDER))
-        .map(Map.Entry::getValue)
-        .toList()) {
+    for (Member member :
+        seats.entrySet().stream()
+            .sorted(Map.Entry.comparingByKey(Credential.LEDGER_ORDER))
+            .map(Map.Entry::getValue)
+            .toList()) {
       boolean counts =
           committeePresent
               && !member.resigned()
@@ -2032,8 +2046,7 @@ final class LedgerAccountingGovernanceState {
   }
 
   /** Gate 2: resignation anchors in credential order: {@code [[cold, anchorBytes]*]}. */
-  private static void writeResignationAnchors(
-      CborWriter writer, Map<Credential, byte[]> anchors) {
+  private static void writeResignationAnchors(CborWriter writer, Map<Credential, byte[]> anchors) {
     List<Credential> colds = new ArrayList<>(anchors.keySet());
     colds.sort(CREDENTIAL_ORDER);
     writer.writeArrayHeader(colds.size());

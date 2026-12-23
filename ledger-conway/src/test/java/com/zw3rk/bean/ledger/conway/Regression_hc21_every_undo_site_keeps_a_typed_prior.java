@@ -27,7 +27,6 @@ import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
@@ -76,8 +75,7 @@ final class Regression_hc21_every_undo_site_keeps_a_typed_prior {
       for (Path f : files.filter(p -> p.toString().endsWith(".java")).toList()) {
         String text = Files.readString(f);
         String name = f.getFileName().toString();
-        if (text.contains("enableJournal")
-            && !name.startsWith("Regression_hc21_every_undo_site")) {
+        if (text.contains("enableJournal") && !name.startsWith("Regression_hc21_every_undo_site")) {
           String rel = root.relativize(f).toString();
           out.add(rel.substring(0, rel.length() - ".java".length()).replace('/', '.'));
         }
@@ -149,13 +147,16 @@ final class Regression_hc21_every_undo_site_keeps_a_typed_prior {
   @Timeout(1200)
   void everyUndoSiteIsReachedAndEveryPinReadsItsRecordedState() throws IOException {
     Set<String> expected = sourceSites();
-    // DEBUG-EPOCHSTATE gate 1 adds the two DRep-anchor undo sites (putDRepAnchor, removeDRepAnchor).
-    assertEquals(52, expected.size(), "the undo sites in LedgerState: " + expected);
+    // DEBUG-EPOCHSTATE gate 1 adds the two DRep-anchor undo sites (putDRepAnchor,
+    // removeDRepAnchor);
+    // the W51A retired-pool reap record (#6379) adds one more.
+    assertEquals(53, expected.size(), "the undo sites in LedgerState: " + expected);
     Set<String> seen = ConcurrentHashMap.newKeySet();
     boolean priorCheck = LedgerState.pinSelfCheck;
     LedgerState.pinSelfCheckFailures.clear();
     long checksBefore = LedgerState.pinSelfChecks.get();
-    LedgerState.undoSiteProbe = site -> seen.add("LedgerState.java:" + site.substring(site.indexOf(':') + 1));
+    LedgerState.undoSiteProbe =
+        site -> seen.add("LedgerState.java:" + site.substring(site.indexOf(':') + 1));
     LedgerState.pinSelfCheck = true;
     Launched run;
     try {
@@ -171,14 +172,20 @@ final class Regression_hc21_every_undo_site_keeps_a_typed_prior {
     assertTrue(run.succeeded() > 100, "ran " + run.succeeded());
     long checks = LedgerState.pinSelfChecks.get() - checksBefore;
     System.out.println(
-        "HC21 self-check: " + checks + " pin checks, "
+        "HC21 self-check: "
+            + checks
+            + " pin checks, "
             + LedgerState.pinSelfCheckInvalidations.get()
             + " histories forgotten after a mutation outside a block frame");
     Set<String> missing = new TreeSet<>(expected);
     missing.removeAll(seen);
     assertTrue(
         missing.isEmpty(),
-        "undo sites no pin verified in a journaled test: " + missing + " (pin checks " + checks + ")");
+        "undo sites no pin verified in a journaled test: "
+            + missing
+            + " (pin checks "
+            + checks
+            + ")");
     assertTrue(checks >= 100, "pin checks ran: " + checks);
   }
 }

@@ -258,10 +258,7 @@ final class Hc21UndoSiteScenarios {
         block(s, point(21), () -> s.applyStakeCerts(certs(poolRetireCert(pool, 9L))));
     LedgerState.Pin atRegistered = s.pinAt(point(20)).orElseThrow();
     LedgerState.Pin atRetiring = s.pinAt(point(21)).orElseThrow();
-    block(
-        s,
-        point(22),
-        () -> s.applyStakeCerts(certs(poolRegCert(pool, filled(32, 0x01), 400L))));
+    block(s, point(22), () -> s.applyStakeCerts(certs(poolRegCert(pool, filled(32, 0x01), 400L))));
     assertTrue(s.snapshot().pendingRetirements().isEmpty(), "the re-registration cancelled it");
     assertPinned(s, atRegistered, registered);
     assertPinned(s, atRetiring, retiring);
@@ -278,8 +275,7 @@ final class Hc21UndoSiteScenarios {
     s.enableJournal(16);
     PoolParameters withKey =
         new PoolParameters(1_000L, 340L, Ratio.of(1, 50), key(0x95), List.of())
-            .withLeiosKey(
-                Optional.of(PoolParameters.encodeLeiosKey(filled(96, 1), filled(48, 1))));
+            .withLeiosKey(Optional.of(PoolParameters.encodeLeiosKey(filled(96, 1), filled(48, 1))));
     block(s, point(30), () -> registerParams(s, pool, withKey));
     block(s, point(31), s::tickEpoch);
     List<Object> stamped = block(s, point(32), s::tickEpoch);
@@ -289,6 +285,33 @@ final class Hc21UndoSiteScenarios {
     block(s, point(34), s::tickEpoch);
     assertTrue(s.w42BlsStamp(poolHex).isEmpty(), "the keyless re-registration cleared it");
     assertPinned(s, atStamped, stamped);
+  }
+
+  /**
+   * The W51A reap record (#6379): a Dijkstra-rule tick that reaps a retiring pool records the
+   * reaped set journaled, so the governance fold beside the tick can drop its stake-pool votes —
+   * and a rollback across the boundary restores the prior (empty) set with the pool.
+   */
+  @Test
+  void aReapedPoolIsRecordedForTheGovernanceFoldAndRestoredOnRollback() {
+    byte[] pool = filled(28, 0xD5);
+    String poolHex = java.util.HexFormat.of().formatHex(pool);
+    LedgerState s = new LedgerState();
+    s.setLeiosPrototype(LeiosPrototype.W42);
+    StakeSnapshot empty = new StakeSnapshot(Map.of(), Map.of());
+    s.seedSnapshots(empty, empty, empty, 300L);
+    s.enableJournal(16);
+    block(s, point(40), () -> s.applyStakeCerts(certs(poolRegCert(pool, filled(32, 0x02), 340L))));
+    List<Object> retiring =
+        block(s, point(41), () -> s.applyStakeCerts(certs(poolRetireCert(pool, 301L))));
+    LedgerState.Pin atRetiring = s.pinAt(point(41)).orElseThrow();
+    block(s, point(42), s::tickEpoch); // 300 -> 301: POOLREAP reaps the pool
+    assertEquals(java.util.Set.of(poolHex), s.lastReapedPoolIds(), "the reap is recorded");
+    assertPinned(s, atRetiring, retiring);
+    s.rollbackTo(point(41));
+    assertEquals(
+        java.util.Set.of(), s.lastReapedPoolIds(), "the undo record restores the prior set");
+    assertTrue(s.isPoolRegistered(poolHex), "and the pool itself is back");
   }
 
   private static void registerParams(LedgerState s, byte[] pool, PoolParameters params) {

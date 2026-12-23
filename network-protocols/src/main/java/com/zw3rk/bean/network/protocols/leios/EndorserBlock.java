@@ -137,6 +137,18 @@ public record EndorserBlock(List<TxRef> references) {
       throw new com.zw3rk.bean.cbor.CborException(
           "indefinite-length EB transaction_references map is not supported");
     }
+    // #6365 (W51A): upstream's DijkstraEbReferencesRaw decoder refuses more than maxBound ::
+    // Word16 references with its own message; bean's decoded-resource ceiling below stays in
+    // force for counts under it. The generation switch rides TxPartGrammar (cbor): this module
+    // sits below the one that owns the generation enum, exactly like the #6326 switch.
+    if (pairs > com.zw3rk.bean.cbor.TxPartGrammar.MAX_TXS_PER_BLOCK
+        && com.zw3rk.bean.cbor.TxPartGrammar.word16TxCapArmed()) {
+      throw new com.zw3rk.bean.cbor.CborException(
+          "Number of transactions "
+              + pairs
+              + " exceeded "
+              + com.zw3rk.bean.cbor.TxPartGrammar.MAX_TXS_PER_BLOCK);
+    }
     if (pairs > MAX_REFERENCES) {
       throw new com.zw3rk.bean.cbor.CborException(
           "EB transaction reference limit exceeded: " + pairs + " > " + MAX_REFERENCES);

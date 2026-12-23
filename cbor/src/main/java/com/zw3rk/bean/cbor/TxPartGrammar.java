@@ -199,6 +199,34 @@ public final class TxPartGrammar {
   }
 
   /**
+   * {@code maxBound :: Word16}: the most transactions a Dijkstra block body or EB may carry
+   * (cardano-ledger #6365; {@code TxIx} is a {@code Word16}). Lives here, with the other
+   * generation-armed decoder switches, because {@code network-protocols} (the {@code
+   * DijkstraEbReferences} decoder) sits below the module that owns the generation enum.
+   */
+  public static final int MAX_TXS_PER_BLOCK = 65_535;
+
+  /**
+   * The #6365 rule: the Dijkstra block-body / EB-references decoders refuse more than {@link
+   * #MAX_TXS_PER_BLOCK} transactions. {@code LeiosPrototype.arm} sets it from {@code W51A} on, once
+   * per process, like {@link #useDefiniteStringsAtEveryVersion}; below W51A the rc-2026w51 pin
+   * decodes any count the surrounding size limits admit.
+   */
+  private static volatile boolean word16TxCapArmed;
+
+  /**
+   * Arm (or disarm) the #6365 Word16 transaction-count cap. Called by {@code LeiosPrototype.arm}.
+   */
+  public static void useWord16TxCap(boolean armed) {
+    word16TxCapArmed = armed;
+  }
+
+  /** Whether the #6365 cap is armed in this process. */
+  public static boolean word16TxCapArmed() {
+    return word16TxCapArmed;
+  }
+
+  /**
    * Whether a typed byte or text string read at {@code decoderVersion} must be definite-length:
    * always below 12, and from 12 when {@link #useDefiniteStringsAtEveryVersion} armed #6326. A
    * negative version (the {@link #normalize} walk) never refuses.

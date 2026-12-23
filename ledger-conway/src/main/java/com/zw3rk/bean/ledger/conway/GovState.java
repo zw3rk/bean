@@ -496,6 +496,68 @@ public final class GovState {
     return ids;
   }
 
+  /**
+   * This state without the votes the stake pools {@code poolIds} (key hashes) cast on any tabled
+   * action: what Dijkstra's POOLREAP does for the pools retiring at the epoch boundary
+   * (cardano-ledger #6379, {@code Dijkstra/Rules/PoolReap.hs} {@code poolReapTransition}: {@code
+   * gasStakePoolVotes} without the retiring pool ids, applied to every proposal). A pool that
+   * retires and later re-registers starts with no vote. DRep and committee votes are other maps
+   * upstream and stay here. Returns {@code this} when no vote is removed.
+   */
+  public GovState withoutStakePoolVotes(java.util.Collection<byte[]> poolIds) {
+    if (poolIds.isEmpty() || votes.isEmpty()) {
+      return this;
+    }
+    java.util.List<Voter> voters = stakePoolVoters(poolIds);
+    Map<GovActionId, VoteTable> newVotes = null;
+    for (Map.Entry<GovActionId, VoteTable> entry : votes.entrySet()) {
+      VoteTable table = entry.getValue();
+      if (!votedByAny(table, voters)) {
+        continue; // this action's table is shared with the receiver, untouched
+      }
+      Map<Voter, Vote> left = table.toMap();
+      voters.forEach(left::remove);
+      if (newVotes == null) {
+        newVotes = new LinkedHashMap<>(votes);
+      }
+      if (left.isEmpty()) {
+        newVotes.remove(entry.getKey());
+      } else {
+        newVotes.put(entry.getKey(), VoteTable.flat(left));
+      }
+    }
+    return newVotes == null ? this : new GovState(tabled, newVotes, proposalMeta, drepActivity);
+  }
+
+  /**
+   * The actions on which one of the stake pools {@code poolIds} has a vote: exactly the actions
+   * whose votes {@link #withoutStakePoolVotes} changes, in this state's order. A fold that keeps an
+   * undo record reads this before it removes the votes (the {@link #actionsWithDRepVotes} twin).
+   */
+  public java.util.Set<GovActionId> actionsWithStakePoolVotes(
+      java.util.Collection<byte[]> poolIds) {
+    if (poolIds.isEmpty() || votes.isEmpty()) {
+      return java.util.Set.of();
+    }
+    java.util.List<Voter> voters = stakePoolVoters(poolIds);
+    java.util.Set<GovActionId> ids = new java.util.LinkedHashSet<>();
+    for (Map.Entry<GovActionId, VoteTable> entry : votes.entrySet()) {
+      if (votedByAny(entry.getValue(), voters)) {
+        ids.add(entry.getKey());
+      }
+    }
+    return ids;
+  }
+
+  /** The voters the stake-pool key hashes {@code poolIds} vote as (role {@code POOL_KEY}). */
+  private static java.util.List<Voter> stakePoolVoters(java.util.Collection<byte[]> poolIds) {
+    java.util.List<Voter> voters = new java.util.ArrayList<>(poolIds.size());
+    for (byte[] poolId : poolIds) {
+      voters.add(new Voter(Governance.Role.POOL_KEY, poolId));
+    }
+    return voters;
+  }
+
   /** The voters the DRep credentials {@code dreps} vote as: a key or a script DRep each. */
   private static java.util.List<Voter> dRepVoters(java.util.Collection<Credential> dreps) {
     java.util.List<Voter> voters = new java.util.ArrayList<>(dreps.size());

@@ -719,6 +719,15 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
     // when the length is indefinite.
     long txCount = r.readArrayHeader(); // [*transaction]; -1 ⇒ indefinite-length
     boolean txIndefinite = txCount < 0;
+    // #6365 (W51A): upstream's DijkstraBlockBodyRaw decoder refuses more than maxBound :: Word16
+    // transactions with its own message; bean's decoded-item resource limit below stays in force
+    // for counts under it.
+    if (!txIndefinite
+        && LeiosPrototype.active().capsTransactionsPerBlockAtWord16Max()
+        && txCount > LeiosPrototype.MAX_TXS_PER_BLOCK) {
+      throw new IllegalStateException(
+          "Number of transactions " + txCount + " exceeded " + LeiosPrototype.MAX_TXS_PER_BLOCK);
+    }
     if (!txIndefinite && txCount > MAX_NON_SEGREGATED_TRANSACTIONS) {
       throw new IllegalStateException(
           "Dijkstra transaction count "

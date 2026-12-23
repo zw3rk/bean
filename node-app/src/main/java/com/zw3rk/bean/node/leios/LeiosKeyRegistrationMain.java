@@ -135,15 +135,15 @@ public final class LeiosKeyRegistrationMain {
         }
         case "--prototype" -> {
           if (++i >= args.length) {
-            return usage(err, "--prototype needs w42|w49|w51");
+            return usage(err, "--prototype needs w42|w49|w51|w51a");
           }
           try {
             explicitPrototype = LeiosPrototype.resolveOverride(args[i]).orElse(null);
           } catch (IllegalArgumentException bad) {
-            return usage(err, "--prototype must be w42|w49|w51, got " + args[i]);
+            return usage(err, "--prototype must be w42|w49|w51|w51a, got " + args[i]);
           }
           if (explicitPrototype == null) {
-            return usage(err, "--prototype must be w42|w49|w51, got a blank value");
+            return usage(err, "--prototype must be w42|w49|w51|w51a, got a blank value");
           }
         }
         case "--dijkstra-genesis" -> {
@@ -374,6 +374,10 @@ public final class LeiosKeyRegistrationMain {
     }
     if (explicitPrototype == LeiosPrototype.W51 && fromGenesis == LeiosPrototype.W49) {
       return LeiosPrototype.W51; // the owner's explicit force on a W49 key set (reconcile)
+    }
+    if (explicitPrototype == LeiosPrototype.W51A
+        && (fromGenesis == LeiosPrototype.W49 || fromGenesis == LeiosPrototype.W51)) {
+      return LeiosPrototype.W51A; // the explicit 11.3.0 force (reconcile)
     }
     if (explicitPrototype != null && fromGenesis != null && explicitPrototype != fromGenesis) {
       throw new IllegalArgumentException(

@@ -281,6 +281,16 @@ public final class LedgerState implements RewardAccountView {
   private Map<String, Long> pendingRetirements = new HashMap<>();
 
   /**
+   * The pools the most recent Dijkstra-rule boundary's POOLREAP retired (pool id hexes), recorded
+   * by {@link #reapRetiredPools} under the Dijkstra epoch rule and restored by its undo record on
+   * rollback across that boundary. The governance fold reads it after the tick — the boundary's
+   * other half lives outside this state — to drop the retired pools' stake-pool votes (#6379, see
+   * {@link LeiosPrototype#cleansRetiredStakePoolVotesAtBoundary()}). Empty before the first such
+   * boundary and untouched by a Conway-rule boundary.
+   */
+  private java.util.Set<String> lastReapedPools = java.util.Set.of();
+
+  /**
    * Re-registrations not yet activated: pool id (hex) → the parameters POOLREAP copies onto the
    * live pool (upstream {@code psFutureStakePoolParams}). Seeded from the snapshot's {@code
    * PState}, and written by every followed re-registration of an already-registered pool, the
@@ -2064,6 +2074,14 @@ public final class LedgerState implements RewardAccountView {
     // network is Conway-era for its first epochs (magic-164: epochs 0-3).
     boolean splitActivation = dijkstraEpochRule && leiosPrototype().atLeast(LeiosPrototype.W49);
     activateFutureStakePools(newEpoch, splitActivation ? Set.copyOf(due) : null);
+    if (dijkstraEpochRule) {
+      // #6379: hand the retired set to the governance fold that runs beside this tick. Journaled
+      // like every other boundary effect, so a reorg across the boundary restores the prior set
+      // (and with it, the votes the fold dropped).
+      java.util.Set<String> priorReaped = lastReapedPools;
+      recordUndo(() -> lastReapedPools = priorReaped);
+      lastReapedPools = Set.copyOf(due);
+    }
     for (String hex : due) {
       recordPoolPrior(hex);
       for (JField f :
@@ -3390,6 +3408,14 @@ public final class LedgerState implements RewardAccountView {
    */
   public java.util.Map<String, Long> pendingRetirements() {
     return new java.util.HashMap<>(pendingRetirements);
+  }
+
+  /**
+   * The pools (id hexes) the most recent Dijkstra-rule boundary's POOLREAP retired; see the field.
+   * The governance fold consumes it at that boundary (#6379) and it is otherwise inert.
+   */
+  public java.util.Set<String> lastReapedPoolIds() {
+    return lastReapedPools;
   }
 
   /**
@@ -6299,9 +6325,7 @@ public final class LedgerState implements RewardAccountView {
         w42BlsStampsForSnapshot(),
         Map.copyOf(stakePointers),
         pointerStakeActive,
-        stakeDRep.isEmpty() && drepDelegators.isEmpty()
-            ? Optional.empty()
-            : Optional.of(stakeDRep),
+        stakeDRep.isEmpty() && drepDelegators.isEmpty() ? Optional.empty() : Optional.of(stakeDRep),
         // Shared live arrays are never mutated after storing, so no copy is needed here
         // (same treatment as the deposit maps above); restore() clones on the way back in.
         drepAnchors);
@@ -6368,8 +6392,7 @@ public final class LedgerState implements RewardAccountView {
     snap.registeredPools().forEach((k, v) -> registeredPools.put(k, v.clone()));
     registeredPoolsVersion++;
     delegations.clear();
-    snap.delegations()
-        .forEach((k, v) -> delegations.put(stake.canonicalCredential(k), v.clone()));
+    snap.delegations().forEach((k, v) -> delegations.put(stake.canonicalCredential(k), v.clone()));
     registeredStake.clear();
     snap.registeredStake().forEach(c -> registeredStake.add(stake.canonicalCredential(c)));
     blocksThisEpoch.clear();

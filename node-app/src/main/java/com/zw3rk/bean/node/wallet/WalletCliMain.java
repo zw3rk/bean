@@ -156,7 +156,7 @@ public final class WalletCliMain {
           if (++i >= args.length) {
             throw new FlagSyntaxException("--dijkstra-genesis needs a file");
           }
-          // The key set, lifted to W51 by the sibling shelley-genesis (magic 164, systemStart
+          // The key set, lifted to W51A by the sibling shelley-genesis (magic 164, systemStart
           // >= 2026-12-18), exactly as the node arms it (LeiosPrototype#forGenesis).
           fromGenesis =
               com.zw3rk.bean.node.genesis.DijkstraGenesis.generationOnNetwork(
@@ -164,11 +164,17 @@ public final class WalletCliMain {
         }
         case "--prototype" -> {
           if (++i >= args.length) {
-            throw new FlagSyntaxException("--prototype needs w51, w49 or w42");
+            throw new FlagSyntaxException("--prototype needs w51a, w51, w49 or w42");
           }
           named = args[i].toLowerCase(Locale.ROOT);
-          if (!named.equals("w51") && !named.equals("w49") && !named.equals("w42")) {
-            throw new FlagSyntaxException("--prototype needs w51, w49 or w42");
+          // The accepted spellings are exactly resolveOverride's (w51a/2026w51a/rc-2026w51a and
+          // their kin), so the flag and the -D property cannot drift apart.
+          try {
+            if (LeiosPrototype.resolveOverride(named).isEmpty()) {
+              throw new FlagSyntaxException("--prototype needs w51a, w51, w49 or w42");
+            }
+          } catch (IllegalArgumentException unknown) {
+            throw new FlagSyntaxException("--prototype needs w51a, w51, w49 or w42");
           }
         }
         default -> rest.add(args[i]);
@@ -903,7 +909,7 @@ public final class WalletCliMain {
     err.println(
         "usage: bean-wallet <bls-registration-certificate|pool-registration|"
             + "stake-registration|stake-delegation|pool-registration-transaction|verify> [flags]"
-            + " (global: --dijkstra-genesis FILE | --prototype w51|w49|w42)");
+            + " (global: --dijkstra-genesis FILE | --prototype w51a|w51|w49|w42)");
     return 2;
   }
 

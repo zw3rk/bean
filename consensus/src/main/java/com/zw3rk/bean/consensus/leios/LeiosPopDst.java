@@ -84,7 +84,7 @@ public final class LeiosPopDst {
       // tag: the PoP is still over the COMPRESSED key under the same
       // "BLS_POP_BLS12381G1_XMD:SHA-256_SSWU_RO_POP_" DST
       // (cardano-base Internal.hs popDST, cardano-keys #14). Only the wire sizes move.
-      case W49, W51 -> BlsVote.PopDst.POP_SUITE;
+      case W49, W51, W51A -> BlsVote.PopDst.POP_SUITE;
     };
   }
 }

@@ -511,8 +511,7 @@ public final class GovernanceTracker implements BlockSink {
    * block would change {@code Regression_kenactseed_from_genesis_returns_enacted_deposit}, which is
    * an existing test and is not edited here.
    */
-  private com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader.DecodedRatifyState
-      snapshotRatify;
+  private com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader.DecodedRatifyState snapshotRatify;
 
   /**
    * WS87 (supervisor review 2026-10-02): the snapshot DRep pulser's own epoch + verbatim {@code
@@ -1492,6 +1491,27 @@ public final class GovernanceTracker implements BlockSink {
     govState = govState.withoutDRepVotes(dreps);
   }
 
+  /**
+   * Remove the stake-pool votes of {@code poolIds} from every tabled action ({@link
+   * GovState#withoutStakePoolVotes}): Dijkstra POOLREAP's cleanup for the pools retiring at the
+   * epoch boundary just crossed (cardano-ledger #6379). Called by the boundary wiring beside {@link
+   * #pruneRatified} with the pools {@code LedgerState}'s reap retired at that boundary; the caller
+   * gates it on the generation ({@code W51A}). Reorg-exact like {@link #dropDRepVotes}: each
+   * changed action's votes first enter the open window's undo delta, so a rollback below the
+   * boundary block puts them back.
+   *
+   * @param poolIds the retiring pools' key hashes
+   */
+  public synchronized void dropRetiredStakePoolVotes(java.util.Collection<byte[]> poolIds) {
+    if (poolIds.isEmpty()) {
+      return;
+    }
+    for (Governance.GovActionId id : govState.actionsWithStakePoolVotes(poolIds)) {
+      pendingVotes.computeIfAbsent(id, govState::votesFor);
+    }
+    govState = govState.withoutStakePoolVotes(poolIds);
+  }
+
   /** The undo delta of one batch, captured before the batch is folded. */
   private void recordPendingTouches(
       java.util.List<GovState.TxGov> govs, java.util.List<DelegationCerts.TxDelegations> dels) {
@@ -2186,8 +2206,7 @@ public final class GovernanceTracker implements BlockSink {
       govState = seedGovState;
       delegationState = seedDelegationState;
       committeeHotKeys = new java.util.LinkedHashMap<>(seedCommitteeHotKeys);
-      committeeResignationAnchors =
-          new java.util.LinkedHashMap<>(seedCommitteeResignationAnchors);
+      committeeResignationAnchors = new java.util.LinkedHashMap<>(seedCommitteeResignationAnchors);
       historyFloor = null;
     } else {
       // N11: this is also the branch for a rollback that undoes EVERY retained checkpoint down to
@@ -2741,8 +2760,7 @@ public final class GovernanceTracker implements BlockSink {
    *
    * @param registeredDReps the DReps registered at the tick (the parent's), for σ's migration
    */
-  public record TickMajor(
-      LedgerPoint point, int major, Set<Credential> registeredDReps) {}
+  public record TickMajor(LedgerPoint point, int major, Set<Credential> registeredDReps) {}
 
   /**
    * CN18: the major adopted at {@code point}'s own epoch tick, for σ to apply inside its frame of
@@ -2750,7 +2768,9 @@ public final class GovernanceTracker implements BlockSink {
    */
   public synchronized java.util.Optional<TickMajor> tickMajorFor(LedgerPoint point) {
     TickMajor t = tickMajor;
-    return t != null && t.point().equals(point) ? java.util.Optional.of(t) : java.util.Optional.empty();
+    return t != null && t.point().equals(point)
+        ? java.util.Optional.of(t)
+        : java.util.Optional.empty();
   }
 
   /**

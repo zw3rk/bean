@@ -27,7 +27,7 @@ import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/** The tag-19 key tool reads the respun Musashi config as W51, as the node does. */
+/** The tag-19 key tool reads the respun Musashi config as W51A, as the node does. */
 final class LeiosKeyRegistrationW51Test {
 
   @TempDir Path dir;
@@ -41,23 +41,26 @@ final class LeiosKeyRegistrationW51Test {
     }
   }
 
-  /** (+) The respun genesis with its shelley-genesis is W51; the key set alone is W49. */
+  /** (+) The respun genesis with its shelley-genesis is W51A; the key set alone is W49. */
   @Test
-  void theRespunConfigResolvesW51() throws Exception {
+  void theRespunConfigResolvesW51A() throws Exception {
     Path dijkstra = copy("musashi-w51/dijkstra-genesis.json", "dijkstra-genesis.json");
     Path shelley = copy("musashi-w51/shelley-genesis.json", "shelley-genesis.json");
     assertEquals(
-        LeiosPrototype.W51, LeiosKeyRegistrationMain.resolveGeneration(null, dijkstra, shelley));
+        LeiosPrototype.W51A, LeiosKeyRegistrationMain.resolveGeneration(null, dijkstra, shelley));
     assertEquals(
-        LeiosPrototype.W51,
+        LeiosPrototype.W51A,
         LeiosKeyRegistrationMain.resolveGeneration(null, dijkstra),
         "the sibling shelley-genesis is read when none is named");
     assertEquals(
-        LeiosPrototype.W51,
-        LeiosKeyRegistrationMain.resolveGeneration(LeiosPrototype.W51, dijkstra, shelley));
+        LeiosPrototype.W51A,
+        LeiosKeyRegistrationMain.resolveGeneration(LeiosPrototype.W51A, dijkstra, shelley));
   }
 
-  /** (−) --prototype w49 against the respun config is refused; w51 forces W51 on a W49 genesis. */
+  /**
+   * (−) --prototype w49 or w51 against the respun (W51A) config is refused; w51 forces W51 and w51a
+   * forces W51A on a W49 genesis.
+   */
   @Test
   void anExplicitPrototypeIsReconciled() throws Exception {
     Path dijkstra = copy("musashi-w51/dijkstra-genesis.json", "dijkstra-genesis.json");
@@ -66,10 +69,17 @@ final class LeiosKeyRegistrationW51Test {
     assertThrows(
         IllegalArgumentException.class,
         () -> LeiosKeyRegistrationMain.resolveGeneration(LeiosPrototype.W49, dijkstra, w51));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> LeiosKeyRegistrationMain.resolveGeneration(LeiosPrototype.W51, dijkstra, w51),
+        "w51 would downgrade the respun chain's 11.3.0 pin");
     assertEquals(
         LeiosPrototype.W49, LeiosKeyRegistrationMain.resolveGeneration(null, dijkstra, w49));
     assertEquals(
         LeiosPrototype.W51,
         LeiosKeyRegistrationMain.resolveGeneration(LeiosPrototype.W51, dijkstra, w49));
+    assertEquals(
+        LeiosPrototype.W51A,
+        LeiosKeyRegistrationMain.resolveGeneration(LeiosPrototype.W51A, dijkstra, w49));
   }
 }

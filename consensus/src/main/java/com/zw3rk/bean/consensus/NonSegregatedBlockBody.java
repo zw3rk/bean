@@ -173,6 +173,19 @@ public record NonSegregatedBlockBody(
             "Dijkstra block_body transactions field must be an array");
       }
       long txCount = r.readArrayHeader();
+      // #6365 (W51A): upstream's DijkstraBlockBodyRaw decoder refuses more than maxBound :: Word16
+      // transactions (TxIx is a Word16) before decoding any of them. The definite header decides
+      // here; the indefinite loop below counts as it reads and refuses at the same bound.
+      boolean word16Cap =
+          com.zw3rk.bean.ledger.conway.LeiosPrototype.active()
+              .capsTransactionsPerBlockAtWord16Max();
+      if (word16Cap && txCount > com.zw3rk.bean.ledger.conway.LeiosPrototype.MAX_TXS_PER_BLOCK) {
+        throw new IllegalArgumentException(
+            "Number of transactions "
+                + txCount
+                + " exceeded "
+                + com.zw3rk.bean.ledger.conway.LeiosPrototype.MAX_TXS_PER_BLOCK);
+      }
       List<byte[]> txs =
           txCount >= 0
               ? new ArrayList<>(
@@ -189,6 +202,14 @@ public record NonSegregatedBlockBody(
         // (leios_certificate) consumed transaction 0's bytes instead (WS72 §7 / WS84).
         while (!r.tryReadBreak()) {
           txs.add(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+          if (word16Cap
+              && txs.size() > com.zw3rk.bean.ledger.conway.LeiosPrototype.MAX_TXS_PER_BLOCK) {
+            throw new IllegalArgumentException(
+                "Number of transactions "
+                    + txs.size()
+                    + " exceeded "
+                    + com.zw3rk.bean.ledger.conway.LeiosPrototype.MAX_TXS_PER_BLOCK);
+          }
         }
       } else {
         for (long i = 0; i < txCount; i++) {

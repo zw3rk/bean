@@ -301,7 +301,7 @@ public final class LeiosSeatCommittee {
       // W49 keeps the same cutoff (seatedLeiosCandidates is unchanged by #6290/#6226/#6263):
       // the wire moves encodings, not the selection rule. Only the seat KEYING changes (no PoP
       // at seating; the registered 192-byte key is compressed to the 96-byte vote form).
-      case W49, W51 -> selectTopByCount(distribution, params.committeeSize(), prototype);
+      case W49, W51, W51A -> selectTopByCount(distribution, params.committeeSize(), prototype);
     };
   }
 

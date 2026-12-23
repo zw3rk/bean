@@ -75,6 +75,36 @@ final class GovernanceBoot {
    * path reads from served pparams ({@link BlockValidator#enactedProtocolMajorOrDefault}), not the
    * header signal. A crossing into major 10 migrates once; the same major again does not.
    */
+  /**
+   * #6379: drop the stake-pool votes of the pools the boundary just crossed retired, from {@code
+   * tracker}'s tabled proposals. Only the Dijkstra POOLREAP under {@code W51A} records a reaped set
+   * (and cleans the votes); every other boundary leaves the votes tabled, as the rc-2026w51 and
+   * Conway pins do.
+   */
+  private static void dropRetiredPoolVotes(LedgerStateTracker sigma, GovernanceTracker tracker) {
+    if (sigma == null || tracker == null) {
+      return;
+    }
+    try {
+      com.zw3rk.bean.ledger.conway.LedgerState ledger = sigma.ledgerState();
+      if (ledger == null
+          || !ledger.leiosPrototype().atLeast(com.zw3rk.bean.ledger.conway.LeiosPrototype.W51A)) {
+        return;
+      }
+      java.util.Set<String> reaped = ledger.lastReapedPoolIds();
+      if (reaped.isEmpty()) {
+        return;
+      }
+      java.util.List<byte[]> ids = new java.util.ArrayList<>(reaped.size());
+      for (String hex : reaped) {
+        ids.add(HexFormat.of().parseHex(hex));
+      }
+      tracker.dropRetiredStakePoolVotes(ids);
+    } catch (RuntimeException unreadable) {
+      // A boundary must never cost the block its fold: the votes stay tabled this boundary.
+    }
+  }
+
   private static void adoptDelegatedProtocolMajor(GovernanceTracker tracker, byte[] pp) {
     if (tracker == null || pp == null) {
       return;
@@ -291,6 +321,11 @@ final class GovernanceBoot {
               }
               seed.adoptOutcome().accept(governanceTracker.govState(), outcome);
               governanceTracker.pruneRatified(point, outcome.enactedIds(), outcome.expiredIds());
+              // #6379 (W51A): Dijkstra POOLREAP also drops the votes of the pools retiring at
+              // this boundary from every remaining proposal. The ledger tick that just ran
+              // recorded them (Dijkstra rule only); the on-skip hook below carries the same drop
+              // for a boundary whose tally is skipped.
+              dropRetiredPoolVotes(lst, governanceTracker);
               // WS48: then EPOCH intersects the committee state with the committee just put in
               // force (Conway/Rules/Epoch.hs:345-347, a8202cd7f3), reorg-exactly at this block.
               if (seed.committee() != null) {
@@ -301,7 +336,8 @@ final class GovernanceBoot {
     // certificates fold (Epoch.hs:371-375 runs HARDFORK before BBODY). Kill switch for the
     // pre-fold order: -Dcardano.bean.crossing.major.prefold=false.
     if (!"false".equals(System.getProperty("cardano.bean.crossing.major.prefold"))) {
-      ratifyMonitor.setOnDecidedBeforeFold(pp -> adoptDelegatedProtocolMajor(governanceTracker, pp));
+      ratifyMonitor.setOnDecidedBeforeFold(
+          pp -> adoptDelegatedProtocolMajor(governanceTracker, pp));
     }
     // WS58: a rollback across a boundary puts the parameter array back where this seed keeps it
     // (the from-genesis holder; a no-op on a snapshot boot, whose served pparams are not the
@@ -336,8 +372,10 @@ final class GovernanceBoot {
       // onOutcome entirely (a missing prior pulser, or a tally throw). It needs only the CURRENT
       // committee, not the skipped outcome, so it can run independently of pruneRatified.
       ratifyMonitor.setPruneCommitteeHotKeysOnSkip(
-          point ->
-              governanceTracker.pruneCommitteeHotKeys(point, seed.committee().members().keySet()));
+          point -> {
+            governanceTracker.pruneCommitteeHotKeys(point, seed.committee().members().keySet());
+            dropRetiredPoolVotes(lst, governanceTracker);
+          });
       // NDC-B18 fix4: publish the epoch the monitor has entered (after its adopt and prune) so the
       // committee view of a point in a later epoch is BOUNDARY_PENDING, not the old pair.
       ratifyMonitor.setEnteredEpochSink(seed.committee()::enteredEpoch);

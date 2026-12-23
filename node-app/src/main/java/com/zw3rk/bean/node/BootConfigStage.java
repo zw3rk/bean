@@ -326,14 +326,15 @@ final class BootConfigStage {
                       + LeiosPrototype.MUSASHI_NETWORK_MAGIC
                       + " systemStart at or after "
                       + LeiosPrototype.W51_SYSTEM_START
-                      + " is W51"
+                      + " is "
+                      + detected
                   : "")
               + (leiosPrototype != detected ? "; forced by -D" + LeiosPrototype.PROPERTY : "")
               + ")");
       // Under W42+ the era decides the forged header shape (the 12-field header w42 left
       // unchanged, which W49 keeps). A v1 mode that contradicts it stops the boot here.
       cfg.leiosHeaderMode().requireConsistentWith(leiosPrototype);
-      // A 24-key genesis is W42, W49 or (by date or force) W51. arm() accepts any of them.
+      // A 24-key genesis is W42, W49 or (by date or force) W51/W51A. arm() accepts any of them.
       LeiosPrototype.arm(leiosPrototype);
       // The N2N handshake ceiling follows the generation: W49 offers and accepts
       // NodeToNodeV_17 with the peras version-data field at V17 (the rc-2026w49 pin's
@@ -644,7 +645,7 @@ final class BootConfigStage {
       LOG.log(
           System.Logger.Level.INFO,
           "🌿 shelley genesis from --node-config ShelleyGenesisFile: "
-+              file
+              + file
               + " (no --shelley-genesis given)");
       return file;
     }

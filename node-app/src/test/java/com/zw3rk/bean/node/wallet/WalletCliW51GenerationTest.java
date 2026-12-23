@@ -34,8 +34,9 @@ import org.junit.jupiter.api.io.TempDir;
  * The offline tools read the generation as the node does: the respun Musashi config (book.play
  * environments-pre/leios, 2026-12-18, vendored at {@code /genesis/musashi-w51/}) has the W49 key
  * set, and its sibling shelley-genesis (magic 164, systemStart 2026-12-18T00:00:00Z) lifts it to
- * W51. {@code --prototype w51} forces W51 on a W49 key set; {@code w49} against the respun genesis
- * is refused.
+ * W51A (rc-2026w51a / cardano-node 11.3.0 replaced rc-2026w51 on this genesis). {@code --prototype
+ * w51} forces W51 on a W49 key set and {@code w51a} forces W51A; {@code w49} (or {@code w51})
+ * against the respun genesis is refused.
  */
 final class WalletCliW51GenerationTest {
 
@@ -77,15 +78,15 @@ final class WalletCliW51GenerationTest {
         DijkstraGenesis.parse(fixture("musashi-w51/dijkstra-genesis.json")).prototype());
   }
 
-  /** (+) With its sibling shelley-genesis (2026-12-18, magic 164) the respun config is W51. */
+  /** (+) With its sibling shelley-genesis (2026-12-18, magic 164) the respun config is W51A. */
   @Test
-  void theRespunConfigIsW51OnTheNetwork() throws Exception {
+  void theRespunConfigIsW51AOnTheNetwork() throws Exception {
     Path genesis = configDir("w51", "musashi-w51/shelley-genesis.json");
-    assertEquals(LeiosPrototype.W51, DijkstraGenesis.generationOnNetwork(genesis, null));
+    assertEquals(LeiosPrototype.W51A, DijkstraGenesis.generationOnNetwork(genesis, null));
     String[] rest =
         WalletCliMain.armGeneration(
             new String[] {"verify", "--dijkstra-genesis", genesis.toString(), "--cert-file", "x"});
-    assertEquals(LeiosPrototype.W51, LeiosPrototype.active());
+    assertEquals(LeiosPrototype.W51A, LeiosPrototype.active());
     assertArrayEquals(new String[] {"verify", "--cert-file", "x"}, rest);
   }
 
@@ -106,7 +107,7 @@ final class WalletCliW51GenerationTest {
     Path shelley =
         configDir("other", "musashi-w51/shelley-genesis.json")
             .resolveSibling("shelley-genesis.json");
-    assertEquals(LeiosPrototype.W51, DijkstraGenesis.generationOnNetwork(genesis, shelley));
+    assertEquals(LeiosPrototype.W51A, DijkstraGenesis.generationOnNetwork(genesis, shelley));
   }
 
   /** (+) --prototype w51 forces W51 on a W49 key set, and arms by name without a genesis. */
@@ -119,6 +120,32 @@ final class WalletCliW51GenerationTest {
     LeiosPrototype.resetForTesting();
     WalletCliMain.armGeneration(new String[] {"--prototype", "w51"});
     assertEquals(LeiosPrototype.W51, LeiosPrototype.active());
+  }
+
+  /** (+) --prototype w51a forces W51A on a W49 key set, and arms by name without a genesis. */
+  @Test
+  void prototypeW51aForcesW51A() throws Exception {
+    Path genesis = configDir("w49", "musashi-w49/shelley-genesis-live-20261204.json");
+    WalletCliMain.armGeneration(
+        new String[] {"--dijkstra-genesis", genesis.toString(), "--prototype", "w51a"});
+    assertEquals(LeiosPrototype.W51A, LeiosPrototype.active());
+    LeiosPrototype.resetForTesting();
+    WalletCliMain.armGeneration(new String[] {"--prototype", "rc-2026w51a"});
+    assertEquals(LeiosPrototype.W51A, LeiosPrototype.active());
+  }
+
+  /**
+   * (−) --prototype w51 against the W51A (respun) genesis is refused: it would downgrade the pin.
+   */
+  @Test
+  void prototypeW51OnTheRespunGenesisIsRefused() throws Exception {
+    Path genesis = configDir("w51", "musashi-w51/shelley-genesis.json");
+    assertThrows(
+        IllegalStateException.class,
+        () ->
+            WalletCliMain.armGeneration(
+                new String[] {"--dijkstra-genesis", genesis.toString(), "--prototype", "w51"}));
+    assertEquals(LeiosPrototype.NONE, LeiosPrototype.active(), "nothing was armed");
   }
 
   /** (−) --prototype w49 against the respun genesis is refused (the node refuses the same boot). */

@@ -26,36 +26,49 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * Which Ouroboros Leios generation this node speaks.
  *
- * <p>The kept generations are {@link #W42}, {@link #W49} and {@link #W51}. {@link #NONE} is not a
- * generation: a mainnet, preview or preprod node without {@code --leios} answers it from {@link
- * #active()}, so {@code atLeast(W42)} stays false.
+ * <p>The kept generations are {@link #W42}, {@link #W49}, {@link #W51} and {@link #W51A}. {@link
+ * #NONE} is not a generation: a mainnet, preview or preprod node without {@code --leios} answers it
+ * from {@link #active()}, so {@code atLeast(W42)} stays false.
  *
  * <p>A {@code --leios} boot reads the generation from {@code dijkstra-genesis.json}: a {@value
  * #W42_GENESIS_KEYS}-key document carrying {@value #W42_MULTI_ASSET_POLICY_KEY} is {@link #W42};
  * the same count carrying {@value #W49_MULTI_ASSET_BYTE_KEY} is {@link #W49} (the Musashi respin
- * renamed that key, cardano-ledger #6290 / cardano-cli #1490). Any other count (including the
- * retired 16-key {@code prototype-2026w36} shape) is refused. {@code
- * -Dcardano.bean.leios.prototype}, when set, may only assert that reading, except that {@code w51}
- * lifts a W49 reading to W51 ({@link #reconcile}). A contradiction refuses boot. {@link #active()}
- * does not read the property.
+ * renamed that key, cardano-ledger #6290 / cardano-cli #1490), lifted further by the date rule in
+ * {@link #forGenesis}. Any other count (including the retired 16-key {@code prototype-2026w36}
+ * shape) is refused. {@code -Dcardano.bean.leios.prototype}, when set, may only assert that
+ * reading, except that {@code w51} lifts a W49 reading to W51 and {@code w51a} lifts a W49 or W51
+ * reading to W51A ({@link #reconcile}). A contradiction refuses boot. {@link #active()} does not
+ * read the property.
  *
- * <p>{@link #W42}, {@link #W49} and {@link #W51} are supported. {@link #arm(LeiosPrototype)}
- * accepts any of them. The boot banner names {@code rc-2026w42}, {@code rc-2026w49} and {@code
- * rc-2026w51} respectively.
+ * <p>{@link #W42}, {@link #W49}, {@link #W51} and {@link #W51A} are supported. {@link
+ * #arm(LeiosPrototype)} accepts any of them. The boot banner names {@code rc-2026w42}, {@code
+ * rc-2026w49}, {@code rc-2026w51} and {@code rc-2026w51a} respectively.
  *
  * <p><b>rc-2026w51 (owner decision 2026-12-19).</b> IOG respun Musashi on 2026-12-18 (systemStart
  * 2026-12-18T00:00:00Z) on rc-2026w51 (ouroboros-leios {@code c1bef9dc} → cardano-node {@code
  * 644be620} → cardano-ledger {@code 8261c3ff4}). Its dijkstra-genesis has the W49 key set, so the
- * key set cannot tell the two apart. {@link #W51} is therefore armed by {@link #forGenesis}: a
+ * key set cannot tell the two apart. {@link #forGenesis} reads it from the network's own genesis: a
  * W49-keyed genesis on network magic {@value #MUSASHI_NETWORK_MAGIC} whose shelley-genesis {@code
- * systemStart} is at or after {@link #W51_SYSTEM_START}. {@code -D}{@value #PROPERTY}{@code =w51}
- * forces it on any W49-keyed genesis (a devnet of the W51 release); {@code w49} on a genesis the
- * date rule reads as W51 refuses boot (see {@link #reconcile}). {@link
- * #acceptsIndefiniteByteStrings()} is what W51 changes (cardano-ledger #6326); see {@link
- * #zeroWithdrawalsInLegacyMode()} for why CIP-0159 is <em>not</em> part of it.
+ * systemStart} is at or after {@link #W51_SYSTEM_START} — {@link #W51} while rc-2026w51 was the
+ * live pin, {@link #W51A} now that rc-2026w51a replaced it on the same genesis (below). {@code
+ * -D}{@value #PROPERTY}{@code =w51} forces W51 on any W49-keyed genesis (a devnet of the W51
+ * release); {@code w49} or {@code w51} on a genesis the date rule reads as W51A refuses boot (see
+ * {@link #reconcile}). {@link #acceptsIndefiniteByteStrings()} is what W51 changes (cardano-ledger
+ * #6326).
  *
- * <p>The constants are declared {@code NONE}, then {@code W42}, then {@code W49}, then {@code W51}.
- * A rule a generation introduced and its successors kept is tested with {@link
+ * <p><b>rc-2026w51a / cardano-node 11.3.0 (drop-in replacement).</b> cardano-node {@code 11.3.0}
+ * (cardano-ledger-dijkstra {@code 0.6.0.0}) replaces rc-2026w51 on the <em>same</em> Musashi
+ * genesis (magic 164, systemStart 2026-12-18T00:00:00Z, no respin or resync) and adds four ledger
+ * rules on top of the W51 pin: zero withdrawals in legacy mode (CIP-0159, cardano-ledger #6362),
+ * {@code StartingAccountBalanceIntervalsNotSupported} for PlutusV1–V3 (#6382), cleanup of retired
+ * stake pools' governance votes at the epoch boundary (#6379), and the {@code Word16} transaction
+ * count cap on the {@code DijkstraBlockBody} / {@code DijkstraEbReferences} decoders (#6365). The
+ * date rule that armed {@link #W51} now arms {@link #W51A} — the chain the flagless boot reads is
+ * the 11.3.0 chain — while an explicit {@code =w51} keeps the rc-2026w51 pin on a W49 key set. See
+ * {@link #zeroWithdrawalsInLegacyMode()} and its three sibling predicates.
+ *
+ * <p>The constants are declared {@code NONE}, then {@code W42}, then {@code W49}, then {@code W51},
+ * then {@code W51A}. A rule a generation introduced and its successors kept is tested with {@link
  * #atLeast(LeiosPrototype)}.
  */
 public enum LeiosPrototype {
@@ -90,11 +103,23 @@ public enum LeiosPrototype {
    * cardano-node {@code 644be620}, cardano-ledger {@code 8261c3ff4}). It shares the {@link #W49}
    * wire, genesis key set and every W49 rule except one: typed byte and text strings refuse the
    * indefinite-length encoding at decoder version 12 too (cardano-ledger #6326, see {@link
-   * #acceptsIndefiniteByteStrings()}). {@link #forGenesis} arms it from the network's own genesis
-   * (magic {@value #MUSASHI_NETWORK_MAGIC}, systemStart ≥ {@link #W51_SYSTEM_START}); the boot
+   * #acceptsIndefiniteByteStrings()}). An explicit {@code =w51} forces it on a W49 key set (a
+   * devnet of the rc-2026w51 release); {@link #forGenesis} no longer returns it — the 2026-12-18
+   * Musashi genesis the date rule reads is, since the drop-in replacement, {@link #W51A}. The boot
    * banner names it {@code rc-2026w51}.
    */
-  W51;
+  W51,
+
+  /**
+   * {@code rc-2026w51a}, cardano-node {@code 11.3.0} (cardano-ledger-dijkstra {@code 0.6.0.0}): the
+   * drop-in replacement for {@link #W51} on the same 2026-12-18 Musashi genesis (magic {@value
+   * #MUSASHI_NETWORK_MAGIC}, systemStart ≥ {@link #W51_SYSTEM_START}, no respin or resync), adding
+   * the four rules of cardano-ledger #6362, #6382, #6379 and #6365 — see {@link
+   * #zeroWithdrawalsInLegacyMode()} and its sibling predicates. {@link #forGenesis} arms it from
+   * the network's own genesis; {@code =w51a} forces it on a W49 key set and on an explicit W51
+   * reading. The boot banner names it {@code rc-2026w51a}.
+   */
+  W51A;
 
   /** The Musashi (Leios testnet) network magic, the one network the W51 date rule reads. */
   public static final long MUSASHI_NETWORK_MAGIC = 164;
@@ -102,8 +127,8 @@ public enum LeiosPrototype {
   /**
    * The systemStart of the rc-2026w51 Musashi respin ({@code book.play.dev.cardano.org}
    * environments-pre/leios shelley-genesis, byron {@code startTime} 1797552000). A W49-keyed
-   * magic-164 genesis starting at or after this instant is {@link #W51} (owner decision
-   * 2026-12-19).
+   * magic-164 genesis starting at or after this instant is {@link #W51A} since rc-2026w51a replaced
+   * rc-2026w51 on this genesis (owner decision 2026-12-19, superseded by the 11.3.0 drop-in).
    */
   public static final Instant W51_SYSTEM_START = Instant.parse("2026-12-18T00:00:00Z");
 
@@ -146,22 +171,73 @@ public enum LeiosPrototype {
   /**
    * Whether a Plutus-legacy top-level transaction may withdraw zero from a reward account without
    * draining it (CIP-0159, cardano-ledger issue #6329, fixed by PR #6362 {@code df89a0763}). {@code
-   * false} for every generation bean knows, {@link #W51} included: #6362 merged 2026-12-17T10:45Z,
-   * 14 commits after the rc-2026w51 ledger pin {@code 8261c3ff4} (cardano-node {@code 644be620}
-   * {@code cabal.project:194-197}), whose {@code Dijkstra/Rules/Entities.hs:399-409} still fails
-   * {@code WithdrawalAmountsInexactInLegacyMode} on any non-draining amount, zero included. A W51
-   * node therefore refuses such a transaction; a bean that accepted it would forge a block the
-   * network rejects. Flip this when a generation whose ledger pin contains #6362 is added.
+   * true} from {@link #W51A} on — the cardano-node 11.3.0 pin (cardano-ledger-dijkstra {@code
+   * 0.6.0.0}) contains #6362, whose {@code validateWithdrawalsAgainstCurrentAccounts} now
+   * categorises with {@code nonZeroWithdrawalsThatDoNotDrainAccounts}: a zero top-level withdrawal
+   * is allowed whatever the account balance (registered account, balance unchanged), an
+   * unregistered account still fails {@code WithdrawalsMissingAccounts}, and a positive amount that
+   * does not drain still fails in legacy mode (renamed {@code
+   * WithdrawalPositiveNonDrainingAmountsInLegacyMode}). Below W51A — {@link #W51} included, whose
+   * rc-2026w51 ledger pin {@code 8261c3ff4} predates #6362 — every non-draining amount, zero
+   * included, still fails {@code WithdrawalAmountsInexactInLegacyMode}.
    */
   public boolean zeroWithdrawalsInLegacyMode() {
-    return false;
+    return atLeast(W51A);
   }
 
   /**
+   * Whether a top-level transaction that runs a PlutusV1, V2 or V3 script is refused when its
+   * {@code starting_account_balance_intervals} field is non-empty (cardano-ledger #6382, guard
+   * {@code guardDijkstraFeaturesForPlutusV1toV3} in {@code Dijkstra/TxInfo.hs}). {@code true} from
+   * {@link #W51A} on (cardano-ledger-dijkstra {@code 0.6.0.0}); the refusal is the new {@code
+   * StartingAccountBalanceIntervalsNotSupported} context error (DijkstraContextError tag 22, the
+   * following tags shifting by one). PlutusV4 scripts see the field and are never refused for it,
+   * and an absent or empty field refuses nothing at any generation. Below W51A the rc-2026w51 pin
+   * has no such refusal: its guard checks direct deposits, account balance intervals, required
+   * top-level guards and script-hash guards only.
+   */
+  public boolean refusesStartingAccountBalanceIntervalsForLegacyPlutus() {
+    return atLeast(W51A);
+  }
+
+  /**
+   * Whether the Dijkstra epoch boundary's POOLREAP removes the votes of every stake pool retiring
+   * at that boundary from all governance proposals ({@code
+   * Cardano.Ledger.Dijkstra.Rules.PoolReap.poolReapTransition}, cardano-ledger #6379): {@code
+   * gasStakePoolVotes} without the retiring pool ids, so a pool that retires and later re-registers
+   * gets no vote back. {@code true} from {@link #W51A} on (cardano-ledger-dijkstra {@code
+   * 0.6.0.0}); Conway's POOLREAP has no such cleanup in any pin, and below W51A a retired pool's
+   * vote stays tabled (inert while the pool has no voting stake, live again on re-registration).
+   */
+  public boolean cleansRetiredStakePoolVotesAtBoundary() {
+    return atLeast(W51A);
+  }
+
+  /**
+   * Whether the Dijkstra block-body and EB-references decoders refuse more than {@code maxBound ::
+   * Word16} ({@value #MAX_TXS_PER_BLOCK}, {@code TxIx} is a {@code Word16}) transactions
+   * (cardano-ledger #6365: {@code guardMaxTxsPerBlock} in {@code DijkstraBlockBodyRaw} and {@code
+   * DijkstraEbReferencesRaw} decoding, and in the EB builder). {@code true} from {@link #W51A} on
+   * (cardano-ledger-dijkstra {@code 0.6.0.0}); below it the rc-2026w51 pin decodes any count the
+   * surrounding size limits admit.
+   */
+  public boolean capsTransactionsPerBlockAtWord16Max() {
+    return atLeast(W51A);
+  }
+
+  /**
+   * {@code maxBound :: Word16}: the most transactions a Dijkstra block body or EB may carry
+   * (#6365). The constant itself lives in {@link TxPartGrammar} (the cbor module every decoder site
+   * can reach); this alias names it beside the predicate that arms it.
+   */
+  public static final int MAX_TXS_PER_BLOCK = TxPartGrammar.MAX_TXS_PER_BLOCK;
+
+  /**
    * Optional assertion. {@code w42} (or its {@code w43}/{@code w44}/{@code w45} aliases), {@code
-   * w49} or {@code w51}; unset lets the genesis decide. {@code w42} and {@code w49} may only agree
-   * with the genesis; {@code w51} forces {@link #W51} on a W49-keyed genesis (owner decision
-   * 2026-12-19, see {@link #reconcile}). {@code w35}, {@code w36} and {@code w41} are retired
+   * w49}, {@code w51} or {@code w51a}; unset lets the genesis decide. {@code w42} and {@code w49}
+   * may only agree with the genesis; {@code w51} forces {@link #W51} on a W49-keyed genesis (owner
+   * decision 2026-12-19) and {@code w51a} forces {@link #W51A} on a W49 key set or an explicit W51
+   * reading (see {@link #reconcile}). {@code w35}, {@code w36} and {@code w41} are retired
    * generations of earlier builds. Anything else throws.
    */
   public static final String PROPERTY = "cardano.bean.leios.prototype";
@@ -197,6 +273,10 @@ public enum LeiosPrototype {
     // the chunked form at decoder version 12 too (TxPartGrammar is the walk every envelope,
     // closure entry and block body goes through).
     TxPartGrammar.useDefiniteStringsAtEveryVersion(!prototype.acceptsIndefiniteByteStrings());
+    // cardano-ledger #6365: from W51A the Dijkstra block-body / EB-references decoders refuse
+    // more than maxBound :: Word16 transactions (TxPartGrammar carries the switch to the
+    // network-protocols decoder, which sits below this module).
+    TxPartGrammar.useWord16TxCap(prototype.capsTransactionsPerBlockAtWord16Max());
     if (prototype.atLeast(W42)) {
       PParamUpdateGrammar.useWiderUpdateKeys(true);
     } else {
@@ -222,6 +302,7 @@ public enum LeiosPrototype {
   public static void resetForTesting() {
     ARMED.set(null);
     TxPartGrammar.useDefiniteStringsAtEveryVersion(false);
+    TxPartGrammar.useWord16TxCap(false);
     PParamUpdateGrammar.useWiderUpdateKeys(false);
     DijkstraW41Parameters.clearInitialEntries();
   }
@@ -293,9 +374,11 @@ public enum LeiosPrototype {
    * The generation a network's own genesis declares: {@code keyLine} is what the dijkstra-genesis
    * key set says ({@link #forDijkstraKeys}); a {@link #W49} key set on network magic {@value
    * #MUSASHI_NETWORK_MAGIC} whose shelley-genesis {@code systemStart} is at or after {@link
-   * #W51_SYSTEM_START} is {@link #W51} (the rc-2026w51 respin kept the W49 key set). Every other
-   * input returns {@code keyLine} unchanged, so a W42 genesis, a W49 Musashi chain started before
-   * the respin, and a devnet on another magic keep their key-set reading.
+   * #W51_SYSTEM_START} is {@link #W51A} (the rc-2026w51 respin kept the W49 key set, and
+   * rc-2026w51a / cardano-node 11.3.0 replaced rc-2026w51 on that same genesis, so the flagless
+   * boot arms the 11.3.0 rules). Every other input returns {@code keyLine} unchanged, so a W42
+   * genesis, a W49 Musashi chain started before the respin, and a devnet on another magic keep
+   * their key-set reading.
    *
    * @param systemStart the shelley-genesis {@code systemStart}; {@code null} keeps {@code keyLine}
    */
@@ -306,7 +389,7 @@ public enum LeiosPrototype {
         && networkMagic == MUSASHI_NETWORK_MAGIC
         && systemStart != null
         && !systemStart.isBefore(W51_SYSTEM_START)) {
-      return W51;
+      return W51A;
     }
     return keyLine;
   }
@@ -320,9 +403,14 @@ public enum LeiosPrototype {
    *   <li>{@code w51} on a W49-keyed genesis ({@code detected} {@link #W49} or {@link #W51}):
    *       {@link #W51} — the owner's explicit force, for a W51-release devnet the date rule does
    *       not cover;
-   *   <li>{@code w49} where the date rule read {@link #W51}: refused. A W49 reading of the respun
-   *       chain accepts chunked strings the W51 network rejects, so a producer could forge blocks
-   *       the network orphans; fail closed rather than let the flag silently weaken the decoder;
+   *   <li>{@code w51a} on a W49-keyed genesis ({@code detected} {@link #W49} or {@link #W51}):
+   *       {@link #W51A} — the explicit force for a devnet of the 11.3.0 release the date rule does
+   *       not cover;
+   *   <li>{@code w49} or {@code w51} where the date rule read {@link #W51A}: refused. A W49 reading
+   *       of the respun chain accepts chunked strings the W51 network rejects, and a W51 reading
+   *       refuses the zero withdrawals, retired-pool vote cleanup and decoder cap the 11.3.0
+   *       network applies — either way a producer could forge blocks the network orphans; fail
+   *       closed rather than let the flag silently weaken the decoder;
    *   <li>any other assertion that differs from {@code detected}: refused (the key set decides W42
    *       versus W49; no flag crosses that line).
    * </ul>
@@ -338,6 +426,9 @@ public enum LeiosPrototype {
     if (asserted.get() == W51 && detected == W49) {
       return W51;
     }
+    if (asserted.get() == W51A && (detected == W49 || detected == W51)) {
+      return W51A;
+    }
     throw new IllegalStateException(
         "-D"
             + PROPERTY
@@ -352,7 +443,7 @@ public enum LeiosPrototype {
 
   private static String describeDetection(LeiosPrototype detected) {
     return switch (detected) {
-      case W51 ->
+      case W51A ->
           W42_GENESIS_KEYS
               + " top-level keys with "
               + W49_MULTI_ASSET_BYTE_KEY
@@ -360,16 +451,21 @@ public enum LeiosPrototype {
               + MUSASHI_NETWORK_MAGIC
               + " with systemStart at or after "
               + W51_SYSTEM_START
-              + " is W51; only -D"
+              + " is W51A (rc-2026w51a, cardano-node 11.3.0); only -D"
               + PROPERTY
-              + "=w51 or no assertion may run it";
+              + "=w51a or no assertion may run it";
+      case W51 ->
+          W42_GENESIS_KEYS
+              + " top-level keys with "
+              + W49_MULTI_ASSET_BYTE_KEY
+              + " is W51 (an explicit =w51 reading; =w51a lifts it to W51A)";
       case W49 ->
           W42_GENESIS_KEYS
               + " top-level keys with "
               + W49_MULTI_ASSET_BYTE_KEY
               + " is W49 (or W51 with -D"
               + PROPERTY
-              + "=w51)";
+              + "=w51, or W51A with =w51a)";
       case W42 ->
           W42_GENESIS_KEYS + " top-level keys with " + W42_MULTI_ASSET_POLICY_KEY + " is W42";
       case NONE -> "no Leios generation";
@@ -383,8 +479,9 @@ public enum LeiosPrototype {
 
   /**
    * Refuse a {@link #PROPERTY} value that contradicts {@code detected}. An unset property agrees
-   * with whatever the genesis declared; {@code w51} agrees with a W49 key set (it forces W51 — a
-   * caller that must honour the force arms {@link #reconcile(LeiosPrototype)}'s answer instead).
+   * with whatever the genesis declared; {@code w51} agrees with a W49 key set (it forces W51) and
+   * {@code w51a} with a W49 key set or an explicit W51 reading (it forces W51A — a caller that must
+   * honour the force arms {@link #reconcile(LeiosPrototype)}'s answer instead).
    */
   public static void requireAssertionAgrees(LeiosPrototype detected) {
     reconcile(detected);
@@ -396,8 +493,8 @@ public enum LeiosPrototype {
    * rc-2026w43}, {@code w44}, {@code 2026w44}, {@code rc-2026w44}, {@code w45}, {@code 2026w45} and
    * {@code rc-2026w45} are aliases for the same W42 line; {@code w49}, {@code 2026w49} and {@code
    * rc-2026w49} assert the W49 line; {@code w51}, {@code 2026w51} and {@code rc-2026w51} name W51;
-   * anything else, including the retired {@code w35}, {@code w36} and {@code w41} names and the
-   * unreleased {@code w50}, throws.
+   * {@code w51a}, {@code 2026w51a} and {@code rc-2026w51a} name W51A; anything else, including the
+   * retired {@code w35}, {@code w36} and {@code w41} names and the unreleased {@code w50}, throws.
    */
   public static Optional<LeiosPrototype> resolveOverride(String value) {
     if (value == null || value.isBlank()) {
@@ -429,15 +526,19 @@ public enum LeiosPrototype {
       // requireAssertionAgrees, since a W49 wire cannot talk to that network.
       case "w49", "2026w49", "rc-2026w49" -> Optional.of(W49);
       // rc-2026w51: the 2026-12-18 Musashi respin. Same key set as W49; forces W51 on a W49-keyed
-      // genesis (reconcile), which the magic-164 date rule also reaches without the flag.
+      // genesis (reconcile). The magic-164 date rule no longer reaches it (it reads W51A below).
       case "w51", "2026w51", "rc-2026w51" -> Optional.of(W51);
+      // rc-2026w51a / cardano-node 11.3.0: the drop-in replacement on the same Musashi genesis.
+      // Forces W51A on a W49 key set or an explicit W51 reading (reconcile).
+      case "w51a", "2026w51a", "rc-2026w51a" -> Optional.of(W51A);
       default ->
           throw new IllegalArgumentException(
               "-D"
                   + PROPERTY
                   + " may only assert \"w42\" (or its aliases \"w43\", \"w44\", \"w45\"), \"w49\""
-                  + " (or its aliases \"2026w49\", \"rc-2026w49\") or \"w51\" (or its aliases"
-                  + " \"2026w51\", \"rc-2026w51\"), but was \""
+                  + " (or its aliases \"2026w49\", \"rc-2026w49\"), \"w51\" (or its aliases"
+                  + " \"2026w51\", \"rc-2026w51\") or \"w51a\" (or its aliases \"2026w51a\","
+                  + " \"rc-2026w51a\"), but was \""
                   + value
                   + "\"");
     };

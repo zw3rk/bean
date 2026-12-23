@@ -28,11 +28,13 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * How W51 is armed (owner decision 2026-12-19): a W49-keyed dijkstra-genesis on magic 164 whose
- * shelley-genesis systemStart is at or after 2026-12-18T00:00:00Z is W51; {@code
- * -Dcardano.bean.leios.prototype=w51} forces it on any W49 key set; {@code w49} on a genesis the
- * date rule reads as W51 refuses boot. Arming W51 arms cardano-ledger #6326 in the transaction-part
- * walk, and does not arm CIP-0159 (cardano-ledger #6362 is not in the rc-2026w51 ledger pin).
+ * How W51 and W51A are armed (owner decision 2026-12-19, superseded by the rc-2026w51a drop-in): a
+ * W49-keyed dijkstra-genesis on magic 164 whose shelley-genesis systemStart is at or after
+ * 2026-12-18T00:00:00Z is W51A (cardano-node 11.3.0 replaced rc-2026w51 on that genesis); {@code
+ * -Dcardano.bean.leios.prototype=w51} forces W51 on any W49 key set; {@code =w51a} forces W51A on a
+ * W49 key set or an explicit W51 reading; {@code w49} or {@code w51} on a genesis the date rule
+ * reads as W51A refuses boot. Arming W51A arms cardano-ledger #6326 in the transaction-part walk
+ * and the four 11.3.0 rules (#6362 CIP-0159, #6382, #6379, #6365), none of which W51 arms.
  */
 final class LeiosPrototypeW51DetectionTest {
 
@@ -46,14 +48,14 @@ final class LeiosPrototypeW51DetectionTest {
 
   // ---- the date rule --------------------------------------------------------------------------
 
-  /** (+) The respun Musashi genesis (magic 164, systemStart 2026-12-18T00:00:00Z) is W51. */
+  /** (+) The respun Musashi genesis (magic 164, systemStart 2026-12-18T00:00:00Z) is W51A. */
   @Test
-  void theRespunMusashiGenesisIsW51() {
-    assertEquals(LeiosPrototype.W51, LeiosPrototype.forGenesis(LeiosPrototype.W49, 164, RESPIN));
+  void theRespunMusashiGenesisIsW51A() {
+    assertEquals(LeiosPrototype.W51A, LeiosPrototype.forGenesis(LeiosPrototype.W49, 164, RESPIN));
     assertEquals(
-        LeiosPrototype.W51,
+        LeiosPrototype.W51A,
         LeiosPrototype.forGenesis(LeiosPrototype.W49, 164, Instant.parse("2027-01-05T06:00:00Z")),
-        "a later respin on the same key set stays W51");
+        "a later respin on the same key set stays W51A");
   }
 
   /**
@@ -67,7 +69,7 @@ final class LeiosPrototypeW51DetectionTest {
         LeiosPrototype.forGenesis(LeiosPrototype.W49, 164, RESPIN.minusSeconds(1)));
   }
 
-  /** (−) Another magic (a devnet), a W42 key set or no systemStart never reach W51 by date. */
+  /** (−) Another magic (a devnet), a W42 key set or no systemStart never reach W51A by date. */
   @Test
   void onlyAW49KeySetOnMagic164IsLifted() {
     assertEquals(LeiosPrototype.W49, LeiosPrototype.forGenesis(LeiosPrototype.W49, 42, RESPIN));
@@ -103,13 +105,38 @@ final class LeiosPrototypeW51DetectionTest {
     assertEquals(LeiosPrototype.W51, LeiosPrototype.reconcile(LeiosPrototype.W49, "rc-2026w51"));
   }
 
-  /** (−) w49 on a genesis the date rule reads as W51 refuses: it would weaken the decoder. */
+  /** (+) The w51a names parse to W51A; w51a forces W51A on a W49 key set and on a W51 reading. */
+  @Test
+  void theW51AReleaseParsesAndForces() {
+    for (String name : new String[] {"w51a", "W51A", " 2026w51a ", "rc-2026w51a"}) {
+      assertEquals(Optional.of(LeiosPrototype.W51A), LeiosPrototype.resolveOverride(name), name);
+    }
+    assertEquals(LeiosPrototype.W51A, LeiosPrototype.reconcile(LeiosPrototype.W49, "w51a"));
+    assertEquals(LeiosPrototype.W51A, LeiosPrototype.reconcile(LeiosPrototype.W51, "rc-2026w51a"));
+    assertEquals(LeiosPrototype.W51A, LeiosPrototype.reconcile(LeiosPrototype.W51A, "w51a"));
+  }
+
+  /**
+   * (−) w49 on a genesis the date rule reads as W51 (or W51A) refuses: it would weaken the decoder.
+   */
   @Test
   void w49OnTheRespunChainRefuses() {
     IllegalStateException refused =
         assertThrows(
             IllegalStateException.class, () -> LeiosPrototype.reconcile(LeiosPrototype.W51, "w49"));
     assertTrue(refused.getMessage().contains("W51"), refused.getMessage());
+    assertThrows(
+        IllegalStateException.class, () -> LeiosPrototype.reconcile(LeiosPrototype.W51A, "w49"));
+  }
+
+  /** (−) w51 on the W51A chain refuses: it would keep the rc-2026w51 pin's stricter rules. */
+  @Test
+  void w51OnTheW51AChainRefuses() {
+    IllegalStateException refused =
+        assertThrows(
+            IllegalStateException.class,
+            () -> LeiosPrototype.reconcile(LeiosPrototype.W51A, "w51"));
+    assertTrue(refused.getMessage().contains("W51A"), refused.getMessage());
   }
 
   /** (−) No flag crosses the key-set line: w51 or w49 on W42, w42 on W49 or W51. */
@@ -148,14 +175,22 @@ final class LeiosPrototypeW51DetectionTest {
   }
 
   /**
-   * (−) CIP-0159 is not armed by any generation: cardano-ledger #6362 ({@code df89a0763}) is not in
-   * the rc-2026w51 pin {@code 8261c3ff4}, whose {@code Entities.hs:399-409} still refuses a
-   * non-draining zero withdrawal in legacy mode.
+   * (+) CIP-0159 is armed by W51A alone: cardano-ledger #6362 is in the cardano-node 11.3.0 pin but
+   * not in the rc-2026w51 pin {@code 8261c3ff4}, whose {@code Entities.hs:399-409} still refuses a
+   * non-draining zero withdrawal in legacy mode. The three sibling 11.3.0 predicates (#6382
+   * starting intervals, #6379 retired-pool vote cleanup, #6365 Word16 cap) arm with it.
    */
   @Test
-  void noGenerationArmsZeroWithdrawalsInLegacyMode() {
+  void onlyW51AArmsThe1130Rules() {
     for (LeiosPrototype p : LeiosPrototype.values()) {
-      assertFalse(p.zeroWithdrawalsInLegacyMode(), p.name());
+      boolean w51a = p == LeiosPrototype.W51A;
+      assertEquals(w51a, p.zeroWithdrawalsInLegacyMode(), p.name());
+      assertEquals(w51a, p.refusesStartingAccountBalanceIntervalsForLegacyPlutus(), p.name());
+      assertEquals(w51a, p.cleansRetiredStakePoolVotesAtBoundary(), p.name());
+      assertEquals(w51a, p.capsTransactionsPerBlockAtWord16Max(), p.name());
     }
+    assertEquals(65_535, LeiosPrototype.MAX_TXS_PER_BLOCK);
+    assertTrue(LeiosPrototype.W51A.atLeast(LeiosPrototype.W51));
+    assertFalse(LeiosPrototype.W51.atLeast(LeiosPrototype.W51A));
   }
 }

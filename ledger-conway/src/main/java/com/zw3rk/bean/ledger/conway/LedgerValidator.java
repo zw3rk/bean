@@ -896,10 +896,10 @@ public final class LedgerValidator implements AdmissionRules {
     /**
      * {@code declared == 0 || declared == balance} — CIP-0159 (cardano-ledger issue #6329, PR
      * #6362), the Dijkstra rule for a Plutus-legacy transaction once a generation's ledger pin has
-     * it ({@link LeiosPrototype#zeroWithdrawalsInLegacyMode()}; the rc-2026w51 pin does not): a
-     * zero withdrawal is a no-op that leaves any balance (e.g. a direct deposit) intact, a full
-     * withdrawal still drains exactly, and any other non-zero amount fails as {@link #EXACT_DRAIN}
-     * does ({@code IncompleteWithdrawals}).
+     * it ({@link LeiosPrototype#zeroWithdrawalsInLegacyMode()}, from W51A / cardano-node 11.3.0;
+     * the rc-2026w51 pin does not): a zero withdrawal is a no-op that leaves any balance (e.g. a
+     * direct deposit) intact, a full withdrawal still drains exactly, and any other non-zero amount
+     * fails as {@link #EXACT_DRAIN} does ({@code IncompleteWithdrawals}).
      */
     ZERO_OR_EXACT_DRAIN
   }
@@ -1003,7 +1003,7 @@ public final class LedgerValidator implements AdmissionRules {
    * <pre>
    *   mode(tx) = EXACT_DRAIN          when pre-W42
    *            = ZERO_OR_EXACT_DRAIN  when zeroWithdrawalsInLegacyMode() and plutusLegacyMode(tx)
-   *                                   (CIP-0159; no generation yet — not in the W51 pin)
+   *                                   (CIP-0159; from W51A — not in the rc-2026w51 pin)
    *            = EXACT_DRAIN          when atLeast(w42) and plutusLegacyMode(tx)
    *            = UP_TO_BALANCE        when atLeast(w42) and not plutusLegacyMode(tx)
    * </pre>
@@ -2194,8 +2194,9 @@ public final class LedgerValidator implements AdmissionRules {
     } else if (certState != null && !tx.certificates().isEmpty()) {
       // Explicit deposits and registration membership still advance without parameters. Legacy
       // registrations have an unknown deposit; retaining their membership prevents double refunds.
-      certState = certState.applyCertificates(
-          tx.certificates(), CertState.DEPOSIT_UNKNOWN, CertState.DEPOSIT_UNKNOWN, 0L);
+      certState =
+          certState.applyCertificates(
+              tx.certificates(), CertState.DEPOSIT_UNKNOWN, CertState.DEPOSIT_UNKNOWN, 0L);
     }
     recordDRepDelegationEffects(tx);
   }
@@ -2370,7 +2371,9 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   private void applyBlockTransaction0(
-      ConwayBlockBody.BlockTransaction blockTx, OptionalLong slot, PrevalidatedPhase2 prevalidated) {
+      ConwayBlockBody.BlockTransaction blockTx,
+      OptionalLong slot,
+      PrevalidatedPhase2 prevalidated) {
     recordValidationSlot(slot);
     Transaction tx = blockTx.tx();
     // Redeemer-container rules are applied by the era decoder that parsed the witness bytes.
@@ -3028,7 +3031,9 @@ public final class LedgerValidator implements AdmissionRules {
         new ConwayApplyTxErr.ScriptIntegrityHashMismatch(declared, computed.orElse(null)));
   }
 
-  /** {@code pvMajor >= 11}: {@code checkScriptIntegrityHash} selects Sum 18 (Alonzo Utxow.hs:294). */
+  /**
+   * {@code pvMajor >= 11}: {@code checkScriptIntegrityHash} selects Sum 18 (Alonzo Utxow.hs:294).
+   */
   private static final int SCRIPT_INTEGRITY_SUM18_MAJOR = 11;
 
   /** The human-readable reason for a {@code script_data_hash} mismatch. */
@@ -6534,9 +6539,9 @@ public final class LedgerValidator implements AdmissionRules {
    *       well-formed reward account) → {@code WithdrawalsMissingAccounts};
    *   <li>{@link WithdrawalRule#EXACT_DRAIN}: the declared coin differs from the account's live
    *       balance → {@code IncompleteWithdrawals} carrying {@code Mismatch(supplied, expected)};
-   *   <li>{@link WithdrawalRule#ZERO_OR_EXACT_DRAIN} (CIP-0159 legacy mode, not yet armed by any
-   *       generation): a zero coin passes against any balance, any other coin must equal the
-   *       balance or it is the same {@code IncompleteWithdrawals};
+   *   <li>{@link WithdrawalRule#ZERO_OR_EXACT_DRAIN} (CIP-0159 legacy mode, from W51A): a zero coin
+   *       passes against any balance, any other coin must equal the balance or it is the same
+   *       {@code IncompleteWithdrawals};
    *   <li>{@link WithdrawalRule#UP_TO_BALANCE}: the declared coin EXCEEDS the live balance → {@code
    *       ExceededBalancesInWithdrawals}, same {@code Mismatch} order;
    *   <li>otherwise the withdrawal is accepted — including a 0-lovelace withdrawal from a

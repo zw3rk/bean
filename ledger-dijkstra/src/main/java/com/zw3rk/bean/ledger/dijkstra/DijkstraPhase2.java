@@ -250,6 +250,10 @@ public final class DijkstraPhase2 {
   public enum LegacyRefusal {
     DIRECT_DEPOSITS_NOT_SUPPORTED("DirectDepositsNotSupported", 20),
     ACCOUNT_BALANCE_INTERVALS_NOT_SUPPORTED("AccountBalanceIntervalsNotSupported", 21),
+    // #6382 (cardano-node 11.3.0 / W51A pin): inserted at tag 22, shifting the two below by one;
+    // unreachable below W51A, where the guard has no starting-intervals check at all.
+    STARTING_ACCOUNT_BALANCE_INTERVALS_NOT_SUPPORTED(
+        "StartingAccountBalanceIntervalsNotSupported", 22),
     GUARD_SCRIPT_HASHES_NOT_SUPPORTED("GuardScriptHashesNotSupported", 22),
     REQUIRED_TOP_LEVEL_GUARDS_NOT_SUPPORTED("RequiredTopLevelGuardsNotSupported", 23);
 
@@ -266,16 +270,40 @@ public final class DijkstraPhase2 {
       return upstreamName;
     }
 
-    /** The {@code DijkstraContextError} CBOR tag. */
+    /** The {@code DijkstraContextError} CBOR tag in the rc-2026w51 pin (below {@code W51A}). */
     public int dijkstraTag() {
+      return dijkstraTag;
+    }
+
+    /**
+     * The {@code DijkstraContextError} CBOR tag under {@code generation}: from {@link
+     * LeiosPrototype#W51A} (cardano-ledger #6382) {@code
+     * StartingAccountBalanceIntervalsNotSupported} takes tag 22 and {@code
+     * GuardScriptHashesNotSupported} / {@code RequiredTopLevelGuardsNotSupported} shift to 23 / 24
+     * (and {@code ScriptHashNotFoundForPurpose} to 25, see {@link #encodeLegacyRefusal}); below it
+     * the tags are the constructor tags above.
+     */
+    public int dijkstraTagFor(LeiosPrototype generation) {
+      if (generation != null && generation.atLeast(LeiosPrototype.W51A)) {
+        return switch (this) {
+          case DIRECT_DEPOSITS_NOT_SUPPORTED -> 20;
+          case ACCOUNT_BALANCE_INTERVALS_NOT_SUPPORTED -> 21;
+          case STARTING_ACCOUNT_BALANCE_INTERVALS_NOT_SUPPORTED -> 22;
+          case GUARD_SCRIPT_HASHES_NOT_SUPPORTED -> 23;
+          case REQUIRED_TOP_LEVEL_GUARDS_NOT_SUPPORTED -> 24;
+        };
+      }
       return dijkstraTag;
     }
   }
 
   /**
    * The first refusal {@code guardDijkstraFeaturesForPlutusV1toV3} raises for the top body, in its
-   * order: direct deposits, account balance intervals, required top-level guards, script-hash
-   * guards. A field present but empty refuses nothing ({@code unless (null ...)}).
+   * order: direct deposits, account balance intervals, starting account balance intervals (from
+   * {@link LeiosPrototype#W51A}, cardano-ledger #6382), required top-level guards, script-hash
+   * guards. A field present but empty refuses nothing ({@code unless (null ...)}). Only the top
+   * body is judged: a sub-transaction's intervals are invisible to a PlutusV1–V3 script (upstream
+   * refuses scripts in sub-transactions outright), and PlutusV4 contexts never reach this guard.
    */
   public static Optional<LegacyRefusal> legacyRefusal(DijkstraTransaction top) {
     if (!top.directDepositsDecoded().map(d -> d.entries().isEmpty()).orElse(true)) {
@@ -283,6 +311,15 @@ public final class DijkstraPhase2 {
     }
     if (!top.accountBalanceIntervalsDecoded().map(a -> a.entries().isEmpty()).orElse(true)) {
       return Optional.of(LegacyRefusal.ACCOUNT_BALANCE_INTERVALS_NOT_SUPPORTED);
+    }
+    // #6382: the 11.3.0 guard also refuses a non-empty starting_account_balance_intervals (its
+    // tag-22 constructor). Gated on the body's generation; below W51A the rc-2026w51 guard has
+    // no such check and the field translates invisibly.
+    if (top.prototype().refusesStartingAccountBalanceIntervalsForLegacyPlutus()
+        && !top.startingAccountBalanceIntervalsDecoded()
+            .map(a -> a.entries().isEmpty())
+            .orElse(true)) {
+      return Optional.of(LegacyRefusal.STARTING_ACCOUNT_BALANCE_INTERVALS_NOT_SUPPORTED);
     }
     if (!top.requiredTopLevelGuardsDecoded().map(g -> g.entries().isEmpty()).orElse(true)) {
       return Optional.of(LegacyRefusal.REQUIRED_TOP_LEVEL_GUARDS_NOT_SUPPORTED);
@@ -712,7 +749,13 @@ public final class DijkstraPhase2 {
             error(
                 CollectFailure.BAD_TRANSLATION,
                 script,
-                OptionalInt.of(e.reason().dijkstraTag()),
+                OptionalInt.of(
+                    e.reason()
+                                == V4TxInfoBuilder.ContextError.Reason
+                                    .SCRIPT_HASH_NOT_FOUND_FOR_PURPOSE
+                            && LeiosPrototype.active().atLeast(LeiosPrototype.W51A)
+                        ? 25
+                        : e.reason().dijkstraTag()),
                 e.getMessage(),
                 context.encodeV4(e)));
         levelFailed = true;
@@ -721,7 +764,7 @@ public final class DijkstraPhase2 {
             error(
                 CollectFailure.BAD_TRANSLATION,
                 script,
-                OptionalInt.of(e.refusal.dijkstraTag()),
+                OptionalInt.of(e.refusal.dijkstraTagFor(LeiosPrototype.active())),
                 e.refusal.upstreamName(),
                 Optional.of(context.encodeLegacy(e.refusal))));
         levelFailed = true;
@@ -948,8 +991,7 @@ public final class DijkstraPhase2 {
     for (Transaction.Input input : level.readInputs()) {
       UtxoEntry entry = utxo.get(input);
       if (entry == null) continue;
-      if (entry.referenceNativeScript() != null
-          && entry.referenceNativeScript().script() != null) {
+      if (entry.referenceNativeScript() != null && entry.referenceNativeScript().script() != null) {
         provided.add(ByteBuffer.wrap(entry.referenceNativeScript().scriptHash()));
       } else if (entry.referenceScript() == null && entry.referenceScriptHash() != null) {
         // A stored Dijkstra guard (native tag 6) keeps its hash and has no tree. Phase 1
@@ -1534,6 +1576,9 @@ public final class DijkstraPhase2 {
 
   private static byte[] encodeLegacyRefusal(LegacyRefusal refusal, DijkstraTransaction top) {
     CborWriter w = new CborWriter();
+    // #6382 renumbered the DijkstraContextError summands from 22 on under the 11.3.0 pin; the
+    // armed generation decides the tag, as the W42 set-form below already does.
+    int tag = refusal.dijkstraTagFor(LeiosPrototype.active());
     switch (refusal) {
       case DIRECT_DEPOSITS_NOT_SUPPORTED -> {
         List<DirectDeposits.Entry> entries =
@@ -1541,48 +1586,32 @@ public final class DijkstraPhase2 {
                 top.directDepositsDecoded().map(DirectDeposits::entries).orElse(List.of()));
         entries.sort(
             Comparator.comparing(DirectDeposits.Entry::rewardAccount, ACCOUNT_ADDRESS_ORDER));
-        w.writeArrayHeader(2).writeUInt(20).writeMapHeader(entries.size());
+        w.writeArrayHeader(2).writeUInt(tag).writeMapHeader(entries.size());
         for (DirectDeposits.Entry e : entries) {
           w.writeBytes(e.rewardAccount()).writeUInt(e.coin());
         }
       }
       case ACCOUNT_BALANCE_INTERVALS_NOT_SUPPORTED -> {
-        List<AccountBalanceIntervals.Entry> entries =
-            new ArrayList<>(
-                top.accountBalanceIntervalsDecoded()
-                    .map(AccountBalanceIntervals::entries)
-                    .orElse(List.of()));
-        entries.sort(
-            (a, b) ->
-                ACCOUNT_ADDRESS_ORDER.compare(
-                    ((AccountBalanceIntervals.RewardAccountKey) a.account()).address(),
-                    ((AccountBalanceIntervals.RewardAccountKey) b.account()).address()));
-        w.writeArrayHeader(2).writeUInt(21).writeMapHeader(entries.size());
-        for (AccountBalanceIntervals.Entry e : entries) {
-          byte[] addr = ((AccountBalanceIntervals.RewardAccountKey) e.account()).address();
-          w.writeBytes(addr);
-          AccountBalanceIntervals.Interval iv = e.interval();
-          if (iv.exactBalance().isPresent()) {
-            w.writeUInt(iv.exactBalance().getAsLong());
-          } else {
-            w.writeArrayHeader(2);
-            if (iv.inclusiveLowerBound().isPresent()) {
-              w.writeUInt(iv.inclusiveLowerBound().getAsLong());
-            } else {
-              w.writeNull();
-            }
-            if (iv.exclusiveUpperBound().isPresent()) {
-              w.writeUInt(iv.exclusiveUpperBound().getAsLong());
-            } else {
-              w.writeNull();
-            }
-          }
-        }
+        writeBalanceIntervalRefusal(
+            w,
+            tag,
+            top.accountBalanceIntervalsDecoded()
+                .map(AccountBalanceIntervals::entries)
+                .orElse(List.of()));
+      }
+      case STARTING_ACCOUNT_BALANCE_INTERVALS_NOT_SUPPORTED -> {
+        // #6382: the same map form under summand 22, over the starting intervals (key 27).
+        writeBalanceIntervalRefusal(
+            w,
+            tag,
+            top.startingAccountBalanceIntervalsDecoded()
+                .map(AccountBalanceIntervals::entries)
+                .orElse(List.of()));
       }
       case GUARD_SCRIPT_HASHES_NOT_SUPPORTED -> {
         List<byte[]> hashes =
             top.guardsDecoded().map(DijkstraGuards::scriptHashes).orElse(List.of());
-        w.writeArrayHeader(2).writeUInt(22);
+        w.writeArrayHeader(2).writeUInt(tag);
         boolean indef = beginColl(w, hashes.size());
         for (byte[] sh : hashes) {
           w.writeBytes(sh);
@@ -1598,10 +1627,11 @@ public final class DijkstraPhase2 {
         entries.sort(
             Comparator.comparing(
                 RequiredTopLevelGuards.Entry::credential, Credential.LEDGER_ORDER));
-        w.writeArrayHeader(2).writeUInt(23);
+        w.writeArrayHeader(2).writeUInt(tag);
         // Phase 2 already requires a W42 transaction prototype (requireW41). The W41 map is the
         // bytes while this process has not armed W42. cardano-ledger 9df9f98c Dijkstra/TxInfo.hs
-        // encodes summand 23 as NonEmptySet (Credential Guard): the V1–V3 refusal drops the datum
+        // encodes this summand (23 below W51A, 24 from it, #6382) as NonEmptySet (Credential
+        // Guard): the V1–V3 refusal drops the datum
         // (NES.fromSet $ Map.keysSet). The set is tag 258 plus the array, script credential first.
         if (LeiosPrototype.active().atLeast(LeiosPrototype.W42)) {
           w.writeTag(SET_TAG);
@@ -1626,6 +1656,44 @@ public final class DijkstraPhase2 {
       }
     }
     return w.toByteArray();
+  }
+
+  /**
+   * The {@code [tag, {account => interval}]} form shared by {@code
+   * AccountBalanceIntervalsNotSupported} (tag 21) and {@code
+   * StartingAccountBalanceIntervalsNotSupported} (tag 22, #6382): entries in account-address order,
+   * an exact interval as its coin, a range as {@code [lower, upper)} with {@code null} for an
+   * absent bound.
+   */
+  private static void writeBalanceIntervalRefusal(
+      CborWriter w, int tag, List<AccountBalanceIntervals.Entry> entries) {
+    List<AccountBalanceIntervals.Entry> sorted = new ArrayList<>(entries);
+    sorted.sort(
+        (a, b) ->
+            ACCOUNT_ADDRESS_ORDER.compare(
+                ((AccountBalanceIntervals.RewardAccountKey) a.account()).address(),
+                ((AccountBalanceIntervals.RewardAccountKey) b.account()).address()));
+    w.writeArrayHeader(2).writeUInt(tag).writeMapHeader(sorted.size());
+    for (AccountBalanceIntervals.Entry e : sorted) {
+      byte[] addr = ((AccountBalanceIntervals.RewardAccountKey) e.account()).address();
+      w.writeBytes(addr);
+      AccountBalanceIntervals.Interval iv = e.interval();
+      if (iv.exactBalance().isPresent()) {
+        w.writeUInt(iv.exactBalance().getAsLong());
+      } else {
+        w.writeArrayHeader(2);
+        if (iv.inclusiveLowerBound().isPresent()) {
+          w.writeUInt(iv.inclusiveLowerBound().getAsLong());
+        } else {
+          w.writeNull();
+        }
+        if (iv.exclusiveUpperBound().isPresent()) {
+          w.writeUInt(iv.exclusiveUpperBound().getAsLong());
+        } else {
+          w.writeNull();
+        }
+      }
+    }
   }
 
   private static byte[] encodeV4ContextErrorForLevel(
@@ -1661,9 +1729,12 @@ public final class DijkstraPhase2 {
       }
       case SCRIPT_HASH_NOT_FOUND_FOR_PURPOSE -> {
         long[] ptr = parsePointer(detailAfterColon(e.getMessage()));
+        // Tag 24 below W51A, 25 from it: #6382 inserted StartingAccountBalanceIntervalsNotSupported
+        // at 22 and shifted every following summand by one.
+        int scriptHashTag = LeiosPrototype.active().atLeast(LeiosPrototype.W51A) ? 25 : 24;
         yield new CborWriter()
             .writeArrayHeader(2)
-            .writeUInt(24)
+            .writeUInt(scriptHashTag)
             .writeArrayHeader(2)
             .writeUInt(ptr[0])
             .writeUInt(ptr[1])
