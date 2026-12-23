@@ -317,7 +317,9 @@ public final class RatifyDecisionLog {
           if (into != null) {
             List<byte[]> copy = new ArrayList<>();
             for (byte[] id : poolIds == null ? List.<byte[]>of() : poolIds) {
-              copy.add(id == null ? null : id.clone());
+              if (id != null) {
+                copy.add(id.clone());
+              }
             }
             into.add(new RetiredPoolVotePrune(point, List.copyOf(copy)));
           }

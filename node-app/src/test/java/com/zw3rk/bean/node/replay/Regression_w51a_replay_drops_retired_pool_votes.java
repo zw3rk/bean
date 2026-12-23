@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.replay;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -25,6 +26,7 @@ import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.PoolParameters;
@@ -34,6 +36,7 @@ import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.TxStakeCerts;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
+import com.zw3rk.bean.testkit.DijkstraSubTxWire;
 import java.math.BigInteger;
 import java.util.Arrays;
 import java.util.HexFormat;
@@ -255,5 +258,63 @@ final class Regression_w51a_replay_drops_retired_pool_votes {
         tracker.govState().votesFor(ACTION).get(DYING_VOTER),
         "no #6379 cleanup below W51A");
     assertTrue(tracker.govState().votesFor(ACTION).containsKey(LIVE_VOTER));
+  }
+
+  /** transaction_body {0: [], 1: [], 2: 0, 19: {[4, poolHash]: {ACTION: [yes, nil]}}} — a pool vote. */
+  private static byte[] poolYesVoteBody(byte[] poolHash) {
+    return new CborWriter()
+        .writeMapHeader(4)
+        .writeUInt(0)
+        .writeArrayHeader(0)
+        .writeUInt(1)
+        .writeArrayHeader(0)
+        .writeUInt(2)
+        .writeUInt(0)
+        .writeUInt(19)
+        .writeMapHeader(1)
+        .writeArrayHeader(2)
+        .writeUInt(4) // POOL_KEY
+        .writeBytes(poolHash)
+        .writeMapHeader(1)
+        .writeArrayHeader(2)
+        .writeBytes(ACTION.txId())
+        .writeUInt(ACTION.index())
+        .writeArrayHeader(2)
+        .writeUInt(1) // YES
+        .writeNull()
+        .toByteArray();
+  }
+
+  /**
+   * Senior-review P0 #1 (round 2): the crossing block itself carries governance. The pre-block
+   * retired-pool drop must not seal a synthetic zero-hash checkpoint at the crossing slot (that
+   * collided with the real block's point and threw), the retired pool's prior vote is dropped,
+   * and the crossing block's own vote (LIVE flips NO→YES) is folded at the real point.
+   */
+  @Test
+  void theCrossingBlockItselfFoldsItsGovernanceAfterThePreBlockDrop() {
+    LedgerState state = state(LeiosPrototype.W51A);
+    GovernanceTracker tracker = tracker();
+    GenesisStakingReplay replay =
+        new GenesisStakingReplay(state, tracker, EpochSchedule.fromGenesis(EPOCH_LENGTH));
+
+    long slot = 301L * EPOCH_LENGTH;
+    LedgerPoint point = new LedgerPoint(slot, filled(32, 0xB1));
+    byte[] crossingBlock =
+        DijkstraSubTxWire.dijkstraRankingBlock(slot, List.of(poolYesVoteBody(LIVE)));
+
+    assertDoesNotThrow(() -> replay.applyBlock(point, crossingBlock));
+
+    assertEquals(301L, state.currentEpoch());
+    assertFalse(state.isPoolRegistered(DYING_HEX), "POOLREAP reaped the pool");
+    Map<Governance.Voter, Governance.Vote> votes = tracker.govState().votesFor(ACTION);
+    assertFalse(votes.containsKey(DYING_VOTER), "the retired pool's prior vote is dropped");
+    assertEquals(
+        Governance.Vote.YES,
+        votes.get(LIVE_VOTER),
+        "the crossing block's own vote folded (seeded NO, cast YES in the block)");
+    GovState atPoint = tracker.govStateAt(point).orElseThrow();
+    assertEquals(Governance.Vote.YES, atPoint.votesFor(ACTION).get(LIVE_VOTER));
+    assertFalse(atPoint.votesFor(ACTION).containsKey(DYING_VOTER));
   }
 }

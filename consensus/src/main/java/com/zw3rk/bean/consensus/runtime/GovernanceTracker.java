@@ -1152,15 +1152,9 @@ public final class GovernanceTracker implements BlockSink {
     commitCheckpoint(point);
   }
 
-  /**
-   * CON5-1: apply the uncommitted {@code pending*} undo delta, restoring {@link #govState}, {@link
-   * #delegationState}, {@link #committeeHotKeys}, {@link #committeeResignationAnchors}, and {@link
-   * #protocolMajor} to their pre-window values and clearing the window. The merge is the same
-   * newest-first absolute assignment {@link #rollbackTo} uses for committed checkpoints — only the
-   * source differs (the open window instead of retained history). A no-op with no open window.
-   */
-  private void unwindPendingChanges() {
-    if (pendingTabled.isEmpty()
+  /** Whether the open window holds any uncommitted change (every {@code pending*} field). */
+  private boolean hasPendingChanges() {
+    return !(pendingTabled.isEmpty()
         && pendingMeta.isEmpty()
         && pendingVotes.isEmpty()
         && pendingDelegations.isEmpty()
@@ -1171,7 +1165,18 @@ public final class GovernanceTracker implements BlockSink {
         && pendingPostTickCommitteeHot.isEmpty()
         && pendingPostTickPoolVotes.isEmpty()
         && pendingMajor == null
-        && pendingDRepActivity == null) {
+        && pendingDRepActivity == null);
+  }
+
+  /**
+   * CON5-1: apply the uncommitted {@code pending*} undo delta, restoring {@link #govState}, {@link
+   * #delegationState}, {@link #committeeHotKeys}, {@link #committeeResignationAnchors}, and {@link
+   * #protocolMajor} to their pre-window values and clearing the window. The merge is the same
+   * newest-first absolute assignment {@link #rollbackTo} uses for committed checkpoints — only the
+   * source differs (the open window instead of retained history). A no-op with no open window.
+   */
+  private void unwindPendingChanges() {
+    if (!hasPendingChanges()) {
       return;
     }
     govState =
@@ -1567,16 +1572,7 @@ public final class GovernanceTracker implements BlockSink {
     // Whether a fold is in flight in the open window (this call landed pre-commit): then the
     // priors below simply join that window, which seals with the crossing block. Captured before
     // the priors are added, which would themselves make the window non-empty.
-    boolean openWindow =
-        !(pendingTabled.isEmpty()
-            && pendingMeta.isEmpty()
-            && pendingVotes.isEmpty()
-            && pendingDelegations.isEmpty()
-            && pendingRegistered.isEmpty()
-            && pendingDrepDelegs.isEmpty()
-            && pendingCommitteeHot.isEmpty()
-            && pendingCommitteeAnchors.isEmpty()
-            && pendingPostTickPoolVotes.isEmpty());
+    boolean openWindow = hasPendingChanges();
     java.util.Map<Governance.GovActionId, java.util.Map<Governance.Voter, Governance.Vote>> votes =
         newest != null ? newest.priorVotes() : pendingVotes;
     for (Governance.GovActionId id : govState.actionsWithStakePoolVotes(poolIds)) {
@@ -1609,6 +1605,38 @@ public final class GovernanceTracker implements BlockSink {
       // rollback below it restores the votes.
       commitCheckpoint(point);
     }
+  }
+
+  /**
+   * Pre-block twin of {@link #dropRetiredStakePoolVotes}: drop the retired pools' stake-pool votes
+   * BEFORE the crossing block folds, recording each changed action's prior votes into the open
+   * window ({@code pendingVotes}) and mutating {@link #govState} WITHOUT sealing a checkpoint —
+   * matching {@link #countDormantEpoch}. The priors therefore undo with the crossing block's own
+   * checkpoint when its fold commits, and the crossing block's own (post-tick) votes, folded
+   * afterwards, stand. No {@code LedgerPoint} is taken: the crossing block has not folded yet, so
+   * there is no point to seal at (a synthetic point here would collide with the real block's
+   * same-slot point in {@code skipFolded}).
+   *
+   * @param poolIds the retiring pools' key hashes
+   * @return how many stake-pool votes were dropped
+   */
+  public synchronized int dropRetiredStakePoolVotesInOpenWindow(
+      java.util.Collection<byte[]> poolIds) {
+    java.util.Objects.requireNonNull(poolIds, "poolIds");
+    if (poolIds.isEmpty()) {
+      return 0;
+    }
+    GovState pruned = govState.withoutStakePoolVotesExcept(poolIds, pendingPostTickPoolVotes);
+    if (pruned == govState) {
+      return 0;
+    }
+    int dropped = 0;
+    for (Governance.GovActionId id : govState.actionsWithStakePoolVotes(poolIds)) {
+      pendingVotes.computeIfAbsent(id, govState::votesFor);
+      dropped += govState.votesFor(id).size() - pruned.votesFor(id).size();
+    }
+    govState = pruned;
+    return dropped;
   }
 
   /** The undo delta of one batch, captured before the batch is folded. */

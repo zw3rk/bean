@@ -2074,20 +2074,14 @@ public final class LedgerState implements RewardAccountView {
     // network is Conway-era for its first epochs (magic-164: epochs 0-3).
     boolean splitActivation = dijkstraEpochRule && leiosPrototype().atLeast(LeiosPrototype.W49);
     activateFutureStakePools(newEpoch, splitActivation ? Set.copyOf(due) : null);
-    if (dijkstraEpochRule) {
-      // #6379: hand the retired set to the governance fold that runs beside this tick. Journaled
-      // like every other boundary effect, so a reorg across the boundary restores the prior set
-      // (and with it, the votes the fold dropped).
-      java.util.Set<String> priorReaped = lastReapedPools;
-      recordUndo(() -> lastReapedPools = priorReaped);
-      lastReapedPools = Set.copyOf(due);
-    } else {
-      // #6379 (P2): a Conway-rule tick reaps without the governance-vote cleanup, so it must not
-      // leave a stale set from an earlier Dijkstra tick readable as this boundary's reap.
-      java.util.Set<String> priorReaped = lastReapedPools;
-      recordUndo(() -> lastReapedPools = priorReaped);
-      lastReapedPools = Set.of();
-    }
+    // #6379: hand the retired set to the governance fold that runs beside this tick (Dijkstra
+    // rule), or clear it (Conway rule: no governance-vote cleanup, so no stale set from an
+    // earlier Dijkstra tick may read as this boundary's reap). Journaled like every other
+    // boundary effect, so a reorg across the boundary restores the prior set (and with it, the
+    // votes the fold dropped).
+    java.util.Set<String> priorReaped = lastReapedPools;
+    recordUndo(() -> lastReapedPools = priorReaped);
+    lastReapedPools = dijkstraEpochRule ? Set.copyOf(due) : Set.of();
     for (String hex : due) {
       recordPoolPrior(hex);
       for (JField f :

@@ -690,7 +690,7 @@ public final class GenesisStakingReplay {
       // count for that tally) and immediately before the frozenProposals snapshot below — the set
       // the NEXT boundary ratifies by — so that snapshot never carries a retired pool's vote. The
       // priors land in the tracker's pending undo delta and seal with the crossing block.
-      dropRetiredPoolVotesAtBoundary(new LedgerPoint(slot, new byte[32]));
+      dropRetiredPoolVotesAtBoundary();
       // LED16-1: freeze the post-boundary proposal/vote set (after runEnactment pruned what this
       // boundary enacted/expired from the live tracker) for the NEXT boundary's RATIFY.
       frozenProposals = governance.govState();
@@ -705,7 +705,7 @@ public final class GenesisStakingReplay {
    * cleans the votes); every other boundary leaves the votes tabled, as the rc-2026w51 and Conway
    * pins do.
    */
-  private void dropRetiredPoolVotesAtBoundary(LedgerPoint point) {
+  private void dropRetiredPoolVotesAtBoundary() {
     if (!ledgerState.leiosPrototype().cleansRetiredStakePoolVotesAtBoundary()) {
       return;
     }
@@ -717,7 +717,7 @@ public final class GenesisStakingReplay {
     for (String hex : reaped) {
       ids.add(HexFormat.of().parseHex(hex));
     }
-    governance.dropRetiredStakePoolVotes(point, ids);
+    governance.dropRetiredStakePoolVotesInOpenWindow(ids);
   }
 
   /**

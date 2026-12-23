@@ -28,6 +28,7 @@ import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.PoolRegistration;
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.TxStakeCerts;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
+import com.zw3rk.bean.ledger.conway.TickedLedgerView;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
@@ -108,5 +109,33 @@ final class Regression_w51a_multi_epoch_jump_keeps_reaped_pools {
 
     assertEquals(java.util.Set.of(DYING_HEX), tracker.reapedPoolIdsAtLastBoundary());
     assertEquals(java.util.Set.of(DYING_HEX), state.lastReapedPoolIds());
+  }
+
+  /**
+   * Senior-review P1 #3 (#6379): {@code tickedView} dry-runs the boundary transition (into an
+   * epoch that reaps nothing) and undoes it; the dry run must not clobber the real advance's
+   * reaped set.
+   */
+  @Test
+  void aDryRunTickedViewDoesNotClobberTheReapedSet() {
+    LedgerState state = state();
+    LedgerStateTracker tracker =
+        new LedgerStateTracker(state, EpochSchedule.fromGenesis(EPOCH_LENGTH));
+
+    tracker.advanceEpochTo(301L * EPOCH_LENGTH);
+    assertEquals(java.util.Set.of(DYING_HEX), tracker.reapedPoolIdsAtLastBoundary());
+
+    assertTrue(
+        tracker
+            .tickedView(
+                new TickedLedgerView.Request(
+                    302L * EPOCH_LENGTH, true, List.of(), List.of(), List.of(), List.of()))
+            .isPresent(),
+        "the dry run crosses into epoch 302");
+    assertEquals(301L, state.currentEpoch(), "the dry run was undone");
+    assertEquals(
+        java.util.Set.of(DYING_HEX),
+        tracker.reapedPoolIdsAtLastBoundary(),
+        "the dry run's empty reap must not clobber the real advance's set");
   }
 }

@@ -892,6 +892,9 @@ public final class LedgerStateTracker
     // decode/mutation failure leaves the state bit-for-bit at the parent and currentPoint
     // untouched.
     final LedgerPoint priorPoint = currentPoint;
+    // #6379: if this fold aborts after advanceEpochTo published a reap, the rollback below
+    // restores the ledger but not this field — snapshot it alongside priorPoint.
+    final java.util.Set<String> priorReaped = reapedPoolIdsAtLastAdvance;
     wrongEra.check(point, block); // CN2: before the undo frame opens, so a refusal mutates nothing
     // Open this block's undo frame, fold a certified EB's closure onto the UNTICKED parent state,
     // then cross any epoch boundary the block passes BEFORE folding its own transactions (the new
@@ -994,6 +997,7 @@ public final class LedgerStateTracker
       // lands exactly at the parent. currentPoint is left unchanged, so the follow loop's retry
       // re-applies the block cleanly. Rethrow so NodeFollower also rewinds the composite + ChainDb.
       ledgerState.rollbackTo(priorPoint);
+      reapedPoolIdsAtLastAdvance = priorReaped;
       throw e;
     } finally {
       foldingPoint = null;
@@ -1758,7 +1762,9 @@ public final class LedgerStateTracker
         observer.onBoundary(ledgerState.currentEpoch(), slot, update);
       }
     }
-    reapedPoolIdsAtLastAdvance = java.util.Set.copyOf(reapedThisAdvance);
+    if (!dryRunning) {
+      reapedPoolIdsAtLastAdvance = java.util.Set.copyOf(reapedThisAdvance);
+    }
     return lastUpdate;
   }
 

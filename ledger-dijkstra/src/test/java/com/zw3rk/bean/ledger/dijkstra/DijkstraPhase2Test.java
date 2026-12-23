@@ -805,7 +805,7 @@ final class DijkstraPhase2Test {
    * alone carries account balance intervals still runs (upstream {@code UtxosSpec.hs}).
    */
   @Test
-  void aPlutusV3ScriptIgnoresStartingIntervalsInASubTransaction() {
+  void aPlutusV3ScriptIgnoresAccountBalanceIntervalsInASubTransaction() {
     Map<Integer, byte[]> subBody = new HashMap<>();
     subBody.put(0, inputs(1));
     subBody.put(1, outputs());
