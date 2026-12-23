@@ -680,6 +680,12 @@ public final class GenesisStakingReplay {
         // no-reward rotation (snapshots only)
         ledgerState.tickEpoch(null, Map.of(), List.of(), dijkstraEpochRule);
       }
+      // #6379 (W51A): Dijkstra POOLREAP drops the retiring pools' stake-pool votes from every
+      // proposal. The tick just recorded them (Dijkstra rule only); drop them from the live
+      // tracker now, beside the tick, so the frozenProposals snapshot below — the set the NEXT
+      // boundary ratifies by — never carries a retired pool's vote. The priors land in the
+      // tracker's pending undo delta and seal with the crossing block's checkpoint.
+      dropRetiredPoolVotesAtBoundary();
       applyPreConwayUpdatesAt(ledgerState.currentEpoch());
       if (servedPParams != null && ledgerState.currentEpoch() >= firstRatifyEpoch) {
         runEnactment(ledgerState.currentEpoch());
@@ -689,6 +695,28 @@ public final class GenesisStakingReplay {
       frozenProposals = governance.govState();
       frozenProposalsEpoch = ledgerState.currentEpoch();
     }
+  }
+
+  /**
+   * #6379: drop the stake-pool votes of the pools the boundary just crossed retired, from the live
+   * governance tracker — the replay twin of the production boundary wiring ({@code
+   * GovernanceBoot}). Only the Dijkstra POOLREAP under {@code W51A} records a reaped set (and
+   * cleans the votes); every other boundary leaves the votes tabled, as the rc-2026w51 and Conway
+   * pins do.
+   */
+  private void dropRetiredPoolVotesAtBoundary() {
+    if (!ledgerState.leiosPrototype().cleansRetiredStakePoolVotesAtBoundary()) {
+      return;
+    }
+    java.util.Set<String> reaped = ledgerState.lastReapedPoolIds();
+    if (reaped.isEmpty()) {
+      return;
+    }
+    List<byte[]> ids = new ArrayList<>(reaped.size());
+    for (String hex : reaped) {
+      ids.add(HexFormat.of().parseHex(hex));
+    }
+    governance.dropRetiredStakePoolVotes(ids);
   }
 
   /**
