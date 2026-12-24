@@ -18,7 +18,6 @@ package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Point;
-import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.network.protocols.localchainsync.CertRbInline;
 import com.zw3rk.bean.network.protocols.localchainsync.CertRbWithdrawn;
 import com.zw3rk.bean.network.protocols.localchainsync.CertRbWithoutEbTxs;
@@ -107,7 +106,7 @@ final class N2cCertRbClosures {
       N2cCertRbStats stats,
       long waitMillis) {
     if (chainDb == null || ebTxStore == null) {
-      if (chainDb != null && Era.dijkstraEnabled() && LocalChainSyncServer.inlineEnabled()) {
+      if (chainDb != null && LocalChainSyncServer.inlineEnabled()) {
         // L1: --leios with --leios-wire none opens no eb-txs store (StorageStage). bean then holds
         // no closure, so no CertRB can go out with its EB's transactions. Fail closed, as upstream
         // never sends one without them; the override is the operator's way back to as-stored.

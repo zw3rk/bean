@@ -43,7 +43,6 @@ final class Regression_z_gentxera_envelope_validation {
 
   @AfterEach
   void restore() {
-    Era.enableDijkstra(true);
   }
 
   private static byte[] wrappedCborInCbor(long era, byte[] innerTx) {
@@ -92,7 +91,6 @@ final class Regression_z_gentxera_envelope_validation {
 
   @Test
   void rejectsTrailingBytesAfterGenTxEnvelope() {
-    Era.enableDijkstra(true);
     byte[] validConwayTag24 = GenTx.wrapConwayInCbor(TX4);
     byte[] validConwayBare = GenTx.wrapConway(TX4);
     byte[] validDijkstraTag24 = GenTx.wrapInCbor(GenTx.DIJKSTRA_ERA_INDEX, TX3);
@@ -110,7 +108,6 @@ final class Regression_z_gentxera_envelope_validation {
 
   @Test
   void acceptsValidConwayAndDijkstraEnvelopesAndBareStandaloneTransactions() {
-    Era.enableDijkstra(true);
     assertArrayEquals(TX4, GenTx.extractStandaloneTx(GenTx.wrapConwayInCbor(TX4)));
     assertArrayEquals(TX4, GenTx.extractStandaloneTx(GenTx.wrapConway(TX4)));
     assertArrayEquals(

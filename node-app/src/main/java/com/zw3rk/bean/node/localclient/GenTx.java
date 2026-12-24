@@ -149,14 +149,13 @@ public final class GenTx {
    * <p>Anything else (an unreadable or non-array value) falls back to {@link #CONWAY_ERA_INDEX},
    * the historical behaviour: this is a labelling decision on the serve path and must never throw.
    *
-   * <p>LF2: a process that does not run the Dijkstra era ({@code --leios} off) holds only Conway
-   * transactions — the three-element form is also a Conway one ({@code is_valid} absent means
-   * valid) — so it serves every one under {@link #CONWAY_ERA_INDEX}.
+   * <p>Since cardano-node 12.0.0 released the Dijkstra era (#6822) this labelling no longer
+   * consults any flag: a three-element standalone transaction is served under {@link
+   * #DIJKSTRA_ERA_INDEX} in every process (the retired LF2 gate served it as Conway under a
+   * flagless boot, which held only Conway transactions).
    */
   public static int eraIndexOf(byte[] standaloneTx) {
-    return Era.dijkstraEnabled() && standaloneArity(standaloneTx) == 3
-        ? DIJKSTRA_ERA_INDEX
-        : CONWAY_ERA_INDEX;
+    return standaloneArity(standaloneTx) == 3 ? DIJKSTRA_ERA_INDEX : CONWAY_ERA_INDEX;
   }
 
   /**
@@ -166,9 +165,9 @@ public final class GenTx {
    * a 3- or 4-element array ({@code is_valid} is mandatory), so an array of exactly 2 is the era
    * envelope.
    *
-   * <p>LF2 (gate G2): a Dijkstra envelope (era 7) in a process that does not run the Dijkstra era
-   * ({@code --leios} off) is refused by name ({@link DijkstraIntake.Refused}); the submit path
-   * rejects the submission with that reason.
+   * <p>Since cardano-node 12.0.0 released PV12/Dijkstra (#6822) a Dijkstra envelope is taken in
+   * every process, flag or none (the retired LF2 gate refused it by name under a flagless boot;
+   * {@link DijkstraIntake#admit} no longer refuses).
    */
   public static byte[] extractStandaloneTx(byte[] genTx) {
     CborReader r = new CborReader(MemorySegment.ofArray(genTx));

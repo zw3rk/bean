@@ -77,7 +77,6 @@ final class Regression_ndc2_hierarchy_well_formedness_is_counted {
   void restore() {
     TxLevelProjection.resetForTesting();
     LeiosPrototype.resetForTesting();
-    Era.enableDijkstra(true);
   }
 
   /** The test's intent is the count-only route: select SCRIPT_WELL_FORMED's kill-switch. */

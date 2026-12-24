@@ -16,7 +16,6 @@
  */
 package com.zw3rk.bean.node;
 
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -79,41 +78,30 @@ final class Lf2StoredDijkstraChainBootHarnessTest {
   @AfterEach
   void restore() {
     PraosHeaderCodec.useRules(PraosHeaderCodec.Rules.UP_TO_W36);
-    Era.enableDijkstra(true);
     LeiosPrototype.resetForTesting();
     TxLevelProjection.resetForTesting();
     LeiosKeyRegistrationRule.resetForTesting();
     DijkstraCertificateSlots.resetForTesting();
   }
 
-  /** (−) Without {@code --leios} the stored Dijkstra block stops the boot at the storage stage. */
+  /**
+   * (+) Since 12.0.0 (#6822) the stored Dijkstra block opens a flagless boot too: the boot goes
+   * past the storage stage and nothing is counted as refused. (Originally the flagless boot
+   * stopped at the storage stage with the by-name refusal, leaving the sidecar untouched.)
+   */
   @Test
-  void withoutLeiosAStoredDijkstraBlockIsRefusedAtOpen() throws Exception {
+  void withoutLeiosAStoredDijkstraBlockOpens() throws Exception {
     Path genesis = genesis();
     Path db = dir.resolve("db");
     storeOneDijkstraBlock(db);
-    byte[] sidecar = Files.readAllBytes(db.resolve("volatile-fragment"));
     long before = DijkstraIntake.refused(DijkstraIntake.Intake.STORED_BLOCK);
     List<String> stages = new ArrayList<>();
 
-    DijkstraIntake.Refused refused =
-        assertThrows(
-            DijkstraIntake.Refused.class,
-            () -> FullNodeMain.run(args(genesis, db, false), hooks(stages)));
+    assertThrows(
+        StorageOpened.class, () -> FullNodeMain.run(args(genesis, db, false), hooks(stages)));
 
-    assertEquals(DijkstraIntake.Intake.STORED_BLOCK, refused.intake());
-    assertEquals(before + 1, DijkstraIntake.refused(DijkstraIntake.Intake.STORED_BLOCK));
-    assertEquals(List.of("config", "storage"), stages, "the boot stops while opening the store");
-    assertArrayEquals(
-        sidecar,
-        Files.readAllBytes(db.resolve("volatile-fragment")),
-        "the refused open leaves the stored chain on disk as it was");
-    String metrics = com.zw3rk.bean.node.perf.MetricsSections.shared().render();
-    assertTrue(
-        metrics.contains(
-            "bean_dijkstra_intake_refused_total{intake=\"stored_block\"} "
-                + DijkstraIntake.refused(DijkstraIntake.Intake.STORED_BLOCK)),
-        "a boot without --leios exports the refusal counter: " + metrics);
+    assertTrue(stages.contains("local-services"), "the storage stage completed: " + stages);
+    assertEquals(before, DijkstraIntake.refused(DijkstraIntake.Intake.STORED_BLOCK));
   }
 
   /** (+) With {@code --leios} the same store opens and the boot goes past the storage stage. */
@@ -185,7 +173,6 @@ final class Lf2StoredDijkstraChainBootHarnessTest {
    */
   private static void storeOneDijkstraBlock(Path db) throws Exception {
     Files.createDirectories(db);
-    Era.enableDijkstra(true);
     try (ChainDb chainDb =
         FullNodeMain.openChainDb(
             db,

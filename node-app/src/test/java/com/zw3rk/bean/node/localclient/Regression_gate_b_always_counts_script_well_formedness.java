@@ -73,7 +73,6 @@ final class Regression_gate_b_always_counts_script_well_formedness {
     }
     TxLevelProjection.resetForTesting();
     LeiosPrototype.resetForTesting();
-    Era.enableDijkstra(true);
   }
 
   // ---- Gate B fixtures (copied from Regression_ndc2_gate_b_counts_script_well_formedness) -----

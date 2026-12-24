@@ -63,7 +63,6 @@ final class GenesisParamsBootHarnessTest {
     System.clearProperty(MempoolParamShadow.PROPERTY);
     MempoolParamShadow.resetForTesting();
     PraosHeaderCodec.useRules(PraosHeaderCodec.Rules.UP_TO_W36);
-    Era.enableDijkstra(true);
     LeiosPrototype.resetForTesting();
     TxLevelProjection.resetForTesting();
     LeiosKeyRegistrationRule.resetForTesting();

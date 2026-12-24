@@ -255,22 +255,17 @@ final class ForgeLoopProtocolMajorArmTest {
   @Test
   void stampedMajor12WithConwayBirthForgesWithoutLeios(@TempDir Path dir) throws IOException {
     // No Dijkstra era is forged, so --leios is irrelevant: the birth shape forges either way.
-    boolean was = Era.dijkstraEnabled();
-    Era.enableDijkstra(false);
-    try {
-      ForgeLoop loop = freshLoop(dir, 12);
-      loop.setBirthEra(() -> java.util.Optional.of(Era.CONWAY));
-      Ratio one = Ratio.of(1, 1); // σ = f = 1 ⇒ leads every slot
-      loop.forgeSlot(SLOT, bytes(4, 32), one, one)
-          .orElseThrow(() -> new AssertionError("the birth era forges without --leios"));
-      byte[] cardanoBlock = loop.chainDb().tip().orElseThrow().body();
-      assertEquals(
-          7,
-          blockUnionArm(cardanoBlock),
-          "birth Conway with stamp 12 forges the Conway arm-7 without --leios");
-    } finally {
-      Era.enableDijkstra(was);
-    }
+    // (Since cardano-node 12.0.0, #6822, there is no flagless ceiling to disable around this.)
+    ForgeLoop loop = freshLoop(dir, 12);
+    loop.setBirthEra(() -> java.util.Optional.of(Era.CONWAY));
+    Ratio one = Ratio.of(1, 1); // σ = f = 1 ⇒ leads every slot
+    loop.forgeSlot(SLOT, bytes(4, 32), one, one)
+        .orElseThrow(() -> new AssertionError("the birth era forges without --leios"));
+    byte[] cardanoBlock = loop.chainDb().tip().orElseThrow().body();
+    assertEquals(
+        7,
+        blockUnionArm(cardanoBlock),
+        "birth Conway with stamp 12 forges the Conway arm-7 without --leios");
   }
 
   /**

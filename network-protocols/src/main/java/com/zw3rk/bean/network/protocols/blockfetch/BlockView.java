@@ -186,12 +186,12 @@ public record BlockView(
     Objects.requireNonNull(bareBlock, "bareBlock");
     // Fast path: a definite 2-element legacy segregated Dijkstra ranking block (arm 8, a
     // header plus LEGACY_DIJKSTRA_SEGMENTS body parts) is never a non-segregated body, so decode
-    // would return it untouched — skip the parse when the Dijkstra era runs.
+    // would return it untouched — skip the parse (the Dijkstra era is released since
+    // cardano-node 12.0.0, #6822, so this fast path is unconditional).
     if (bareBlock.length >= 3
         && (bareBlock[0] & 0xFF) == 0x82
         && (bareBlock[1] & 0xFF) == DIJKSTRA_BLOCK
-        && (bareBlock[2] & 0xFF) == (0x80 | (LEGACY_DIJKSTRA_SEGMENTS + 1))
-        && Era.dijkstraEnabled()) {
+        && (bareBlock[2] & 0xFF) == (0x80 | (LEGACY_DIJKSTRA_SEGMENTS + 1))) {
       return bareBlock;
     }
     // Fast path: a definite 2-element array (0x82) with a minimal (< 24) non-Dijkstra era tag is

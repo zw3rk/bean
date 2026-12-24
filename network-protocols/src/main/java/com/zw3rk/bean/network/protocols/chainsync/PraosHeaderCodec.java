@@ -143,7 +143,7 @@ public final class PraosHeaderCodec {
 
   /**
    * The rules {@link #read(CborReader, int)} applies. One process-wide value, like {@link
-   * Era#dijkstraEnabled()}: every header reader of the process (ChainSync, BlockFetch, the
+   * the retired LF1 flag (cardano-node 12.0.0, #6822)}: every header reader of the process (ChainSync, BlockFetch, the
    * validating gate, the Leios sinks) reads through this codec, so no reader can be missed. The
    * node's boot sets it from the armed Leios generation; a tool or test that never boots keeps
    * {@link Rules#UP_TO_W36}.

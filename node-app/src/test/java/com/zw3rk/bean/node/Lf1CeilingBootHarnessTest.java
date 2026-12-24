@@ -43,11 +43,6 @@ final class Lf1CeilingBootHarnessTest {
 
   private static final class StopBoot extends RuntimeException {}
 
-  @AfterEach
-  void restoreTheDefault() {
-    Era.enableDijkstra(true);
-  }
-
   private static void bootToSeam(Path dir, String... extra) throws Exception {
     Path genesis = dir.resolve("shelley-genesis.json");
     try (InputStream in =
@@ -81,21 +76,18 @@ final class Lf1CeilingBootHarnessTest {
     assertNotNull(box[0]);
   }
 
-  /** (−) A boot without --leios runs a Conway node: ceiling 11. */
+  /** (+) Since 12.0.0 (#6822) a boot without --leios still runs ceiling 12 (released PV12). */
   @Test
-  void aBootWithoutTheFlagSetsTheConwayCeiling(@TempDir Path dir) throws Exception {
-    Era.enableDijkstra(true);
+  void aBootWithoutTheFlagSetsTheDijkstraCeiling(@TempDir Path dir) throws Exception {
     bootToSeam(dir);
-    assertFalse(Era.dijkstraEnabled());
-    assertEquals(11, Era.highestForgeableProtocolMajor());
+    assertEquals(12, Era.highestForgeableProtocolMajor());
+    assertTrue(Era.DIJKSTRA.forgeable());
   }
 
-  /** (+) A boot with --leios runs the Dijkstra era: ceiling 12. */
+  /** (+) A boot with --leios runs ceiling 12 too — the flag no longer moves the ceiling. */
   @Test
   void aBootWithTheFlagSetsTheDijkstraCeiling(@TempDir Path dir) throws Exception {
-    Era.enableDijkstra(false);
     bootToSeam(dir, "--leios");
-    assertTrue(Era.dijkstraEnabled());
     assertEquals(12, Era.highestForgeableProtocolMajor());
   }
 }

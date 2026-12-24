@@ -17,26 +17,23 @@
 package com.zw3rk.bean.network.protocols.era;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
-import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2Message;
 import java.lang.foreign.MemorySegment;
-import java.util.HexFormat;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * LF2, step 7 (gate G2 of the Leios flag): a process that does not run the Dijkstra era refuses a
- * peer's Dijkstra header, block and transaction BY NAME where they enter, instead of decoding them
- * and carrying on; it counts each refusal and logs one line per block hash. With the flag the same
- * bytes decode as before, and Conway data is untouched either way.
+ * LF2, step 7 (gate G2 of the Leios flag), as released by cardano-node 12.0.0: a peer's Dijkstra
+ * header, block and transaction are admitted where they enter in every process — {@code #6822}
+ * advertises PV12 without {@code ExperimentalHardForksEnabled}, so there is no flagless refusal
+ * left to name or count. (Originally: a process without {@code --leios} refused each by name,
+ * counted it and logged once per block hash; the counter still exists and stays at zero.)
  *
  * <p>The rule: a node whose ledger is in Conway refuses a header, block or transaction of another
  * era — ouroboros-consensus {@code release-ouroboros-consensus-3.0.1.0} {@code
@@ -49,11 +46,6 @@ import org.junit.jupiter.api.Test;
  * cardano-ledger-conway-1.22.1.0} {@code :126-140}).
  */
 final class Regression_lf2_dijkstra_refused_at_intake_without_leios {
-
-  @AfterEach
-  void restore() {
-    Era.enableDijkstra(true);
-  }
 
   // ----- hand-built inputs -------------------------------------------------------------------
 
@@ -124,10 +116,6 @@ final class Regression_lf2_dijkstra_refused_at_intake_without_leios {
         .toByteArray();
   }
 
-  private static String blockHash(byte[] header) {
-    return HexFormat.of().formatHex(Blake2b.hash256(header));
-  }
-
   private static TxSubmission2Message decodeTxSubmission(byte[] wire) {
     return TxSubmission2.decode(new CborReader(MemorySegment.ofArray(wire)));
   }
@@ -160,33 +148,20 @@ final class Regression_lf2_dijkstra_refused_at_intake_without_leios {
 
   // ----- header --------------------------------------------------------------------------------
 
-  /** (−) A peer's Dijkstra header is refused by name, counted, and logged once per block hash. */
+  /** (+) A peer's Dijkstra header decodes, flag or none; nothing is refused or counted. */
   @Test
-  void withoutLeiosADijkstraHeaderIsRefusedByNameAndCountedOncePerHash() {
-    Era.enableDijkstra(false);
+  void aDijkstraHeaderIsAdmittedAndDecodes() {
     byte[] hdr = header(5001, 12);
     long before = DijkstraIntake.refused(DijkstraIntake.Intake.HEADER);
-    long linesBefore = DijkstraIntake.logLines();
-
-    DijkstraIntake.Refused refused =
-        assertThrows(DijkstraIntake.Refused.class, () -> BlockHeader.decode(ns8(7, hdr)));
-    assertEquals(DijkstraIntake.Intake.HEADER, refused.intake());
-    assertTrue(refused.getMessage().contains("--leios"), refused.getMessage());
-    assertTrue(refused.getMessage().contains(blockHash(hdr)), "names the block hash");
-    // The same header again: counted again, not logged again.
-    assertThrows(DijkstraIntake.Refused.class, () -> BlockHeader.decode(ns8(7, hdr)));
-    assertEquals(before + 2, DijkstraIntake.refused(DijkstraIntake.Intake.HEADER));
-    assertEquals(linesBefore + 1, DijkstraIntake.logLines(), "one log line per block hash");
-    // The tolerant reader does not swallow the refusal as a malformed header.
-    assertThrows(DijkstraIntake.Refused.class, () -> BlockHeader.tryDecode(ns8(7, hdr)));
+    assertTrue(BlockHeader.decode(ns8(7, hdr)).isDijkstra());
+    assertTrue(BlockHeader.decode(ns8(7, hdr)).isDijkstra(), "again, still admitted");
+    assertEquals(before, DijkstraIntake.refused(DijkstraIntake.Intake.HEADER));
+    assertTrue(BlockHeader.tryDecode(ns8(7, hdr)).isPresent());
   }
 
-  /** (+) With the flag the Dijkstra header decodes; a Conway header decodes either way. */
+  /** (+) A Conway header decodes either way, as before. */
   @Test
-  void withLeiosADijkstraHeaderDecodesAndAConwayHeaderAlways() {
-    Era.enableDijkstra(true);
-    assertTrue(BlockHeader.decode(ns8(7, header(5002, 12))).isDijkstra());
-    Era.enableDijkstra(false);
+  void aConwayHeaderAlwaysDecodes() {
     BlockHeader conway = BlockHeader.decode(ns8(6, header(5003, 10)));
     assertTrue(conway.isConway());
     assertTrue(BlockHeader.tryDecode(ns8(6, header(5003, 10))).isPresent());
@@ -194,57 +169,44 @@ final class Regression_lf2_dijkstra_refused_at_intake_without_leios {
 
   // ----- block ---------------------------------------------------------------------------------
 
-  /** (−) A fetched Dijkstra block (arm 8) is refused by name. */
+  /** (+) A fetched Dijkstra block (arm 8) decodes, flag or none; nothing is counted. */
   @Test
-  void withoutLeiosADijkstraBlockIsRefusedByName() {
-    Era.enableDijkstra(false);
+  void aDijkstraBlockIsAdmittedAndDecodes() {
     byte[] hdr = header(6001, 12);
     long before = DijkstraIntake.refused(DijkstraIntake.Intake.BLOCK);
-    DijkstraIntake.Refused refused =
-        assertThrows(DijkstraIntake.Refused.class, () -> BlockView.decode(dijkstraBlock(hdr)));
-    assertEquals(DijkstraIntake.Intake.BLOCK, refused.intake());
-    assertTrue(refused.getMessage().contains(blockHash(hdr)), refused.getMessage());
-    assertEquals(before + 1, DijkstraIntake.refused(DijkstraIntake.Intake.BLOCK));
+    assertEquals(BlockView.DIJKSTRA_BLOCK, BlockView.decode(dijkstraBlock(hdr)).eraIndex());
+    assertEquals(before, DijkstraIntake.refused(DijkstraIntake.Intake.BLOCK));
   }
 
-  /** (+) With the flag the Dijkstra block decodes; a Conway block decodes either way. */
+  /** (+) A Conway block decodes either way, as before. */
   @Test
-  void withLeiosADijkstraBlockDecodesAndAConwayBlockAlways() {
-    Era.enableDijkstra(true);
-    assertEquals(
-        BlockView.DIJKSTRA_BLOCK, BlockView.decode(dijkstraBlock(header(6002, 12))).eraIndex());
-    Era.enableDijkstra(false);
+  void aConwayBlockAlwaysDecodes() {
     assertEquals(
         BlockView.CONWAY_BLOCK, BlockView.decode(conwayBlock(header(6003, 10))).eraIndex());
   }
 
   // ----- peer transactions ---------------------------------------------------------------------
 
-  /** (−) A peer's Dijkstra transaction and transaction id are refused by name. */
+  /** (+) A peer's Dijkstra transaction and id decode, flag or none; nothing is counted. */
   @Test
-  void withoutLeiosAPeersDijkstraTransactionIsRefusedByName() {
-    Era.enableDijkstra(false);
+  void aPeersDijkstraTransactionIsAdmitted() {
     long before = DijkstraIntake.refused(DijkstraIntake.Intake.PEER_TX);
-    DijkstraIntake.Refused tx =
-        assertThrows(
-            DijkstraIntake.Refused.class,
-            () -> decodeTxSubmission(replyTxs(TxSubmission2.DIJKSTRA_ERA)));
-    assertEquals(DijkstraIntake.Intake.PEER_TX, tx.intake());
-    assertThrows(
-        DijkstraIntake.Refused.class,
-        () -> decodeTxSubmission(replyTxIds(TxSubmission2.DIJKSTRA_ERA)));
-    assertEquals(before + 2, DijkstraIntake.refused(DijkstraIntake.Intake.PEER_TX));
-  }
-
-  /** (+) With the flag the Dijkstra arm decodes; the Conway arm decodes either way. */
-  @Test
-  void withLeiosAPeersDijkstraTransactionDecodesAndAConwayOneAlways() {
-    Era.enableDijkstra(true);
     assertEquals(
         java.util.List.of(TxSubmission2.DIJKSTRA_ERA),
         ((TxSubmission2Message.ReplyTxs) decodeTxSubmission(replyTxs(TxSubmission2.DIJKSTRA_ERA)))
             .eras());
-    Era.enableDijkstra(false);
+    assertEquals(
+        1,
+        ((TxSubmission2Message.ReplyTxIds)
+                decodeTxSubmission(replyTxIds(TxSubmission2.DIJKSTRA_ERA)))
+            .txIds()
+            .size());
+    assertEquals(before, DijkstraIntake.refused(DijkstraIntake.Intake.PEER_TX));
+  }
+
+  /** (+) The Conway arm decodes either way, as before. */
+  @Test
+  void aPeersConwayTransactionAlwaysDecodes() {
     assertEquals(
         java.util.List.of(TxSubmission2.CONWAY_ERA),
         ((TxSubmission2Message.ReplyTxs) decodeTxSubmission(replyTxs(TxSubmission2.CONWAY_ERA)))

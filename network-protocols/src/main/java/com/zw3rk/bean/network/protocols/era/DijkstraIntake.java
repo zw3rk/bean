@@ -29,35 +29,24 @@ import java.util.concurrent.atomic.AtomicLongArray;
 import java.util.function.Supplier;
 
 /**
- * LF2 (gate G2 of the Leios flag): a process that does not run the Dijkstra era ({@code --leios}
- * off, {@link Era#dijkstraEnabled()} false) refuses Dijkstra data <b>by name</b> where it enters —
- * a peer's header and block, a peer's transaction, a client's submission and state query, and a
- * stored chain at open. Counted ({@link #refused}), and logged once per item (per block hash).
+ * Dijkstra intake admission, at the sites where Dijkstra data enters a node: a peer's header and
+ * block, a peer's transaction, a client's submission and state query, and a stored chain at open.
  *
- * <p><b>Why a policy check and not a decoder change.</b> Decoders dispatch by wire tag, never by a
- * capability flag ({@link Era}'s class note), so tools, replays and tests decode Dijkstra data as
- * before. The check runs after the tag has named the era, at the decode sites the intake paths go
- * through, and throws {@link Refused}. It never turns a Dijkstra item into an unknown era: the
- * follower and the UTxO sinks skip an unknown era silently, which would half-process the chain.
+ * <p><b>cardano-node 12.0.0 released PV12/Dijkstra</b> ({@code #6822}: protocol version 12 is
+ * advertised whether or not {@code ExperimentalHardForksEnabled} is set). Bean therefore admits
+ * Dijkstra data in every process, flag or none, and {@link #admit}/{@link #admitStoredTip} no
+ * longer refuse anything: the ceiling is {@code Era.highestForgeableProtocolMajor()} == 12
+ * unconditionally, so a flagless node follows the hard fork instead of halting {@code
+ * ObsoleteNode} at PV11. An item of an era the <em>ledger</em> is not in is still refused where
+ * upstream refuses it — by the era-envelope checks ({@code HardForkEnvelopeErrWrongEra} and
+ * kin) and, for queries, the in-band mismatch reply — never by a capability flag here.
  *
- * <p><b>The rule.</b> A node whose ledger is in Conway refuses every item of another era: a header
- * ({@code HardForkEnvelopeErrWrongEra}, {@code HardForkValidationErrWrongEra}), a block ({@code
- * HardForkLedgerErrorWrongEra}), a transaction ({@code HardForkApplyTxErrWrongEra}), and a query of
- * another era gets no answer of that era ({@code MismatchEraInfo}) — ouroboros-consensus {@code
- * release-ouroboros-consensus-3.0.1.0} {@code
- * Ouroboros/Consensus/HardFork/Combinator/Ledger.hs:336-354, 246-258}, {@code Protocol.hs:288-311},
- * {@code Mempool.hs:61-66, 450-457}, {@code Ledger/Query.hs:365-387}. bean answers that query
- * with the same in-band mismatch reply (HC4); the other intakes end the exchange. Without
- * {@code ExperimentalHardForksEnabled} the stock node's ledger never leaves Conway: its highest
- * major is 11 (cardano-node 11.0.1 {@code
- * cardano-node/src/Cardano/Node/Protocol/Cardano.hs:183-185}) and Dijkstra starts at 12 in both
- * ledger trees (cardano-ledger {@code a8202cd7f3} {@code
- * libs/cardano-ledger-core/internal/Cardano/Ledger/Internal/Definition/Era.hs:127-141}; {@code
- * cardano-ledger-conway-1.22.1.0} {@code :126-140}). bean without {@code --leios} is that node
- * (LF1), so no Dijkstra item can be in its era.
- *
- * <p>With {@code --leios} (and in every process that never boots the node: {@link
- * Era#dijkstraEnabled()} defaults on) nothing here changes anything.
+ * <p><b>History.</b> Under the retired LF2 gate a process without {@code --leios} refused every
+ * Dijkstra item by name here, counted it ({@link #refused}) and logged one line per block hash.
+ * The counters, the {@link Refused} type and the Prometheus series are kept (they now stay at
+ * zero) so dashboards and call sites that catch the type keep working unchanged; the refusal
+ * path itself is gone. {@code --leios} still gates arming a Leios <em>generation</em> and Leios
+ * production/mini-protocols — not era admission.
  */
 public final class DijkstraIntake {
 
@@ -133,40 +122,26 @@ public final class DijkstraIntake {
       };
 
   /**
-   * Refuse {@code era} at {@code intake} unless this process runs it. Only Dijkstra is ever
-   * refused, and only while {@link Era#dijkstraEnabled()} is false. {@code what} names the item for
-   * the log line ("block &lt;hash&gt;", "tx &lt;hash&gt;"); it is evaluated only on a refusal, and
-   * a failure to evaluate it does not stop the refusal.
+   * Admit {@code era} at {@code intake}. Since cardano-node 12.0.0 (#6822) released
+   * PV12/Dijkstra this never refuses; {@code what} is retained for call-site compatibility and
+   * is not evaluated.
    *
    * @throws Refused when the item is refused
    */
   public static void admit(Intake intake, Era era, Supplier<String> what) {
-    if (era != Era.DIJKSTRA || Era.dijkstraEnabled()) {
-      return;
-    }
-    throw refuse(intake, what);
+    // cardano-node 12.0.0 (#6822): PV12/Dijkstra is released — admitted in every process. The
+    // retired LF2 gate threw refuse(intake, what) here under a flagless boot.
   }
 
   /**
-   * At open: refuse a chain store whose tip header ({@code ns8}, {@code [eraIndex, header]}) is a
-   * Dijkstra header. Eras only move forward along a chain, so a Conway tip means no Dijkstra block
-   * is on the selected chain. {@code hash} is the stored block hash, for the log line.
+   * At open: admit a chain store whatever its tip era. {@code hash} is retained for call-site
+   * compatibility.
    *
    * @throws Refused when the stored tip is a Dijkstra block and this process does not run it
    */
   public static void admitStoredTip(byte[] ns8Header, byte[] hash) {
-    if (Era.dijkstraEnabled()) {
-      return;
-    }
-    CborReader r = new CborReader(MemorySegment.ofArray(ns8Header));
-    if (r.peekMajorType() == 6) { // the Serialised (tag-24) form
-      r = new CborReader(r.readCborInCbor());
-    }
-    r.readArrayHeader();
-    long eraIndex = r.readUInt();
-    if (eraIndex == Era.DIJKSTRA.telescopeIndex()) {
-      throw refuse(Intake.STORED_BLOCK, () -> "block " + HexFormat.of().formatHex(hash));
-    }
+    // cardano-node 12.0.0 (#6822): a stored Dijkstra tip opens in every process, flag or none
+    // (the retired LF2 gate refused it here under a flagless boot).
   }
 
   /** "block &lt;Blake2b-256 of the header bytes&gt;": the block hash, for the log line. */
@@ -206,7 +181,7 @@ public final class DijkstraIntake {
               + intake.label()
               + " refused: "
               + item
-              + " — this node runs without --leios (the Dijkstra era is off); "
+              + " — refusal (retired LF2 gate; unreachable since 12.0.0); "
               + total
               + " "
               + intake.label()

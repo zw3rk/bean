@@ -107,7 +107,6 @@ final class Regression_p8_hierarchy_judged_on_the_block_path {
   void restore() {
     TxLevelProjection.resetForTesting();
     LeiosPrototype.resetForTesting();
-    Era.enableDijkstra(true);
   }
 
   // ---- (−) what was adopted unjudged ---------------------------------------------------------
@@ -377,20 +376,22 @@ final class Regression_p8_hierarchy_judged_on_the_block_path {
   // ---- without --leios, and when no decoder reads it -----------------------------------------
 
   /**
-   * Without {@code --leios} the hierarchy never reaches a judge: its Dijkstra block is refused by
-   * name where it enters (LF2, {@code DijkstraIntake}), and a Conway block carrying the same body
-   * is refused by the Conway decoder, which has no key 23 ({@code a8202cd7f3} {@code
+   * Without {@code --leios} the hierarchy still never reaches a judge — but since cardano-node
+   * 12.0.0 (#6822) released PV12/Dijkstra the block is <em>admitted</em> where it enters (the
+   * retired LF2 gate refused it by name at {@code DijkstraIntake}): it decodes as a Dijkstra
+   * block, and a Conway block carrying the same body is still refused by the Conway decoder,
+   * which has no key 23 ({@code a8202cd7f3} {@code
    * eras/conway/impl/src/Cardano/Ledger/Conway/TxBody.hs}: an unknown body key fails the decode).
+   * What {@code --leios} still gates is the Dijkstra tx-level projection that would judge the
+   * hierarchy, not era admission.
    */
   @Test
-  void withoutLeiosTheBlockIsRefusedWhereItEnters() {
+  void withoutLeiosTheBlockIsAdmittedButTheHierarchyIsStillUnjudged() {
     TxLevelProjection.resetForTesting(); // a node without --leios arms no Dijkstra projection
-    Era.enableDijkstra(false);
     byte[] block = dijkstraBlock(hierarchy(TWO_ADA, true));
 
-    DijkstraIntake.Refused refused =
-        assertThrows(DijkstraIntake.Refused.class, () -> BlockView.decode(block));
-    assertEquals(DijkstraIntake.Intake.BLOCK, refused.intake());
+    BlockView view = BlockView.decode(block);
+    assertEquals(BlockView.DIJKSTRA_BLOCK, view.eraIndex(), "admitted and decoded as Dijkstra");
 
     byte[] parent = parentBody(TWO_ADA, true);
     List<byte[]> conwaySegments =

@@ -36,10 +36,11 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * LF1 step 6 (gate G1): without {@code --leios} the protocol-major ceiling the header side accepts
- * is 11, so a ledger that enacts 12 gives the existing {@code ObsoleteNode} refusal on the
- * single-peer monitor (enforce), on every multi-peer validator, and at the producer-spine gate.
- * With the flag, 12 is accepted as before. Fixtures as {@link
+ * LF1 step 6 (gate G1), as released by cardano-node 12.0.0: the protocol-major ceiling the header
+ * side accepts is 12 flag or none ({@code #6822}), so a ledger that enacts 12 is followed; only an
+ * enacted major above 12 gives the {@code ObsoleteNode} refusal on the single-peer monitor
+ * (enforce), on every multi-peer validator, and at the producer-spine gate. (Originally, without
+ * {@code --leios} the ceiling was 11 and enacted 12 halted the follow.) Fixtures as {@link
  * Regression_k_obsolete_enacted_major_beyond_support_halts}.
  *
  * <p><b>The upstream rule.</b> ouroboros-consensus {@code envelopeCheck} refuses a header whose
@@ -51,11 +52,6 @@ import org.junit.jupiter.api.Test;
  * {@code a8202cd7f3}, {@code :131-140} at {@code cardano-ledger-conway-1.22.1.0}).
  */
 final class Regression_lf1_header_ceiling_follows_the_leios_flag {
-
-  @AfterEach
-  void restoreTheDefault() {
-    Era.enableDijkstra(true);
-  }
 
   private static byte[] filled(int n, int b) {
     byte[] a = new byte[n];
@@ -132,30 +128,27 @@ final class Regression_lf1_header_ceiling_follows_the_leios_flag {
     return v;
   }
 
-  /** (−) Without the flag, a ledger that enacts 12 halts the single-peer follow (enforce). */
+  /** (−) A ledger that enacts 13 (above the released ceiling) still halts the follow. */
   @Test
-  void withoutTheFlagEnacted12IsObsoleteForTheMonitor() {
-    Era.enableDijkstra(false);
-    HeaderMonitor m = monitor(12);
+  void enacted13IsObsoleteForTheMonitor() {
+    HeaderMonitor m = monitor(13);
     HeaderValidationException e =
-        assertThrows(HeaderValidationException.class, () -> m.check(header(100, 12)));
+        assertThrows(HeaderValidationException.class, () -> m.check(header(100, 13)));
     assertTrue(e.getMessage().contains("ObsoleteNode"), e.getMessage());
-    assertTrue(e.getMessage().contains("supported 11"), e.getMessage());
+    assertTrue(e.getMessage().contains("supported 12"), e.getMessage());
     assertEquals(1, m.obsoleteNodeCount());
   }
 
-  /** (−) Without the flag, every multi-peer validator refuses, and the forge spine refuses 12. */
+  /** (−) Enacted 13 is refused by every multi-peer validator, and the forge spine refuses it. */
   @Test
-  void withoutTheFlagEnacted12IsRefusedByPeersAndTheForgeSpine() {
-    Era.enableDijkstra(false);
-    assertFalse(peerValidator(12).verify(BlockHeader.decodeConway(header(100, 12))));
-    assertTrue(ProducerWiring.refuseForgeForEnactedMajor(12));
+  void enacted13IsRefusedByPeersAndTheForgeSpine() {
+    assertFalse(peerValidator(13).verify(BlockHeader.decodeConway(header(100, 13))));
+    assertTrue(ProducerWiring.refuseForgeForEnactedMajor(13));
   }
 
-  /** (+) Without the flag, a Conway ledger (enacted 11) is followed exactly as before. */
+  /** (+) A Conway ledger (enacted 11) is followed exactly as before. */
   @Test
-  void withoutTheFlagEnacted11IsAccepted() {
-    Era.enableDijkstra(false);
+  void enacted11IsAccepted() {
     HeaderMonitor m = monitor(11);
     assertTrue(m.check(header(100, 11)));
     assertEquals(0, m.obsoleteNodeCount());
@@ -163,10 +156,9 @@ final class Regression_lf1_header_ceiling_follows_the_leios_flag {
     assertFalse(ProducerWiring.refuseForgeForEnactedMajor(11));
   }
 
-  /** (+) With the flag, the live magic-164 state (enacted 12) is accepted as before. */
+  /** (+) Since 12.0.0 (#6822), enacted 12 is accepted flag or none — the magic-164 state. */
   @Test
-  void withTheFlagEnacted12IsAccepted() {
-    Era.enableDijkstra(true);
+  void enacted12IsAccepted() {
     HeaderMonitor m = monitor(12);
     assertTrue(m.check(header(100, 12)));
     assertEquals(0, m.obsoleteNodeCount());

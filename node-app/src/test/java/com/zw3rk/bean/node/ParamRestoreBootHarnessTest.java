@@ -61,7 +61,6 @@ final class ParamRestoreBootHarnessTest {
     System.clearProperty(ParamScheduleAuthority.REFUSE_PROPERTY);
     // A --leios boot of the w41 genesis arms the header codec for the whole JVM.
     PraosHeaderCodec.useRules(PraosHeaderCodec.Rules.UP_TO_W36);
-    Era.enableDijkstra(true);
     LeiosPrototype.resetForTesting();
     TxLevelProjection.resetForTesting();
     LeiosKeyRegistrationRule.resetForTesting();

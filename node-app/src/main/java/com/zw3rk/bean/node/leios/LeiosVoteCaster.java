@@ -19,7 +19,6 @@ package com.zw3rk.bean.node.leios;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.BlsVote;
 import com.zw3rk.bean.crypto.BytesKey;
-import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import java.math.BigInteger;
 import java.util.Collections;
@@ -125,13 +124,14 @@ public final class LeiosVoteCaster {
   /**
    * Build a caster for the pool whose id (28-byte cold-key hash) is {@code poolId}, deriving the
    * demo-wire vote key exactly as the prototype does. Refused when the Leios/Dijkstra prototype is
-   * disabled ({@code !Era.dijkstraEnabled()}).
+   * disabled ({@code !LeiosPrototype.active().atLeast(W42)}).
    */
   public static LeiosVoteCaster fromPoolId(byte[] poolId, int voterId) {
-    if (!Era.dijkstraEnabled()) {
+    if (!com.zw3rk.bean.ledger.conway.LeiosPrototype.active()
+            .atLeast(com.zw3rk.bean.ledger.conway.LeiosPrototype.W42)) {
       throw new IllegalStateException(
-          "demo vote-key derivation from poolId is refused when the Leios/Dijkstra prototype is"
-              + " disabled");
+          "demo vote-key derivation from poolId is refused when no Leios generation is"
+              + " armed (start with --leios)");
     }
     return new LeiosVoteCaster(BlsVote.demoVoteSecretKeyFromPoolId(poolId), voterId);
   }

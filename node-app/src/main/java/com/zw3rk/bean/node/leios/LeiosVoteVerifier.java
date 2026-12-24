@@ -17,7 +17,6 @@
 package com.zw3rk.bean.node.leios;
 
 import com.zw3rk.bean.crypto.BlsVote;
-import com.zw3rk.bean.network.protocols.era.Era;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -51,17 +50,18 @@ public final class LeiosVoteVerifier {
    * Build a verifier for the given candidate pool ids (cold-key hashes), deriving each pool's
    * voting key. An empty list yields a verifier that matches nothing (a no-op). Non-empty candidate
    * derivation is refused when the Leios/Dijkstra prototype is disabled ({@code
-   * !Era.dijkstraEnabled()}).
+   * !LeiosPrototype.active().atLeast(W42)}).
    */
   public static LeiosVoteVerifier of(List<byte[]> poolIds) {
     Objects.requireNonNull(poolIds, "poolIds must not be null");
     if (poolIds.isEmpty()) {
       return new LeiosVoteVerifier(List.of());
     }
-    if (!Era.dijkstraEnabled()) {
+    if (!com.zw3rk.bean.ledger.conway.LeiosPrototype.active()
+            .atLeast(com.zw3rk.bean.ledger.conway.LeiosPrototype.W42)) {
       throw new IllegalStateException(
-          "demo vote-key derivation from poolId is refused when the Leios/Dijkstra prototype is"
-              + " disabled");
+          "demo vote-key derivation from poolId is refused when no Leios generation is"
+              + " armed (start with --leios)");
     }
     List<Candidate> cs = new ArrayList<>(poolIds.size());
     for (byte[] poolId : poolIds) {

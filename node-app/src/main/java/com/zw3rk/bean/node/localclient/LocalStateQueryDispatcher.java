@@ -180,9 +180,9 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   private final Supplier<LeiosPrototype> generation;
 
   /**
-   * HC22: the NodeToClient version the connection negotiated (16..23). It selects the {@code
+   * HC22: the NodeToClient version the connection negotiated (16..24). It selects the {@code
    * GetGenesisConfig} encoding: V16..V20 map to {@code ShelleyNodeToClientVersion8..12}, which get
-   * {@code LegacyShelleyGenesis}; V21..V23 map to {@code 13..15} (ouroboros-consensus {@code
+   * {@code LegacyShelleyGenesis}; V21..V24 map to {@code 13..16} (ouroboros-consensus {@code
    * 0ce94ef21} {@code Cardano/Node.hs:448-458}, {@code Shelley/Ledger/Query.hs:1113-1125}). A
    * dispatcher no connection has versioned answers as the newest version.
    */
@@ -873,7 +873,8 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     }
     long innerLen = r.readArrayHeader(); // inner Shelley query: [tag] or [tag, arg]
     int tag = readBoundedTag(r);
-    // Tags 40 and 41 exist on the V23 query surface (ouroboros-consensus 840e789b
+    // Tags 40 and 41 exist on the V23/V24 query surface (ouroboros-consensus 840e789b
+    // + #2612 for V24,
     // Shelley/Ledger/Query.hs:332-341, :833-836, :917-921). blockQueryIsSupportedOnVersion is
     // const True for both at that pin (:528-531): the prototype only negotiates
     // ShelleyNodeToClientVersion15, and support on a version is a client-side check upstream, so

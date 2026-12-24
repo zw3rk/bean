@@ -18,23 +18,20 @@ package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.network.protocols.era.DijkstraIntake;
-import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.nio.file.Path;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * LF2, step 7 (gate G2 of the Leios flag), at open: the tip of the opened store decides whether it
- * holds a Dijkstra chain (eras only move forward along a chain). A node without {@code --leios}
- * refuses such a store by name; with the flag, or on a Conway tip, the store opens. The boot path
- * through the recovered volatile suffix is pinned by {@code Lf2StoredDijkstraChainBootHarnessTest}.
+ * LF2, step 7 (gate G2 of the Leios flag), at open, as released by cardano-node 12.0.0: a store
+ * whose tip is a Dijkstra block opens in every process, flag or none ({@code #6822} released
+ * PV12/Dijkstra; originally a flagless boot refused it by name). The boot path through the
+ * recovered volatile suffix is pinned by {@code Lf2StoredDijkstraChainBootHarnessTest}.
  *
  * <p>The rule: without {@code ExperimentalHardForksEnabled} a node's ledger never leaves Conway
  * (cardano-node 11.0.1 {@code cardano-node/src/Cardano/Node/Protocol/Cardano.hs:183-185}; Conway
@@ -48,42 +45,27 @@ final class Regression_lf2_stored_dijkstra_tip_refused_at_open {
 
   @TempDir Path dir;
 
-  @AfterEach
-  void restore() {
-    Era.enableDijkstra(true);
-  }
-
   private ChainDb storeWithDijkstraTip() {
     ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2);
     assertTrue(db.addBlock(Lf2StoredDijkstraChainBootHarnessTest.dijkstraBlock(0, 100)));
     return db;
   }
 
-  /** (−) Without the flag a store whose tip is a Dijkstra block is refused at open. */
+  /** (+) Since 12.0.0 (#6822) a store with a Dijkstra tip opens, flag or none; nothing counted. */
   @Test
-  void withoutLeiosAStoreWithADijkstraTipIsRefused() {
+  void aStoreWithADijkstraTipOpens() {
     try (ChainDb db = storeWithDijkstraTip()) {
-      Era.enableDijkstra(false);
       long before = DijkstraIntake.refused(DijkstraIntake.Intake.STORED_BLOCK);
-      DijkstraIntake.Refused refused =
-          assertThrows(
-              DijkstraIntake.Refused.class,
-              () -> StorageStage.refuseAStoredDijkstraChain(db, DijkstraIntake.refusedTotal()));
-      assertEquals(DijkstraIntake.Intake.STORED_BLOCK, refused.intake());
-      assertEquals(before + 1, DijkstraIntake.refused(DijkstraIntake.Intake.STORED_BLOCK));
+      assertDoesNotThrow(
+          () -> StorageStage.refuseAStoredDijkstraChain(db, DijkstraIntake.refusedTotal()));
+      assertEquals(before, DijkstraIntake.refused(DijkstraIntake.Intake.STORED_BLOCK));
     }
   }
 
-  /** (+) With the flag the same store opens; an empty store opens without it. */
+  /** (+) An empty store opens, as before. */
   @Test
-  void withLeiosTheStoreOpensAndAnEmptyStoreAlways() {
-    try (ChainDb db = storeWithDijkstraTip()) {
-      Era.enableDijkstra(true);
-      assertDoesNotThrow(
-          () -> StorageStage.refuseAStoredDijkstraChain(db, DijkstraIntake.refusedTotal()));
-    }
+  void anEmptyStoreAlwaysOpens() {
     try (ChainDb empty = new ChainDb(new ImmutableDb(dir.resolve("empty")), 2)) {
-      Era.enableDijkstra(false);
       assertDoesNotThrow(
           () -> StorageStage.refuseAStoredDijkstraChain(empty, DijkstraIntake.refusedTotal()));
     }

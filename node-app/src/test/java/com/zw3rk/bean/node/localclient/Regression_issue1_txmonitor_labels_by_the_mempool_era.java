@@ -42,11 +42,9 @@ final class Regression_issue1_txmonitor_labels_by_the_mempool_era {
 
   @AfterEach
   void restore() {
-    Era.enableDijkstra(true);
   }
 
   private static Mempool holding(String label) {
-    Era.enableDijkstra(true); // a --leios process
     Mempool mempool = Mempool.witnessesValid(4L << 20);
     HistoricalEraFixtures.ChainTx t = HistoricalEraFixtures.chainTx(label);
     assertInstanceOf(Mempool.Accepted.class, mempool.admit(t.tx(), true));

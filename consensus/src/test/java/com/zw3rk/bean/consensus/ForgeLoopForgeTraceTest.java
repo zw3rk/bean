@@ -144,7 +144,6 @@ final class ForgeLoopForgeTraceTest {
 
   @Test
   void plainRbDeclineDoesNotEmitCannotForgeOrDidntAdopt(@TempDir Path dir) throws IOException {
-    Era.enableDijkstra(true);
     ForgeLoop loop = freshLoop(dir, 12);
     loop.setLeiosHeaderMode(LeiosHeaderMode.V2);
     loop.forgeSlot(100, NONCE, ONE, ONE).orElseThrow();

@@ -830,9 +830,9 @@ public final class FullNodeMain {
       com.zw3rk.bean.node.egress.EgressWiring egress)
       throws Exception {
     final NodeConfig cfg = bootConfig.cfg();
-    // LF1: the Dijkstra era runs only with --leios. Set before any header validator or forge loop
-    // is built, so every ceiling they read is 11 without the flag and 12 with it (Era#forgeable).
-    com.zw3rk.bean.network.protocols.era.Era.enableDijkstra(cfg.leios());
+    // cardano-node 12.0.0 (#6822) released PV12/Dijkstra: the protocol ceiling is 12 with or
+    // without --leios, so there is no era gate to set here (the retired LF1 call set it from
+    // cfg.leios()). --leios still arms the Leios generation in BootConfigStage.
     final int listenPort = bootConfig.listenPort();
     final java.util.List<Path> poolKeysDirs = bootConfig.poolKeysDirs();
     final Path socket = bootConfig.socket();

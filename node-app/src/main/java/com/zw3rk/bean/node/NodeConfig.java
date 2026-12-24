@@ -110,9 +110,11 @@ public record NodeConfig(
     long relayHealthTimeoutSeconds,
     // Co-located instances (T1.3 #49): the root dir for this node's db/ + snapshots (--db-dir).
     Path dbDir,
-    // LF1 --leios (env BEAN_LEIOS=1): the Dijkstra era AND the Leios prototype, together (owner
-    // ruling 2026-10-14). Off (the default) ⇒ a Conway node. bean's form of the stock node's
-    // ExperimentalHardForksEnabled. Every Leios sub-switch below needs it (see parse).
+    // --leios (env BEAN_LEIOS=1): arms the Leios generation and production. Since cardano-node
+    // 12.0.0 (#6822) released PV12/Dijkstra, the era itself no longer needs the flag (the retired
+    // LF1 gate tied them together, owner ruling 2026-10-14); a flagless node follows and forges
+    // across the hard fork, it just runs no Leios mini-protocols or production. Every Leios
+    // sub-switch below needs it (see parse).
     boolean leios,
     // M9 (Leios): --leios-produce enables live EB/vote/cert production on a Dijkstra/Leios net.
     boolean leiosProduce,

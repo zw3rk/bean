@@ -17,65 +17,45 @@
 package com.zw3rk.bean.network.protocols.era;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Optional;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * LF1 step 6 (gates G1, G6): the protocol-major ceiling is Conway's 11 without {@code --leios} and
- * Dijkstra's 12 with it.
+ * LF1 step 6 (gates G1, G6), as released by cardano-node 12.0.0: the protocol-major ceiling is
+ * Dijkstra's 12 in every process — {@code --leios} no longer raises it from Conway's 11.
  *
- * <p><b>The upstream rule.</b> cardano-node 11.0.1 {@code
- * cardano-node/src/Cardano/Node/Protocol/Cardano.hs:183-185}: {@code cardanoProtocolVersion} is
+ * <p><b>The upstream rule, then and now.</b> cardano-node 11.0.1 {@code
+ * cardano-node/src/Cardano/Node/Protocol/Cardano.hs:183-185}: {@code cardanoProtocolVersion} was
  * {@code ProtVer 12 0} only when {@code ExperimentalHardForksEnabled}, else {@code ProtVer 11 0} —
- * the {@code maxpv} the envelope check compares the enacted version against and the version the
- * node forges. The era windows are the ledger's, the same in both trees: {@code ConwayEra} 9..11,
- * {@code DijkstraEra} 12..12 ({@code
- * libs/cardano-ledger-core/internal/Cardano/Ledger/Internal/Definition/Era.hs:132-141} at the pin
- * {@code a8202cd7f3}, {@code :131-140} at {@code cardano-ledger-conway-1.22.1.0}).
+ * the pre-12.0 rule this regression originally pinned, and the reason a flagless 11.x node halted
+ * {@code ObsoleteNode} at the Dijkstra fork. cardano-node 12.0.0 {@code #6822} ("Advertise protocol
+ * version 12 without ExperimentalHardForksEnabled") makes it {@code ProtVer 12} unconditionally.
+ * The era windows are the ledger's, the same in both trees: {@code ConwayEra} 9..11, {@code
+ * DijkstraEra} 12..12.
  */
 final class Regression_lf1_era_ceiling_follows_the_leios_flag {
 
-  @AfterEach
-  void restoreTheDefault() {
-    Era.enableDijkstra(true);
-  }
-
-  /** (−) Without the flag the ceiling is Conway's top. */
+  /** (+) The ceiling is Dijkstra's top in every process (12.0.0, #6822). */
   @Test
-  void withoutTheFlagTheCeilingIsConwaysTop() {
-    Era.enableDijkstra(false);
-    assertEquals(11, Era.highestForgeableProtocolMajor());
-  }
-
-  /** (+) With the flag (and by default) the ceiling is Dijkstra's top, as before. */
-  @Test
-  void withTheFlagTheCeilingIsDijkstrasTop() {
-    assertEquals(12, Era.highestForgeableProtocolMajor(), "the default keeps today's ceiling");
-    Era.enableDijkstra(true);
+  void theCeilingIsDijkstrasTopUnconditionally() {
     assertEquals(12, Era.highestForgeableProtocolMajor());
+    assertEquals(12, Era.highestImplementedProtocolMajor());
   }
 
-  /** Dijkstra is forgeable only with the flag; Conway always; the build's ceiling never moves. */
+  /** (+) Both eras forgeable; the build's ceiling never moves. */
   @Test
-  void forgeabilityFollowsTheFlagAndTheBuildCeilingDoesNot() {
-    Era.enableDijkstra(false);
-    assertFalse(Era.DIJKSTRA.forgeable());
+  void forgeabilityFollowsTheBuildCeiling() {
+    assertTrue(Era.DIJKSTRA.forgeable(), "a flagless node forges across the hard fork");
     assertTrue(Era.CONWAY.forgeable());
     assertTrue(Era.DIJKSTRA.forgeImplemented(), "the capability is unchanged");
     assertEquals(12, Era.highestImplementedProtocolMajor());
-    Era.enableDijkstra(true);
-    assertTrue(Era.DIJKSTRA.forgeable());
-    assertEquals(12, Era.highestImplementedProtocolMajor());
   }
 
-  /** (+) Decoding stays dispatched by wire tag: the flag never changes which era a tag names. */
+  /** (+) Decoding is dispatched by wire tag, as before. */
   @Test
-  void theFlagDoesNotChangeDispatch() {
-    Era.enableDijkstra(false);
+  void dispatchNamesTheEraByWireTag() {
     assertEquals(Optional.of(Era.DIJKSTRA), Era.forProtocolMajor(12));
     assertEquals(Optional.of(Era.DIJKSTRA), Era.forBlockArm(8));
     assertEquals(Optional.of(Era.DIJKSTRA), Era.forTelescopeIndex(7));

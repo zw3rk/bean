@@ -46,7 +46,6 @@ final class Regression_hc4_lsq_era_mismatch_is_answered_in_band {
 
   @AfterEach
   void restore() {
-    Era.enableDijkstra(true);
     LocalStateQueryDispatcher.strictEraMatch(true); // the default since HC4b
   }
 
@@ -102,15 +101,16 @@ final class Regression_hc4_lsq_era_mismatch_is_answered_in_band {
   }
 
   /**
-   * (−) Without {@code --leios} an era-7 query is refused by name (counted) as the mismatch reply.
+   * (−) An era-7 query on a Conway ledger is the mismatch reply, flag or none. Since 12.0.0
+   * (#6822) the mismatch is era-based only: the retired LF2 gate also counted it as an intake
+   * refusal; the counter no longer moves.
    */
   @Test
-  void minus_withoutLeiosADijkstraQueryIsAMismatchReplyAndCounted() {
-    Era.enableDijkstra(false);
+  void minus_aDijkstraQueryOnAConwayLedgerIsAMismatchReply() {
     long before = DijkstraIntake.refused(DijkstraIntake.Intake.LOCAL_STATE_QUERY);
     assertArrayEquals(
         mismatch(Era.DIJKSTRA, Era.CONWAY), node(Era.CONWAY).answer(hex("82 00 82 00 82 07 81 03")));
-    assertEquals(before + 1, DijkstraIntake.refused(DijkstraIntake.Intake.LOCAL_STATE_QUERY));
+    assertEquals(before, DijkstraIntake.refused(DijkstraIntake.Intake.LOCAL_STATE_QUERY));
   }
 
   /** (−) Strict matching: Conway and Dijkstra are not served in each other's ledger. */

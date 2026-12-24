@@ -87,7 +87,6 @@ final class Regression_t14_block_path_reads_the_guards {
   void restore() {
     TxLevelProjection.resetForTesting();
     LeiosPrototype.resetForTesting();
-    Era.enableDijkstra(true);
   }
 
   // ---- (+) the defect --------------------------------------------------------------------------

@@ -91,17 +91,13 @@ final class Regression_w44_n2c_certrb_tip_race {
           .toByteArray();
 
   @TempDir Path dir;
-  private boolean dijkstraWas;
 
   @BeforeEach
   void dijkstraOn() {
-    dijkstraWas = Era.dijkstraEnabled();
-    Era.enableDijkstra(true);
   }
 
   @AfterEach
   void restore() {
-    Era.enableDijkstra(dijkstraWas);
   }
 
   private record Built(byte[] block, byte[] header, byte[] hash) {}

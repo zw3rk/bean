@@ -90,19 +90,15 @@ final class Regression_w44_n2c_certrb_inline_node {
   private static final long PARENT_SLOT = 100;
   private static final long CERT_SLOT = 110;
 
-  private boolean dijkstraWas;
 
   @TempDir Path dir;
 
   @BeforeEach
   void dijkstraOn() {
-    dijkstraWas = Era.dijkstraEnabled();
-    Era.enableDijkstra(true);
   }
 
   @AfterEach
   void restore() {
-    Era.enableDijkstra(dijkstraWas);
   }
 
   /** A built block: the bare block, its header, its header hash. */

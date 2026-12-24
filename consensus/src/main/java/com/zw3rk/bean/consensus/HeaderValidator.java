@@ -29,7 +29,6 @@ import com.zw3rk.bean.ledger.conway.MonitoredRule;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec;
-import com.zw3rk.bean.network.protocols.era.Era;
 import java.lang.foreign.MemorySegment;
 import java.util.Arrays;
 import java.util.HexFormat;
@@ -813,9 +812,9 @@ public final class HeaderValidator {
     } catch (CborException e) {
       conway = e;
     }
-    if (!Era.dijkstraEnabled()) {
-      throw conway;
-    }
+    // cardano-node 12.0.0 (#6822) released PV12/Dijkstra: the Dijkstra header form is read in
+    // every process, flag or none (the retired LF1 gate threw the Conway reason here under a
+    // flagless boot).
     try {
       return accept(PraosHeaderCodec.read(reader(header), BlockHeader.DIJKSTRA_ERA));
     } catch (CborException dijkstra) {

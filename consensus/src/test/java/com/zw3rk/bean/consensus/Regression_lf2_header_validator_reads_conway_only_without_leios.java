@@ -16,20 +16,17 @@
  */
 package com.zw3rk.bean.consensus;
 
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
-import com.zw3rk.bean.network.protocols.era.Era;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * LF2, step 7 (gate G2 of the Leios flag): the header validator is not told the era, so it tried
- * the Conway reader and then the Dijkstra reader on every header. A process that does not run the
- * Dijkstra era has no Dijkstra header reader: a header only the Dijkstra reader takes (the Leios
- * outer form {@code 9f ff body sig}) is not well-formed there. With the flag it is, as before; a
- * Conway header is well-formed either way.
+ * LF2, step 7 (gate G2 of the Leios flag), as released by cardano-node 12.0.0: the header
+ * validator tries the Conway reader and then the Dijkstra reader on every header in every
+ * process — PV12/Dijkstra is released ({@code #6822}), so a header only the Dijkstra reader takes
+ * (the Leios outer form {@code 9f ff body sig}) is well-formed here, flag or none; a Conway
+ * header is well-formed either way, as before.
  *
  * <p>The rule: a node whose ledger is in Conway refuses a header of another era
  * (ouroboros-consensus {@code release-ouroboros-consensus-3.0.1.0} {@code
@@ -41,11 +38,6 @@ import org.junit.jupiter.api.Test;
  * cardano-ledger-conway-1.22.1.0} {@code :126-140}).
  */
 final class Regression_lf2_header_validator_reads_conway_only_without_leios {
-
-  @AfterEach
-  void restore() {
-    Era.enableDijkstra(true);
-  }
 
   private static byte[] bstr(int n) {
     byte[] a = new byte[n];
@@ -90,19 +82,15 @@ final class Regression_lf2_header_validator_reads_conway_only_without_leios {
         .toByteArray();
   }
 
-  /** (−) Without the flag the Dijkstra-only header form is not a header. */
+  /** (+) Since 12.0.0 (#6822) the Dijkstra header form is well-formed flag or none. */
   @Test
-  void withoutLeiosAHeaderOnlyTheDijkstraReaderTakesIsNotWellFormed() {
-    Era.enableDijkstra(false);
-    assertFalse(HeaderValidator.isWellFormed(breakFirstHeader()));
+  void theDijkstraFormIsWellFormed() {
+    assertTrue(HeaderValidator.isWellFormed(breakFirstHeader()));
   }
 
-  /** (+) With the flag it is, as before; a definite (Conway) header is well-formed either way. */
+  /** (+) A definite (Conway) header is well-formed either way, as before. */
   @Test
-  void withLeiosTheDijkstraFormIsWellFormedAndAConwayHeaderAlways() {
-    Era.enableDijkstra(true);
-    assertTrue(HeaderValidator.isWellFormed(breakFirstHeader()));
-    Era.enableDijkstra(false);
+  void aConwayHeaderIsAlwaysWellFormed() {
     assertTrue(HeaderValidator.isWellFormed(arrayOf(headerBody(), bstr(448))));
   }
 }

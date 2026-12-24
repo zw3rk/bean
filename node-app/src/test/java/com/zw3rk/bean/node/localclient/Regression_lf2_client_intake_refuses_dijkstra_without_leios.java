@@ -18,13 +18,11 @@ package com.zw3rk.bean.node.localclient;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.protocols.era.DijkstraIntake;
 import com.zw3rk.bean.network.protocols.era.Era;
 import java.util.HexFormat;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -54,11 +52,6 @@ final class Regression_lf2_client_intake_refuses_dijkstra_without_leios {
   private static final byte[] PPARAMS_ERA7 =
       HexFormat.ofDelimiter(" ").parseHex("82 00 82 00 82 07 81 03");
 
-  @AfterEach
-  void restore() {
-    Era.enableDijkstra(true);
-  }
-
   private static byte[] genTx(int era) {
     return new CborWriter().writeArrayHeader(2).writeUInt(era).writeCborInCbor(TX3).toByteArray();
   }
@@ -78,67 +71,51 @@ final class Regression_lf2_client_intake_refuses_dijkstra_without_leios {
     return new LocalStateQueryDispatcher(2, withPparams, () -> ledger);
   }
 
-  /** (−) A client's Dijkstra submission is refused by name and counted. */
+  /** (+) Since 12.0.0 (#6822) a client's Dijkstra submission is taken, flag or none. */
   @Test
-  void withoutLeiosAClientsDijkstraSubmissionIsRefusedByName() {
-    Era.enableDijkstra(false);
+  void aClientsDijkstraSubmissionIsTaken() {
     long before = DijkstraIntake.refused(DijkstraIntake.Intake.CLIENT_TX);
-    DijkstraIntake.Refused refused =
-        assertThrows(
-            DijkstraIntake.Refused.class,
-            () -> GenTx.extractStandaloneTx(genTx(GenTx.DIJKSTRA_ERA_INDEX)));
-    assertEquals(DijkstraIntake.Intake.CLIENT_TX, refused.intake());
-    assertEquals(before + 1, DijkstraIntake.refused(DijkstraIntake.Intake.CLIENT_TX));
+    assertArrayEquals(TX3, GenTx.extractStandaloneTx(genTx(GenTx.DIJKSTRA_ERA_INDEX)));
+    assertEquals(before, DijkstraIntake.refused(DijkstraIntake.Intake.CLIENT_TX));
   }
 
-  /** (+) With the flag it is taken; a Conway submission is taken either way. */
+  /** (+) A Conway submission is taken either way, as before. */
   @Test
-  void withLeiosAClientsDijkstraSubmissionIsTakenAndAConwayOneAlways() {
-    Era.enableDijkstra(true);
-    assertArrayEquals(TX3, GenTx.extractStandaloneTx(genTx(GenTx.DIJKSTRA_ERA_INDEX)));
-    Era.enableDijkstra(false);
+  void aClientsConwaySubmissionIsAlwaysTaken() {
     assertArrayEquals(TX3, GenTx.extractStandaloneTx(genTx(GenTx.CONWAY_ERA_INDEX)));
   }
 
-  /** (−) A node that runs no Dijkstra era serves a held transaction under Conway's arm. */
+  /** (+) The three-element form is labelled Dijkstra in every process (#6822). */
   @Test
-  void withoutLeiosAThreeElementTransactionIsServedAsConway() {
-    Era.enableDijkstra(false);
-    assertEquals(GenTx.CONWAY_ERA_INDEX, GenTx.eraIndexOf(TX3));
-  }
-
-  /** (+) With the flag the three-element form is labelled Dijkstra, as before. */
-  @Test
-  void withLeiosAThreeElementTransactionIsServedAsDijkstra() {
-    Era.enableDijkstra(true);
+  void aThreeElementTransactionIsServedAsDijkstra() {
     assertEquals(GenTx.DIJKSTRA_ERA_INDEX, GenTx.eraIndexOf(TX3));
   }
 
   /**
-   * (−) A Dijkstra-era state query is refused by name and counted. HC4: the refusal is the upstream
-   * era-mismatch reply [[7, "Dijkstra"], [6, "Conway"]], in band, not a closed connection.
+   * (−) A Dijkstra-era query on a Conway ledger is the upstream era-mismatch reply [[7,
+   * "Dijkstra"], [6, "Conway"]], in band, not a closed connection (HC4). Since 12.0.0 (#6822)
+   * the mismatch is era-based only — the retired LF2 gate also counted it as an intake refusal;
+   * the counter no longer moves.
    */
   @Test
-  void withoutLeiosADijkstraEraQueryIsRefusedByName() {
-    Era.enableDijkstra(false);
+  void aDijkstraEraQueryOnAConwayLedgerIsAMismatchReply() {
     long before = DijkstraIntake.refused(DijkstraIntake.Intake.LOCAL_STATE_QUERY);
     assertArrayEquals(
         HexFormat.of().parseHex("828207" + "6844696a6b73747261" + "820666436f6e776179"),
         dispatcher().answer(PPARAMS_ERA7));
-    assertEquals(before + 1, DijkstraIntake.refused(DijkstraIntake.Intake.LOCAL_STATE_QUERY));
+    assertEquals(before, DijkstraIntake.refused(DijkstraIntake.Intake.LOCAL_STATE_QUERY));
   }
 
   /**
-   * (+) With the flag it is served; a Conway-era query is served either way. HC4b: each in its own
-   * ledger's era — the era-7 query on a Dijkstra ledger. A Dijkstra query on a Conway ledger is an
-   * era mismatch by default (HC4b, OWNER 2026-11-16); this test asked it there before.
+   * (+) In its own ledger's era a query is served; a Conway-era query is served either way. HC4b:
+   * each in its own ledger's era — the era-7 query on a Dijkstra ledger. A Dijkstra query on a
+   * Conway ledger is an era mismatch by default (HC4b, OWNER 2026-11-16); this test asked it
+   * there before.
    */
   @Test
-  void withLeiosADijkstraEraQueryIsServedAndAConwayOneAlways() {
-    Era.enableDijkstra(true);
+  void aDijkstraEraQueryIsServedOnADijkstraLedgerAndAConwayOneAlways() {
     assertArrayEquals(
         new byte[] {(byte) 0x81, (byte) 0xa0}, dispatcher(Era.DIJKSTRA).answer(PPARAMS_ERA7));
-    Era.enableDijkstra(false);
     assertArrayEquals(new byte[] {(byte) 0x81, (byte) 0xa0}, dispatcher().answer(PPARAMS_ERA6));
   }
 }

@@ -345,12 +345,12 @@ public final class HeaderMonitor {
   /**
    * The highest protocol major THIS PROCESS follows and forges — upstream's {@code
    * MaxMajorProtVer}: one value that ouroboros-consensus takes from {@code cardanoProtocolVersion}
-   * for both the forged header and the {@code ObsoleteNode} envelope check. LF1: 12 with {@code
-   * --leios}, else 11, as the stock node's is 12 only under {@code ExperimentalHardForksEnabled}
-   * (cardano-node 11.0.1 {@code cardano-node/src/Cardano/Node/Protocol/Cardano.hs:183-185}). An
-   * ENACTED major above it halts the follow ({@link #setEnactedProtocolMajor}); a header that only
-   * SIGNALS a higher major is normal (CONS-10). The flag must be defaulted on, or retired, in the
-   * release that carries a real Dijkstra hard fork (see {@link Era#enableDijkstra}).
+   * for both the forged header and the {@code ObsoleteNode} envelope check. Since cardano-node
+   * 12.0.0 (#6822) that is 12 unconditionally — the stock node advertises protocol version 12
+   * whether or not {@code ExperimentalHardForksEnabled} is set — so a flagless bean follows the
+   * Dijkstra hard fork instead of halting with {@code ObsoleteNode} at PV11. An ENACTED major
+   * above 12 halts the follow ({@link #setEnactedProtocolMajor}); a header that only SIGNALS a
+   * higher major is normal (CONS-10).
    */
   static long supportedProtocolMajor() {
     return Era.highestForgeableProtocolMajor();

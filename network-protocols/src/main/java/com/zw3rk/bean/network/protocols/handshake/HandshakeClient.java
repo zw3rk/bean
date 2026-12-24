@@ -27,7 +27,11 @@ public final class HandshakeClient {
   /**
    * Highest N2N version we currently know how to encode. Advanced 14 → 16 (T24) to match the
    * current network: the leios-prototype (magic 164) node and Conway mainnet offer {@code
-   * NodeToNodeV_14 / V_15 / V_16}. All three map to the same {@code CardanoNodeToNodeVersion2}
+   * NodeToNodeV_14 / V_15 / V_16}. Since cardano-node 12.0.0 (ouroboros-consensus #2612) {@code
+   * NodeToNodeV_16} is the latest <em>released</em> version — four-field version data, no Peras
+   * flag (the field moved to V_17) — offered without experimental protocols as {@code
+   * latestReleasedNodeVersion}; this default ceiling is that released version. A W49+ {@code
+   * --leios} boot raising it to 17 remains the experimental Leios-prototype line. All three map to the same {@code CardanoNodeToNodeVersion2}
    * (identical block/era codec), so this only changes which version is <em>named</em> at handshake,
    * never the block wire — but it stops a v16 peer negotiating <em>down</em> to v14. V_15 adds SRV
    * support; V_16 carried an (experimental) {@code perasSupport} versionData field on the W42

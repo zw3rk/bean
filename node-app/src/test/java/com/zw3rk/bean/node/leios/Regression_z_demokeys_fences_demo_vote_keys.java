@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.zw3rk.bean.network.protocols.era.Era;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import java.util.Arrays;
 import java.util.List;
 import org.junit.jupiter.api.AfterEach;
@@ -28,14 +28,16 @@ import org.junit.jupiter.api.Test;
 
 /**
  * Regression test for {@code Z-DEMOKEYS}: {@link LeiosVoteCaster#fromPoolId} and {@link
- * LeiosVoteVerifier#of} must refuse demo-vote key derivation when the Leios/Dijkstra prototype is
- * disabled ({@code !Era.dijkstraEnabled()}) or when a non-28-byte {@code poolId} is given.
+ * LeiosVoteVerifier#of} must refuse demo-vote key derivation when no Leios generation is armed
+ * ({@code !LeiosPrototype.active().atLeast(W42)} — the fence cardano-node 12.0.0 keeps: PV12/
+ * Dijkstra is released, but demo-key derivation is Leios-prototype machinery, gated by the armed
+ * generation, not by the era) or when a non-28-byte {@code poolId} is given.
  */
 final class Regression_z_demokeys_fences_demo_vote_keys {
 
   @AfterEach
-  void restoreDijkstraEra() {
-    Era.enableDijkstra(true);
+  void disarm() {
+    LeiosPrototype.resetForTesting();
   }
 
   private static byte[] validPoolId() {
@@ -46,17 +48,17 @@ final class Regression_z_demokeys_fences_demo_vote_keys {
 
   @Test
   void refusesDemoKeyDerivationWhenLeiosPrototypeIsDisabled() {
-    Era.enableDijkstra(false);
+    LeiosPrototype.resetForTesting(); // no generation armed: the fence is closed
     byte[] poolId = validPoolId();
 
     assertThrows(
         IllegalStateException.class,
         () -> LeiosVoteCaster.fromPoolId(poolId, 0),
-        "fromPoolId must be refused when Dijkstra/Leios prototype is disabled");
+        "fromPoolId must be refused when no Leios generation is armed");
     assertThrows(
         IllegalStateException.class,
         () -> LeiosVoteVerifier.of(List.of(poolId)),
-        "LeiosVoteVerifier.of(nonEmpty) must be refused when Dijkstra/Leios prototype is disabled");
+        "LeiosVoteVerifier.of(nonEmpty) must be refused when no Leios generation is armed");
 
     // An empty verifier derives no keys and remains a safe no-op.
     assertTrue(LeiosVoteVerifier.of(List.of()).isEmpty());
@@ -64,7 +66,7 @@ final class Regression_z_demokeys_fences_demo_vote_keys {
 
   @Test
   void refusesNon28BytePoolIdsAndNullInputs() {
-    Era.enableDijkstra(true);
+    LeiosPrototype.arm(LeiosPrototype.W42);
     assertThrows(IllegalArgumentException.class, () -> LeiosVoteCaster.fromPoolId(null, 0));
     assertThrows(
         IllegalArgumentException.class,
@@ -81,6 +83,7 @@ final class Regression_z_demokeys_fences_demo_vote_keys {
 
   @Test
   void refusesPublicNetworkMagicsAndAcceptsLeiosDemoMagic() {
+    LeiosPrototype.arm(LeiosPrototype.W42);
     byte[] poolId = validPoolId();
     for (long publicMagic : new long[] {764824073L, 1L, 2L}) {
       assertTrue(LeiosVoteCaster.isPublicNetworkMagic(publicMagic));

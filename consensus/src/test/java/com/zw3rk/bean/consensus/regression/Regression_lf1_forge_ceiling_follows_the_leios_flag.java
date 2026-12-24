@@ -26,21 +26,20 @@ import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.Sum6Kes;
 import com.zw3rk.bean.crypto.Vrf;
 import com.zw3rk.bean.ledger.conway.Ratio;
-import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HexFormat;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * LF1 step 6 (gate G6): the forge ceiling is 11 without {@code --leios}. A forge at major 12 on a
- * node without the flag gets the existing {@link ForgeLoop.OutcomeReason#ERA_NOT_FORGEABLE}
- * refusal, before anything is signed or stored; with the flag, 12 forges the same bytes as before.
+ * LF1 step 6 (gate G6), as released by cardano-node 12.0.0: the forge ceiling is 12 flag or none
+ * ({@code #6822} advertises PV12 without {@code ExperimentalHardForksEnabled}), so major 12 forges
+ * the same bytes as before in every process. (Originally a flagless forge at 12 got the {@link
+ * ForgeLoop.OutcomeReason#ERA_NOT_FORGEABLE} refusal before anything was signed or stored.)
  *
  * <p><b>The upstream rule.</b> cardano-node 11.0.1 {@code
  * cardano-node/src/Cardano/Node/Protocol/Cardano.hs:183-185}: the node's {@code
@@ -77,25 +76,20 @@ final class Regression_lf1_forge_ceiling_follows_the_leios_flag {
         chainDb, vrf, coldVkey, opcert, kes, SLOTS_PER_KES_PERIOD, protocolMajor, 0);
   }
 
-  @AfterEach
-  void restoreTheDefault() {
-    Era.enableDijkstra(true);
-  }
-
-  /** (−) Without the flag, major 12 refuses: nothing signed, nothing stored. */
+  /** (+) Since 12.0.0 (#6822) major 12 forges flag or none — the same Dijkstra block as before. */
   @Test
-  void withoutTheFlagMajor12IsNotForgeable(@TempDir Path dir) throws IOException {
-    Era.enableDijkstra(false);
+  void major12ForgesAsBefore(@TempDir Path dir) throws IOException {
     ForgeLoop loop = freshLoop(dir, 12);
-    assertTrue(loop.forgeSlot(SLOT, bytes(4, 32), ONE, ONE).isEmpty(), "nothing forged");
-    assertTrue(loop.chainDb().tip().isEmpty(), "nothing appended");
-    assertEquals(ForgeLoop.OutcomeReason.ERA_NOT_FORGEABLE, loop.lastDecision().reason());
+    assertTrue(loop.forgeSlot(SLOT, bytes(4, 32), ONE, ONE).isPresent(), "forged flag or none");
+    assertEquals(ForgeLoop.OutcomeReason.FORGED, loop.lastDecision().reason());
+    assertEquals(
+        "85feb074f76350645ee9c4a99278bc8eaed4e31a698d6bc666fce488c0f04402",
+        HexFormat.of().formatHex(Blake2b.hash256(loop.chainDb().tip().orElseThrow().body())));
   }
 
-  /** (+) Without the flag, Conway's 11 forges the same bytes as before. */
+  /** (+) Conway's 11 forges the same bytes as before. */
   @Test
-  void withoutTheFlagMajor11ForgesAsBefore(@TempDir Path dir) throws IOException {
-    Era.enableDijkstra(false);
+  void major11ForgesAsBefore(@TempDir Path dir) throws IOException {
     ForgeLoop loop = freshLoop(dir, 11);
     assertTrue(loop.forgeSlot(SLOT, bytes(4, 32), ONE, ONE).isPresent());
     assertEquals(
@@ -103,10 +97,9 @@ final class Regression_lf1_forge_ceiling_follows_the_leios_flag {
         HexFormat.of().formatHex(Blake2b.hash256(loop.chainDb().tip().orElseThrow().body())));
   }
 
-  /** (+) With the flag, 12 forges the same Dijkstra block as before. */
+  /** (+) A second loop on a fresh store forges the identical major-12 block (deterministic). */
   @Test
-  void withTheFlagMajor12ForgesAsBefore(@TempDir Path dir) throws IOException {
-    Era.enableDijkstra(true);
+  void major12ForgesIdenticallyOnAFreshStore(@TempDir Path dir) throws IOException {
     ForgeLoop loop = freshLoop(Files.createDirectory(dir.resolve("on")), 12);
     assertTrue(loop.forgeSlot(SLOT, bytes(4, 32), ONE, ONE).isPresent());
     assertEquals(ForgeLoop.OutcomeReason.FORGED, loop.lastDecision().reason());

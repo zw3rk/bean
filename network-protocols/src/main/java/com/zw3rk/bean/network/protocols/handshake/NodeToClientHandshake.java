@@ -33,7 +33,7 @@ import java.util.TreeMap;
  *
  * <ul>
  *   <li>the on-the-wire version number carries bit&nbsp;15: {@code versionNumber = 0x8000 |
- *       version}, so {@code NodeToClientV16..V23} are {@code 32784..32791};
+ *       version}, so {@code NodeToClientV16..V24} are {@code 32784..32792};
  *   <li>the version data is {@code [networkMagic, query]} ({@code query} a bool), not the N2N
  *       tuple.
  * </ul>
@@ -56,8 +56,14 @@ public final class NodeToClientHandshake {
    */
   public static final int MIN_VERSION = 16;
 
-  /** Highest N2C version we negotiate (per the CDDL's listed 32784..32791 range). */
-  public static final int MAX_VERSION = 23;
+  /**
+   * Highest N2C version we negotiate. {@code NodeToClientV_24} is the latest <em>released</em>
+   * version since cardano-node 12.0.0 (ouroboros-consensus #2612: {@code
+   * latestReleasedNodeVersion} = {@code (NodeToNodeV_16, NodeToClientV_24)}), offered without
+   * experimental protocols — on the V24 surface clients can use the {@code GetStakePoolState}
+   * and {@code GetLeiosCommittee} queries.
+   */
+  public static final int MAX_VERSION = 24;
 
   private NodeToClientHandshake() {}
 

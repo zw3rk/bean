@@ -33,7 +33,6 @@ final class GenTxIndefiniteEnvelopeAd50Test {
 
   @AfterEach
   void restore() {
-    Era.enableDijkstra(true);
   }
 
   /** {@code 9f 07 <tx> ff}: an indefinite-length "[7, tx]" envelope. */
@@ -52,7 +51,8 @@ final class GenTxIndefiniteEnvelopeAd50Test {
     byte[] env = indefinite(7, TX4);
     assertThrows(CborException.class, () -> GenTx.decodeSubmitted(env));
     assertThrows(CborException.class, () -> GenTx.extractStandaloneTx(env));
-    Era.enableDijkstra(false);
+    // Since 12.0.0 (#6822) there is no flagless mode: the rejection above already runs in the
+    // released process, Dijkstra envelope included.
     assertThrows(CborException.class, () -> GenTx.decodeSubmitted(indefinite(7, TX4)));
   }
 
