@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.PoolParameters;
 import com.zw3rk.bean.ledger.conway.Ratio;
@@ -33,6 +34,8 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -53,6 +56,19 @@ import org.junit.jupiter.api.Test;
  * certificates as a result (WS72/WS83 reports).
  */
 final class Regression_lcertseats_zero_delegator_pool_seated {
+
+  // cardano-node 12.0.0 (#6381) changed this candidate rule under V12_0 (see
+  // Regression_node12_committee_from_pooldistr); this regression pins the W51A/11.3 rule, so it
+  // arms W51A explicitly instead of relying on the unarmed NONE state.
+  @BeforeEach
+  void armW51a() {
+    LeiosPrototype.arm(LeiosPrototype.W51A);
+  }
+
+  @AfterEach
+  void disarm() {
+    LeiosPrototype.resetForTesting();
+  }
 
   private static byte[] filled(int n, int b) {
     byte[] a = new byte[n];

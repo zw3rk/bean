@@ -5588,7 +5588,11 @@ public final class LedgerState implements RewardAccountView {
    * d93c6546}'s {@code leiosCandidates (ssStakePoolsSnapShot ...)}, which carries no {@code
    * spssNumDelegators} filter unlike {@code calculatePoolDistr'} (the source of {@code
    * poolDistributionForEpoch}/{@code nesPd}; {@code
-   * State/SnapShots.hs:506-516,600-605,619-631,654}). The one source both the certificate verifier
+   * State/SnapShots.hs:506-516,600-605,619-631,654}). From {@link LeiosPrototype#V12_0} (and for an
+   * unarmed {@code NONE} 12.0.0 follower) the candidate set is instead the {@code PoolDistr} itself
+   * — cardano-ledger #6381 projects {@code leiosCandidates} from {@code calculatePoolDistr}, so a
+   * pool with no delegator is not a candidate at all; see {@link
+   * LeiosPrototype#selectsLeiosCommitteeFromPoolDistr()}. The one source both the certificate verifier
    * and the producer's vote committee must build from ({@link
    * com.zw3rk.bean.ledger.conway.StakeSnapshots#leiosCandidateDistributionOf}) — fixing it here
    * fixes both call sites.
@@ -5615,7 +5619,15 @@ public final class LedgerState implements RewardAccountView {
         && cached.poolsVersion() == registeredPoolsVersion) {
       return Optional.of(cached.distribution());
     }
-    PoolDistribution computed = StakeSnapshots.leiosCandidateDistributionOf(snap, registeredPools);
+    // cardano-ledger #6381 (cardano-node 12.0.0): from V12_0 the committee is selected from the
+    // PoolDistr itself — pools with at least one delegator only (calculatePoolDistr's
+    // spssNumDelegators > 0 guard, which is exactly distributionOf's membership: stakeByPool
+    // aggregates every delegating credential, a zero-stake delegator included). W51A and below keep
+    // the pre-#6381 candidate set of every registered pool (leiosCandidateDistributionOf).
+    PoolDistribution computed =
+        LeiosPrototype.active().selectsLeiosCommitteeFromPoolDistr()
+            ? StakeSnapshots.distributionOf(snap, registeredPools)
+            : StakeSnapshots.leiosCandidateDistributionOf(snap, registeredPools);
     CachedDistribution fresh = new CachedDistribution(snap, registeredPoolsVersion, computed);
     if (isSet) {
       cachedLeiosSetDistribution = fresh;

@@ -18,14 +18,17 @@ package com.zw3rk.bean.node.localclient;
 
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.FutureStakePool;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
+import com.zw3rk.bean.ledger.conway.PoolParameters;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -176,9 +179,14 @@ final class LedgerStakeQueries {
     }
     List<StakingQueryCodec.IndividualPoolStake> pools = new ArrayList<>(distr.size());
     for (LedgerState.TotalStakePool p : distr) {
+      String hex = HEX.formatHex(p.poolId());
       pools.add(
           new StakingQueryCodec.IndividualPoolStake(
-              p.poolId(), p.activeStake(), p.vrfKeyHash(), p.rawBlsKey()));
+              p.poolId(),
+              p.activeStake(),
+              p.vrfKeyHash(),
+              p.rawBlsKey(),
+              blsStateOf(ls, hex)));
     }
     return StakingQueryCodec.encodePoolDistr(pools, circulationOpt.get(), dijkstra);
   }
@@ -277,7 +285,11 @@ final class LedgerStakeQueries {
       var bls = dijkstra ? snapshotBlsKey(ls, hex) : java.util.Optional.<byte[]>empty();
       pools.add(
           new StakingQueryCodec.IndividualPoolStake(
-              p.poolId(), p.stakeNumerator(), p.vrfKeyHash(), bls));
+              p.poolId(),
+              p.stakeNumerator(),
+              p.vrfKeyHash(),
+              bls,
+              dijkstra ? snapshotBlsStateOf(ls, hex) : java.util.Optional.empty()));
     }
     return new PoolDistrRows(pools, total);
   }
@@ -294,6 +306,47 @@ final class LedgerStakeQueries {
     }
     return ls.currentPoolParametersOf(poolHex)
         .flatMap(com.zw3rk.bean.ledger.conway.PoolParameters::rawLeiosKey);
+  }
+
+  /**
+   * The #6381 {@code BlsKeyState} of a pool under {@code V12_0}: its registered 192-byte key with
+   * the epoch that registration was adopted in (the live W42 stamp, else the latest registration
+   * stamp at or before the coming committee epoch — {@link W42LedgerQueries}' tag-40 rule, reused).
+   * Empty below {@code V12_0}, for a keyless pool, or when no registration epoch is retained (the
+   * encoder then keeps the legacy bare-key form rather than inventing an epoch).
+   */
+  private static java.util.Optional<StakingQueryCodec.BlsKeyState> blsStateOf(
+      LedgerState ls, String poolHex) {
+    return blsStateOf(ls, poolHex, ls.currentPoolParametersOf(poolHex));
+  }
+
+  private static java.util.Optional<StakingQueryCodec.BlsKeyState> snapshotBlsStateOf(
+      LedgerState ls, String poolHex) {
+    var frozen = ls.setSnapshotPoolParametersOf(poolHex);
+    return blsStateOf(
+        ls, poolHex, frozen.frozen() ? frozen.params() : ls.currentPoolParametersOf(poolHex));
+  }
+
+  private static java.util.Optional<StakingQueryCodec.BlsKeyState> blsStateOf(
+      LedgerState ls, String poolHex, java.util.Optional<PoolParameters> params) {
+    if (!LeiosPrototype.active().atLeast(LeiosPrototype.V12_0) || params.isEmpty()) {
+      return java.util.Optional.empty();
+    }
+    Optional<PoolParameters.BlsKey> key = params.get().blsKey();
+    if (key.isEmpty() || key.get().publicKey().length != 192) {
+      return java.util.Optional.empty();
+    }
+    long epoch =
+        ls.w42BlsStamp(poolHex)
+            .map(s -> s.registeredIn())
+            .orElseGet(
+                () ->
+                    ls.leiosKeyStampFor(poolHex, Math.max(0L, ls.currentEpoch() + 1))
+                        .orElse(-1L));
+    if (epoch < 0) {
+      return java.util.Optional.empty();
+    }
+    return java.util.Optional.of(new StakingQueryCodec.BlsKeyState(key.get().publicKey(), epoch));
   }
 
   /**

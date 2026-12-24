@@ -68,8 +68,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * {@link #zeroWithdrawalsInLegacyMode()} and its three sibling predicates.
  *
  * <p>The constants are declared {@code NONE}, then {@code W42}, then {@code W49}, then {@code W51},
- * then {@code W51A}. A rule a generation introduced and its successors kept is tested with {@link
- * #atLeast(LeiosPrototype)}.
+ * then {@code W51A}, then {@code V12_0} (cardano-node 12.0.0). A rule a generation introduced and
+ * its successors kept is tested with {@link #atLeast(LeiosPrototype)}.
  */
 public enum LeiosPrototype {
 
@@ -119,7 +119,21 @@ public enum LeiosPrototype {
    * the network's own genesis; {@code =w51a} forces it on a W49 key set and on an explicit W51
    * reading. The boot banner names it {@code rc-2026w51a}.
    */
-  W51A;
+  W51A,
+
+  /**
+   * {@code cardano-node 12.0.0} (cardano-ledger #6381): the released Dijkstra generation. The Leios
+   * committee is selected from the {@code PoolDistr} — only pools with at least one delegator are
+   * candidates ({@code calculatePoolDistr'}'s {@code spssNumDelegators > 0} guard feeds {@code
+   * leiosCandidates}) — so a zero-delegator pool that {@link #W51A} seats is <em>not</em> seated
+   * here, and {@code queryLeiosCommittee} reports each seat's real pool id (upstream filled a fake
+   * zero pool id before #6381). {@link #W51A} keeps the 11.3.0 behaviour unchanged: live Musashi
+   * (magic 164, {@link #W51_SYSTEM_START}) still arms {@code W51A} from {@link #forGenesis}; {@code
+   * V12_0} is forced explicitly ({@code -Dcardano.bean.leios.prototype=v12.0}) on a W49/W51/W51A
+   * reading for Preview/Preprod/Mainnet PV12 and the post-respin Musashi, whose genesis dates are
+   * not bean's to guess. The boot banner names it {@code node-12.0.0}.
+   */
+  V12_0;
 
   /** The Musashi (Leios testnet) network magic, the one network the W51 date rule reads. */
   public static final long MUSASHI_NETWORK_MAGIC = 164;
@@ -223,6 +237,22 @@ public enum LeiosPrototype {
    */
   public boolean capsTransactionsPerBlockAtWord16Max() {
     return atLeast(W51A);
+  }
+
+  /**
+   * Whether the Leios committee is selected from the {@code PoolDistr} — only pools with at least
+   * one delegator are candidates (cardano-ledger #6381: {@code leiosCandidates} projects {@code
+   * calculatePoolDistr snapshot}, whose {@code spssNumDelegators > 0} guard drops zero-delegator
+   * pools). {@code true} from {@link #V12_0} on (cardano-node 12.0.0), and for {@link #NONE}: an
+   * unarmed process is, since 12.0.0 released PV12/Dijkstra without {@code
+   * ExperimentalHardForksEnabled}, a flagless 12.0.0 follower, so the committee it would serve or
+   * verify against follows the released rule. {@link #W51A} (live Musashi on cardano-node 11.3.0)
+   * keeps the pre-#6381 candidate set — every registered pool, zero delegators included — because
+   * 12.0.0 rejects the 11.3 committee with {@code LeiosCertMalformedSigners} until Musashi respins;
+   * the two rules must never be conflated in one process.
+   */
+  public boolean selectsLeiosCommitteeFromPoolDistr() {
+    return this == NONE || atLeast(V12_0);
   }
 
   /**
@@ -429,6 +459,10 @@ public enum LeiosPrototype {
     if (asserted.get() == W51A && (detected == W49 || detected == W51)) {
       return W51A;
     }
+    if (asserted.get() == V12_0
+        && (detected == W49 || detected == W51 || detected == W51A)) {
+      return V12_0;
+    }
     throw new IllegalStateException(
         "-D"
             + PROPERTY
@@ -468,6 +502,13 @@ public enum LeiosPrototype {
               + "=w51, or W51A with =w51a)";
       case W42 ->
           W42_GENESIS_KEYS + " top-level keys with " + W42_MULTI_ASSET_POLICY_KEY + " is W42";
+      case V12_0 ->
+          W42_GENESIS_KEYS
+              + " top-level keys with "
+              + W49_MULTI_ASSET_BYTE_KEY
+              + " is V12_0 (cardano-node 12.0.0, cardano-ledger #6381); only -D"
+              + PROPERTY
+              + "=v12.0 or no assertion may run it";
       case NONE -> "no Leios generation";
     };
   }
@@ -531,14 +572,19 @@ public enum LeiosPrototype {
       // rc-2026w51a / cardano-node 11.3.0: the drop-in replacement on the same Musashi genesis.
       // Forces W51A on a W49 key set or an explicit W51 reading (reconcile).
       case "w51a", "2026w51a", "rc-2026w51a" -> Optional.of(W51A);
+      // cardano-node 12.0.0: the released PV12/Dijkstra generation (cardano-ledger #6381 committee
+      // from PoolDistr). Forces V12_0 on a W49/W51/W51A reading (reconcile); the live 11.3 Musashi
+      // genesis still reads W51A flagless, so a respun 12.0.0 Musashi is asserted explicitly.
+      case "v12.0", "12.0.0", "node-12.0.0", "v12_0", "12_0" -> Optional.of(V12_0);
       default ->
           throw new IllegalArgumentException(
               "-D"
                   + PROPERTY
                   + " may only assert \"w42\" (or its aliases \"w43\", \"w44\", \"w45\"), \"w49\""
                   + " (or its aliases \"2026w49\", \"rc-2026w49\"), \"w51\" (or its aliases"
-                  + " \"2026w51\", \"rc-2026w51\") or \"w51a\" (or its aliases \"2026w51a\","
-                  + " \"rc-2026w51a\"), but was \""
+                  + " \"2026w51\", \"rc-2026w51\"), \"w51a\" (or its aliases \"2026w51a\","
+                  + " \"rc-2026w51a\") or \"v12.0\" (or its aliases \"12.0.0\", \"node-12.0.0\"),"
+                  + " but was \""
                   + value
                   + "\"");
     };

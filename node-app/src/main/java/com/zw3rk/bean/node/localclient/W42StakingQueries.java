@@ -88,10 +88,21 @@ final class W42StakingQueries {
    * One committee seat: a stake ratio and, when the member has a key, the registered verification
    * bytes — 96 below W49, 192 (uncompressed) from W49.
    */
-  record Seat(Ratio weight, byte[] verificationKey) {
+  record Seat(Ratio weight, byte[] verificationKey, byte[] poolId) {
 
     Seat {
       verificationKey = verificationKey == null ? null : verificationKey.clone();
+      poolId = poolId == null ? null : poolId.clone();
+    }
+
+    /** Legacy two-field seat (no pool id): the pre-12.0.0 wire form. */
+    Seat(Ratio weight, byte[] verificationKey) {
+      this(weight, verificationKey, null);
+    }
+
+    @Override
+    public byte[] poolId() {
+      return poolId == null ? null : poolId.clone();
     }
 
     @Override
@@ -272,12 +283,16 @@ final class W42StakingQueries {
 
   private static Seat readSeat(CborReader r) {
     long n = r.readArrayHeader();
-    if (n != 2) {
-      throw new CborException("LeiosSeat is 2 fields, not " + n);
+    if (n != 2 && n != 3) {
+      throw new CborException("LeiosSeat is 2 or 3 fields, not " + n);
     }
     Ratio weight = readRatio(r);
     byte[] key = readListMaybe(r, W42StakingQueries::readVerificationKey).orElse(null);
-    return new Seat(weight, key);
+    // cardano-ledger #6381: QueryResultLeiosSeat carries the seat's pool id as its third field
+    // (real id from 12.0.0; upstream encoded a fake all-zero id before). Decode accepts both
+    // arities; encode follows the armed generation (see writeSeats).
+    byte[] poolId = n == 3 ? readBytes(r, 28) : null;
+    return new Seat(weight, key, poolId);
   }
 
   private static byte[] readVerificationKey(CborReader r) {
@@ -289,14 +304,23 @@ final class W42StakingQueries {
 
   private static void writeSeats(CborWriter w, List<Seat> seats) {
     // encCBOR of the seat list. The vendored committees have 0 or 2 seats, both definite arrays.
+    // From V12_0 (cardano-ledger #6381) a seat is [weight, StrictMaybe key, poolId] — three
+    // fields, the pool id the seat was selected for; below V12_0 the legacy two-field form.
+    boolean v12 = LeiosPrototype.active().atLeast(LeiosPrototype.V12_0);
     w.writeArrayHeader(seats.size());
     for (Seat seat : seats) {
-      w.writeArrayHeader(2);
+      w.writeArrayHeader(v12 ? 3 : 2);
       writeRatio(w, seat.weight);
       if (seat.verificationKey == null) {
         w.writeArrayHeader(0);
       } else {
         w.writeArrayHeader(1).writeBytes(seat.verificationKey);
+      }
+      if (v12) {
+        // The serving path (W42LedgerQueries) always carries the seat's pool id; a seat built
+        // without one encodes upstream's pre-#6381 placeholder (28 zero bytes) rather than
+        // failing the query.
+        w.writeBytes(seat.poolId == null ? new byte[28] : seat.poolId);
       }
     }
   }

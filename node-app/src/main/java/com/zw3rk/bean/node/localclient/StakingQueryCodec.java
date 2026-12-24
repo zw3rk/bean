@@ -560,11 +560,40 @@ final class StakingQueryCodec {
    * is passed once to the encoder).
    */
   record IndividualPoolStake(
-      byte[] poolId, long activeStake, byte[] vrf, java.util.Optional<byte[]> blsKey) {
+      byte[] poolId,
+      long activeStake,
+      byte[] vrf,
+      java.util.Optional<byte[]> blsKey,
+      java.util.Optional<BlsKeyState> blsState) {
+
+    IndividualPoolStake {
+      poolId = poolId.clone();
+      vrf = vrf.clone();
+      blsKey = blsKey.map(byte[]::clone);
+      blsState = blsState.map(s -> new BlsKeyState(s.publicKey, s.registeredIn));
+    }
+
+    IndividualPoolStake(
+        byte[] poolId, long activeStake, byte[] vrf, java.util.Optional<byte[]> blsKey) {
+      this(poolId, activeStake, vrf, blsKey, java.util.Optional.empty());
+    }
 
     /** Conway-only convenience (no registered BLS key known/needed): kept for existing callers. */
     IndividualPoolStake(byte[] poolId, long activeStake, byte[] vrf) {
       this(poolId, activeStake, vrf, java.util.Optional.empty());
+    }
+  }
+
+  /**
+   * The cardano-node 12.0.0 (cardano-ledger #6381) form of {@code individualPoolStakeBls}: a {@code
+   * BlsKeyState} — the registered 192-byte verification key WITH its registration epoch — instead
+   * of the bare key. Encoded as {@code SJust [key, registeredIn]} inside the version-12 fourth
+   * field. Callers set it only under {@code V12_0}; below it the legacy bare-key form stands.
+   */
+  record BlsKeyState(byte[] publicKey, long registeredIn) {
+
+    BlsKeyState {
+      publicKey = publicKey.clone();
     }
   }
 
@@ -655,7 +684,15 @@ final class StakingQueryCodec {
       w.writeTag(30).writeArrayHeader(2).writeUInt(num).writeUInt(den); // #6.30([num, den])
       w.writeUInt(p.activeStake()).writeBytes(p.vrf());
       if (dijkstra) {
-        if (p.blsKey().isPresent()) {
+        if (p.blsState().isPresent()) {
+          // cardano-ledger #6381: SJust (BlsKeyState key registeredIn) = [ [key192, epoch] ] —
+          // the key WITH its registration epoch, not the bare registered pair.
+          BlsKeyState state = p.blsState().get();
+          w.writeArrayHeader(1)
+              .writeArrayHeader(2)
+              .writeBytes(state.publicKey())
+              .writeUInt(state.registeredIn());
+        } else if (p.blsKey().isPresent()) {
           // SJust x = encodeListLen 1 <> encCBOR x -- a 1-element array around the raw
           // [bstr96, bstr48] BlsKey bytes already held, verbatim.
           w.writeArrayHeader(1).writeEncoded(p.blsKey().get());

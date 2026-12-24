@@ -356,7 +356,10 @@ final class W42LedgerQueries {
                   registered.get(HexFormat.of().formatHex(seat.poolId())));
         }
         seats.add(
-            new Seat(Ratio.of(seat.weightNumerator(), seat.weightDenominator()), verificationKey));
+            new Seat(
+                Ratio.of(seat.weightNumerator(), seat.weightDenominator()),
+                verificationKey,
+                seat.poolId()));
       }
       return seats;
     } catch (IllegalArgumentException | CborException e) {
