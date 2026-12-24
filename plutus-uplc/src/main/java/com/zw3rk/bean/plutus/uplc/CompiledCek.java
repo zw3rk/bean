@@ -199,7 +199,7 @@ public final class CompiledCek {
           case CompiledProgram.OP_BUILTIN -> {
             cost.chargeGroup(program, groupTable, curNode.group & 0xFFFF);
             var fn = (UplcAst.BuiltinFunction) curNode.k;
-            curVal = new CekMachine.CekValue.BuiltinApp(fn, CekMachine.BuiltinArgs.EMPTY, 0);
+            curVal = CekMachine.initialBuiltinApp(fn);
             computing = false;
           }
           case CompiledProgram.OP_DELAY -> {
@@ -281,9 +281,12 @@ public final class CompiledCek {
           case CompiledProgram.OP_FORCED_BUILTIN -> {
             cost.chargeGroup(program, groupTable, curNode.group & 0xFFFF);
             var fn = (UplcAst.BuiltinFunction) curNode.k;
+            var sharedForced = CekMachine.forcedBuiltinApp(fn, curNode.ix);
             curVal =
-                new CekMachine.CekValue.BuiltinApp(
-                    fn, CekMachine.BuiltinArgs.EMPTY, curNode.ix);
+                sharedForced != null
+                    ? sharedForced
+                    : new CekMachine.CekValue.BuiltinApp(
+                        fn, CekMachine.BuiltinArgs.EMPTY, curNode.ix);
             computing = false;
           }
           case CompiledProgram.OP_CALL_BUILTIN -> {
@@ -472,7 +475,11 @@ public final class CompiledCek {
                 if (f >= req || !a.isEmpty()) {
                   throw CekErrors.cannotForceBuiltin(b.name(), req, f, a.size());
                 }
-                curVal = new CekMachine.CekValue.BuiltinApp(b, a, f + 1);
+                var sharedForced = CekMachine.forcedBuiltinApp(b, f + 1);
+                curVal =
+                    sharedForced != null
+                        ? sharedForced
+                        : new CekMachine.CekValue.BuiltinApp(b, a, f + 1);
               }
               default -> throw CekErrors.cannotForceType(curVal.getClass().getSimpleName());
             }
@@ -622,6 +629,35 @@ public final class CompiledCek {
     }
   }
 
+  /**
+   * Evaluate a <em>closed</em> compiled program (no arguments) under {@code cost}, the compiled
+   * tier's counterpart of {@link CekMachine#evaluateWithinBudget(UplcAst.Term, CostModel)} for a
+   * program already compiled with {@link CompiledProgram#compile(UplcAst.Term)}. Startup is
+   * charged exactly once, inside {@link #runApplied}, and the returned budget is the model's total
+   * — bit-identical to the plain machine on the same term and model, including the {@link
+   * CostModel.BudgetExhausted} failure point and spent budget in restricting mode. Closure
+   * results are {@link CekMachine.CekValue.NodeClosure}s (the compiled tier's representation of a
+   * closure value); every other result value is identical to the plain tier's.
+   *
+   * @param program the compiled closed program
+   * @param cost a fresh cost model (counting, or restricting with its ceiling)
+   * @return the result value and the accumulated spend
+   */
+  public static CekMachine.EvalResult evaluateWithinBudget(CompiledProgram program, CostModel cost) {
+    return evaluateWithinBudget(program, cost, null);
+  }
+
+  /**
+   * As {@link #evaluateWithinBudget(CompiledProgram, CostModel)}, under explicit machine {@code
+   * parameters} (the release, protocol version and Plutus Core version), exactly as {@link
+   * CekMachine#evaluateWithinBudget(UplcAst.Term, CostModel, CekMachine.MachineParameters)}.
+   */
+  public static CekMachine.EvalResult evaluateWithinBudget(
+      CompiledProgram program, CostModel cost, CekMachine.MachineParameters parameters) {
+    CekMachine.CekValue value = runApplied(program, List.of(), cost, parameters);
+    return new CekMachine.EvalResult(value, cost.total());
+  }
+
   /** Evaluate a leaf node inline (ARG_LEAF): charge already taken by the caller. */
   private static CekMachine.CekValue evalLeaf(
       CompiledProgram.Node node, CekMachine.CekEnvironment env) {
@@ -636,8 +672,7 @@ public final class CompiledCek {
       case CompiledProgram.OP_LAMBDA -> new CekMachine.CekValue.NodeClosure(node.a, env, false);
       case CompiledProgram.OP_CONST -> CekMachine.CekValue.Con.of((UplcAst.Const) node.k);
       case CompiledProgram.OP_BUILTIN ->
-          new CekMachine.CekValue.BuiltinApp(
-              (UplcAst.BuiltinFunction) node.k, CekMachine.BuiltinArgs.EMPTY, 0);
+          CekMachine.initialBuiltinApp((UplcAst.BuiltinFunction) node.k);
       case CompiledProgram.OP_DELAY -> new CekMachine.CekValue.NodeClosure(node.a, env, true);
       default -> throw new IllegalStateException("ARG_LEAF wraps only leaves, got op " + node.op);
     };

@@ -522,7 +522,8 @@ public final class CekMachine {
 
   /**
    * An immutable linked-list environment for de Bruijn index lookup with a Myers (1983) single
-   * skew-binary jump pointer. Plutus/Cardano use <b>1-based</b> de Bruijn indices (the same
+   * skew-binary jump pointer (computed lazily — see the {@code jump} field). Plutus/Cardano use
+   * <b>1-based</b> de Bruijn indices (the same
    * convention as the flat wire format and the PluC reference): index 1 is the head (innermost
    * binder), index n is n-1 cons cells deep, and index 0 is a free variable (invalid). An empty
    * environment is represented by {@code null}.
@@ -530,7 +531,19 @@ public final class CekMachine {
   public static final class CekEnvironment {
     private final CekValue head;
     private final CekEnvironment tail;
-    private final CekEnvironment jump;
+
+    /**
+     * Skew-binary skip link, computed <em>lazily</em> on the first deep lookup that needs it
+     * ({@code null} until then, except at the depth-1 root where it is {@code this}). The hot
+     * {@code lookupVar} path never reads it — it crosses cells via {@link #tail4} — so paying the
+     * Myers computation (three ancestor dereferences) in every constructor taxed every beta
+     * allocation for a link most environments never traverse. The link is a pure function of the
+     * tail chain, so concurrent duplicate computation is benign: every racer stores the same
+     * target. Chains deeper than {@link #MAX_LAZY_JUMP_DEPTH} never recurse to the root (caller
+     * stack safety); their traversals step the degenerate link linearly, with identical results.
+     */
+    private volatile CekEnvironment jump;
+
     private final int depth;
 
     /**
@@ -541,21 +554,49 @@ public final class CekMachine {
      */
     private final CekEnvironment tail4;
 
+    /**
+     * Deepest environment depth whose {@link #jump} links are computed by recursion to the root.
+     * Beyond it, {@link #jumpLink()} returns the degenerate tail link instead of recursing, so a
+     * first deep lookup on an absurd-depth chain cannot overflow the caller's stack; results are
+     * unchanged (the traversal simply steps linearly).
+     */
+    private static final int MAX_LAZY_JUMP_DEPTH = 2048;
+
     public CekEnvironment(CekValue head, CekEnvironment tail) {
       this.head = head;
       this.tail = tail;
-      int td;
-      CekEnvironment j1, j2;
       if (tail == null) {
         this.depth = 1;
         this.jump = this;
         this.tail4 = null;
       } else {
-        this.depth = (td = tail.depth) + 1;
-        this.jump = (td - (j1 = tail.jump).depth == j1.depth - (j2 = j1.jump).depth) ? j2 : tail;
+        this.depth = tail.depth + 1;
+        this.jump = null; // lazy: see the field note. Computed by jumpLink() on first deep lookup.
         CekEnvironment t2 = tail.tail;
         this.tail4 = (t2 == null || t2.tail == null) ? null : t2.tail.tail;
       }
+    }
+
+    /**
+     * The skew-binary skip link of this cell, computing and memoizing it on first use. The eager
+     * constructor formula is preserved exactly ({@code tail.depth - j1.depth == j1.depth -
+     * j2.depth ? j2 : tail} over {@code j1 = tail.jumpLink()}, {@code j2 = j1.jumpLink()}), so
+     * every traversal — including the profiled hop counts — is identical to the eager version.
+     */
+    private CekEnvironment jumpLink() {
+      CekEnvironment j = jump;
+      if (j != null) {
+        return j;
+      }
+      if (depth > MAX_LAZY_JUMP_DEPTH) {
+        return tail;
+      }
+      CekEnvironment t = tail;
+      CekEnvironment j1 = t.jumpLink();
+      CekEnvironment j2 = j1.jumpLink();
+      CekEnvironment computed = (t.depth - j1.depth == j1.depth - j2.depth) ? j2 : t;
+      jump = computed;
+      return computed;
     }
 
     private static void noteEnvConstructed(int depth) {
@@ -625,7 +666,7 @@ public final class CekMachine {
       int hops = 1;
       int jumpHops = 0;
       while (cur.depth != target) {
-        CekEnvironment j = cur.jump;
+        CekEnvironment j = cur.jumpLink();
         if (PROFILE) {
           // A genuine jump transition only: when the link is degenerate (jump == tail) taking
           // it is a linear tail step. Classifying here keeps the traversal itself untouched.
@@ -1113,7 +1154,7 @@ public final class CekMachine {
     int hops = 1;
     int jumpHops = 0;
     while (cur.depth != target) {
-      CekEnvironment j = cur.jump;
+      CekEnvironment j = cur.jumpLink();
       if (PROFILE) {
         if (j != cur.tail && j.depth >= target) {
           jumpHops++;
@@ -1627,7 +1668,7 @@ public final class CekMachine {
       int sp) {
     var remaining = new RemainingTerms(fields, 1);
     fk[sp] = FK_CONSTR_ARG;
-    fa[sp] = new CekFrame.ConstrArg(env, tag, new ArrayList<>(), remaining);
+    fa[sp] = new CekFrame.ConstrArg(env, tag, new ArrayList<>(fields.size()), remaining);
     return fields.getFirst();
   }
 
@@ -5954,6 +5995,30 @@ public final class CekMachine {
 
   private static final CekValue.BuiltinApp[] FORCED_1_BUILTINS = buildInitialBuiltins(1);
   private static final CekValue.BuiltinApp[] FORCED_2_BUILTINS = buildInitialBuiltins(2);
+
+  /**
+   * The shared zero-force, zero-argument application of {@code fn} (see {@link #INITIAL_BUILTINS}).
+   * Package-private for the compiled tier, which otherwise allocated a fresh identical {@code
+   * BuiltinApp} on every {@code OP_BUILTIN} step. Sharing is safe: applications are immutable and
+   * {@code withArg}/force build new instances instead of mutating.
+   */
+  static CekValue.BuiltinApp initialBuiltinApp(UplcAst.BuiltinFunction fn) {
+    return INITIAL_BUILTINS[fn.ordinal()];
+  }
+
+  /**
+   * The shared {@code forces}-forced, zero-argument application of {@code fn} for {@code forces}
+   * 0, 1 or 2, or {@code null} outside that range (no builtin requires more, and callers fall back
+   * to constructing the value). Package-private for the compiled tier's forced-builtin steps.
+   */
+  static CekValue.BuiltinApp forcedBuiltinApp(UplcAst.BuiltinFunction fn, int forces) {
+    return switch (forces) {
+      case 0 -> INITIAL_BUILTINS[fn.ordinal()];
+      case 1 -> FORCED_1_BUILTINS[fn.ordinal()];
+      case 2 -> FORCED_2_BUILTINS[fn.ordinal()];
+      default -> null;
+    };
+  }
 
   private static CekValue.BuiltinApp[] buildInitialBuiltins(int forces) {
     UplcAst.BuiltinFunction[] fns = UplcAst.BuiltinFunction.values();

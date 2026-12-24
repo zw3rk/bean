@@ -358,14 +358,17 @@ public final class CompiledRegion {
     return new CekMachine.CekEnvironment(value, CekMachine.CekEnvironment.EMPTY);
   }
 
-  /** The computing-arm {@code BUILTIN} value: an unapplied builtin closure. */
+  /** The computing-arm {@code BUILTIN} value: an unapplied builtin closure (shared singleton). */
   static CekMachine.CekValue evalBuiltin(UplcAst.BuiltinFunction fn) {
-    return new CekMachine.CekValue.BuiltinApp(fn, CekMachine.BuiltinArgs.EMPTY, 0);
+    return CekMachine.initialBuiltinApp(fn);
   }
 
   /** The computing-arm {@code FORCED_BUILTIN} value: a force-pinned builtin closure. */
   static CekMachine.CekValue evalForcedBuiltin(UplcAst.BuiltinFunction fn, int forces) {
-    return new CekMachine.CekValue.BuiltinApp(fn, CekMachine.BuiltinArgs.EMPTY, forces);
+    var shared = CekMachine.forcedBuiltinApp(fn, forces);
+    return shared != null
+        ? shared
+        : new CekMachine.CekValue.BuiltinApp(fn, CekMachine.BuiltinArgs.EMPTY, forces);
   }
 
   /**
