@@ -18,6 +18,7 @@ package com.zw3rk.bean.network.protocols.handshake;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
@@ -65,10 +66,10 @@ final class Regression_n_hs_n2c_query_reply {
     serverMux.close();
   }
 
-  /** A MsgProposeVersions for N2C v16..v23 on {@link #MAGIC} with the given {@code query} flag. */
+  /** A MsgProposeVersions for N2C v16..v24 on {@link #MAGIC} with the given {@code query} flag. */
   private static byte[] proposal(boolean query) {
-    CborWriter w = new CborWriter().writeArrayHeader(2).writeUInt(0).writeMapHeader(8);
-    for (int v = 16; v <= 23; v++) {
+    CborWriter w = new CborWriter().writeArrayHeader(2).writeUInt(0).writeMapHeader(9);
+    for (int v = 16; v <= 24; v++) {
       w.writeUInt(0x8000 | v).writeArrayHeader(2).writeUInt(MAGIC).writeBool(query);
     }
     return w.toByteArray();
@@ -88,8 +89,10 @@ final class Regression_n_hs_n2c_query_reply {
     clientMux.channel(HANDSHAKE).send(proposal(true));
     byte[] reply = clientMux.channel(HANDSHAKE).receiveItem();
 
-    CborWriter expected = new CborWriter().writeArrayHeader(2).writeUInt(3).writeMapHeader(8);
-    for (int v = 16; v <= 23; v++) {
+    // The reply table is ours: v16..v24 since cardano-node 12.0.0 released NodeToClientV_24
+    // (ouroboros-consensus #2612) — nine entries, 0x8000|24 = 32792 the greatest.
+    CborWriter expected = new CborWriter().writeArrayHeader(2).writeUInt(3).writeMapHeader(9);
+    for (int v = 16; v <= 24; v++) {
       expected.writeUInt(0x8000 | v).writeArrayHeader(2).writeUInt(MAGIC).writeBool(false);
     }
     assertArrayEquals(
@@ -108,6 +111,7 @@ final class Regression_n_hs_n2c_query_reply {
     NodeToClientHandshake.Result client =
         clientMux.channel(HANDSHAKE).receive(NodeToClientHandshake::decodeResponse);
     assertTrue(client.accepted());
+    assertEquals(24, client.version(), "the greatest common version is the released V24");
     assertTrue(server.join().accepted());
   }
 }

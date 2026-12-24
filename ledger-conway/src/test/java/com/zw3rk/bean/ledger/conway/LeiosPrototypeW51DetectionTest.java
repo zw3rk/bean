@@ -182,8 +182,10 @@ final class LeiosPrototypeW51DetectionTest {
    */
   @Test
   void onlyW51AArmsThe1130Rules() {
+    // cardano-node 12.0.0: V12_0 succeeds W51A and keeps its four rules (atLeast), so the
+    // partition is W51A-and-later, not W51A alone.
     for (LeiosPrototype p : LeiosPrototype.values()) {
-      boolean w51a = p == LeiosPrototype.W51A;
+      boolean w51a = p.atLeast(LeiosPrototype.W51A);
       assertEquals(w51a, p.zeroWithdrawalsInLegacyMode(), p.name());
       assertEquals(w51a, p.refusesStartingAccountBalanceIntervalsForLegacyPlutus(), p.name());
       assertEquals(w51a, p.cleansRetiredStakePoolVotesAtBoundary(), p.name());

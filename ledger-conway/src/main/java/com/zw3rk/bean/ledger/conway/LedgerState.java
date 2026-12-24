@@ -5625,7 +5625,7 @@ public final class LedgerState implements RewardAccountView {
     // aggregates every delegating credential, a zero-stake delegator included). W51A and below keep
     // the pre-#6381 candidate set of every registered pool (leiosCandidateDistributionOf).
     PoolDistribution computed =
-        LeiosPrototype.active().selectsLeiosCommitteeFromPoolDistr()
+        leiosPrototype().selectsLeiosCommitteeFromPoolDistr()
             ? StakeSnapshots.distributionOf(snap, registeredPools)
             : StakeSnapshots.leiosCandidateDistributionOf(snap, registeredPools);
     CachedDistribution fresh = new CachedDistribution(snap, registeredPoolsVersion, computed);
