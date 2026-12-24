@@ -30,6 +30,7 @@ import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraTxLevels;
+import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.node.genesis.ConwayGenesis;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import java.nio.charset.StandardCharsets;
@@ -66,20 +67,54 @@ final class BootConfigStage {
 
   /**
    * Boot step: arm the Dijkstra transaction-level projection for this process. It must run before
-   * the first fold site is built. Moved verbatim from {@link FullNodeMain#run}; since LF2 {@link
-   * #resolve} runs it only with {@code --leios}.
+   * the first fold site is built. Moved verbatim from {@link FullNodeMain#run}; {@link #resolve}
+   * runs it with {@code --leios} and on a flagless released 12.0.0 follower boot.
    */
   static void armTransactionLevelProjection() {
     // HOW THIS NODE FOLDS A TRANSACTION'S LEVELS. `consensus` and `ledger-dijkstra` are both
     // ADR-0009 layer 4, so a consensus fold may not call the Dijkstra decoder; it calls the
     // ledger-conway TxLevelProjection seam instead, and this is where the composition root supplies
-    // the Dijkstra implementation. Armed in a process that runs the Dijkstra era (--leios): the
-    // projection claims ONLY bodies that actually carry sub_transactions (body key 23), which exist
-    // on no pre-Dijkstra chain. Without --leios the node is a Conway node and keeps the Conway
-    // identity (LF2). Without this line on a Dijkstra chain a hierarchy is contained rather than
+    // the Dijkstra implementation. Armed in a process that runs the Dijkstra era (--leios, or a
+    // flagless released 12.0.0 boot): the projection claims ONLY bodies that actually carry
+    // sub_transactions (body key 23), which exist on no pre-Dijkstra chain. Without either the
+    // node is a Conway node and keeps the Conway identity (LF2). Without this line on a Dijkstra
+    // chain a hierarchy is contained rather than
     // folded — the follow survives, but σ carries a counted hole and forging stays quarantined (the
     // 2026-09-16 magic-164 posture).
     TxLevelProjection.arm(DijkstraTxLevels.INSTANCE);
+  }
+
+  /**
+   * Whether a flagless ({@code --leios} off) boot is a released 12.0.0 Dijkstra follower
+   * (cardano-node #6822): an explicit {@code --protocol-major} at the Dijkstra major, or a
+   * dijkstra-genesis declaring the released generation — a W49 key set the network date rule
+   * ({@link LeiosPrototype#forGenesis}) leaves at {@code W49}. Live Musashi (magic 164, systemStart
+   * at/after the W51 respin) reads {@code W51A} there and is NOT lifted flaglessly; its {@code
+   * --leios} boot is unchanged. A document whose key set declares no released shape (the retired
+   * w36 count, a W42 playground genesis) is not a released follower.
+   */
+  private static boolean isReleasedFlaglessV12(
+      NodeConfig cfg,
+      Optional<com.zw3rk.bean.node.genesis.DijkstraGenesis> dijkstraGenesis,
+      Optional<ShelleyGenesis> shelleyGenesis) {
+    if (cfg.producerProtocolMajor() >= Era.DIJKSTRA.protocolMajorLow()) {
+      return true;
+    }
+    if (dijkstraGenesis.isEmpty()) {
+      return false;
+    }
+    LeiosPrototype keyLine;
+    try {
+      keyLine = dijkstraGenesis.get().prototype();
+    } catch (IllegalArgumentException notAReleasedShape) {
+      return false;
+    }
+    LeiosPrototype detected =
+        shelleyGenesis
+            .map(
+                g -> LeiosPrototype.forGenesis(keyLine, g.networkMagic(), g.systemStartInstant()))
+            .orElse(keyLine);
+    return detected == LeiosPrototype.W49;
   }
 
   /**
@@ -262,22 +297,23 @@ final class BootConfigStage {
     // -Dcardano.bean.leios.prototype
     // may only assert that reading; a contradiction refuses boot.
     //
-    // LF2 (gate G4): only a process that runs the Dijkstra era (--leios) reads it. Without the flag
-    // nothing is taken from it: readers see NONE, and the reference-script caps stay Conway's
-    // constants (200 KiB per transaction, 1 MiB per block; Conway/PParams.hs:982-983 at
-    // cardano-ledger a8202cd7f3, :980-981 at cardano-ledger-conway-1.22.1.0), never the Dijkstra
-    // genesis's update keys 34 and 35.
+    // cardano-node 12.0.0 (#6821): the Dijkstra genesis is no longer ExperimentalHardForks-gated,
+    // so it is read unconditionally when configured/present — a flagless follower needs its
+    // parameters (DijkstraW41Parameters, ref-script caps, the PlutusV4 cost model) seeded BEFORE
+    // the hard fork, exactly as a --leios boot seeds them. What --leios still gates is the
+    // prototype lines (W42/W49/W51/W51A), N2N V17 and Leios production (below). A present but
+    // non-released document (the retired w36 shape, a W42 playground genesis) loads and is then
+    // set aside again on the flagless path (the NONE branch discards it), so no schedule or
+    // generation is taken from it.
     Optional<com.zw3rk.bean.node.genesis.DijkstraGenesis> dijkstraGenesis =
-        cfg.leios()
-            ? com.zw3rk.bean.node.genesis.DijkstraGenesis.readSibling(
-                resolvedShelleyGenesisFile, nodeConfig)
-            : Optional.empty();
-    // LF2 (step 5, gate G4): the generation, the BLS round trip and the Dijkstra level projection
-    // are armed only in a process that runs the Dijkstra era (--leios). Without it nothing is
-    // armed: every reader of LeiosPrototype.active() falls back to NONE, the explicit non-Leios
-    // state (LF1 refuses -Dcardano.bean.leios.prototype without --leios), so atLeast(W42) stays
-    // false. The level projection stays the Conway identity,
-    // and no BLS backend is needed.
+        com.zw3rk.bean.node.genesis.DijkstraGenesis.readSibling(
+            resolvedShelleyGenesisFile, nodeConfig);
+    // LF2 (step 5, gate G4) as amended by 12.0.0 (#6821/#6822): the generation, the BLS round
+    // trip and the Dijkstra level projection are armed in a process that runs the Dijkstra era —
+    // under --leios (the prototype lines) OR flaglessly on a released 12.0.0 network
+    // (releasedFlaglessV12 below). Only a boot that is neither arms nothing: readers fall back to
+    // NONE, the level projection stays the Conway identity, no BLS backend is needed, and the
+    // reference-script caps stay Conway's constants.
     // rc-2026w44: the vote-window override (-Dcardano.bean.leios.vote.opensMs / .windowMs) is
     // parsed HERE, at boot, so a malformed, negative or oversized value refuses to start. The
     // producer build reads the same properties, but it runs inside a catch that only disables Leios
@@ -287,99 +323,132 @@ final class BootConfigStage {
           System.Logger.Level.INFO,
           com.zw3rk.bean.node.leios.LeiosVoteWindowWatch.fromSystemProperties().describe());
     }
+    // Released 12.0.0 follower (cardano-node #6822): without --leios, a boot whose network
+    // declares the released Dijkstra generation — a W49-keyed dijkstra-genesis the date rule
+    // leaves at W49 (live Musashi magic-164 still reads W51A and is NOT lifted), or an explicit
+    // --protocol-major 12 — arms the V12_0-compatible era rules below (W49 header codec rules,
+    // definite-strings + Word16 cap via arm(), the tx-level projection, BLS PoP verification)
+    // while --leios keeps gating the prototype lines, N2N V17 and --leios-produce/--leios-wire.
+    final boolean releasedFlaglessV12 =
+        !cfg.leios() && isReleasedFlaglessV12(cfg, dijkstraGenesis, shelleyGenesis);
     final LeiosPrototype leiosPrototype;
     final com.zw3rk.bean.crypto.BlsVote.PopDst leiosPopDst;
-    if (cfg.leios()) {
-      LeiosPrototype keyLine =
-          dijkstraGenesis
-              .map(com.zw3rk.bean.node.genesis.DijkstraGenesis::prototype)
-              .orElseThrow(
-                  () ->
-                      new IllegalArgumentException(
-                          "--leios requires dijkstra-genesis.json beside the shelley genesis:"
-                              + " a 24-key document is W42 (refInputsCostPerMultiAssetPolicy)"
-                              + " or W49 (refInputsCostPerMultiAssetByte)"));
-      // rc-2026w51 kept the W49 key set: the network's own shelley-genesis (magic 164,
-      // systemStart >= 2026-12-18T00:00:00Z) tells the respun chain apart (owner decision
-      // 2026-12-19). -Dcardano.bean.leios.prototype=w51 forces W51 on a W49 key set; w49 on a
-      // genesis the date rule reads as W51 refuses boot (LeiosPrototype#reconcile).
-      LeiosPrototype detected =
-          shelleyGenesis
-              .map(
-                  g -> LeiosPrototype.forGenesis(keyLine, g.networkMagic(), g.systemStartInstant()))
-              // Without a shelley-genesis the date rule cannot run: refuse rather than arm the
-              // key-set reading (W49) on what may be the respun chain (fail closed).
-              .orElseThrow(
-                  () ->
-                      new IllegalArgumentException(
-                          "--leios needs the shelley-genesis (networkMagic, systemStart) to"
-                              + " decide the Leios generation; none was resolved"));
-      leiosPrototype = LeiosPrototype.reconcile(detected);
-      LOG.log(
-          System.Logger.Level.INFO,
-          "Leios generation armed: "
-              + leiosPrototype
-              + " (dijkstra-genesis key set "
-              + keyLine
-              + (detected != keyLine
-                  ? "; magic "
-                      + LeiosPrototype.MUSASHI_NETWORK_MAGIC
-                      + " systemStart at or after "
-                      + LeiosPrototype.W51_SYSTEM_START
-                      + " is "
-                      + detected
-                  : "")
-              + (leiosPrototype != detected ? "; forced by -D" + LeiosPrototype.PROPERTY : "")
-              + ")");
-      // Under W42+ the era decides the forged header shape (the 12-field header w42 left
-      // unchanged, which W49 keeps). A v1 mode that contradicts it stops the boot here.
-      cfg.leiosHeaderMode().requireConsistentWith(leiosPrototype);
-      // A 24-key genesis is W42, W49 or (by date or force) W51/W51A. arm() accepts any of them.
-      LeiosPrototype.arm(leiosPrototype);
-      // The N2N handshake ceiling follows the generation: W49 offers and accepts
-      // NodeToNodeV_17 with the peras version-data field at V17 (the rc-2026w49 pin's
-      // minPerasVersion); every other generation stays on 16 with the field at V16.
-      boolean w49 = leiosPrototype.atLeast(LeiosPrototype.W49);
-      com.zw3rk.bean.network.protocols.handshake.HandshakeClient.useMaxNegotiableVersion(
-          w49 ? 17 : 16);
-      com.zw3rk.bean.network.protocols.handshake.Handshake.usePerasSupportFromVersion(
-          w49 ? 17 : 16);
-      if (leiosPrototype.atLeast(LeiosPrototype.W42)) {
-        // Entries 46-53 from the genesis. Not spliced into the served array: a from-genesis
-        // boot still serves its Conway parameters, and a 46-entry array stays 46 entries.
-        // The W49 rename changed only the genesis key (entry 52 is the per-multi-asset-byte
-        // basis under W49, the per-policy one under W42), so the served entries are read alike.
-        com.zw3rk.bean.ledger.conway.DijkstraW41Parameters.installInitialEntries(
-            dijkstraGenesis.orElseThrow().parameterEntries());
-      }
-      // W42 and W49 share the header bytes (the leios-main respin changes the header hash and
-      // the BLS certificate formats, not the header encoding), so both decode identically under
-      // the rc-2026w41 rules ({@code isLeiosRules}); the armed rules still name the exact
-      // generation, because a Dijkstra header's identity hash differs: whole-header under W41,
-      // body-and-signature under W49. Arming W49 (and only W49) flips {@code
-      // BlockHeader#headerHash},
-      // {@code HeaderFacts} and {@code EraHeaderPoint#fromSegwitHeader} to the W49 identity
-      // together.
-      com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec.useRules(
-          leiosPrototype.atLeast(LeiosPrototype.W49)
-              ? com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec.Rules.W49
-              : leiosPrototype.atLeast(LeiosPrototype.W42)
-                  ? com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec.Rules.W41
-                  : com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec.Rules.UP_TO_W36);
-      // D-POP: the tag-19 proof-of-possession check every LedgerValidator in this process runs —
-      // mempool admission, block apply, forge retention, dry-run — and every
-      // DijkstraLedgerValidator without its own. ledger-conway cannot depend on the BLS binding, so
-      // the composition root supplies it, once, before any validator is built. It resolves the PoP
-      // tag and probes the BLS backend here, so a bad -Dcardano.bean.leios.pop.dst or a missing
-      // backend stops the boot instead of escaping applyBlockTransaction on the first tag-19
-      // certificate.
-      leiosPopDst = com.zw3rk.bean.node.leios.LeiosPopVerifier.installProcessWide();
-      BootConfigStage.armTransactionLevelProjection();
-      // rc-2026w44: the network's node config says whether a producer scales its EBs
-      // (LeiosAdaptiveEndorsements); the producer wiring resolves it.
-      com.zw3rk.bean.node.forge.ForgeEbSizing.installNetworkConfig(
+    if (cfg.leios() || releasedFlaglessV12) {
+      if (!cfg.leios()) {
+        leiosPrototype = LeiosPrototype.V12_0;
+        LOG.log(
+            System.Logger.Level.INFO,
+            "released 12.0.0 follower: V12_0 era rules armed flaglessly (no --leios: no Leios"
+                + " prototype line, N2N stays V16, no Leios production)"
+                + (dijkstraGenesis.isPresent()
+                    ? " from the released dijkstra-genesis"
+                    : " from --protocol-major " + cfg.producerProtocolMajor()));
+        cfg.leiosHeaderMode().requireConsistentWith(leiosPrototype);
+        LeiosPrototype.arm(leiosPrototype);
+        com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec.useRules(
+            com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec.Rules.W49);
+        if (dijkstraGenesis.isPresent()) {
+          com.zw3rk.bean.ledger.conway.DijkstraW41Parameters.installInitialEntries(
+              dijkstraGenesis.get().parameterEntries());
+        }
+        leiosPopDst = com.zw3rk.bean.node.leios.LeiosPopVerifier.installProcessWide();
+        BootConfigStage.armTransactionLevelProjection();
+      } else {
+        LeiosPrototype keyLine =
+            dijkstraGenesis
+                .map(com.zw3rk.bean.node.genesis.DijkstraGenesis::prototype)
+                .orElseThrow(
+                    () ->
+                        new IllegalArgumentException(
+                            "--leios requires dijkstra-genesis.json beside the shelley genesis:"
+                                + " a 24-key document is W42 (refInputsCostPerMultiAssetPolicy)"
+                                + " or W49 (refInputsCostPerMultiAssetByte)"));
+        // rc-2026w51 kept the W49 key set: the network's own shelley-genesis (magic 164,
+        // systemStart >= 2026-12-18T00:00:00Z) tells the respun chain apart (owner decision
+        // 2026-12-19). -Dcardano.bean.leios.prototype=w51 forces W51 on a W49 key set; w49 on a
+        // genesis the date rule reads as W51 refuses boot (LeiosPrototype#reconcile).
+        LeiosPrototype detected =
+            shelleyGenesis
+                .map(
+                    g -> LeiosPrototype.forGenesis(keyLine, g.networkMagic(), g.systemStartInstant()))
+                // Without a shelley-genesis the date rule cannot run: refuse rather than arm the
+                // key-set reading (W49) on what may be the respun chain (fail closed).
+                .orElseThrow(
+                    () ->
+                        new IllegalArgumentException(
+                            "--leios needs the shelley-genesis (networkMagic, systemStart) to"
+                                + " decide the Leios generation; none was resolved"));
+        leiosPrototype = LeiosPrototype.reconcile(detected);
+        LOG.log(
+            System.Logger.Level.INFO,
+            "Leios generation armed: "
+                + leiosPrototype
+                + " (dijkstra-genesis key set "
+                + keyLine
+                + (detected != keyLine
+                    ? "; magic "
+                        + LeiosPrototype.MUSASHI_NETWORK_MAGIC
+                        + " systemStart at or after "
+                        + LeiosPrototype.W51_SYSTEM_START
+                        + " is "
+                        + detected
+                    : "")
+                + (leiosPrototype != detected ? "; forced by -D" + LeiosPrototype.PROPERTY : "")
+                + ")");
+        // Under W42+ the era decides the forged header shape (the 12-field header w42 left
+        // unchanged, which W49 keeps). A v1 mode that contradicts it stops the boot here.
+        cfg.leiosHeaderMode().requireConsistentWith(leiosPrototype);
+        // A 24-key genesis is W42, W49 or (by date or force) W51/W51A. arm() accepts any of them.
+        LeiosPrototype.arm(leiosPrototype);
+        // The N2N handshake ceiling follows the generation: W49 offers and accepts
+        // NodeToNodeV_17 with the peras version-data field at V17 (the rc-2026w49 pin's
+        // minPerasVersion); every other generation stays on 16 with the field at V16.
+        boolean w49 = leiosPrototype.atLeast(LeiosPrototype.W49);
+        com.zw3rk.bean.network.protocols.handshake.HandshakeClient.useMaxNegotiableVersion(
+            w49 ? 17 : 16);
+        com.zw3rk.bean.network.protocols.handshake.Handshake.usePerasSupportFromVersion(
+            w49 ? 17 : 16);
+        if (leiosPrototype.atLeast(LeiosPrototype.W42)) {
+          // Entries 46-53 from the genesis. Not spliced into the served array: a from-genesis
+          // boot still serves its Conway parameters, and a 46-entry array stays 46 entries.
+          // The W49 rename changed only the genesis key (entry 52 is the per-multi-asset-byte
+          // basis under W49, the per-policy one under W42), so the served entries are read alike.
+          com.zw3rk.bean.ledger.conway.DijkstraW41Parameters.installInitialEntries(
+              dijkstraGenesis.orElseThrow().parameterEntries());
+        }
+        // W42 and W49 share the header bytes (the leios-main respin changes the header hash and
+        // the BLS certificate formats, not the header encoding), so both decode identically under
+        // the rc-2026w41 rules ({@code isLeiosRules}); the armed rules still name the exact
+        // generation, because a Dijkstra header's identity hash differs: whole-header under W41,
+        // body-and-signature under W49. Arming W49 (and only W49) flips {@code
+        // BlockHeader#headerHash},
+        // {@code HeaderFacts} and {@code EraHeaderPoint#fromSegwitHeader} to the W49 identity
+        // together.
+        com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec.useRules(
+            leiosPrototype.atLeast(LeiosPrototype.W49)
+                ? com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec.Rules.W49
+                : leiosPrototype.atLeast(LeiosPrototype.W42)
+                    ? com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec.Rules.W41
+                    : com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec.Rules.UP_TO_W36);
+        // D-POP: the tag-19 proof-of-possession check every LedgerValidator in this process runs —
+        // mempool admission, block apply, forge retention, dry-run — and every
+        // DijkstraLedgerValidator without its own. ledger-conway cannot depend on the BLS binding, so
+        // the composition root supplies it, once, before any validator is built. It resolves the PoP
+        // tag and probes the BLS backend here, so a bad -Dcardano.bean.leios.pop.dst or a missing
+        // backend stops the boot instead of escaping applyBlockTransaction on the first tag-19
+        // certificate.
+        leiosPopDst = com.zw3rk.bean.node.leios.LeiosPopVerifier.installProcessWide();
+        BootConfigStage.armTransactionLevelProjection();
+        // rc-2026w44: the network's node config says whether a producer scales its EBs
+        // (LeiosAdaptiveEndorsements); the producer wiring resolves it.
+        com.zw3rk.bean.node.forge.ForgeEbSizing.installNetworkConfig(
           com.zw3rk.bean.node.forge.ForgeEbSizing.fromNodeConfig(nodeConfig));
+      }
     } else {
+      // Not a released follower and no --leios: a present-but-unreleased dijkstra-genesis (the
+      // w36 sibling beside a public shelley genesis, a W42 playground file) is set aside whole —
+      // no generation, no ref-script schedule, no w41 entries are taken from it (LF2 posture).
+      dijkstraGenesis = Optional.empty();
       leiosPrototype = LeiosPrototype.NONE; // what LeiosPrototype.active() answers unarmed
       leiosPopDst = null;
       installTag19RefusalWithoutLeios();
@@ -438,7 +507,16 @@ final class BootConfigStage {
                     .map(g -> g.describe(slotLengthMs, maxRankingBlockBodySize))
                     .orElse("no dijkstra-genesis beside the shelley genesis")
                 + ")"
-            : "🌿 leios: off (no --leios) — no generation armed (readers use NONE, not a Leios"
+            : releasedFlaglessV12
+                ? "🌿 leios wire: off (flagless 12.0.0 follower) — V12_0 era rules armed,"
+                    + " pop_dst="
+                    + leiosPopDst
+                    + " ("
+                    + dijkstraGenesis
+                        .map(g -> g.describe(slotLengthMs, maxRankingBlockBodySize))
+                        .orElse("no dijkstra-genesis beside the shelley genesis")
+                    + "); no Leios prototype line, no N2N V17, no Leios production"
+                : "🌿 leios: off (no --leios) — no generation armed (readers use NONE, not a Leios"
                 + " generation), no BLS verifier, the Conway transaction-level projection; a tag-19"
                 + " certificate is refused");
     Path leadershipIcal = cfg.leadershipIcal();

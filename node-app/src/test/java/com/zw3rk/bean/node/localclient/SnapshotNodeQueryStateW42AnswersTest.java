@@ -131,6 +131,7 @@ final class SnapshotNodeQueryStateW42AnswersTest {
             Map.of(hex, params));
     StakeSnapshot empty = new StakeSnapshot(Map.of(), Map.of(), Map.of(), Map.of());
     LedgerState ledger = new LedgerState();
+    ledger.setLeiosPrototype(LeiosPrototype.W42);
     ledger.seedSnapshots(empty, set, empty, 5);
     return ledger;
   }
@@ -178,11 +179,13 @@ final class SnapshotNodeQueryStateW42AnswersTest {
     for (LeiosSeatCommittee.Seat seat : selected.seats()) {
       seats.add(
           new W42StakingQueries.Seat(
-              Ratio.of(seat.weightNumerator(), seat.weightDenominator()), seat.verificationKey()));
+              Ratio.of(seat.weightNumerator(), seat.weightDenominator()),
+              seat.verificationKey(),
+              seat.poolId()));
     }
     byte[] expected =
         W42StakingQueries.encodeCommittee(
-            new W42StakingQueries.Committee(seats, Optional.of(List.of())));
+            new W42StakingQueries.Committee(seats, Optional.of(List.of())), LeiosPrototype.W42);
     assertFalse(Arrays.equals(W42StakingQueries.EMPTY_COMMITTEE, expected));
     byte[] answered = state.leiosCommitteeCbor();
     assertArrayEquals(expected, answered);

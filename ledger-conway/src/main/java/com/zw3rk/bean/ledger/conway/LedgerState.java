@@ -349,12 +349,27 @@ public final class LedgerState implements RewardAccountView {
   private record CachedDistribution(
       StakeSnapshot snapshot, long poolsVersion, PoolDistribution distribution) {}
 
+  /**
+   * A cached Leios committee candidate distribution. Keyed additionally on {@code fromPoolDistr}
+   * ({@link LeiosPrototype#selectsLeiosCommitteeFromPoolDistr()}): the candidate set differs by
+   * generation (every registered pool under {@code W51A}, the {@code PoolDistr} alone under {@code
+   * V12_0}), and the generation can change under a live cache — an explicit {@link
+   * #setLeiosPrototype(LeiosPrototype)} switch, or the process-wide {@link LeiosPrototype#arm}
+   * landing after a first lookup resolved the unarmed {@code NONE}. A hit on snapshot/version
+   * alone would serve the wrong generation's seats.
+   */
+  private record CachedLeiosDistribution(
+      StakeSnapshot snapshot,
+      long poolsVersion,
+      boolean fromPoolDistr,
+      PoolDistribution distribution) {}
+
   private long registeredPoolsVersion;
   private volatile CachedDistribution cachedGoDistribution;
   private volatile CachedDistribution cachedSetDistribution;
   private volatile CachedDistribution cachedMarkDistribution;
-  private volatile CachedDistribution cachedLeiosSetDistribution;
-  private volatile CachedDistribution cachedLeiosMarkDistribution;
+  private volatile CachedLeiosDistribution cachedLeiosSetDistribution;
+  private volatile CachedLeiosDistribution cachedLeiosMarkDistribution;
 
   /** the pots (treasury, reserves, fees); {@code null} until {@link #seedPots} from bootstrap. */
   private Pots pots;
@@ -506,6 +521,11 @@ public final class LedgerState implements RewardAccountView {
    */
   public void setLeiosPrototype(LeiosPrototype prototype) {
     this.leiosPrototype = prototype;
+    // The Leios candidate cache is generation-keyed (CachedLeiosDistribution.fromPoolDistr), and
+    // the next lookup re-keys it anyway; clearing here keeps no stale-generation distribution
+    // reachable through any other reader between the switch and that lookup.
+    this.cachedLeiosSetDistribution = null;
+    this.cachedLeiosMarkDistribution = null;
   }
 
   /**
@@ -5613,10 +5633,13 @@ public final class LedgerState implements RewardAccountView {
     } else {
       return Optional.empty();
     }
-    CachedDistribution cached = isSet ? cachedLeiosSetDistribution : cachedLeiosMarkDistribution;
+    boolean fromPoolDistr = leiosPrototype().selectsLeiosCommitteeFromPoolDistr();
+    CachedLeiosDistribution cached =
+        isSet ? cachedLeiosSetDistribution : cachedLeiosMarkDistribution;
     if (cached != null
         && cached.snapshot() == snap
-        && cached.poolsVersion() == registeredPoolsVersion) {
+        && cached.poolsVersion() == registeredPoolsVersion
+        && cached.fromPoolDistr() == fromPoolDistr) {
       return Optional.of(cached.distribution());
     }
     // cardano-ledger #6381 (cardano-node 12.0.0): from V12_0 the committee is selected from the
@@ -5625,10 +5648,11 @@ public final class LedgerState implements RewardAccountView {
     // aggregates every delegating credential, a zero-stake delegator included). W51A and below keep
     // the pre-#6381 candidate set of every registered pool (leiosCandidateDistributionOf).
     PoolDistribution computed =
-        leiosPrototype().selectsLeiosCommitteeFromPoolDistr()
+        fromPoolDistr
             ? StakeSnapshots.distributionOf(snap, registeredPools)
             : StakeSnapshots.leiosCandidateDistributionOf(snap, registeredPools);
-    CachedDistribution fresh = new CachedDistribution(snap, registeredPoolsVersion, computed);
+    CachedLeiosDistribution fresh =
+        new CachedLeiosDistribution(snap, registeredPoolsVersion, fromPoolDistr, computed);
     if (isSet) {
       cachedLeiosSetDistribution = fresh;
     } else {

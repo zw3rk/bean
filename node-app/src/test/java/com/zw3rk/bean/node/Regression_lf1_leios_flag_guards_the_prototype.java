@@ -63,7 +63,9 @@ final class Regression_lf1_leios_flag_guards_the_prototype {
             List.of("--leios-header-mode", "v2"),
             List.of("--leios-header-mode", "auto"),
             List.of("--leios-header-v2"),
-            List.of("--protocol-major", "12"));
+            // An above-ceiling major is still a Leios sub-switch; 12 itself is released
+            // flaglessly since 12.0.0 (#6822) — see flaglessProtocolMajor12IsReleased.
+            List.of("--protocol-major", "13"));
     for (List<String> sub : cases) {
       String[] args =
           Stream.concat(Stream.of("--network", "leios"), sub.stream()).toArray(String[]::new);
@@ -138,6 +140,24 @@ final class Regression_lf1_leios_flag_guards_the_prototype {
       assertTrue(message.contains("public"), "the refusal says why: " + message);
       assertTrue(message.contains("--leios"), "the refusal names the flag: " + message);
     }
+  }
+
+  /**
+   * (+) Released 12.0.0 (cardano-node #6822): PV12 is no longer behind the flag, so a flagless
+   * {@code --protocol-major 12} boots and carries major 12 (boot then arms the V12_0 era rules
+   * flaglessly); only an above-ceiling major remains a refused Leios sub-switch.
+   */
+  @Test
+  void flaglessProtocolMajor12IsReleased() {
+    NodeConfig cfg =
+        assertDoesNotThrow(
+            () -> NodeConfig.parse(new String[] {"--network", "leios", "--protocol-major", "12"}));
+    assertFalse(cfg.leios(), "the flag itself is still off");
+    assertEquals(12, cfg.producerProtocolMajor());
+    NodeConfig mainnet =
+        assertDoesNotThrow(
+            () -> NodeConfig.parse(new String[] {"--network", "mainnet", "--protocol-major", "12"}));
+    assertEquals(12, mainnet.producerProtocolMajor());
   }
 
   /** (+) The flag on the Leios network or a private devnet magic boots. */

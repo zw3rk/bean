@@ -1021,9 +1021,16 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
     if (gate == null || params == null || maxKeyAge <= 0) {
       return null;
     }
+    com.zw3rk.bean.ledger.conway.LeiosPrototype[] prototype = {
+      com.zw3rk.bean.ledger.conway.LeiosPrototype.NONE
+    };
     W42StakingQueries.Committee committee =
-        gate.read(ls -> W42LedgerQueries.committee(ls, params, maxKeyAge));
-    return committee == null ? null : W42StakingQueries.encodeCommittee(committee);
+        gate.read(
+            ls -> {
+              prototype[0] = ls.leiosPrototype();
+              return W42LedgerQueries.committee(ls, params, maxKeyAge);
+            });
+    return committee == null ? null : W42StakingQueries.encodeCommittee(committee, prototype[0]);
   }
 
   // ---- I4: GetStakeSnapshots (20, GetCBOR) + GetStakeDistribution2 (37) ------------------------

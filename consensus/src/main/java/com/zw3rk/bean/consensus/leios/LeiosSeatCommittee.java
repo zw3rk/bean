@@ -293,8 +293,13 @@ public final class LeiosSeatCommittee {
     Objects.requireNonNull(params, "params");
     Objects.requireNonNull(prototype, "prototype");
     return switch (prototype) {
-      // NONE is the public-network fallback. It keeps the coverage cutoff an unarmed reader used,
-      // so a node without --leios does not change seats.
+      // NONE is the unarmed fallback. A booted process never reaches it: boot arms the
+      // generation (the prototype lines under --leios, V12_0 flaglessly on a released 12.0.0
+      // network) before any committee is seated, and the query paths remap NONE to W42
+      // seating. What remains is a tool or test that never boots, for which NONE keeps the
+      // w35 99/100 coverage cutoff it always had — the committeeSize==0 W35-shaped params
+      // and the 96-byte PoP-keyed fixtures are written against exactly that rule, and the
+      // W49 keying under V12_0 would seat their keys keyless.
       case NONE -> select(distribution, COVERAGE_NUMERATOR, COVERAGE_DENOMINATOR);
       // W42 keeps the w36 cutoff: seatedLeiosCandidates is unchanged from the live line.
       case W42 -> selectTopByCount(distribution, params.committeeSize(), LeiosPrototype.W42);

@@ -878,8 +878,10 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     // Shelley/Ledger/Query.hs:332-341, :833-836, :917-921). blockQueryIsSupportedOnVersion is
     // const True for both at that pin (:528-531): the prototype only negotiates
     // ShelleyNodeToClientVersion15, and support on a version is a client-side check upstream, so
-    // the negotiated version (HC22) does not gate them. A generation below W42 keeps the refusal.
-    if ((tag == 40 || tag == 41) && !generation.get().atLeast(LeiosPrototype.W42)) {
+    // the negotiated version (HC22) does not gate them. A generation below W42 keeps the refusal
+    // — except NONE: since cardano-node 12.0.0 (#2612/#6822) the V24 tags are served by a flagless
+    // released follower too, and an unarmed generation is exactly that follower.
+    if ((tag == 40 || tag == 41) && !servesLeiosCommitteeQueries()) {
       throw new UnsupportedOperationException(
           "Conway query tag " + tag + " needs a loaded ledger (not yet served)");
     }
@@ -1078,6 +1080,16 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     requireDecodableShelleyQuery(r, era.telescopeIndex() >= CONWAY_ERA_INDEX);
   }
 
+  /**
+   * Whether tags 40/41 are served at the armed generation: every Leios generation from W42 on,
+   * and {@code NONE} — the flagless released-12.0.0 follower (cardano-node #2612 advertises the
+   * V24 tags without experimental flags; #6822 un-gates PV12).
+   */
+  private boolean servesLeiosCommitteeQueries() {
+    LeiosPrototype gen = generation.get();
+    return gen == LeiosPrototype.NONE || gen.atLeast(LeiosPrototype.W42);
+  }
+
   /** {@code decodeShelleyQuery}'s {@code (len, tag)} table; {@code conway} = {@code requireCG}. */
   private void requireDecodableShelleyQuery(CborReader r, boolean conway) {
     long len = r.readArrayHeader();
@@ -1088,7 +1100,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
               switch (tag) {
                 case 0, 1, 3, 4, 5, 7, 8, 11, 12, 13, 14, 16, 18, 24, 29, 34, 37, 38 -> true;
                 case 23, 32, 33 -> conway;
-                case 41 -> conway && generation.get().atLeast(LeiosPrototype.W42);
+                case 41 -> conway && servesLeiosCommitteeQueries();
                 default -> false;
               };
           case 2 ->
@@ -1097,7 +1109,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
                 case 25, 26, 28, 30, 31, 35, 39 -> conway;
                 default -> false;
               };
-          case 3 -> tag == 40 && conway && generation.get().atLeast(LeiosPrototype.W42);
+          case 3 -> tag == 40 && conway && servesLeiosCommitteeQueries();
           case 4 -> tag == 27 && conway;
           default -> false;
         };

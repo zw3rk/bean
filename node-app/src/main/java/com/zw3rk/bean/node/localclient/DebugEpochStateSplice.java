@@ -688,7 +688,10 @@ public final class DebugEpochStateSplice {
         state.tag8Read(ls -> readLive(ls, tipEpoch, voteDelegations, liveGov, dijkstra));
 
     DijkstraSnapshotsView dijkstraView =
-        dijkstra ? dijkstraSnapshotsView(state, tipEpoch, live.set(), live.setSeatKeys()) : null;
+        dijkstra
+            ? dijkstraSnapshotsView(
+                state, tipEpoch, live.set(), live.setSeatKeys(), live.committeeFromPoolDistr())
+            : null;
 
     CommitteeStateView committeeView =
         membership.present()
@@ -794,6 +797,15 @@ public final class DebugEpochStateSplice {
       long tipEpoch,
       SnapInput set,
       Map<String, DebugEpochStateEncoder.SeatKey> setSeatKeys) {
+    return dijkstraSnapshotsView(state, tipEpoch, set, setSeatKeys, false);
+  }
+
+  static DijkstraSnapshotsView dijkstraSnapshotsView(
+      SnapshotNodeQueryState state,
+      long tipEpoch,
+      SnapInput set,
+      Map<String, DebugEpochStateEncoder.SeatKey> setSeatKeys,
+      boolean committeeFromPoolDistr) {
     var paramsForEpoch = required(state.tag8LeiosParamsForEpoch(), "Leios parameter schedule");
     long maxKeyAge = state.tag8LeiosMaxKeyAgeEpochs();
     if (maxKeyAge <= 0) {
@@ -812,7 +824,12 @@ public final class DebugEpochStateSplice {
     }
     List<DebugEpochStateEncoder.LeiosSeatView> seats =
         DebugEpochStateEncoder.selectSnapshotSeats(
-            set.pools(), seating.committeeSize(), setSeatKeys, tipEpoch, maxKeyAge);
+            set.pools(),
+            seating.committeeSize(),
+            setSeatKeys,
+            tipEpoch,
+            maxKeyAge,
+            committeeFromPoolDistr);
     return new DijkstraSnapshotsView(inForce.committeeSize(), maxKeyAge, List.copyOf(seats));
   }
 
@@ -902,7 +919,8 @@ public final class DebugEpochStateSplice {
       long fees,
       long donation,
       Map<Credential, Long> instantStake,
-      Map<String, DebugEpochStateEncoder.SeatKey> setSeatKeys) {}
+      Map<String, DebugEpochStateEncoder.SeatKey> setSeatKeys,
+      boolean committeeFromPoolDistr) {}
 
   private static Live readLive(
       LedgerState ls,
@@ -1073,7 +1091,8 @@ public final class DebugEpochStateSplice {
         pots.fees(),
         ls.pendingTreasuryDonation(),
         instantStake,
-        setSeatKeys(snapshots.set(), floorStampFor(ls, tipEpoch - 1)));
+        setSeatKeys(snapshots.set(), floorStampFor(ls, tipEpoch - 1)),
+        ls.leiosPrototype().selectsLeiosCommitteeFromPoolDistr());
   }
 
   /**

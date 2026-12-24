@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.localchainsync.CertRbInline;
@@ -106,7 +107,12 @@ final class N2cCertRbClosures {
       N2cCertRbStats stats,
       long waitMillis) {
     if (chainDb == null || ebTxStore == null) {
-      if (chainDb != null && LocalChainSyncServer.inlineEnabled()) {
+      // Only a Dijkstra-era process (a Leios prototype line, or the flagless released V12_0
+      // follower) can ever serve a certifying block, so only it is warned: a stock Conway node
+      // opens no eb-txs store and has nothing to warn about.
+      if (chainDb != null
+          && LocalChainSyncServer.inlineEnabled()
+          && LeiosPrototype.active().atLeast(LeiosPrototype.W42)) {
         // L1: --leios with --leios-wire none opens no eb-txs store (StorageStage). bean then holds
         // no closure, so no CertRB can go out with its EB's transactions. Fail closed, as upstream
         // never sends one without them; the override is the operator's way back to as-stored.

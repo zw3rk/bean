@@ -23,7 +23,6 @@ import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.protocols.era.Era;
 import java.util.Arrays;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -40,10 +39,6 @@ final class Regression_z_gentxera_envelope_validation {
     (byte) 0x84, (byte) 0xa0, (byte) 0xa0, (byte) 0xf5, (byte) 0xf6
   };
   private static final byte[] TX3 = {(byte) 0x83, (byte) 0xa0, (byte) 0xa0, (byte) 0xf6};
-
-  @AfterEach
-  void restore() {
-  }
 
   private static byte[] wrappedCborInCbor(long era, byte[] innerTx) {
     return new CborWriter()

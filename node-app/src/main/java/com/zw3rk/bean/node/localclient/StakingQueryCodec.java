@@ -655,6 +655,25 @@ final class StakingQueryCodec {
    */
   static byte[] encodePoolDistr(
       List<IndividualPoolStake> pools, long denominator, boolean dijkstra, long totalActiveStake) {
+    return encodePoolDistr(pools, denominator, dijkstra, totalActiveStake, false);
+  }
+
+  /**
+   * As {@link #encodePoolDistr(List, long, boolean, long)}, with the BLS-key wire form selected
+   * explicitly: {@code blsKeyStateForm} (released 12.0.0 / cardano-ledger #6381) requires {@code
+   * BlsKeyState = [key192, registeredIn]} for every keyed pool and REFUSES (throws) rather than
+   * falling back to the pre-#6381 bare {@code [bstr192, bstr96]} pair — a 12.0.0 client decodes a
+   * {@code uint} epoch where the bare form carries the 96-byte proof, so emitting it would be a
+   * client-side CBOR decode failure. A keyless pool still encodes {@code SNothing} ({@code 80}).
+   * Below {@code V12_0} ({@code blsKeyStateForm == false}) the legacy bare-key fallback is kept,
+   * which is the W51A (cardano-node 11.3) wire form.
+   */
+  static byte[] encodePoolDistr(
+      List<IndividualPoolStake> pools,
+      long denominator,
+      boolean dijkstra,
+      long totalActiveStake,
+      boolean blsKeyStateForm) {
     List<IndividualPoolStake> sorted = new ArrayList<>(pools);
     sorted.sort(Comparator.comparing(IndividualPoolStake::poolId, UNSIGNED_BYTES));
     CborWriter w =
@@ -693,8 +712,17 @@ final class StakingQueryCodec {
               .writeBytes(state.publicKey())
               .writeUInt(state.registeredIn());
         } else if (p.blsKey().isPresent()) {
+          if (blsKeyStateForm) {
+            throw new IllegalStateException(
+                "pool "
+                    + java.util.HexFormat.of().formatHex(p.poolId())
+                    + " carries a bare BLS key with no retained registration epoch, but the "
+                    + "12.0.0 (cardano-ledger #6381) form expects BlsKeyState [key192, "
+                    + "registeredIn] — refusing to emit [bstr192, bstr96] where a client decodes "
+                    + "an epochNo uint");
+          }
           // SJust x = encodeListLen 1 <> encCBOR x -- a 1-element array around the raw
-          // [bstr96, bstr48] BlsKey bytes already held, verbatim.
+          // [bstr96, bstr48] BlsKey bytes already held, verbatim (pre-#6381, e.g. W51A).
           w.writeArrayHeader(1).writeEncoded(p.blsKey().get());
         } else {
           // SNothing contributes an empty array (encodeListLen 0 = 0x80).

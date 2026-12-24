@@ -130,7 +130,7 @@ public final class BirthEra {
     // prefix with the no-prefix refusal above and the shim's post-epoch-0 refusal, so one
     // assertion covers every schedule-shape refusal on both paths.
     for (String era : ORDER) {
-      Object v = keys.get("Test" + era + "HardForkAtEpoch");
+      Object v = triggerValue(keys, era);
       if (v instanceof Number n && n.doubleValue() != 0.0) {
         return Verdict.refuse(
             "bean boots chains born at epoch 0 only: the config's Test*HardForkAtEpoch schedule"
@@ -148,7 +148,7 @@ public final class BirthEra {
       int bornIdx = ORDER.indexOf(born);
       for (String era : ORDER) {
         if (ORDER.indexOf(era) > bornIdx && isTriggerKeyPresent(keys, era)) {
-          Object v = keys.get("Test" + era + "HardForkAtEpoch");
+          Object v = triggerValue(keys, era);
           return Verdict.refuse(
               "bean boots chains born at epoch 0 only: the config's Test*HardForkAtEpoch"
                   + " schedule is born in "
@@ -245,7 +245,7 @@ public final class BirthEra {
   static String walk(Map<?, ?> keys) {
     String born = "";
     for (String era : ORDER) {
-      Object v = keys.get("Test" + era + "HardForkAtEpoch");
+      Object v = triggerValue(keys, era);
       if (!(v instanceof Number n) || n.doubleValue() != 0.0) {
         break;
       }
@@ -255,8 +255,24 @@ public final class BirthEra {
   }
 
   private static boolean isTriggerKeyPresent(Map<?, ?> keys, String era) {
-    Object v = keys.get("Test" + era + "HardForkAtEpoch");
+    Object v = triggerValue(keys, era);
     return v instanceof Number && !(v instanceof Boolean);
+  }
+
+  /**
+   * One {@code Test<era>HardForkAtEpoch} trigger in cardano-config v5's location ({@code
+   * Configuration.Testing}, as in the official playground 12.0.0 config) with fallback to the
+   * top-level key (pre-v5/flat documents). The nested value wins when the section carries the
+   * key at all, even a non-zero one: a top-level leftover must not shadow the format-5 schedule.
+   */
+  private static Object triggerValue(Map<?, ?> keys, String era) {
+    String key = "Test" + era + "HardForkAtEpoch";
+    if (keys.get("Configuration") instanceof Map<?, ?> sections
+        && sections.get("Testing") instanceof Map<?, ?> testing
+        && testing.containsKey(key)) {
+      return testing.get(key);
+    }
+    return keys.get(key);
   }
 
   private static int telescopeIndex(Era era) {

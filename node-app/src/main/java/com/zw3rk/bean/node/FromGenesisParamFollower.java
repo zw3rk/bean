@@ -207,7 +207,7 @@ public final class FromGenesisParamFollower {
       throws IOException {
     if (nodeConfig == null
         || nodeConfig
-            .textValue(com.zw3rk.bean.node.NodeConfigFile.SHELLEY_GENESIS_HASH)
+            .protocolTextValue(com.zw3rk.bean.node.NodeConfigFile.SHELLEY_GENESIS_HASH)
             .isEmpty()) {
       return;
     }

@@ -29,9 +29,11 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 /**
- * W42-8: query tags 40 ({@code GetStakePoolState}) and 41 ({@code GetLeiosCommittee}) are served
- * only while the generation supplier reports at least W42. The supplier is not {@code arm}: these
- * tests stay out of the boot harness. ouroboros-consensus {@code 840e789b} {@code
+ * W42-8, as amended by cardano-node 12.0.0 (#2612/#6822): query tags 40 ({@code
+ * GetStakePoolState}) and 41 ({@code GetLeiosCommittee}) are served while the generation supplier
+ * reports at least W42 — and at {@code NONE}, the flagless released-12.0.0 follower (the V24 wire
+ * advertises both tags without {@code --leios}). The supplier is not {@code arm}: these tests stay
+ * out of the boot harness. ouroboros-consensus {@code 840e789b} {@code
  * Shelley/Ledger/Query.hs:528-531} marks both {@code blockQueryIsSupportedOnVersion} as {@code
  * const True}, and this dispatcher has no per-session version, so the gate is the generation alone.
  */
@@ -53,30 +55,33 @@ final class LocalStateQueryDispatcherW42QueryTest {
   /** {@code [40, [], true]}. */
   private static final byte[] POOLS_TRUE = query("83182880f5");
 
-  /** (-, below W42) Tags 40 and 41 keep the old refusal and do not read the ledger answer. */
+  /**
+   * (+, flagless NONE) Tags 40 and 41 are served at {@code NONE}: an unarmed generation is a
+   * released 12.0.0 follower since #6822, and the V24 surface (#2612) carries both tags without
+   * {@code --leios}. The reader answers are served verbatim, never refused by generation.
+   */
   @Test
-  void belowW42TheNewTagsAreRefused() {
-    for (LeiosPrototype generation : new LeiosPrototype[] {LeiosPrototype.NONE}) {
-      NodeQueryState state =
-          new NodeQueryState() {
-            @Override
-            public byte[] stakePoolStateCbor(byte[] maybePoolIdSetCbor, boolean includeDelegators) {
-              throw new AssertionError("stake pool state was read at " + generation);
-            }
+  void flaglessNoneServesTheNewTagsCleanly() {
+    AtomicBoolean poolsRead = new AtomicBoolean();
+    AtomicBoolean committeeRead = new AtomicBoolean();
+    NodeQueryState state =
+        new NodeQueryState() {
+          @Override
+          public byte[] stakePoolStateCbor(byte[] maybePoolIdSetCbor, boolean includeDelegators) {
+            poolsRead.set(true);
+            return new byte[] {(byte) 0xA0};
+          }
 
-            @Override
-            public byte[] leiosCommitteeCbor() {
-              throw new AssertionError("committee was read at " + generation);
-            }
-          };
-      LocalStateQueryDispatcher dispatcher = dispatcher(state, () -> generation);
-      UnsupportedOperationException pools =
-          assertThrows(UnsupportedOperationException.class, () -> dispatcher.answer(POOLS_FALSE));
-      assertTrue(pools.getMessage().contains("tag 40"), pools.getMessage());
-      UnsupportedOperationException committee =
-          assertThrows(UnsupportedOperationException.class, () -> dispatcher.answer(COMMITTEE));
-      assertTrue(committee.getMessage().contains("tag 41"), committee.getMessage());
-    }
+          @Override
+          public byte[] leiosCommitteeCbor() {
+            committeeRead.set(true);
+            return HEX.parseHex("820080");
+          }
+        };
+    LocalStateQueryDispatcher dispatcher = dispatcher(state, () -> LeiosPrototype.NONE);
+    assertArrayEquals(HEX.parseHex("81a0"), dispatcher.answer(POOLS_FALSE));
+    assertArrayEquals(HEX.parseHex("81820080"), dispatcher.answer(COMMITTEE));
+    assertTrue(poolsRead.get() && committeeRead.get(), "both readers answered at NONE");
   }
 
   /**
@@ -140,7 +145,9 @@ final class LocalStateQueryDispatcherW42QueryTest {
         assertThrows(
             UnsupportedOperationException.class,
             () -> dispatcher(NodeQueryState.GENESIS, () -> LeiosPrototype.NONE).answer(shortQuery));
-    assertTrue(below.getMessage().contains("tag 40"), below.getMessage());
+    assertTrue(
+        below.getMessage().contains("GetStakePoolState"),
+        "NONE passes the generation gate and is refused on arity, by name: " + below.getMessage());
     UnsupportedOperationException armed =
         assertThrows(
             UnsupportedOperationException.class,

@@ -404,8 +404,9 @@ public record NodeConfig(
     return leios
         ? "🌿 Leios prototype: ON (--leios) — the Dijkstra era and the Leios prototype are"
             + " enabled; protocol-major ceiling 12"
-        : "🌿 Leios prototype: off — a Conway node, protocol-major ceiling 11 (--leios or"
-            + " BEAN_LEIOS=1 enables the Dijkstra era and the Leios prototype)";
+        : "🌿 Leios prototype: off — protocol-major ceiling 12 (a released 12.0.0 Dijkstra"
+            + " genesis arms the V12_0 era rules flaglessly; --leios or BEAN_LEIOS=1 enables"
+            + " the Leios prototype lines)";
   }
 
   /**
@@ -766,9 +767,11 @@ public record NodeConfig(
         }
         case "--protocol-major" -> {
           producerProtocolMajor = Integer.parseInt(args[++i]);
-          // A Dijkstra major (or above) is a Leios sub-switch; a Conway major is not.
+          // Released 12.0.0 (cardano-node #6822) un-gates PV12: major 12 is a released Dijkstra
+          // major a flagless follower may signal without --leios (BootConfigStage arms the V12_0
+          // era rules for it). Only an ABOVE-ceiling major remains a Leios sub-switch.
           if (producerProtocolMajor
-              >= com.zw3rk.bean.network.protocols.era.Era.DIJKSTRA.protocolMajorLow()) {
+              > com.zw3rk.bean.network.protocols.era.Era.highestForgeableProtocolMajor()) {
             leiosSubSwitches.add("--protocol-major " + producerProtocolMajor);
           }
         }

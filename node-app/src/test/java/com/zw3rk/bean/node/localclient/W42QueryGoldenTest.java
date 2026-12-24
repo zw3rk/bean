@@ -54,7 +54,9 @@ final class W42QueryGoldenTest {
     assertEquals(3, examples.size());
     assertArrayEquals(W42StakingQueries.EMPTY_COMMITTEE, examples.get(0));
     for (byte[] example : examples) {
-      byte[] again = W42StakingQueries.encodeCommittee(W42StakingQueries.decodeCommittee(example));
+      byte[] again =
+          W42StakingQueries.encodeCommittee(
+              W42StakingQueries.decodeCommittee(example), com.zw3rk.bean.ledger.conway.LeiosPrototype.W42);
       assertSameBytes(example, again);
     }
   }

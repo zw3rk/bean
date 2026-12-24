@@ -56,8 +56,6 @@ import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
@@ -92,14 +90,6 @@ final class Regression_w44_n2c_certrb_inline_node {
 
 
   @TempDir Path dir;
-
-  @BeforeEach
-  void dijkstraOn() {
-  }
-
-  @AfterEach
-  void restore() {
-  }
 
   /** A built block: the bare block, its header, its header hash. */
   private record Built(byte[] block, byte[] header, byte[] hash) {}

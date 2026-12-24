@@ -19,9 +19,12 @@ package com.zw3rk.bean.consensus;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec;
+import java.lang.foreign.MemorySegment;
 import java.util.Arrays;
 import org.junit.jupiter.api.Test;
 
@@ -87,6 +90,56 @@ final class Cip0203SoftwareTagTest {
     assertEquals(12, decoded.protocolMajor());
     assertEquals(786448, decoded.protocolMinor(), "the CIP-0203 minor survives the wire");
     assertTrue(HeaderValidator.isWellFormed(header), "a 12.0.0-tagged header is well-formed");
+  }
+
+  /** Upstream {@code SoftwareTag.hs} scheme-0 vectors, verbatim. */
+  @Test
+  void upstreamScheme0TestVectors() {
+    assertEquals(67, Cip0203SoftwareTag.mkSoftwareTag(67, 0));
+    assertEquals(315973, Cip0203SoftwareTag.mkSoftwareTag(69, 1234));
+    assertEquals(1073741823, Cip0203SoftwareTag.mkSoftwareTag(255, 4194303));
+  }
+
+  /**
+   * A 12-field W49/V12_0 Dijkstra header ({@code Leios.Header}) carrying the 12.0.0 tag decodes
+   * under {@link PraosHeaderCodec.Rules#W49} with the minor intact — the released follower's
+   * forged/peer headers are well-formed here byte-for-byte, not only the 10-field Conway form.
+   */
+  @Test
+  void aTwelveFieldW49HeaderWithThe120TagDecodesUnderW49Rules() {
+    CborWriter body = new CborWriter().writeArrayHeader(12);
+    body.writeUInt(42L); // block_number
+    body.writeUInt(1000L); // slot
+    body.writeBytes(bytes(5, 32)); // prev_hash
+    body.writeBytes(bytes(6, 32)); // issuer vkey
+    body.writeBytes(bytes(7, 32)); // vrf vkey
+    body.writeArrayHeader(2).writeBytes(bytes(1, 64)).writeBytes(bytes(2, 80)); // vrf result
+    body.writeUInt(999L); // body size
+    body.writeBytes(bytes(8, 32)); // body hash
+    body.writeArrayHeader(4)
+        .writeBytes(bytes(3, 32))
+        .writeUInt(0L)
+        .writeUInt(0L)
+        .writeBytes(bytes(4, 64)); // operational cert
+    body.writeArrayHeader(2)
+        .writeUInt(12)
+        .writeUInt(Cip0203SoftwareTag.CARDANO_NODE_12_0_0); // BlockHeaderVersionInfo
+    body.writeBool(false); // block_body_contains_leios_cert
+    body.writeArrayHeader(2).writeBytes(bytes(9, 32)).writeUInt(123L); // EB announcement
+    byte[] header =
+        new CborWriter().writeArrayHeader(2).writeEncoded(body.toByteArray()).writeBytes(bytes(10, 448)).toByteArray();
+
+    PraosHeaderCodec.Header decoded =
+        PraosHeaderCodec.read(
+            new CborReader(MemorySegment.ofArray(header)),
+            BlockHeader.DIJKSTRA_ERA,
+            PraosHeaderCodec.Rules.W49);
+    assertTrue(decoded.twelveFields(), "the Leios.Header 12-field form");
+    assertEquals(12, decoded.protocolMajor());
+    assertEquals(
+        Cip0203SoftwareTag.CARDANO_NODE_12_0_0,
+        decoded.protocolMinor(),
+        "the CIP-0203 minor survives the W49 wire");
   }
 
   private static byte[] bytes(int fill, int len) {

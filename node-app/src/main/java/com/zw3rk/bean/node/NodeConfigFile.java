@@ -63,6 +63,9 @@ public record NodeConfigFile(State state, String source, Map<?, ?> keys, String 
   /** The sibling of the shelley genesis read when nothing names a file. */
   public static final String FILE_NAME = "config.json";
 
+  /** {@code config.json} key naming the byron genesis file (Item 4). */
+  public static final String BYRON_GENESIS_FILE = "ByronGenesisFile";
+
   /** {@code config.json} key naming the shelley genesis file (Item 4). */
   public static final String SHELLEY_GENESIS_FILE = "ShelleyGenesisFile";
 
@@ -74,6 +77,9 @@ public record NodeConfigFile(State state, String source, Map<?, ?> keys, String 
 
   /** {@code config.json} key naming the dijkstra genesis file (Item 4). */
   public static final String DIJKSTRA_GENESIS_FILE = "DijkstraGenesisFile";
+
+  /** {@code config.json} key pinning the byron genesis hash (Item 5). */
+  public static final String BYRON_GENESIS_HASH = "ByronGenesisHash";
 
   /** {@code config.json} key pinning the shelley genesis Blake2b-256 (Item 5). */
   public static final String SHELLEY_GENESIS_HASH = "ShelleyGenesisHash";
@@ -234,6 +240,23 @@ public record NodeConfigFile(State state, String source, Map<?, ?> keys, String 
    * them across sections resolves each from the highest-precedence location that carries it.
    */
   public Optional<String> dijkstraGenesisHashValue() {
+    // File and hash pair from the SAME section: a format-5 Protocol.DijkstraGenesisFile must
+    // never be verified against a stale format-4 Testing.DijkstraGenesisHash left in the
+    // document (and vice versa). The section is chosen by where the FILE resolves; a hash
+    // declared in a lower-precedence section for a different file is not this file's pin.
+    if (sectionTextValue("Protocol", DIJKSTRA_GENESIS_FILE).isPresent()) {
+      return sectionTextValue("Protocol", DIJKSTRA_GENESIS_HASH);
+    }
+    if (sectionTextValue("Testing", DIJKSTRA_GENESIS_FILE).isPresent()) {
+      Optional<String> v4 = sectionTextValue("Testing", DIJKSTRA_GENESIS_HASH);
+      if (v4.isPresent()) {
+        warnLegacyDijkstraLocation();
+      }
+      return v4;
+    }
+    if (textValue(DIJKSTRA_GENESIS_FILE).isPresent()) {
+      return textValue(DIJKSTRA_GENESIS_HASH);
+    }
     Optional<String> v5 = sectionTextValue("Protocol", DIJKSTRA_GENESIS_HASH);
     if (v5.isPresent()) {
       return v5;
@@ -244,6 +267,25 @@ public record NodeConfigFile(State state, String source, Map<?, ?> keys, String 
       return v4;
     }
     return textValue(DIJKSTRA_GENESIS_HASH);
+  }
+
+  /**
+   * The trimmed non-blank string value of a genesis {@code key} in cardano-config format 5's
+   * location ({@code Configuration.Protocol}) with fallback to the top-level key (bean's flat
+   * synthetic configs and pre-v5 documents). In format 5 ALL {@code *GenesisFile}/{@code
+   * *GenesisHash} keys live under {@code Configuration.Protocol} (official {@code
+   * mainnet-config.json} at cardano-node 12.0.0 carries none at the top level), so every genesis
+   * resolution and hash check routes through here rather than {@link #textValue} alone. The
+   * Dijkstra pair is the one exception with its own three-location rule ({@link
+   * #dijkstraGenesisFileValue()}).
+   */
+  public Optional<String> protocolTextValue(String key) {
+    return sectionTextValue("Protocol", key).or(() -> textValue(key));
+  }
+
+  /** Tests only: re-arm the once-per-process legacy-location warning. */
+  static void resetLegacyLocationWarningForTesting() {
+    LEGACY_LOCATION_WARNED.set(false);
   }
 
   private static void warnLegacyDijkstraLocation() {
@@ -280,7 +322,7 @@ public record NodeConfigFile(State state, String source, Map<?, ?> keys, String 
    */
   public Path resolveGenesisFile(
       String fileKey, String defaultName, Path shelleyGenesisFile) {
-    Optional<String> configured = textValue(fileKey);
+    Optional<String> configured = protocolTextValue(fileKey);
     if (configured.isPresent()) {
       Path named = Path.of(configured.get());
       if (named.isAbsolute()) {
@@ -402,7 +444,7 @@ public record NodeConfigFile(State state, String source, Map<?, ?> keys, String 
   public byte[] readGenesisBytes(
       String fileKey, String defaultName, Path shelleyGenesisFile, String hashKey)
       throws IOException {
-    boolean configured = textValue(fileKey).isPresent();
+    boolean configured = protocolTextValue(fileKey).isPresent();
     Path file;
     try {
       file = resolveGenesisFile(fileKey, defaultName, shelleyGenesisFile);
@@ -440,7 +482,7 @@ public record NodeConfigFile(State state, String source, Map<?, ?> keys, String 
     if (config == null || !config.loaded() || rawBytes == null) {
       return;
     }
-    Optional<String> declared = config.textValue(hashKey);
+    Optional<String> declared = config.protocolTextValue(hashKey);
     if (declared.isEmpty()) {
       return;
     }

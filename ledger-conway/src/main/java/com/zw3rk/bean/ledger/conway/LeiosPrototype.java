@@ -131,7 +131,7 @@ public enum LeiosPrototype {
    * (magic 164, {@link #W51_SYSTEM_START}) still arms {@code W51A} from {@link #forGenesis}; {@code
    * V12_0} is forced explicitly ({@code -Dcardano.bean.leios.prototype=v12.0}) on a W49/W51/W51A
    * reading for Preview/Preprod/Mainnet PV12 and the post-respin Musashi, whose genesis dates are
-   * not bean's to guess. The boot banner names it {@code node-12.0.0}.
+   * not bean's to guess. The boot log names the armed generation ({@code V12_0}).
    */
   V12_0;
 
@@ -485,21 +485,22 @@ public enum LeiosPrototype {
               + MUSASHI_NETWORK_MAGIC
               + " with systemStart at or after "
               + W51_SYSTEM_START
-              + " is W51A (rc-2026w51a, cardano-node 11.3.0); only -D"
+              + " is W51A (rc-2026w51a, cardano-node 11.3.0); -D"
               + PROPERTY
-              + "=w51a or no assertion may run it";
+              + "=w51a runs it as-is and =v12.0 lifts it to V12_0 (12.0.0 rejects the 11.3"
+              + " committee)";
       case W51 ->
           W42_GENESIS_KEYS
               + " top-level keys with "
               + W49_MULTI_ASSET_BYTE_KEY
-              + " is W51 (an explicit =w51 reading; =w51a lifts it to W51A)";
+              + " is W51 (an explicit =w51 reading; =w51a lifts it to W51A, =v12.0 to V12_0)";
       case W49 ->
           W42_GENESIS_KEYS
               + " top-level keys with "
               + W49_MULTI_ASSET_BYTE_KEY
               + " is W49 (or W51 with -D"
               + PROPERTY
-              + "=w51, or W51A with =w51a)";
+              + "=w51, W51A with =w51a, or V12_0 with =v12.0)";
       case W42 ->
           W42_GENESIS_KEYS + " top-level keys with " + W42_MULTI_ASSET_POLICY_KEY + " is W42";
       case V12_0 ->

@@ -25,7 +25,6 @@ import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.network.protocols.localtxmonitor.LocalTxMonitorHandler;
 import com.zw3rk.bean.testkit.HistoricalEraFixtures;
 import java.util.Arrays;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -39,10 +38,6 @@ import org.junit.jupiter.api.Test;
  * the Conway arm after the tip crossed into Dijkstra.
  */
 final class Regression_issue1_txmonitor_labels_by_the_mempool_era {
-
-  @AfterEach
-  void restore() {
-  }
 
   private static Mempool holding(String label) {
     Mempool mempool = Mempool.witnessesValid(4L << 20);

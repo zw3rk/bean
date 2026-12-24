@@ -189,7 +189,8 @@ final class W42LedgerQueries {
         seats(
             current.get(),
             LeiosLedgerCertVerifier.frozenKeyLookup(ledger, epoch, maxKeyAgeEpochs),
-            currentParams);
+            currentParams,
+            ledger.leiosPrototype());
     if (currentSeats == null) {
       return null;
     }
@@ -206,7 +207,11 @@ final class W42LedgerQueries {
       return new Committee(currentSeats, Optional.empty());
     }
     List<Seat> futureSeats =
-        seats(next.get(), markKeyLookup(ledger, mark, epoch + 1, maxKeyAgeEpochs), nextParams);
+        seats(
+            next.get(),
+            markKeyLookup(ledger, mark, epoch + 1, maxKeyAgeEpochs),
+            nextParams,
+            ledger.leiosPrototype());
     if (futureSeats == null) {
       return null;
     }
@@ -261,7 +266,8 @@ final class W42LedgerQueries {
     // pool_params bls_key [bstr192, bstr96], and the answer carries the key WITHOUT the proof
     // ([pk192, epoch]), because the ledger state keeps none (#6226).
     boolean w49 =
-        com.zw3rk.bean.ledger.conway.LeiosPrototype.active()
+        ledger
+            .leiosPrototype()
             .atLeast(com.zw3rk.bean.ledger.conway.LeiosPrototype.W49);
     if (!w49) {
       Optional<LedgerState.LeiosKeyState> dedicated = ledger.poolLeiosKeyOf(hex);
@@ -324,6 +330,19 @@ final class W42LedgerQueries {
       PoolDistribution distribution,
       Function<String, Optional<PoolParameters>> lookup,
       LeiosParams params) {
+    return seats(distribution, lookup, params, LeiosPrototype.active());
+  }
+
+  /**
+   * As {@link #seats(PoolDistribution, Function, LeiosParams)} under an explicit generation —
+   * the queried ledger's own, so a per-instance or flagless released-12.0.0 ledger seats W49-style
+   * even when the process armed nothing (or armed another generation for a different fold).
+   */
+  static List<Seat> seats(
+      PoolDistribution distribution,
+      Function<String, Optional<PoolParameters>> lookup,
+      LeiosParams params,
+      LeiosPrototype prototype) {
     try {
       // Below W49 the query seats exactly as before (W42 keying). From W49 the entries carry
       // 192-byte keys with no usable proof, so the committee must seat W49-style (compress, no
@@ -331,8 +350,8 @@ final class W42LedgerQueries {
       // the REGISTERED key: upstream's GetLeiosCommittee encodes each key with
       // rawEncodeFixedSized (192 bytes uncompressed from W49), while the 96-byte seat key is
       // the consensus-internal vote form — so keyed seats are re-expanded below.
-      boolean w49 = LeiosPrototype.active().atLeast(LeiosPrototype.W49);
-      LeiosPrototype seating = w49 ? LeiosPrototype.W49 : LeiosPrototype.W42;
+      boolean w49 = prototype.atLeast(LeiosPrototype.W49);
+      LeiosPrototype seating = w49 ? prototype : LeiosPrototype.W42;
       List<LeiosBlsStake> entries =
           LeiosBlsStakeLoader.join(distribution, lookup, LeiosVotingKeys.NONE, -1).entries();
       LeiosSeatCommittee committee = LeiosSeatCommittee.select(entries, params, seating);

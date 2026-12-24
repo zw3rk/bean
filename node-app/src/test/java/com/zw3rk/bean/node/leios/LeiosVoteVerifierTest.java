@@ -21,9 +21,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import java.util.List;
 import java.util.Optional;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -33,6 +36,18 @@ import org.junit.jupiter.api.Test;
  * other.
  */
 final class LeiosVoteVerifierTest {
+
+  @BeforeEach
+  void armPrototype() {
+    // of()/fromPoolId refuse while no generation is armed; arm explicitly instead of leaking.
+    LeiosPrototype.resetForTesting();
+    LeiosPrototype.arm(LeiosPrototype.W42);
+  }
+
+  @AfterEach
+  void disarmPrototype() {
+    LeiosPrototype.resetForTesting();
+  }
 
   private static byte[] poolId(int seed) {
     byte[] b = new byte[28];

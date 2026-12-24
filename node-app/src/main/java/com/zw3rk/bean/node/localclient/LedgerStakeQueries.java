@@ -18,7 +18,6 @@ package com.zw3rk.bean.node.localclient;
 
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.FutureStakePool;
-import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.PoolParameters;
@@ -188,7 +187,8 @@ final class LedgerStakeQueries {
               p.rawBlsKey(),
               blsStateOf(ls, hex)));
     }
-    return StakingQueryCodec.encodePoolDistr(pools, circulationOpt.get(), dijkstra);
+    return StakingQueryCodec.encodePoolDistr(
+        pools, circulationOpt.get(), dijkstra, sumStake(pools), blsKeyStateForm(ls));
   }
 
   /**
@@ -220,7 +220,8 @@ final class LedgerStakeQueries {
     if (rows == null) {
       return null;
     }
-    return StakingQueryCodec.encodePoolDistr(rows.pools(), rows.total(), dijkstra, rows.total());
+    return StakingQueryCodec.encodePoolDistr(
+        rows.pools(), rows.total(), dijkstra, rows.total(), blsKeyStateForm(ls));
   }
 
   /**
@@ -308,45 +309,80 @@ final class LedgerStakeQueries {
         .flatMap(com.zw3rk.bean.ledger.conway.PoolParameters::rawLeiosKey);
   }
 
+  private static long sumStake(List<StakingQueryCodec.IndividualPoolStake> pools) {
+    long total = 0;
+    for (StakingQueryCodec.IndividualPoolStake p : pools) {
+      total += p.activeStake();
+    }
+    return total;
+  }
+
+  /**
+   * Whether this ledger speaks the released 12.0.0 {@code BlsKeyState} form (its own prototype,
+   * not the process's). {@code atLeast(V12_0)} only — NOT {@link
+   * com.zw3rk.bean.ledger.conway.LeiosPrototype#selectsLeiosCommitteeFromPoolDistr()}, whose
+   * NONE-is-released reading governs the committee CANDIDATE set: an unarmed ledger still
+   * serves the pre-#6381 bare key, and only an armed V12_0 fold (a booted flagless follower
+   * arms V12_0, so its ledger reads V12_0 here) takes the strict form.
+   */
+  static boolean blsKeyStateForm(LedgerState ls) {
+    return ls.leiosPrototype().atLeast(com.zw3rk.bean.ledger.conway.LeiosPrototype.V12_0);
+  }
+
   /**
    * The #6381 {@code BlsKeyState} of a pool under {@code V12_0}: its registered 192-byte key with
    * the epoch that registration was adopted in (the live W42 stamp, else the latest registration
    * stamp at or before the coming committee epoch — {@link W42LedgerQueries}' tag-40 rule, reused).
-   * Empty below {@code V12_0}, for a keyless pool, or when no registration epoch is retained (the
-   * encoder then keeps the legacy bare-key form rather than inventing an epoch).
+   * This is the LIVE ({@code GetStakeDistribution2}, tag 37) form, so the live stamp is correct
+   * here; the frozen set-snapshot form is {@link #snapshotBlsStateOf}. Empty below {@code V12_0}
+   * (by this ledger's own prototype), for a keyless pool, or when no registration epoch is
+   * retained — the {@code V12_0} encoder then refuses rather than emitting the bare key (see
+   * {@link StakingQueryCodec}).
    */
   private static java.util.Optional<StakingQueryCodec.BlsKeyState> blsStateOf(
       LedgerState ls, String poolHex) {
-    return blsStateOf(ls, poolHex, ls.currentPoolParametersOf(poolHex));
+    return blsStateOf(
+        ls,
+        poolHex,
+        ls.currentPoolParametersOf(poolHex),
+        ls.w42BlsStamp(poolHex)
+            .map(s -> s.registeredIn())
+            .orElseGet(
+                () ->
+                    ls.leiosKeyStampFor(poolHex, Math.max(0L, ls.currentEpoch() + 1))
+                        .orElse(-1L)));
   }
 
+  /**
+   * The frozen set-snapshot {@code BlsKeyState} for {@code GetPoolDistr2} (tag 36): the frozen
+   * key paired with the registration epoch the set snapshot froze — the latest stamp at or before
+   * {@code currentEpoch - 1} ({@code leiosKeyStampFor(poolHex, currentEpoch)}), matching {@code
+   * LeiosLedgerCertVerifier.frozenKeyLookup} and {@code DebugEpochStateSplice.floorStampFor}. The
+   * live stamp must NOT be used here: a pool that rotated its key after the snapshot froze would
+   * otherwise report the frozen key with the new registration's epoch.
+   */
   private static java.util.Optional<StakingQueryCodec.BlsKeyState> snapshotBlsStateOf(
       LedgerState ls, String poolHex) {
     var frozen = ls.setSnapshotPoolParametersOf(poolHex);
+    long epoch = ls.leiosKeyStampFor(poolHex, ls.currentEpoch()).orElse(-1L);
     return blsStateOf(
-        ls, poolHex, frozen.frozen() ? frozen.params() : ls.currentPoolParametersOf(poolHex));
+        ls, poolHex, frozen.frozen() ? frozen.params() : ls.currentPoolParametersOf(poolHex), epoch);
   }
 
   private static java.util.Optional<StakingQueryCodec.BlsKeyState> blsStateOf(
-      LedgerState ls, String poolHex, java.util.Optional<PoolParameters> params) {
-    if (!LeiosPrototype.active().atLeast(LeiosPrototype.V12_0) || params.isEmpty()) {
+      LedgerState ls,
+      String poolHex,
+      java.util.Optional<PoolParameters> params,
+      long registeredIn) {
+    if (!blsKeyStateForm(ls) || params.isEmpty() || registeredIn < 0) {
       return java.util.Optional.empty();
     }
     Optional<PoolParameters.BlsKey> key = params.get().blsKey();
     if (key.isEmpty() || key.get().publicKey().length != 192) {
       return java.util.Optional.empty();
     }
-    long epoch =
-        ls.w42BlsStamp(poolHex)
-            .map(s -> s.registeredIn())
-            .orElseGet(
-                () ->
-                    ls.leiosKeyStampFor(poolHex, Math.max(0L, ls.currentEpoch() + 1))
-                        .orElse(-1L));
-    if (epoch < 0) {
-      return java.util.Optional.empty();
-    }
-    return java.util.Optional.of(new StakingQueryCodec.BlsKeyState(key.get().publicKey(), epoch));
+    return java.util.Optional.of(
+        new StakingQueryCodec.BlsKeyState(key.get().publicKey(), registeredIn));
   }
 
   /**

@@ -58,8 +58,6 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
@@ -91,14 +89,6 @@ final class Regression_w44_n2c_certrb_tip_race {
           .toByteArray();
 
   @TempDir Path dir;
-
-  @BeforeEach
-  void dijkstraOn() {
-  }
-
-  @AfterEach
-  void restore() {
-  }
 
   private record Built(byte[] block, byte[] header, byte[] hash) {}
 

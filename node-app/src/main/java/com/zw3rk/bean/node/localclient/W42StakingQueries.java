@@ -245,9 +245,19 @@ final class W42StakingQueries {
   }
 
   static byte[] encodeCommittee(Committee committee) {
+    return encodeCommittee(committee, LeiosPrototype.active());
+  }
+
+  /**
+   * As {@link #encodeCommittee(Committee)} under an explicit generation — the serving ledger's
+   * own ({@code LedgerState.leiosPrototype()}), not the process-wide armed one, so a per-instance
+   * {@code V12_0} (or a flagless released-12.0.0 {@code NONE}) ledger encodes the #6381
+   * three-field seat even when nothing is armed process-wide.
+   */
+  static byte[] encodeCommittee(Committee committee, LeiosPrototype prototype) {
     CborWriter w = new CborWriter().writeArrayHeader(2);
-    writeSeats(w, committee.current());
-    writeListMaybe(w, committee.future(), W42StakingQueries::writeSeats);
+    writeSeats(w, committee.current(), prototype);
+    writeListMaybe(w, committee.future(), (sw, seats) -> writeSeats(sw, seats, prototype));
     return w.toByteArray();
   }
 
@@ -302,11 +312,13 @@ final class W42StakingQueries {
         : readBytes(r, 96);
   }
 
-  private static void writeSeats(CborWriter w, List<Seat> seats) {
+  private static void writeSeats(CborWriter w, List<Seat> seats, LeiosPrototype prototype) {
     // encCBOR of the seat list. The vendored committees have 0 or 2 seats, both definite arrays.
     // From V12_0 (cardano-ledger #6381) a seat is [weight, StrictMaybe key, poolId] — three
-    // fields, the pool id the seat was selected for; below V12_0 the legacy two-field form.
-    boolean v12 = LeiosPrototype.active().atLeast(LeiosPrototype.V12_0);
+    // fields, the pool id the seat was selected for; below V12_0 the legacy two-field form. The
+    // #6381 form also covers an unarmed NONE ledger (a flagless released-12.0.0 follower, per
+    // LeiosPrototype#selectsLeiosCommitteeFromPoolDistr), judged on the caller's prototype.
+    boolean v12 = prototype.selectsLeiosCommitteeFromPoolDistr();
     w.writeArrayHeader(seats.size());
     for (Seat seat : seats) {
       w.writeArrayHeader(v12 ? 3 : 2);

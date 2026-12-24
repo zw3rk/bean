@@ -155,6 +155,47 @@ final class Regression_node12_committee_from_pooldistr {
   }
 
   @Test
+  @DisplayName(
+      "(-) switching the generation after a cached lookup never serves the stale candidate set")
+  void prototypeSwitchAfterLookupNeverServesStaleCache() {
+    byte[] poolA = filled(28, 0xAA);
+    byte[] poolZ = filled(28, 0x0B);
+    // Explicit per-instance switch: prime the cache under W51A, then switch to V12_0 (and back).
+    LeiosPrototype.arm(LeiosPrototype.W51A);
+    LedgerState s = threePools(poolA, poolZ, filled(28, 0x0E));
+    assertEquals(
+        Optional.of(0L),
+        stakeOf(s.leiosCommitteeDistributionForEpoch(102L).orElseThrow(), poolZ),
+        "W51A seats the zero-delegator pool (and caches it)");
+
+    s.setLeiosPrototype(LeiosPrototype.V12_0);
+    assertEquals(
+        Optional.empty(),
+        stakeOf(s.leiosCommitteeDistributionForEpoch(102L).orElseThrow(), poolZ),
+        "after setLeiosPrototype(V12_0) the stale W51A cache must not be served");
+
+    s.setLeiosPrototype(LeiosPrototype.W51A);
+    assertEquals(
+        Optional.of(0L),
+        stakeOf(s.leiosCommitteeDistributionForEpoch(102L).orElseThrow(), poolZ),
+        "switching back to W51A seats Z again");
+
+    // Dynamic process-wide arm: a first lookup while unarmed resolves NONE (fromPoolDistr), and a
+    // later LeiosPrototype.arm(W51A) must not keep serving that distribution.
+    LeiosPrototype.resetForTesting();
+    LedgerState dynamic = threePools(poolA, poolZ, filled(28, 0x0E));
+    assertEquals(
+        Optional.empty(),
+        stakeOf(dynamic.leiosCommitteeDistributionForEpoch(102L).orElseThrow(), poolZ),
+        "unarmed NONE follows the released 12.0.0 candidate rule");
+    LeiosPrototype.arm(LeiosPrototype.W51A);
+    assertEquals(
+        Optional.of(0L),
+        stakeOf(dynamic.leiosCommitteeDistributionForEpoch(102L).orElseThrow(), poolZ),
+        "an arm landing after the first lookup re-keys the cache");
+  }
+
+  @Test
   @DisplayName("(-) the generation predicate and force rule keep W51A and V12_0 apart")
   void generationsStayApart() {
     assertFalse(LeiosPrototype.W51A.selectsLeiosCommitteeFromPoolDistr());

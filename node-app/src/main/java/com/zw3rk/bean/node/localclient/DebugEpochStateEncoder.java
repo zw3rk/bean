@@ -980,10 +980,32 @@ final class DebugEpochStateEncoder {
       Map<String, SeatKey> seatKeys,
       long committeeEpoch,
       long maxKeyAge) {
+    return selectSnapshotSeats(pools, size, seatKeys, committeeEpoch, maxKeyAge, false);
+  }
+
+  /**
+   * As {@link #selectSnapshotSeats(Map, long, Map, long, long)} with the candidate set gated:
+   * under the released 12.0.0 rule (cardano-ledger #6381, {@code V12_0}) the committee is selected
+   * from the {@code PoolDistr}, so a pool with {@code numDelegators == 0} is NOT a candidate at
+   * all and must not take a seat above a delegated pool; below {@code V12_0} (W51A and earlier)
+   * every frozen pool, zero delegators included, is a candidate.
+   *
+   * @param excludeZeroDelegatorPools {@code true} under {@code V12_0}
+   */
+  static List<LeiosSeatView> selectSnapshotSeats(
+      Map<byte[], StakePoolSnapShotView> pools,
+      long size,
+      Map<String, SeatKey> seatKeys,
+      long committeeEpoch,
+      long maxKeyAge,
+      boolean excludeZeroDelegatorPools) {
     if (size < 0) {
       throw new IllegalArgumentException("committee size must not be negative: " + size);
     }
     List<Map.Entry<byte[], StakePoolSnapShotView>> rows = new ArrayList<>(pools.entrySet());
+    if (excludeZeroDelegatorPools) {
+      rows.removeIf(row -> row.getValue().numDelegators() <= 0);
+    }
     rows.sort(
         (a, b) -> {
           int byStake = Long.compare(b.getValue().stake(), a.getValue().stake());

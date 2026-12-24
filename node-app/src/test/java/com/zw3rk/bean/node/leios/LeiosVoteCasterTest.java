@@ -25,11 +25,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.crypto.BlsVote;
 import com.zw3rk.bean.crypto.sodium.Bls12381;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import java.math.BigInteger;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.Optional;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -44,6 +47,18 @@ import org.junit.jupiter.api.Test;
  * LeiosVoteCaster#fromPoolId} derives the key exactly as the prototype does.
  */
 final class LeiosVoteCasterTest {
+
+  @BeforeEach
+  void armPrototype() {
+    // fromPoolId refuses while no generation is armed; arm explicitly instead of leaking.
+    LeiosPrototype.resetForTesting();
+    LeiosPrototype.arm(LeiosPrototype.W42);
+  }
+
+  @AfterEach
+  void disarmPrototype() {
+    LeiosPrototype.resetForTesting();
+  }
 
   private static final BigInteger SK = BlsVote.secretKeyFromSeed("bean-leios-voter".getBytes());
   private static final int VOTER_ID = 7;

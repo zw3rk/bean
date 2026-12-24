@@ -21,7 +21,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.network.protocols.era.Era;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 /** AD50: an indefinite-length GenTx envelope is refused as malformed, not read as a bare tx. */
@@ -30,10 +29,6 @@ final class GenTxIndefiniteEnvelopeAd50Test {
   private static final byte[] TX4 = {
     (byte) 0x84, (byte) 0xa0, (byte) 0xa0, (byte) 0xf5, (byte) 0xf6
   };
-
-  @AfterEach
-  void restore() {
-  }
 
   /** {@code 9f 07 <tx> ff}: an indefinite-length "[7, tx]" envelope. */
   private static byte[] indefinite(int era, byte[] tx) {

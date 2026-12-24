@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.PoolParameters;
 import com.zw3rk.bean.ledger.conway.Pots;
 import com.zw3rk.bean.ledger.conway.Ratio;
@@ -131,6 +132,9 @@ final class W42Dev5StakeDistributionGoldenTest {
   @Test
   void fromGenesisQueryStateServesTheLiveFraction() {
     LedgerState ls = new LedgerState();
+    // A W42 fold: the bare [bstr96, bstr48] key below is the pre-#6381 wire form this golden
+    // pins. (An unarmed/V12_0 ledger would take the BlsKeyState form and refuse the bare key.)
+    ls.setLeiosPrototype(LeiosPrototype.W42);
     PoolParameters params =
         new PoolParameters(
                 1_000_000L,

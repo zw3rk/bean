@@ -1494,8 +1494,8 @@ public final class ForgeLoop {
    * (cardano-ledger {@code 40ab7c15}), the same distinction {@link BlockHeader#headerHash} makes
    * for followed headers.
    */
-  private static byte[] hashForgedHeader(byte[] header, boolean forgeDijkstra) {
-    if (forgeDijkstra && LeiosPrototype.active().atLeast(LeiosPrototype.W49)) {
+  private byte[] hashForgedHeader(byte[] header, boolean forgeDijkstra) {
+    if (forgeDijkstra && leiosPrototype.get().atLeast(LeiosPrototype.W49)) {
       PraosHeaderCodec.Header full =
           PraosHeaderCodec.read(
               new CborReader(MemorySegment.ofArray(header)),
