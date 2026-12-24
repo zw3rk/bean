@@ -1186,6 +1186,29 @@ public final class CekMachine {
   }
 
   /**
+   * Dense term-kind tag for the hot driver's dispatch, ordered by step frequency (variable and
+   * apply dominate CEK steps). {@code runCore} switches on this {@code int} (a plain {@code
+   * tableswitch}) instead of pattern-matching the sealed {@link UplcAst.Term} hierarchy: a sealed
+   * type {@code switch} compiles to a {@code SwitchBootstraps.typeSwitch} invokedynamic — a {@code
+   * MethodHandle} dispatch on every step — which JFR shows at ~3% of eval CPU. The tag order must
+   * stay in lock-step with the arms of that switch: 0 variable, 1 apply, 2 lambda, 3 constant, 4
+   * force, 5 delay, 6 builtin, 7 constr, 8 case, 9 error (the sealed hierarchy has exactly these
+   * ten permits, so the fall-through is {@code Error}).
+   */
+  private static int termKindFast(UplcAst.Term term) {
+    if (term instanceof UplcAst.Term.Variable) return 0;
+    if (term instanceof UplcAst.Term.Apply) return 1;
+    if (term instanceof UplcAst.Term.Lambda) return 2;
+    if (term instanceof UplcAst.Term.Constant) return 3;
+    if (term instanceof UplcAst.Term.Force) return 4;
+    if (term instanceof UplcAst.Term.Delay) return 5;
+    if (term instanceof UplcAst.Term.Builtin) return 6;
+    if (term instanceof UplcAst.Term.Constr) return 7;
+    if (term instanceof UplcAst.Term.Case) return 8;
+    return 9;
+  }
+
+  /**
    * The {@link EvalScratch} whose continuation arrays the hot driver is currently growing on this
    * thread, or {@code null} outside a scratch-backed evaluation. Growth adoption (below) lets the
    * grown capacity persist in the scratch — without it every evaluation regrows the stack from
@@ -3187,8 +3210,9 @@ public final class CekMachine {
     try {
       while (true) {
         if (computing) {
-          switch (curTerm) {
-            case UplcAst.Term.Variable v -> {
+          switch (termKindFast(curTerm)) {
+            case 0 -> {
+              UplcAst.Term.Variable v = (UplcAst.Term.Variable) curTerm;
               fCpu += scVar;
               fMem += smVar;
               if (fSlow || fCpu > fLimC || fMem > fLimM) {
@@ -3198,7 +3222,8 @@ public final class CekMachine {
               computing = false;
             }
 
-            case UplcAst.Term.Apply app -> {
+            case 1 -> {
+              UplcAst.Term.Apply app = (UplcAst.Term.Apply) curTerm;
               fCpu += scApply;
               fMem += smApply;
               if (fSlow || fCpu > fLimC || fMem > fLimM) {
@@ -3330,7 +3355,8 @@ public final class CekMachine {
               sp++;
             }
 
-            case UplcAst.Term.Force f -> {
+            case 4 -> {
+              UplcAst.Term.Force f = (UplcAst.Term.Force) curTerm;
               fCpu += scForce;
               fMem += smForce;
               if (fSlow || fCpu > fLimC || fMem > fLimM) {
@@ -3389,7 +3415,8 @@ public final class CekMachine {
               }
             }
 
-            case UplcAst.Term.Lambda lam -> {
+            case 2 -> {
+              UplcAst.Term.Lambda lam = (UplcAst.Term.Lambda) curTerm;
               fCpu += scLam;
               fMem += smLam;
               if (fSlow || fCpu > fLimC || fMem > fLimM) {
@@ -3467,7 +3494,8 @@ public final class CekMachine {
               computing = false;
             }
 
-            case UplcAst.Term.Constant c -> {
+            case 3 -> {
+              UplcAst.Term.Constant c = (UplcAst.Term.Constant) curTerm;
               fCpu += fStepCpu[CostModel.STEP_CONSTANT];
               fMem += fStepMem[CostModel.STEP_CONSTANT];
               if (fSlow || fCpu > fLimC || fMem > fLimM) {
@@ -3477,7 +3505,8 @@ public final class CekMachine {
               computing = false;
             }
 
-            case UplcAst.Term.Builtin b -> {
+            case 6 -> {
+              UplcAst.Term.Builtin b = (UplcAst.Term.Builtin) curTerm;
               fCpu += fStepCpu[CostModel.STEP_BUILTIN];
               fMem += fStepMem[CostModel.STEP_BUILTIN];
               if (fSlow || fCpu > fLimC || fMem > fLimM) {
@@ -3487,7 +3516,8 @@ public final class CekMachine {
               computing = false;
             }
 
-            case UplcAst.Term.Delay d -> {
+            case 5 -> {
+              UplcAst.Term.Delay d = (UplcAst.Term.Delay) curTerm;
               fCpu += fStepCpu[CostModel.STEP_DELAY];
               fMem += fStepMem[CostModel.STEP_DELAY];
               if (fSlow || fCpu > fLimC || fMem > fLimM) {
@@ -3502,7 +3532,8 @@ public final class CekMachine {
               computing = false;
             }
 
-            case UplcAst.Term.Constr constr -> {
+            case 7 -> {
+              UplcAst.Term.Constr constr = (UplcAst.Term.Constr) curTerm;
               fCpu += fStepCpu[CostModel.STEP_CONSTR];
               fMem += fStepMem[CostModel.STEP_CONSTR];
               if (fSlow || fCpu > fLimC || fMem > fLimM) {
@@ -3556,7 +3587,8 @@ public final class CekMachine {
               }
             }
 
-            case UplcAst.Term.Case c -> {
+            case 8 -> {
+              UplcAst.Term.Case c = (UplcAst.Term.Case) curTerm;
               fCpu += fStepCpu[CostModel.STEP_CASE];
               fMem += fStepMem[CostModel.STEP_CASE];
               if (fSlow || fCpu > fLimC || fMem > fLimM) {
@@ -3589,7 +3621,7 @@ public final class CekMachine {
               }
             }
 
-            case UplcAst.Term.Error e -> {
+            case 9 -> {
               fModelLive = true;
               errorTermStep(costModel, track, fSlow, fCpu, fMem);
             }
