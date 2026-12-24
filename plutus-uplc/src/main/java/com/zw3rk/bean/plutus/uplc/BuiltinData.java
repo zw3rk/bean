@@ -349,7 +349,7 @@ final class BuiltinData {
       return type == UplcAst.Type.DATA ? NIL_DATA : NIL_PAIR_DATA;
     }
     List<UplcAst.Const> wrapped = Builtins.DroppedHeadList.wrapRoot(elements);
-    return wrapped == elements && type.equals(list.elementType())
+    return wrapped == elements && Builtins.typeEquals(type, list.elementType())
         ? list
         : new UplcAst.Const.ProtoList(type, wrapped);
   }

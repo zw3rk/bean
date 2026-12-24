@@ -59,6 +59,20 @@ public final class DeepStack {
    */
   static final long STACK_SIZE_BYTES = 128L << 20;
 
+  /**
+   * Nesting depth at which a recursive Data/CBOR walker hops from the caller's thread to a {@link
+   * #run} worker. The CEK loop and the flat decoder are iterative, so normal scripts never pay a
+   * thread handoff; only a walker whose attacker-shaped nesting actually crosses this depth (far
+   * below any platform stack's frame budget, far above real Data) pays one — and then the whole
+   * remaining subtree computes on the 128 MiB stack under the unchanged explicit depth cap.
+   */
+  static final int DEEP_HOP_DEPTH = 128;
+
+  /** Whether the current thread is already a DeepStack worker (nested hops then run in place). */
+  static boolean onDeepStackThread() {
+    return Thread.currentThread() instanceof DeepStackThread;
+  }
+
   private static final AtomicLong ID = new AtomicLong();
 
   /**

@@ -1062,7 +1062,7 @@ public final class Builtins {
     UplcAst.Const.ProtoList tailProto(UplcAst.Type elementType) {
       UplcAst.Const.ProtoList t = this.cachedTail;
       if (t != null
-          && (t.elementType() == elementType || Objects.equals(t.elementType(), elementType))) {
+          && (t.elementType() == elementType || typeEquals(t.elementType(), elementType))) {
         if (PROFILE) {
           UplcProfile.tailCacheHit();
         }
@@ -1077,7 +1077,7 @@ public final class Builtins {
           (size == 1)
               ? (elementType == UplcAst.Type.DATA
                   ? BuiltinData.NIL_DATA
-                  : BuiltinData.PAIR_OF_DATA.equals(elementType)
+                  : typeEquals(BuiltinData.PAIR_OF_DATA, elementType)
                       ? BuiltinData.NIL_PAIR_DATA
                       : new UplcAst.Const.ProtoList(elementType, List.of()))
               : new UplcAst.Const.ProtoList(
@@ -1152,7 +1152,58 @@ public final class Builtins {
    * element ({@code true} when it has none). The check then accepts rather than refuses a head the
    * reference evaluator may accept. No script reaches either.
    */
+  /**
+   * Type equality that never recurses unboundedly on the caller's stack: the record {@code
+   * equals} of a deeply nested type (an ungated constant type can nest {@code MAX_TERM_DEPTH}
+   * lists) hops to a DeepStack worker once the nesting crosses {@link DeepStack#DEEP_HOP_DEPTH},
+   * exactly like the Data walkers. Shallow types — every type a ledger-gated decode admits —
+   * compare inline with no handoff.
+   */
+  static boolean typeEquals(UplcAst.Type a, UplcAst.Type b) {
+    if (a == b) {
+      return true;
+    }
+    if (a == null || b == null) {
+      return false;
+    }
+    if (!DeepStack.onDeepStackThread()
+        && (typeDepth(a) > DeepStack.DEEP_HOP_DEPTH
+            || typeDepth(b) > DeepStack.DEEP_HOP_DEPTH)) {
+      return DeepStack.run("uplc-deep-data", () -> typeEquals(a, b));
+    }
+    return a.equals(b);
+  }
+
+  /**
+   * Nesting depth of a type, capped by {@code budget}: returns {@link Integer#MAX_VALUE} once the
+   * budget runs out (any value above {@link DeepStack#DEEP_HOP_DEPTH} reads the same to the
+   * caller), so the recursion itself never exceeds {@code budget} frames on the caller's stack.
+   */
+  private static int typeDepth(UplcAst.Type t) {
+    return typeDepth(t, DeepStack.DEEP_HOP_DEPTH + 1);
+  }
+
+  private static int typeDepth(UplcAst.Type t, int budget) {
+    if (budget == 0) {
+      return Integer.MAX_VALUE;
+    }
+    return switch (t) {
+      case UplcAst.Type.ListOf(var e) -> depthPlusOne(typeDepth(e, budget - 1));
+      case UplcAst.Type.ArrayOf(var e) -> depthPlusOne(typeDepth(e, budget - 1));
+      case UplcAst.Type.PairOf(var f, var s) ->
+          depthPlusOne(Math.max(typeDepth(f, budget - 1), typeDepth(s, budget - 1)));
+      default -> 1;
+    };
+  }
+
+  private static int depthPlusOne(int depth) {
+    return depth == Integer.MAX_VALUE ? depth : depth + 1;
+  }
+
   private static boolean isOfType(UplcAst.Const c, UplcAst.Type type) {
+    if (!DeepStack.onDeepStackThread() && typeDepth(type) > DeepStack.DEEP_HOP_DEPTH) {
+      return DeepStack.run("uplc-deep-data", () -> isOfType(c, type));
+    }
     return switch (type) {
       case UplcAst.Type.Ground ground ->
           switch (ground) {
@@ -1169,11 +1220,11 @@ public final class Builtins {
           };
       case UplcAst.Type.ListOf(var element) ->
           c instanceof UplcAst.Const.ProtoList list
-              && (list.elementType() == null || list.elementType().equals(element));
+              && (list.elementType() == null || typeEquals(list.elementType(), element));
       case UplcAst.Type.ArrayOf(var element) ->
           c instanceof UplcAst.Const.ProtoArray array
               && (array.elementType() != null
-                  ? array.elementType().equals(element)
+                  ? typeEquals(array.elementType(), element)
                   : array.elements().isEmpty() || isOfType(array.elements().get(0), element));
       case UplcAst.Type.PairOf(var first, var second) ->
           c instanceof UplcAst.Const.ProtoPair pair
@@ -1272,7 +1323,7 @@ public final class Builtins {
     if (list.elements() instanceof ConsList cl) {
       if (cl.tailProto() != null
           && (cl.tailProto().elementType() == list.elementType()
-              || Objects.equals(cl.tailProto().elementType(), list.elementType()))) {
+              || typeEquals(cl.tailProto().elementType(), list.elementType()))) {
         if (PROFILE) {
           UplcProfile.tailCacheHit();
         }
@@ -1610,7 +1661,7 @@ public final class Builtins {
   static UplcAst.Const.ProtoList getProtoListOf(
       List<UplcAst.Const> args, int idx, UplcAst.Type elementType, String name) {
     var list = getProtoList(args, idx, name);
-    if (list.elementType() != null && !list.elementType().equals(elementType)) {
+    if (list.elementType() != null && !typeEquals(list.elementType(), elementType)) {
       throw new IllegalArgumentException(
           name
               + ": type mismatch — expected a list of "

@@ -71,9 +71,10 @@ final class BuiltinCbor {
   }
 
   /**
-   * Generous {@code Data} nesting backstop. The phase-2 eval runs on a large stack (DeepStack), so
-   * realistic-deep Data (a ~8 000-deep redeemer) is handled like cardano-node; this cap only fails
-   * closed on a truly-pathological depth, keeping the worker stack from overflowing (U-2).
+   * Generous {@code Data} nesting backstop. Deep walkers hop to a large stack (DeepStack) past
+   * {@link DeepStack#DEEP_HOP_DEPTH}, so realistic-deep Data (a ~8 000-deep redeemer) is handled
+   * like cardano-node; this cap only fails closed on a truly-pathological depth, keeping the
+   * worker stack from overflowing (U-2).
    */
   static final int MAX_DATA_DEPTH = 100_000;
 
@@ -527,6 +528,9 @@ final class BuiltinCbor {
     if (depth > MAX_DATA_DEPTH) {
       throw new CekMachine.CekException("Data nesting exceeds " + MAX_DATA_DEPTH);
     }
+    if (depth == DeepStack.DEEP_HOP_DEPTH && !DeepStack.onDeepStackThread()) {
+      return DeepStack.run("uplc-deep-data", () -> nodeEncodedLength(node, depth));
+    }
     List<UplcAst.Const> kids = DataNodes.spine(node.children().elements());
     int n = kids.size();
     long len =
@@ -568,6 +572,10 @@ final class BuiltinCbor {
   }
 
   private static int writeNode(UplcAst.Const.DataValue node, byte[] out, int pos, int depth) {
+    if (depth == DeepStack.DEEP_HOP_DEPTH && !DeepStack.onDeepStackThread()) {
+      int startPos = pos;
+      return DeepStack.run("uplc-deep-data", () -> writeNode(node, out, startPos, depth));
+    }
     List<UplcAst.Const> kids = DataNodes.spine(node.children().elements());
     int n = kids.size();
     switch (node.kind()) {
@@ -634,6 +642,15 @@ final class BuiltinCbor {
       UplcAst.Const.DataValue d, int depth, ByteArrayOutputStream out) {
     if (depth > MAX_DATA_DEPTH) {
       throw new CekMachine.CekException("serialiseData: Data nesting exceeds " + MAX_DATA_DEPTH);
+    }
+    if (depth == DeepStack.DEEP_HOP_DEPTH && !DeepStack.onDeepStackThread()) {
+      DeepStack.run(
+          "uplc-deep-data",
+          () -> {
+            serialiseNodeInto(d, depth, out);
+            return null;
+          });
+      return;
     }
     if (!d.isNode()) {
       int[] p = {0, 0};
@@ -2222,6 +2239,10 @@ final class BuiltinCbor {
     if (depth > MAX_DATA_DEPTH) {
       throw new CekMachine.CekException("skipCborValue: CBOR nesting exceeds " + MAX_DATA_DEPTH);
     }
+    if (depth == DeepStack.DEEP_HOP_DEPTH && !DeepStack.onDeepStackThread()) {
+      int startPos = pos;
+      return DeepStack.run("uplc-deep-data", () -> skipValueFast(data, startPos, depth));
+    }
     int limit = data.length;
     if (pos >= limit) {
       return pos;
@@ -2336,11 +2357,20 @@ final class BuiltinCbor {
   }
 
   private static void skipCborValue(byte[] data, int[] posRef, int depth) {
+    if (depth == DeepStack.DEEP_HOP_DEPTH && !DeepStack.onDeepStackThread()) {
+      DeepStack.run(
+          "uplc-deep-data",
+          () -> {
+            skipCborValue(data, posRef, depth);
+            return null;
+          });
+      return;
+    }
     noteWalkNode();
     // F6: explicit nesting cap, for parity with equalsData/serialiseData (both MAX_DATA_DEPTH).
-    // Not wire-reachable today (this runs only inside budget-gated CEK eval on the DeepStack
-    // thread,
-    // over a Data buffer bounded by maxTxSize), but a counter is cheaper than relying on the stack.
+    // Not wire-reachable today (this runs only inside budget-gated CEK eval, hopping to a
+    // DeepStack worker past DEEP_HOP_DEPTH, over a Data buffer bounded by maxTxSize), but a
+    // counter is cheaper than relying on the stack.
     if (depth > MAX_DATA_DEPTH) {
       throw new CekMachine.CekException("skipCborValue: CBOR nesting exceeds " + MAX_DATA_DEPTH);
     }
@@ -2750,6 +2780,9 @@ final class BuiltinCbor {
     if (depth > MAX_DATA_DEPTH) {
       throw new CekMachine.CekException("dataSize: Data nesting exceeds " + MAX_DATA_DEPTH);
     }
+    if (depth == DeepStack.DEEP_HOP_DEPTH && !DeepStack.onDeepStackThread()) {
+      return DeepStack.run("uplc-deep-data", () -> sizeAt(b, p, depth));
+    }
     noteWalkNode();
     return switch (classifyAt(b, p[0])) {
       case 4 -> 4 + ExMemory.memInteger(decodeCborInteger(b, p)); // I
@@ -2819,6 +2852,9 @@ final class BuiltinCbor {
   private static boolean equalAt(byte[] a, int[] pa, byte[] b, int[] pb, int depth) {
     if (depth > MAX_DATA_DEPTH) {
       throw new CekMachine.CekException("equalsData: Data nesting exceeds " + MAX_DATA_DEPTH);
+    }
+    if (depth == DeepStack.DEEP_HOP_DEPTH && !DeepStack.onDeepStackThread()) {
+      return DeepStack.run("uplc-deep-data", () -> equalAt(a, pa, b, pb, depth));
     }
     noteWalkNode();
     int kind = classifyAt(a, pa[0]);
@@ -3073,6 +3109,15 @@ final class BuiltinCbor {
   private static void canonicalizeAt(byte[] b, int[] p, int depth, ByteArrayOutputStream out) {
     if (depth > MAX_DATA_DEPTH) {
       throw new CekMachine.CekException("serialiseData: Data nesting exceeds " + MAX_DATA_DEPTH);
+    }
+    if (depth == DeepStack.DEEP_HOP_DEPTH && !DeepStack.onDeepStackThread()) {
+      DeepStack.run(
+          "uplc-deep-data",
+          () -> {
+            canonicalizeAt(b, p, depth, out);
+            return null;
+          });
+      return;
     }
     switch (classifyAt(b, p[0])) {
       case 4 -> writePlutusIntegerInto(decodeCborInteger(b, p), out);

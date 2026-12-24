@@ -821,7 +821,7 @@ public final class CekMachine {
    * <p><b>No budget — trusted input only.</b> With no cost model there is no execution bound, so a
    * non-terminating term (UPLC is Turing-complete) loops forever. Never call this on an
    * attacker-controlled script; phase-2 validation MUST use {@link #evaluateWithinBudget} (which
-   * bounds execution by the declared ExUnits and runs on a depth-safe stack). (U-8.)
+   * bounds execution by the declared ExUnits; deep Data walkers hop to a depth-safe stack). (U-8.)
    *
    * @param term the UPLC term to evaluate
    * @return the CEK value result
@@ -845,7 +845,7 @@ public final class CekMachine {
    * <p><b>Counting mode — trusted input only.</b> This <em>measures</em> the spend with no ceiling,
    * so it does NOT bound execution: a non-terminating term loops forever. It is for conformance /
    * differential / diagnostics on trusted terms. Untrusted/phase-2 scripts MUST go through {@link
-   * #evaluateWithinBudget} (a hard ExUnits ceiling + a depth-safe stack). (U-8.)
+   * #evaluateWithinBudget} (a hard ExUnits ceiling; deep Data walkers depth-safe). (U-8.)
    *
    * @param term the UPLC term to evaluate
    * @return an {@link EvalResult} containing the value and budget
@@ -862,39 +862,35 @@ public final class CekMachine {
    * model must be fresh (zero budget, counting mode).
    */
   public static EvalResult evaluateWithBudget(UplcAst.Term term, CostModel cost) {
-    // PLT-6: counting mode still measures with no ceiling (that is its purpose), but it no
-    // longer runs on the caller's stack: recursive Data builtins recurse over attacker-shaped
-    // Data up to MAX_DATA_DEPTH, which overflows a default platform stack. The worker thread
-    // below is the same depth-safe stack the budgeted path uses; the measured budget is
-    // unchanged.
-    return DeepStack.run(
-        "uplc-eval",
-        () -> {
-          final UplcProfile.Collector prof = PROFILE ? UplcProfile.current() : null;
-          if (prof != null) {
-            prof.evalStarted++;
-          }
-          try {
-            cost.chargeStartup(); // one-time CEK machine startup cost
-            CekValue val = evaluate(term, CekEnvironment.EMPTY, cost);
-            if (prof != null) {
-              prof.evalSucceeded++;
-            }
-            return new EvalResult(val, cost.total());
-          } catch (CostModel.BudgetExhausted e) {
-            if (prof != null) {
-              prof.evalFailed++;
-              prof.evalFailedBudget++;
-            }
-            throw e;
-          } catch (RuntimeException e) {
-            if (prof != null) {
-              prof.evalFailed++;
-              prof.evalFailedOther++;
-            }
-            throw e;
-          }
-        });
+    // Runs inline on the caller's thread: the CEK loop is iterative, and the recursive Data
+    // walkers hop to a DeepStack worker only when their nesting crosses DeepStack.DEEP_HOP_DEPTH
+    // (see BuiltinCbor/DataNodes), so a default platform stack suffices for every shallow script
+    // while deep Data still computes under MAX_DATA_DEPTH on the 128 MiB stack. The measured
+    // budget is unchanged.
+    final UplcProfile.Collector prof = PROFILE ? UplcProfile.current() : null;
+    if (prof != null) {
+      prof.evalStarted++;
+    }
+    try {
+      cost.chargeStartup(); // one-time CEK machine startup cost
+      CekValue val = evaluate(term, CekEnvironment.EMPTY, cost);
+      if (prof != null) {
+        prof.evalSucceeded++;
+      }
+      return new EvalResult(val, cost.total());
+    } catch (CostModel.BudgetExhausted e) {
+      if (prof != null) {
+        prof.evalFailed++;
+        prof.evalFailedBudget++;
+      }
+      throw e;
+    } catch (RuntimeException e) {
+      if (prof != null) {
+        prof.evalFailed++;
+        prof.evalFailedOther++;
+      }
+      throw e;
+    }
   }
 
   /**
@@ -921,8 +917,7 @@ public final class CekMachine {
    * <em>deployed</em>, per-protocol-version cost model rather than the static variant-E default.
    *
    * <p>{@code cost} MUST be a fresh restricting-mode model (zero budget, with the redeemer's
-   * declared {@code exUnits} as its ceiling). The machine still runs on the depth-safe worker stack
-   * and the ceiling still aborts with {@link CostModel.BudgetExhausted} on overrun — the only
+   * declared {@code exUnits} as its ceiling). The ceiling still aborts with {@link CostModel.BudgetExhausted} on overrun — the only
    * difference from the two-arg form is <em>which</em> cost numbers are charged.
    *
    * @param term the UPLC term to evaluate (in de Bruijn form)
@@ -957,41 +952,38 @@ public final class CekMachine {
   /** The restricting-mode evaluation; {@code parameters} is {@code null} when none was given. */
   private static EvalResult runWithinBudget(
       UplcAst.Term term, CostModel cost, MachineParameters parameters) {
-    // Run on a large fixed stack (DeepStack): the CEK loop is iterative, but several Data builtins
-    // (serialiseData/equalsData via canonicalizeData/dataStructEquals) recurse over the Data tree,
-    // whose depth is attacker-influenced (a ~16 KiB redeemer can encode a ~8 000-deep Data, which
-    // cardano-node — with its large Haskell stack — serialises fine). On a default platform stack
-    // that would StackOverflow (~7k frames), crashing phase-2 and diverging from the node. The big
-    // stack lets bean handle realistic-deep Data like the node (no wedge), with MAX_DATA_DEPTH as
-    // the explicit fail-closed backstop. (lode/research/fuzzing/uplc-attack-surface.md U-2.)
-    return DeepStack.run(
-        "uplc-eval",
-        () -> {
-          final UplcProfile.Collector prof = PROFILE ? UplcProfile.current() : null;
-          if (prof != null) {
-            prof.evalStarted++;
-          }
-          try {
-            cost.chargeStartup(); // one-time CEK startup cost (may already exceed a tiny limit)
-            CekValue val = evaluate(term, CekEnvironment.EMPTY, cost, parameters);
-            if (prof != null) {
-              prof.evalSucceeded++;
-            }
-            return new EvalResult(val, cost.total());
-          } catch (CostModel.BudgetExhausted e) {
-            if (prof != null) {
-              prof.evalFailed++;
-              prof.evalFailedBudget++;
-            }
-            throw e;
-          } catch (RuntimeException e) {
-            if (prof != null) {
-              prof.evalFailed++;
-              prof.evalFailedOther++;
-            }
-            throw e;
-          }
-        });
+    // Run inline on the caller's thread: the CEK loop is iterative (heap continuation stack), and
+    // every recursive Data walker used by the builtins (serialiseData/equalsData/dataSize/... over
+    // an attacker-influenced Data tree, where a ~16 KiB redeemer can encode a ~8 000-deep Data)
+    // hops to a 128 MiB DeepStack worker only when its nesting crosses DeepStack.DEEP_HOP_DEPTH,
+    // well below any platform stack's frame budget. Shallow scripts therefore pay no thread
+    // handoff, realistic-deep Data still computes like cardano-node (no wedge), and
+    // MAX_DATA_DEPTH remains the explicit fail-closed backstop on either stack.
+    // (lode/research/fuzzing/uplc-attack-surface.md U-2.)
+    final UplcProfile.Collector prof = PROFILE ? UplcProfile.current() : null;
+    if (prof != null) {
+      prof.evalStarted++;
+    }
+    try {
+      cost.chargeStartup(); // one-time CEK startup cost (may already exceed a tiny limit)
+      CekValue val = evaluate(term, CekEnvironment.EMPTY, cost, parameters);
+      if (prof != null) {
+        prof.evalSucceeded++;
+      }
+      return new EvalResult(val, cost.total());
+    } catch (CostModel.BudgetExhausted e) {
+      if (prof != null) {
+        prof.evalFailed++;
+        prof.evalFailedBudget++;
+      }
+      throw e;
+    } catch (RuntimeException e) {
+      if (prof != null) {
+        prof.evalFailed++;
+        prof.evalFailedOther++;
+      }
+      throw e;
+    }
   }
 
   /**
@@ -1037,6 +1029,12 @@ public final class CekMachine {
     if (env != null) {
       if (ix == 1) {
         return env.head;
+      }
+      if (ix == 2 && env.depth >= 2) {
+        return env.tail.head;
+      }
+      if (ix == 3 && env.depth >= 3) {
+        return env.tail.tail.head;
       }
       int target = env.depth - ix + 1;
       if (ix > 1 && target > 0) {
@@ -1187,8 +1185,36 @@ public final class CekMachine {
     return -1;
   }
 
+  /**
+   * The {@link EvalScratch} whose continuation arrays the hot driver is currently growing on this
+   * thread, or {@code null} outside a scratch-backed evaluation. Growth adoption (below) lets the
+   * grown capacity persist in the scratch — without it every evaluation regrows the stack from
+   * its 1 024-frame start, copying all three arrays per doubling, per evaluation.
+   */
+  private static final ThreadLocal<EvalScratch> CURRENT_SCRATCH = new ThreadLocal<>();
+
+  private static void adoptGrownFk(byte[] oldArr, byte[] grown) {
+    EvalScratch s = CURRENT_SCRATCH.get();
+    if (s != null && s.fk == oldArr) {
+      s.fk = grown;
+    }
+  }
+
+  private static void adoptGrownO(Object[] oldArr, Object[] grown) {
+    EvalScratch s = CURRENT_SCRATCH.get();
+    if (s != null) {
+      if (s.fa == oldArr) {
+        s.fa = grown;
+      } else if (s.fb == oldArr) {
+        s.fb = grown;
+      }
+    }
+  }
+
   private static byte[] growK(byte[] fk) {
-    return java.util.Arrays.copyOf(fk, fk.length << 1);
+    byte[] grown = java.util.Arrays.copyOf(fk, fk.length << 1);
+    adoptGrownFk(fk, grown);
+    return grown;
   }
 
   /** Cold profiled twin of {@link #growK(byte[])}: same growth with the stack-growth counter. */
@@ -1200,7 +1226,9 @@ public final class CekMachine {
   }
 
   private static Object[] growO(Object[] a) {
-    return java.util.Arrays.copyOf(a, a.length << 1);
+    Object[] grown = java.util.Arrays.copyOf(a, a.length << 1);
+    adoptGrownO(a, grown);
+    return grown;
   }
 
   /** Cold profiled twin of {@link #growO(Object[])}: same growth with the stack-growth counter. */
@@ -1216,7 +1244,9 @@ public final class CekMachine {
     while (nextCap < minCap) {
       nextCap <<= 1;
     }
-    return java.util.Arrays.copyOf(fk, nextCap);
+    byte[] grown = java.util.Arrays.copyOf(fk, nextCap);
+    adoptGrownFk(fk, grown);
+    return grown;
   }
 
   /**
@@ -1238,7 +1268,9 @@ public final class CekMachine {
     while (nextCap < minCap) {
       nextCap <<= 1;
     }
-    return java.util.Arrays.copyOf(a, nextCap);
+    Object[] grown = java.util.Arrays.copyOf(a, nextCap);
+    adoptGrownO(a, grown);
+    return grown;
   }
 
   /**
@@ -2014,6 +2046,7 @@ public final class CekMachine {
           prof.scratchReused++;
         }
       }
+      CURRENT_SCRATCH.set(es);
       try {
         return runCore(
             true,
@@ -2029,6 +2062,9 @@ public final class CekMachine {
             true,
             !isFastEligible(costModel));
       } finally {
+        if (CURRENT_SCRATCH.get() == es) {
+          CURRENT_SCRATCH.remove();
+        }
         es.inUse = false;
       }
     }
@@ -2073,6 +2109,7 @@ public final class CekMachine {
           prof.scratchReused++;
         }
       }
+      CURRENT_SCRATCH.set(es);
       try {
         return runCore(
             true,
@@ -2088,6 +2125,9 @@ public final class CekMachine {
             false,
             !isFastEligible(cost));
       } finally {
+        if (CURRENT_SCRATCH.get() == es) {
+          CURRENT_SCRATCH.remove();
+        }
         es.inUse = false;
       }
     }

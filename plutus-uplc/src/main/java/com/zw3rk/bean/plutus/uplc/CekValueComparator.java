@@ -196,12 +196,12 @@ public final class CekValueComparator {
           Arrays.equals(x.bytes(), ((UplcAst.Const.Bls12_381_MlResult) b).bytes());
       case UplcAst.Const.ProtoList x -> {
         UplcAst.Const.ProtoList y = (UplcAst.Const.ProtoList) b;
-        yield java.util.Objects.equals(x.elementType(), y.elementType())
+        yield Builtins.typeEquals(x.elementType(), y.elementType())
             && constants(x.elements(), y.elements(), depth + 1);
       }
       case UplcAst.Const.ProtoArray x -> {
         UplcAst.Const.ProtoArray y = (UplcAst.Const.ProtoArray) b;
-        yield java.util.Objects.equals(x.elementType(), y.elementType())
+        yield Builtins.typeEquals(x.elementType(), y.elementType())
             && constants(x.elements(), y.elements(), depth + 1);
       }
       case UplcAst.Const.ProtoPair x -> {

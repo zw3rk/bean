@@ -110,518 +110,516 @@ public final class CompiledCek {
       List<UplcAst.Const> argConsts,
       CostModel cost,
       CekMachine.MachineParameters parameters) {
-    // Re-entrant on a DeepStack worker (the phase-2 path already is one): runs in place.
-    return DeepStack.run(
-        "uplc-compiled",
-        () -> {
-          cost.chargeStartup();
-          // The k argument applications charge before the validator trace — the baseline's
-          // outermost-first Apply order — so budgets (including the exhaustion point) match.
-          int nargs = argConsts.size();
-          for (int i = 0; i < nargs; i++) {
-            cost.addTermCost(CostModel.STEP_APPLY);
+    // Runs inline on the caller's thread: the compiled loop is iterative, and the recursive
+    // Data walkers hop to a DeepStack worker only past DeepStack.DEEP_HOP_DEPTH (see
+    // CekMachine.runWithinBudget).
+    cost.chargeStartup();
+    // The k argument applications charge before the validator trace — the baseline's
+    // outermost-first Apply order — so budgets (including the exhaustion point) match.
+    int nargs = argConsts.size();
+    for (int i = 0; i < nargs; i++) {
+      cost.addTermCost(CostModel.STEP_APPLY);
+    }
+    boolean computing = true;
+    CompiledProgram.Node curNode = program.root;
+    CekMachine.CekEnvironment curEnv = CekMachine.CekEnvironment.EMPTY;
+    CekMachine.CekValue curVal = null;
+
+    byte[] fk = new byte[64];
+    Object[] fa = new Object[64];
+    Object[] fb = new Object[64];
+    int sp = 0;
+    boolean argsPushed = false;
+    CekMachine.SaturatedArgs scratch = new CekMachine.SaturatedArgs();
+    // Resolve the per-(program, model) group costings once: every step below charges
+    // through this table instead of re-resolving (and memoizing) it per step.
+    CompiledProgram.GroupCosts[] groupTable =
+        program.costsFor(cost.machineCosts(), cost.builtinModel(), cost.textByBytes());
+    // One tail-call pair per evaluation, reused by every L3 region entry: regions either
+    // return a value or tail-call through this pair, so serving never allocates per call.
+    Object[] regionNext = new Object[2];
+
+    while (true) {
+      if (computing) {
+        switch (curNode.op) {
+          case CompiledProgram.OP_VAR -> {
+            cost.chargeGroup(program, groupTable, curNode.group & 0xFFFF);
+            CekMachine.CekValue val = lookup(curEnv, curNode.ix);
+            if (val == null) {
+              throw CekErrors.unboundVariable(curNode.ix);
+            }
+            curVal = val;
+            computing = false;
           }
-          boolean computing = true;
-          CompiledProgram.Node curNode = program.root;
-          CekMachine.CekEnvironment curEnv = CekMachine.CekEnvironment.EMPTY;
-          CekMachine.CekValue curVal = null;
-
-          byte[] fk = new byte[64];
-          Object[] fa = new Object[64];
-          Object[] fb = new Object[64];
-          int sp = 0;
-          boolean argsPushed = false;
-          CekMachine.SaturatedArgs scratch = new CekMachine.SaturatedArgs();
-          // Resolve the per-(program, model) group costings once: every step below charges
-          // through this table instead of re-resolving (and memoizing) it per step.
-          CompiledProgram.GroupCosts[] groupTable =
-              program.costsFor(cost.machineCosts(), cost.builtinModel(), cost.textByBytes());
-          // One tail-call pair per evaluation, reused by every L3 region entry: regions either
-          // return a value or tail-call through this pair, so serving never allocates per call.
-          Object[] regionNext = new Object[2];
-
-          while (true) {
-            if (computing) {
-              switch (curNode.op) {
-                case CompiledProgram.OP_VAR -> {
-                  cost.chargeGroup(program, groupTable, curNode.group & 0xFFFF);
-                  CekMachine.CekValue val = lookup(curEnv, curNode.ix);
-                  if (val == null) {
-                    throw CekErrors.unboundVariable(curNode.ix);
-                  }
-                  curVal = val;
-                  computing = false;
-                }
-                case CompiledProgram.OP_LAMBDA -> {
-                  if (curNode.jit instanceof CompiledRegion.Region region) {
-                    // L3 region: a value completes, a null tail-calls through regionNext,
-                    // so the JVM stack never grows and serving allocates nothing.
-                    CekMachine.CekValue done =
-                        region.enter(cost, program, groupTable, curNode, curEnv, regionNext);
-                    if (done != null) {
-                      curVal = done;
-                      computing = false;
-                    } else {
-                      curNode = (CompiledProgram.Node) regionNext[0];
-                      curEnv = (CekMachine.CekEnvironment) regionNext[1];
-                    }
-                  } else {
-                    CompiledRegion.noteHot(curNode);
-                    cost.chargeGroup(program, groupTable, curNode.group & 0xFFFF);
-                    curVal = new CekMachine.CekValue.NodeClosure(curNode.a, curEnv, false);
-                    computing = false;
-                  }
-                }
-                case CompiledProgram.OP_APPLY_N -> {
-                  cost.chargeGroup(program, groupTable, curNode.group & 0xFFFF);
-                  int n = curNode.kids.length;
-                  if (sp + n > fk.length) {
-                    int nextCap = fk.length;
-                    while (nextCap < sp + n) {
-                      nextCap <<= 1;
-                    }
-                    fk = java.util.Arrays.copyOf(fk, nextCap);
-                    fa = java.util.Arrays.copyOf(fa, nextCap);
-                    fb = java.util.Arrays.copyOf(fb, nextCap);
-                  }
-                  for (int i = n - 1; i >= 0; i--) {
-                    fk[sp] = CK_APPLY_FUN;
-                    fa[sp] = curEnv;
-                    fb[sp] = curNode.kids[i];
-                    sp++;
-                  }
-                  curNode = curNode.a;
-                }
-                case CompiledProgram.OP_CONST -> {
-                  cost.chargeGroup(program, groupTable, curNode.group & 0xFFFF);
-                  curVal = CekMachine.CekValue.Con.of((UplcAst.Const) curNode.k);
-                  computing = false;
-                }
-                case CompiledProgram.OP_BUILTIN -> {
-                  cost.chargeGroup(program, groupTable, curNode.group & 0xFFFF);
-                  var fn = (UplcAst.BuiltinFunction) curNode.k;
-                  curVal = new CekMachine.CekValue.BuiltinApp(fn, CekMachine.BuiltinArgs.EMPTY, 0);
-                  computing = false;
-                }
-                case CompiledProgram.OP_DELAY -> {
-                  if (curNode.jit instanceof CompiledRegion.Region region) {
-                    // L3 region: see OP_LAMBDA above.
-                    CekMachine.CekValue done =
-                        region.enter(cost, program, groupTable, curNode, curEnv, regionNext);
-                    if (done != null) {
-                      curVal = done;
-                      computing = false;
-                    } else {
-                      curNode = (CompiledProgram.Node) regionNext[0];
-                      curEnv = (CekMachine.CekEnvironment) regionNext[1];
-                    }
-                  } else {
-                    CompiledRegion.noteHot(curNode);
-                    cost.chargeGroup(program, groupTable, curNode.group & 0xFFFF);
-                    curVal = new CekMachine.CekValue.NodeClosure(curNode.a, curEnv, true);
-                    computing = false;
-                  }
-                }
-                case CompiledProgram.OP_FORCE -> {
-                  cost.chargeGroup(program, groupTable, curNode.group & 0xFFFF);
-                  if (sp == fk.length) {
-                    int nextCap = fk.length << 1;
-                    fk = java.util.Arrays.copyOf(fk, nextCap);
-                    fa = java.util.Arrays.copyOf(fa, nextCap);
-                    fb = java.util.Arrays.copyOf(fb, nextCap);
-                  }
-                  fk[sp] = CK_FORCE;
-                  sp++;
-                  curNode = curNode.a;
-                }
-                case CompiledProgram.OP_ERROR -> {
-                  cost.chargeGroup(program, groupTable, curNode.group & 0xFFFF);
-                  throw CekErrors.errorTerm();
-                }
-                case CompiledProgram.OP_CONSTR -> {
-                  cost.chargeGroup(program, groupTable, curNode.group & 0xFFFF);
-                  var tag = (BigInteger) curNode.k;
-                  if (curNode.kids.length == 0) {
-                    curVal = new CekMachine.CekValue.ConstrApp(tag, List.of());
-                    computing = false;
-                  } else {
-                    if (sp == fk.length) {
-                      int nextCap = fk.length << 1;
-                      fk = java.util.Arrays.copyOf(fk, nextCap);
-                      fa = java.util.Arrays.copyOf(fa, nextCap);
-                      fb = java.util.Arrays.copyOf(fb, nextCap);
-                    }
-                    fk[sp] = CK_CONSTR_ARG;
-                    fa[sp] =
-                        new ConstrFrame(
-                            curEnv, tag, new ArrayList<>(curNode.kids.length), curNode.kids, 1);
-                    sp++;
-                    curNode = curNode.kids[0];
-                  }
-                }
-                case CompiledProgram.OP_CASE -> {
-                  cost.chargeGroup(program, groupTable, curNode.group & 0xFFFF);
-                  if (sp == fk.length) {
-                    int nextCap = fk.length << 1;
-                    fk = java.util.Arrays.copyOf(fk, nextCap);
-                    fa = java.util.Arrays.copyOf(fa, nextCap);
-                    fb = java.util.Arrays.copyOf(fb, nextCap);
-                  }
-                  fk[sp] = CK_CASE;
-                  @SuppressWarnings("unchecked")
-                  var branches = (List<UplcAst.Term.Branch>) curNode.k;
-                  fa[sp] = new CaseFrame(curEnv, branches, curNode.kids);
-                  sp++;
-                  curNode = curNode.a;
-                }
-                case CompiledProgram.OP_ARG_LEAF -> {
-                  cost.chargeGroup(program, groupTable, curNode.group & 0xFFFF);
-                  curVal = evalLeaf(curNode.a, curEnv);
-                  computing = false;
-                }
-                case CompiledProgram.OP_FORCED_BUILTIN -> {
-                  cost.chargeGroup(program, groupTable, curNode.group & 0xFFFF);
-                  var fn = (UplcAst.BuiltinFunction) curNode.k;
-                  curVal =
-                      new CekMachine.CekValue.BuiltinApp(
-                          fn, CekMachine.BuiltinArgs.EMPTY, curNode.ix);
-                  computing = false;
-                }
-                case CompiledProgram.OP_CALL_BUILTIN -> {
-                  cost.chargeGroup(program, groupTable, curNode.group & 0xFFFF);
-                  var fn = (UplcAst.BuiltinFunction) curNode.k;
-                  if (sp == fk.length) {
-                    int nextCap = fk.length << 1;
-                    fk = java.util.Arrays.copyOf(fk, nextCap);
-                    fa = java.util.Arrays.copyOf(fa, nextCap);
-                    fb = java.util.Arrays.copyOf(fb, nextCap);
-                  }
-                  fk[sp] = CK_CALL_ARG;
-                  fa[sp] = new CallFrame(fn, curEnv, curNode.kids);
-                  sp++;
-                  curNode = curNode.kids[0];
-                }
-                case CompiledProgram.OP_IF -> {
-                  if (curNode.jit instanceof CompiledRegion.Region region) {
-                    // L3 region: a leaf condition selects the branch; the region tail-calls it.
-                    CekMachine.CekValue done =
-                        region.enter(cost, program, groupTable, curNode, curEnv, regionNext);
-                    if (done != null) {
-                      curVal = done;
-                      computing = false;
-                    } else {
-                      curNode = (CompiledProgram.Node) regionNext[0];
-                      curEnv = (CekMachine.CekEnvironment) regionNext[1];
-                    }
-                  } else {
-                    CompiledRegion.noteHot(curNode);
-                    cost.chargeGroup(program, groupTable, curNode.group & 0xFFFF);
-                    if (sp == fk.length) {
-                      int nextCap = fk.length << 1;
-                      fk = java.util.Arrays.copyOf(fk, nextCap);
-                      fa = java.util.Arrays.copyOf(fa, nextCap);
-                      fb = java.util.Arrays.copyOf(fb, nextCap);
-                    }
-                    fk[sp] = CK_IF;
-                    fa[sp] = new IfFrame(curNode.b, curNode.kids[0], curNode.ix, curEnv);
-                    sp++;
-                    curNode = curNode.a;
-                  }
-                }
-                case CompiledProgram.OP_LET -> {
-                  if (curNode.jit instanceof CompiledRegion.Region region) {
-                    // L3 region: the chain extends the env inline, then either returns the leaf
-                    // tail value or tail-calls the remaining body through regionNext.
-                    CekMachine.CekValue done =
-                        region.enter(cost, program, groupTable, curNode, curEnv, regionNext);
-                    if (done != null) {
-                      curVal = done;
-                      computing = false;
-                    } else {
-                      curNode = (CompiledProgram.Node) regionNext[0];
-                      curEnv = (CekMachine.CekEnvironment) regionNext[1];
-                    }
-                  } else {
-                    CompiledRegion.noteHot(curNode);
-                    cost.chargeGroup(program, groupTable, curNode.group & 0xFFFF);
-                    if (sp == fk.length) {
-                      int nextCap = fk.length << 1;
-                      fk = java.util.Arrays.copyOf(fk, nextCap);
-                      fa = java.util.Arrays.copyOf(fa, nextCap);
-                      fb = java.util.Arrays.copyOf(fb, nextCap);
-                    }
-                    fk[sp] = CK_LET;
-                    fa[sp] = new LetFrame(curNode.a, curEnv);
-                    sp++;
-                    curNode = curNode.kids[0];
-                  }
-                }
-                default -> throw new IllegalStateException("Unknown compiled op: " + curNode.op);
+          case CompiledProgram.OP_LAMBDA -> {
+            if (curNode.jit instanceof CompiledRegion.Region region) {
+              // L3 region: a value completes, a null tail-calls through regionNext,
+              // so the JVM stack never grows and serving allocates nothing.
+              CekMachine.CekValue done =
+                  region.enter(cost, program, groupTable, curNode, curEnv, regionNext);
+              if (done != null) {
+                curVal = done;
+                computing = false;
+              } else {
+                curNode = (CompiledProgram.Node) regionNext[0];
+                curEnv = (CekMachine.CekEnvironment) regionNext[1];
               }
             } else {
-              if (sp == 0) {
-                if (!argsPushed) {
-                  // The validator traced to its function value: push one frame per constant
-                  // argument (outermost last, as the term spine applies them) and resume.
-                  argsPushed = true;
-                  int k = argConsts.size();
-                  if (sp + k > fk.length) {
-                    int nextCap = fk.length;
-                    while (nextCap < sp + k) {
-                      nextCap <<= 1;
-                    }
-                    fk = java.util.Arrays.copyOf(fk, nextCap);
-                    fa = java.util.Arrays.copyOf(fa, nextCap);
-                    fb = java.util.Arrays.copyOf(fb, nextCap);
-                  }
-                  for (int i = k - 1; i >= 0; i--) {
-                    fk[sp] = CK_APPLY_FUN;
-                    fa[sp] = null;
-                    fb[sp] =
-                        new CompiledProgram.Node(
-                            CompiledProgram.OP_CONST,
-                            0,
-                            null,
-                            null,
-                            null,
-                            argConsts.get(i),
-                            program.constGroup());
-                    sp++;
-                  }
-                  continue;
-                }
-                CekErrors.checkHalt(curVal);
-                return curVal;
-              }
-              int top = sp - 1;
-              byte kind = fk[top];
-              switch (kind) {
-                case CK_APPLY_FUN -> {
-                  CekMachine.CekEnvironment env = (CekMachine.CekEnvironment) fa[top];
-                  CompiledProgram.Node arg = (CompiledProgram.Node) fb[top];
-                  fk[top] = CK_APPLY_ARG;
-                  fa[top] = curVal;
-                  fb[top] = null;
-                  curNode = arg;
-                  curEnv = env;
-                  computing = true;
-                }
-                case CK_APPLY_ARG, CK_APP_VALUE -> {
-                  CekMachine.CekValue fun;
-                  CekMachine.CekValue arg;
-                  if (kind == CK_APPLY_ARG) {
-                    fun = (CekMachine.CekValue) fa[top];
-                    arg = curVal;
-                  } else {
-                    fun = curVal;
-                    arg = (CekMachine.CekValue) fa[top];
-                  }
-                  fa[top] = null;
-                  sp = top;
-                  switch (fun) {
-                    case CekMachine.CekValue.NodeClosure(
-                            var body,
-                            var closureEnv,
-                            boolean fromDelay) -> {
-                      if (fromDelay) {
-                        throw CekErrors.cannotApplyDelayed();
-                      }
-                      curEnv =
-                          closureEnv != null
-                              ? closureEnv.extend(arg)
-                              : new CekMachine.CekEnvironment(arg, CekMachine.CekEnvironment.EMPTY);
-                      curNode = body;
-                      computing = true;
-                    }
-                    case CekMachine.CekValue.Delayed ignored ->
-                        throw CekErrors.cannotApplyType("Delayed");
-                    case CekMachine.CekValue.BuiltinApp app -> {
-                      var builtin = app.builtin();
-                      var args = (CekMachine.BuiltinArgs) app.args();
-                      var f = app.forces();
-                      int reqForces = CekMachine.requiredForceCount(builtin);
-                      if (f != reqForces) {
-                        throw CekErrors.applyBuiltinForces(builtin.name(), reqForces, f);
-                      }
-                      if (args.size() + 1 != builtin.arity()) {
-                        curVal = new CekMachine.CekValue.BuiltinApp(builtin, args.append(arg), f);
-                      } else {
-                        curVal = CekErrors.callSaturated(builtin, args, arg, cost, scratch);
-                      }
-                    }
-                    default -> throw CekErrors.cannotApplyType(fun.getClass().getSimpleName());
-                  }
-                }
-                case CK_FORCE -> {
-                  sp = top;
-                  switch (curVal) {
-                    case CekMachine.CekValue.NodeClosure(
-                            var body,
-                            var closureEnv,
-                            boolean fromDelay) -> {
-                      if (!fromDelay) {
-                        throw CekErrors.cannotForceLambda();
-                      }
-                      curNode = body;
-                      curEnv = closureEnv;
-                      computing = true;
-                    }
-                    case CekMachine.CekValue.Delayed ignored ->
-                        throw CekErrors.cannotForceType("Delayed");
-                    case CekMachine.CekValue.BuiltinApp(var b, var a, var f) -> {
-                      int req = CekMachine.requiredForceCount(b);
-                      if (f >= req || !a.isEmpty()) {
-                        throw CekErrors.cannotForceBuiltin(b.name(), req, f, a.size());
-                      }
-                      curVal = new CekMachine.CekValue.BuiltinApp(b, a, f + 1);
-                    }
-                    default -> throw CekErrors.cannotForceType(curVal.getClass().getSimpleName());
-                  }
-                }
-                case CK_CONSTR_ARG -> {
-                  ConstrFrame frame = (ConstrFrame) fa[top];
-                  frame.collected().add(curVal);
-                  if (frame.next() >= frame.kids().length) {
-                    fa[top] = null;
-                    sp = top;
-                    curVal = new CekMachine.CekValue.ConstrApp(frame.tag(), frame.collected());
-                  } else {
-                    fa[top] = frame.next(frame.next() + 1);
-                    curNode = frame.kids()[frame.next()];
-                    curEnv = frame.env();
-                    computing = true;
-                  }
-                }
-                case CK_CASE -> {
-                  CaseFrame frame = (CaseFrame) fa[top];
-                  fa[top] = null;
-                  sp = top;
-                  List<UplcAst.Term.Branch> branches = frame.branches();
-                  CompiledProgram.Node[] bodies = frame.bodies();
-                  switch (curVal) {
-                    case CekMachine.CekValue.ConstrApp(var tag, var args) -> {
-                      int branchIndex = findBranch(branches, tag);
-                      if (branchIndex < 0) {
-                        throw CekErrors.caseNoBranch(tag);
-                      }
-                      int nArgs = args.size();
-                      if (sp + nArgs > fk.length) {
-                        int nextCap = fk.length;
-                        while (nextCap < sp + nArgs) {
-                          nextCap <<= 1;
-                        }
-                        fk = java.util.Arrays.copyOf(fk, nextCap);
-                        fa = java.util.Arrays.copyOf(fa, nextCap);
-                        fb = java.util.Arrays.copyOf(fb, nextCap);
-                      }
-                      for (int i = nArgs - 1; i >= 0; i--) {
-                        fk[sp] = CK_APP_VALUE;
-                        fa[sp] = args.get(i);
-                        sp++;
-                      }
-                      curNode = bodies[branchIndex];
-                      curEnv = frame.env();
-                      computing = true;
-                    }
-                    case CekMachine.CekValue.Con(var c) -> {
-                      if (!CekErrors.caseOnConstantsAvailable(cost)) {
-                        throw CekErrors.caseConstUnsupported();
-                      }
-                      CekErrors.ConstCase cc =
-                          CekErrors.reflectConstForCase(
-                              c, CekErrors.caseOnDataAvailable(parameters));
-                      if (cc == null) {
-                        throw CekErrors.caseScrutinee(curVal.getClass().getSimpleName());
-                      }
-                      if (cc.maxCtors() >= 0 && branches.size() > cc.maxCtors()) {
-                        throw CekErrors.caseBranchCount(branches.size(), cc.maxCtors());
-                      }
-                      if (cc.tag().signum() < 0
-                          || cc.tag().compareTo(BigInteger.valueOf(branches.size())) >= 0) {
-                        throw CekErrors.caseTagOutOfRange(cc.tag(), branches.size());
-                      }
-                      int branchIndex = cc.tag().intValueExact();
-                      List<CekMachine.CekValue> fields = cc.fields();
-                      int nFields = fields.size();
-                      if (sp + nFields > fk.length) {
-                        int nextCap = fk.length;
-                        while (nextCap < sp + nFields) {
-                          nextCap <<= 1;
-                        }
-                        fk = java.util.Arrays.copyOf(fk, nextCap);
-                        fa = java.util.Arrays.copyOf(fa, nextCap);
-                        fb = java.util.Arrays.copyOf(fb, nextCap);
-                      }
-                      for (int i = nFields - 1; i >= 0; i--) {
-                        fk[sp] = CK_APP_VALUE;
-                        fa[sp] = fields.get(i);
-                        sp++;
-                      }
-                      curNode = bodies[branchIndex];
-                      curEnv = frame.env();
-                      computing = true;
-                    }
-                    default -> throw CekErrors.caseScrutinee(curVal.getClass().getSimpleName());
-                  }
-                }
-                case CK_CALL_ARG -> {
-                  CallFrame frame = (CallFrame) fa[top];
-                  frame.collected.add(curVal);
-                  if (frame.next >= frame.kids.length) {
-                    fa[top] = null;
-                    sp = top;
-                    int total = frame.collected.size();
-                    CekMachine.BuiltinArgs prefix;
-                    CekMachine.CekValue last;
-                    if (total == 1) {
-                      prefix = CekMachine.BuiltinArgs.EMPTY;
-                      last = frame.collected.get(0);
-                    } else {
-                      prefix = CekMachine.BuiltinArgs.of(frame.collected.subList(0, total - 1));
-                      last = frame.collected.get(total - 1);
-                    }
-                    curVal = CekErrors.callSaturated(frame.fn, prefix, last, cost, scratch);
-                  } else {
-                    curNode = frame.kids[frame.next++];
-                    curEnv = frame.env;
-                    computing = true;
-                  }
-                }
-                case CK_IF -> {
-                  IfFrame frame = (IfFrame) fa[top];
-                  fa[top] = null;
-                  sp = top;
-                  // The two delays and the constant builtin cost are charged before the
-                  // condition type check — the baseline's saturation order.
-                  cost.chargeGroup(program, groupTable, frame.delays());
-                  cost.addBuiltinCost(UplcAst.BuiltinFunction.IF_THEN_ELSE, List.of());
-                  boolean cond;
-                  if (curVal instanceof CekMachine.CekValue.Con(var c)
-                      && c instanceof UplcAst.Const.BoolValue(var b)) {
-                    cond = b;
-                  } else {
-                    throw CekErrors.ifCondMustBeBool();
-                  }
-                  curEnv = frame.env();
-                  curNode = cond ? frame.thenNode() : frame.elseNode();
-                  computing = true;
-                }
-                case CK_LET -> {
-                  LetFrame frame = (LetFrame) fa[top];
-                  fa[top] = null;
-                  sp = top;
-                  curEnv =
-                      frame.env() != null
-                          ? frame.env().extend(curVal)
-                          : new CekMachine.CekEnvironment(curVal, CekMachine.CekEnvironment.EMPTY);
-                  curNode = frame.body();
-                  computing = true;
-                }
-                default -> throw new IllegalStateException("Unexpected frame kind: " + kind);
-              }
+              CompiledRegion.noteHot(curNode);
+              cost.chargeGroup(program, groupTable, curNode.group & 0xFFFF);
+              curVal = new CekMachine.CekValue.NodeClosure(curNode.a, curEnv, false);
+              computing = false;
             }
           }
-        });
+          case CompiledProgram.OP_APPLY_N -> {
+            cost.chargeGroup(program, groupTable, curNode.group & 0xFFFF);
+            int n = curNode.kids.length;
+            if (sp + n > fk.length) {
+              int nextCap = fk.length;
+              while (nextCap < sp + n) {
+                nextCap <<= 1;
+              }
+              fk = java.util.Arrays.copyOf(fk, nextCap);
+              fa = java.util.Arrays.copyOf(fa, nextCap);
+              fb = java.util.Arrays.copyOf(fb, nextCap);
+            }
+            for (int i = n - 1; i >= 0; i--) {
+              fk[sp] = CK_APPLY_FUN;
+              fa[sp] = curEnv;
+              fb[sp] = curNode.kids[i];
+              sp++;
+            }
+            curNode = curNode.a;
+          }
+          case CompiledProgram.OP_CONST -> {
+            cost.chargeGroup(program, groupTable, curNode.group & 0xFFFF);
+            curVal = CekMachine.CekValue.Con.of((UplcAst.Const) curNode.k);
+            computing = false;
+          }
+          case CompiledProgram.OP_BUILTIN -> {
+            cost.chargeGroup(program, groupTable, curNode.group & 0xFFFF);
+            var fn = (UplcAst.BuiltinFunction) curNode.k;
+            curVal = new CekMachine.CekValue.BuiltinApp(fn, CekMachine.BuiltinArgs.EMPTY, 0);
+            computing = false;
+          }
+          case CompiledProgram.OP_DELAY -> {
+            if (curNode.jit instanceof CompiledRegion.Region region) {
+              // L3 region: see OP_LAMBDA above.
+              CekMachine.CekValue done =
+                  region.enter(cost, program, groupTable, curNode, curEnv, regionNext);
+              if (done != null) {
+                curVal = done;
+                computing = false;
+              } else {
+                curNode = (CompiledProgram.Node) regionNext[0];
+                curEnv = (CekMachine.CekEnvironment) regionNext[1];
+              }
+            } else {
+              CompiledRegion.noteHot(curNode);
+              cost.chargeGroup(program, groupTable, curNode.group & 0xFFFF);
+              curVal = new CekMachine.CekValue.NodeClosure(curNode.a, curEnv, true);
+              computing = false;
+            }
+          }
+          case CompiledProgram.OP_FORCE -> {
+            cost.chargeGroup(program, groupTable, curNode.group & 0xFFFF);
+            if (sp == fk.length) {
+              int nextCap = fk.length << 1;
+              fk = java.util.Arrays.copyOf(fk, nextCap);
+              fa = java.util.Arrays.copyOf(fa, nextCap);
+              fb = java.util.Arrays.copyOf(fb, nextCap);
+            }
+            fk[sp] = CK_FORCE;
+            sp++;
+            curNode = curNode.a;
+          }
+          case CompiledProgram.OP_ERROR -> {
+            cost.chargeGroup(program, groupTable, curNode.group & 0xFFFF);
+            throw CekErrors.errorTerm();
+          }
+          case CompiledProgram.OP_CONSTR -> {
+            cost.chargeGroup(program, groupTable, curNode.group & 0xFFFF);
+            var tag = (BigInteger) curNode.k;
+            if (curNode.kids.length == 0) {
+              curVal = new CekMachine.CekValue.ConstrApp(tag, List.of());
+              computing = false;
+            } else {
+              if (sp == fk.length) {
+                int nextCap = fk.length << 1;
+                fk = java.util.Arrays.copyOf(fk, nextCap);
+                fa = java.util.Arrays.copyOf(fa, nextCap);
+                fb = java.util.Arrays.copyOf(fb, nextCap);
+              }
+              fk[sp] = CK_CONSTR_ARG;
+              fa[sp] =
+                  new ConstrFrame(
+                      curEnv, tag, new ArrayList<>(curNode.kids.length), curNode.kids, 1);
+              sp++;
+              curNode = curNode.kids[0];
+            }
+          }
+          case CompiledProgram.OP_CASE -> {
+            cost.chargeGroup(program, groupTable, curNode.group & 0xFFFF);
+            if (sp == fk.length) {
+              int nextCap = fk.length << 1;
+              fk = java.util.Arrays.copyOf(fk, nextCap);
+              fa = java.util.Arrays.copyOf(fa, nextCap);
+              fb = java.util.Arrays.copyOf(fb, nextCap);
+            }
+            fk[sp] = CK_CASE;
+            @SuppressWarnings("unchecked")
+            var branches = (List<UplcAst.Term.Branch>) curNode.k;
+            fa[sp] = new CaseFrame(curEnv, branches, curNode.kids);
+            sp++;
+            curNode = curNode.a;
+          }
+          case CompiledProgram.OP_ARG_LEAF -> {
+            cost.chargeGroup(program, groupTable, curNode.group & 0xFFFF);
+            curVal = evalLeaf(curNode.a, curEnv);
+            computing = false;
+          }
+          case CompiledProgram.OP_FORCED_BUILTIN -> {
+            cost.chargeGroup(program, groupTable, curNode.group & 0xFFFF);
+            var fn = (UplcAst.BuiltinFunction) curNode.k;
+            curVal =
+                new CekMachine.CekValue.BuiltinApp(
+                    fn, CekMachine.BuiltinArgs.EMPTY, curNode.ix);
+            computing = false;
+          }
+          case CompiledProgram.OP_CALL_BUILTIN -> {
+            cost.chargeGroup(program, groupTable, curNode.group & 0xFFFF);
+            var fn = (UplcAst.BuiltinFunction) curNode.k;
+            if (sp == fk.length) {
+              int nextCap = fk.length << 1;
+              fk = java.util.Arrays.copyOf(fk, nextCap);
+              fa = java.util.Arrays.copyOf(fa, nextCap);
+              fb = java.util.Arrays.copyOf(fb, nextCap);
+            }
+            fk[sp] = CK_CALL_ARG;
+            fa[sp] = new CallFrame(fn, curEnv, curNode.kids);
+            sp++;
+            curNode = curNode.kids[0];
+          }
+          case CompiledProgram.OP_IF -> {
+            if (curNode.jit instanceof CompiledRegion.Region region) {
+              // L3 region: a leaf condition selects the branch; the region tail-calls it.
+              CekMachine.CekValue done =
+                  region.enter(cost, program, groupTable, curNode, curEnv, regionNext);
+              if (done != null) {
+                curVal = done;
+                computing = false;
+              } else {
+                curNode = (CompiledProgram.Node) regionNext[0];
+                curEnv = (CekMachine.CekEnvironment) regionNext[1];
+              }
+            } else {
+              CompiledRegion.noteHot(curNode);
+              cost.chargeGroup(program, groupTable, curNode.group & 0xFFFF);
+              if (sp == fk.length) {
+                int nextCap = fk.length << 1;
+                fk = java.util.Arrays.copyOf(fk, nextCap);
+                fa = java.util.Arrays.copyOf(fa, nextCap);
+                fb = java.util.Arrays.copyOf(fb, nextCap);
+              }
+              fk[sp] = CK_IF;
+              fa[sp] = new IfFrame(curNode.b, curNode.kids[0], curNode.ix, curEnv);
+              sp++;
+              curNode = curNode.a;
+            }
+          }
+          case CompiledProgram.OP_LET -> {
+            if (curNode.jit instanceof CompiledRegion.Region region) {
+              // L3 region: the chain extends the env inline, then either returns the leaf
+              // tail value or tail-calls the remaining body through regionNext.
+              CekMachine.CekValue done =
+                  region.enter(cost, program, groupTable, curNode, curEnv, regionNext);
+              if (done != null) {
+                curVal = done;
+                computing = false;
+              } else {
+                curNode = (CompiledProgram.Node) regionNext[0];
+                curEnv = (CekMachine.CekEnvironment) regionNext[1];
+              }
+            } else {
+              CompiledRegion.noteHot(curNode);
+              cost.chargeGroup(program, groupTable, curNode.group & 0xFFFF);
+              if (sp == fk.length) {
+                int nextCap = fk.length << 1;
+                fk = java.util.Arrays.copyOf(fk, nextCap);
+                fa = java.util.Arrays.copyOf(fa, nextCap);
+                fb = java.util.Arrays.copyOf(fb, nextCap);
+              }
+              fk[sp] = CK_LET;
+              fa[sp] = new LetFrame(curNode.a, curEnv);
+              sp++;
+              curNode = curNode.kids[0];
+            }
+          }
+          default -> throw new IllegalStateException("Unknown compiled op: " + curNode.op);
+        }
+      } else {
+        if (sp == 0) {
+          if (!argsPushed) {
+            // The validator traced to its function value: push one frame per constant
+            // argument (outermost last, as the term spine applies them) and resume.
+            argsPushed = true;
+            int k = argConsts.size();
+            if (sp + k > fk.length) {
+              int nextCap = fk.length;
+              while (nextCap < sp + k) {
+                nextCap <<= 1;
+              }
+              fk = java.util.Arrays.copyOf(fk, nextCap);
+              fa = java.util.Arrays.copyOf(fa, nextCap);
+              fb = java.util.Arrays.copyOf(fb, nextCap);
+            }
+            for (int i = k - 1; i >= 0; i--) {
+              fk[sp] = CK_APPLY_FUN;
+              fa[sp] = null;
+              fb[sp] =
+                  new CompiledProgram.Node(
+                      CompiledProgram.OP_CONST,
+                      0,
+                      null,
+                      null,
+                      null,
+                      argConsts.get(i),
+                      program.constGroup());
+              sp++;
+            }
+            continue;
+          }
+          CekErrors.checkHalt(curVal);
+          return curVal;
+        }
+        int top = sp - 1;
+        byte kind = fk[top];
+        switch (kind) {
+          case CK_APPLY_FUN -> {
+            CekMachine.CekEnvironment env = (CekMachine.CekEnvironment) fa[top];
+            CompiledProgram.Node arg = (CompiledProgram.Node) fb[top];
+            fk[top] = CK_APPLY_ARG;
+            fa[top] = curVal;
+            fb[top] = null;
+            curNode = arg;
+            curEnv = env;
+            computing = true;
+          }
+          case CK_APPLY_ARG, CK_APP_VALUE -> {
+            CekMachine.CekValue fun;
+            CekMachine.CekValue arg;
+            if (kind == CK_APPLY_ARG) {
+              fun = (CekMachine.CekValue) fa[top];
+              arg = curVal;
+            } else {
+              fun = curVal;
+              arg = (CekMachine.CekValue) fa[top];
+            }
+            fa[top] = null;
+            sp = top;
+            switch (fun) {
+              case CekMachine.CekValue.NodeClosure(
+                      var body,
+                      var closureEnv,
+                      boolean fromDelay) -> {
+                if (fromDelay) {
+                  throw CekErrors.cannotApplyDelayed();
+                }
+                curEnv =
+                    closureEnv != null
+                        ? closureEnv.extend(arg)
+                        : new CekMachine.CekEnvironment(arg, CekMachine.CekEnvironment.EMPTY);
+                curNode = body;
+                computing = true;
+              }
+              case CekMachine.CekValue.Delayed ignored ->
+                  throw CekErrors.cannotApplyType("Delayed");
+              case CekMachine.CekValue.BuiltinApp app -> {
+                var builtin = app.builtin();
+                var args = (CekMachine.BuiltinArgs) app.args();
+                var f = app.forces();
+                int reqForces = CekMachine.requiredForceCount(builtin);
+                if (f != reqForces) {
+                  throw CekErrors.applyBuiltinForces(builtin.name(), reqForces, f);
+                }
+                if (args.size() + 1 != builtin.arity()) {
+                  curVal = new CekMachine.CekValue.BuiltinApp(builtin, args.append(arg), f);
+                } else {
+                  curVal = CekErrors.callSaturated(builtin, args, arg, cost, scratch);
+                }
+              }
+              default -> throw CekErrors.cannotApplyType(fun.getClass().getSimpleName());
+            }
+          }
+          case CK_FORCE -> {
+            sp = top;
+            switch (curVal) {
+              case CekMachine.CekValue.NodeClosure(
+                      var body,
+                      var closureEnv,
+                      boolean fromDelay) -> {
+                if (!fromDelay) {
+                  throw CekErrors.cannotForceLambda();
+                }
+                curNode = body;
+                curEnv = closureEnv;
+                computing = true;
+              }
+              case CekMachine.CekValue.Delayed ignored ->
+                  throw CekErrors.cannotForceType("Delayed");
+              case CekMachine.CekValue.BuiltinApp(var b, var a, var f) -> {
+                int req = CekMachine.requiredForceCount(b);
+                if (f >= req || !a.isEmpty()) {
+                  throw CekErrors.cannotForceBuiltin(b.name(), req, f, a.size());
+                }
+                curVal = new CekMachine.CekValue.BuiltinApp(b, a, f + 1);
+              }
+              default -> throw CekErrors.cannotForceType(curVal.getClass().getSimpleName());
+            }
+          }
+          case CK_CONSTR_ARG -> {
+            ConstrFrame frame = (ConstrFrame) fa[top];
+            frame.collected().add(curVal);
+            if (frame.next() >= frame.kids().length) {
+              fa[top] = null;
+              sp = top;
+              curVal = new CekMachine.CekValue.ConstrApp(frame.tag(), frame.collected());
+            } else {
+              fa[top] = frame.next(frame.next() + 1);
+              curNode = frame.kids()[frame.next()];
+              curEnv = frame.env();
+              computing = true;
+            }
+          }
+          case CK_CASE -> {
+            CaseFrame frame = (CaseFrame) fa[top];
+            fa[top] = null;
+            sp = top;
+            List<UplcAst.Term.Branch> branches = frame.branches();
+            CompiledProgram.Node[] bodies = frame.bodies();
+            switch (curVal) {
+              case CekMachine.CekValue.ConstrApp(var tag, var args) -> {
+                int branchIndex = findBranch(branches, tag);
+                if (branchIndex < 0) {
+                  throw CekErrors.caseNoBranch(tag);
+                }
+                int nArgs = args.size();
+                if (sp + nArgs > fk.length) {
+                  int nextCap = fk.length;
+                  while (nextCap < sp + nArgs) {
+                    nextCap <<= 1;
+                  }
+                  fk = java.util.Arrays.copyOf(fk, nextCap);
+                  fa = java.util.Arrays.copyOf(fa, nextCap);
+                  fb = java.util.Arrays.copyOf(fb, nextCap);
+                }
+                for (int i = nArgs - 1; i >= 0; i--) {
+                  fk[sp] = CK_APP_VALUE;
+                  fa[sp] = args.get(i);
+                  sp++;
+                }
+                curNode = bodies[branchIndex];
+                curEnv = frame.env();
+                computing = true;
+              }
+              case CekMachine.CekValue.Con(var c) -> {
+                if (!CekErrors.caseOnConstantsAvailable(cost)) {
+                  throw CekErrors.caseConstUnsupported();
+                }
+                CekErrors.ConstCase cc =
+                    CekErrors.reflectConstForCase(
+                        c, CekErrors.caseOnDataAvailable(parameters));
+                if (cc == null) {
+                  throw CekErrors.caseScrutinee(curVal.getClass().getSimpleName());
+                }
+                if (cc.maxCtors() >= 0 && branches.size() > cc.maxCtors()) {
+                  throw CekErrors.caseBranchCount(branches.size(), cc.maxCtors());
+                }
+                if (cc.tag().signum() < 0
+                    || cc.tag().compareTo(BigInteger.valueOf(branches.size())) >= 0) {
+                  throw CekErrors.caseTagOutOfRange(cc.tag(), branches.size());
+                }
+                int branchIndex = cc.tag().intValueExact();
+                List<CekMachine.CekValue> fields = cc.fields();
+                int nFields = fields.size();
+                if (sp + nFields > fk.length) {
+                  int nextCap = fk.length;
+                  while (nextCap < sp + nFields) {
+                    nextCap <<= 1;
+                  }
+                  fk = java.util.Arrays.copyOf(fk, nextCap);
+                  fa = java.util.Arrays.copyOf(fa, nextCap);
+                  fb = java.util.Arrays.copyOf(fb, nextCap);
+                }
+                for (int i = nFields - 1; i >= 0; i--) {
+                  fk[sp] = CK_APP_VALUE;
+                  fa[sp] = fields.get(i);
+                  sp++;
+                }
+                curNode = bodies[branchIndex];
+                curEnv = frame.env();
+                computing = true;
+              }
+              default -> throw CekErrors.caseScrutinee(curVal.getClass().getSimpleName());
+            }
+          }
+          case CK_CALL_ARG -> {
+            CallFrame frame = (CallFrame) fa[top];
+            frame.collected.add(curVal);
+            if (frame.next >= frame.kids.length) {
+              fa[top] = null;
+              sp = top;
+              int total = frame.collected.size();
+              CekMachine.BuiltinArgs prefix;
+              CekMachine.CekValue last;
+              if (total == 1) {
+                prefix = CekMachine.BuiltinArgs.EMPTY;
+                last = frame.collected.get(0);
+              } else {
+                prefix = CekMachine.BuiltinArgs.of(frame.collected.subList(0, total - 1));
+                last = frame.collected.get(total - 1);
+              }
+              curVal = CekErrors.callSaturated(frame.fn, prefix, last, cost, scratch);
+            } else {
+              curNode = frame.kids[frame.next++];
+              curEnv = frame.env;
+              computing = true;
+            }
+          }
+          case CK_IF -> {
+            IfFrame frame = (IfFrame) fa[top];
+            fa[top] = null;
+            sp = top;
+            // The two delays and the constant builtin cost are charged before the
+            // condition type check — the baseline's saturation order.
+            cost.chargeGroup(program, groupTable, frame.delays());
+            cost.addBuiltinCost(UplcAst.BuiltinFunction.IF_THEN_ELSE, List.of());
+            boolean cond;
+            if (curVal instanceof CekMachine.CekValue.Con(var c)
+                && c instanceof UplcAst.Const.BoolValue(var b)) {
+              cond = b;
+            } else {
+              throw CekErrors.ifCondMustBeBool();
+            }
+            curEnv = frame.env();
+            curNode = cond ? frame.thenNode() : frame.elseNode();
+            computing = true;
+          }
+          case CK_LET -> {
+            LetFrame frame = (LetFrame) fa[top];
+            fa[top] = null;
+            sp = top;
+            curEnv =
+                frame.env() != null
+                    ? frame.env().extend(curVal)
+                    : new CekMachine.CekEnvironment(curVal, CekMachine.CekEnvironment.EMPTY);
+            curNode = frame.body();
+            computing = true;
+          }
+          default -> throw new IllegalStateException("Unexpected frame kind: " + kind);
+        }
+      }
+    }
   }
 
   /** Evaluate a leaf node inline (ARG_LEAF): charge already taken by the caller. */

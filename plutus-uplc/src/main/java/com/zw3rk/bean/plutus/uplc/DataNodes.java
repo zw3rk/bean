@@ -135,6 +135,9 @@ final class DataNodes {
       throw new CekMachine.CekException(
           "dataSize: Data nesting exceeds " + BuiltinCbor.MAX_DATA_DEPTH);
     }
+    if (depth == DeepStack.DEEP_HOP_DEPTH && !DeepStack.onDeepStackThread()) {
+      return DeepStack.run("uplc-deep-data", () -> nodeSize(d, depth));
+    }
     long total = 4;
     for (UplcAst.Const c : spine(d.children().elements())) {
       if (c instanceof UplcAst.Const.ProtoPair(var k, var v)) {
@@ -165,6 +168,9 @@ final class DataNodes {
     if (depth > BuiltinCbor.MAX_DATA_DEPTH) {
       throw new CekMachine.CekException(
           "dataNodeCount: Data nesting exceeds " + BuiltinCbor.MAX_DATA_DEPTH);
+    }
+    if (depth == DeepStack.DEEP_HOP_DEPTH && !DeepStack.onDeepStackThread()) {
+      return DeepStack.run("uplc-deep-data", () -> nodeCountOf(d, depth));
     }
     long total = 1;
     for (UplcAst.Const c : spine(d.children().elements())) {
@@ -197,6 +203,9 @@ final class DataNodes {
     if (depth > BuiltinCbor.MAX_DATA_DEPTH) {
       throw new CekMachine.CekException(
           "equalsData: Data nesting exceeds " + BuiltinCbor.MAX_DATA_DEPTH);
+    }
+    if (depth == DeepStack.DEEP_HOP_DEPTH && !DeepStack.onDeepStackThread()) {
+      return DeepStack.run("uplc-deep-data", () -> equalAt(a, b, depth));
     }
     if (encodeOk(a, depth) && encodeOk(b, depth)) {
       return BuiltinCbor.dataEqualsOnePass(a.cbor(), b.cbor());
@@ -248,6 +257,10 @@ final class DataNodes {
       UplcAst.Const.DataValue a, UplcAst.Const.DataValue b, long[] budget, int depth) {
     if (a == b) {
       return true;
+    }
+    // Hop before the budget decrement so the deep-side re-entry spends it exactly once.
+    if (depth == DeepStack.DEEP_HOP_DEPTH && !DeepStack.onDeepStackThread()) {
+      return DeepStack.run("uplc-deep-data", () -> boundedAt(a, b, budget, depth));
     }
     if (--budget[0] < 0 || depth > BuiltinCbor.MAX_DATA_DEPTH) {
       throw new BudgetSpent();
