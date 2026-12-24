@@ -416,18 +416,20 @@ public final class UplcFlatDecoder {
     String versionOutOfRange;
 
     /** The version components as written, unsaturated; {@link #versionText} renders them. */
-    BigInteger[] versionParts;
+    BigInteger versionMajor;
+    BigInteger versionMinor;
+    BigInteger versionPatch;
 
     /**
      * The version as written, for messages: built on demand (the error path only) and bounded, see
      * {@link UplcFlatDecoder#renderComponent}.
      */
     String versionText() {
-      return renderComponent(versionParts[0])
+      return renderComponent(versionMajor)
           + "."
-          + renderComponent(versionParts[1])
+          + renderComponent(versionMinor)
           + "."
-          + renderComponent(versionParts[2]);
+          + renderComponent(versionPatch);
     }
 
     /** Non-null when a de Bruijn index did not fit an {@code int}: the first such index. */
@@ -800,7 +802,9 @@ public final class UplcFlatDecoder {
     BigInteger major = r.readNatural();
     BigInteger minor = r.readNatural();
     BigInteger patch = r.readNatural();
-    r.versionParts = new BigInteger[] {major, minor, patch};
+    r.versionMajor = major;
+    r.versionMinor = minor;
+    r.versionPatch = patch;
     return new UplcAst.Version(
         versionComponent(r, "major", major),
         versionComponent(r, "minor", minor),
