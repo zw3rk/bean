@@ -117,6 +117,12 @@ public final class GenesisParamInputs {
     if (nodeConfig == null) {
       return read(shelleyGenesisFile, defaultName);
     }
+    if (NodeConfigFile.DIJKSTRA_GENESIS_HASH.equals(hashKey)) {
+      // cardano-config 5: Protocol.DijkstraGenesisFile (format 4 Testing location accepted).
+      return new String(
+          nodeConfig.readDijkstraGenesisBytes(defaultName, shelleyGenesisFile),
+          java.nio.charset.StandardCharsets.UTF_8);
+    }
     return new String(
         nodeConfig.readGenesisBytes(fileKey, defaultName, shelleyGenesisFile, hashKey),
         java.nio.charset.StandardCharsets.UTF_8);

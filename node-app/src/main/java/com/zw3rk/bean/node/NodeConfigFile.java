@@ -51,6 +51,12 @@ import java.util.function.Function;
  */
 public record NodeConfigFile(State state, String source, Map<?, ?> keys, String problem) {
 
+  private static final System.Logger LOG = System.getLogger(NodeConfigFile.class.getName());
+
+  /** Logged once when a format-4 ({@code Testing}) Dijkstra genesis location is used. */
+  private static final java.util.concurrent.atomic.AtomicBoolean LEGACY_LOCATION_WARNED =
+      new java.util.concurrent.atomic.AtomicBoolean();
+
   /** {@code -Dcardano.bean.nodeConfig=<file>}: the node configuration to read. */
   public static final String PROPERTY = "cardano.bean.nodeConfig";
 
@@ -167,6 +173,89 @@ public record NodeConfigFile(State state, String source, Map<?, ?> keys, String 
   }
 
   /**
+   * The {@code cardano-config} format version of this document (top-level {@code "Version"}), or
+   * {@code -1} when absent or not a number. cardano-node 12.0.0 ships format 5 ({@code #6819}):
+   * the Dijkstra genesis keys live under {@code Configuration.Protocol}; format 4 put them under
+   * {@code Configuration.Testing}. Bean accepts both (see {@link #dijkstraGenesisFileValue()}).
+   */
+  public int formatVersion() {
+    Object v = keys.get("Version");
+    if (v instanceof Number n) {
+      return n.intValue();
+    }
+    return -1;
+  }
+
+  /**
+   * The trimmed non-blank string value of {@code key} under {@code Configuration.<section>}
+   * (e.g. {@code Protocol} or {@code Testing}), or empty when the document has no such nested
+   * object or the value is absent/null/blank/not a string.
+   */
+  public Optional<String> sectionTextValue(String section, String key) {
+    Object configuration = keys.get("Configuration");
+    if (!(configuration instanceof Map<?, ?> sections)) {
+      return Optional.empty();
+    }
+    Object sec = sections.get(section);
+    if (!(sec instanceof Map<?, ?> entries)) {
+      return Optional.empty();
+    }
+    Object v = entries.get(key);
+    if (!(v instanceof String str) || str.isBlank()) {
+      return Optional.empty();
+    }
+    return Optional.of(str.trim());
+  }
+
+  /**
+   * The document's {@code DijkstraGenesisFile} wherever this format puts it, in precedence order:
+   * format 5 {@code Configuration.Protocol} first, then the format-4 {@code Configuration.Testing}
+   * location (deprecated — logged once, still honoured, matching cardano-config 5's in-memory
+   * migration of older documents in cardano-node 12.0.0 {@code #6821}), then a top-level key
+   * (bean's flat synthetic configs).
+   */
+  public Optional<String> dijkstraGenesisFileValue() {
+    Optional<String> v5 = sectionTextValue("Protocol", DIJKSTRA_GENESIS_FILE);
+    if (v5.isPresent()) {
+      return v5;
+    }
+    Optional<String> v4 = sectionTextValue("Testing", DIJKSTRA_GENESIS_FILE);
+    if (v4.isPresent()) {
+      warnLegacyDijkstraLocation();
+      return v4;
+    }
+    return textValue(DIJKSTRA_GENESIS_FILE);
+  }
+
+  /**
+   * The document's {@code DijkstraGenesisHash} with the same precedence as {@link
+   * #dijkstraGenesisFileValue()}: {@code Protocol} (format 5), then {@code Testing} (format 4,
+   * deprecated), then top-level. The two keys are read independently, so a document that splits
+   * them across sections resolves each from the highest-precedence location that carries it.
+   */
+  public Optional<String> dijkstraGenesisHashValue() {
+    Optional<String> v5 = sectionTextValue("Protocol", DIJKSTRA_GENESIS_HASH);
+    if (v5.isPresent()) {
+      return v5;
+    }
+    Optional<String> v4 = sectionTextValue("Testing", DIJKSTRA_GENESIS_HASH);
+    if (v4.isPresent()) {
+      warnLegacyDijkstraLocation();
+      return v4;
+    }
+    return textValue(DIJKSTRA_GENESIS_HASH);
+  }
+
+  private static void warnLegacyDijkstraLocation() {
+    if (LEGACY_LOCATION_WARNED.compareAndSet(false, true)) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "node config: DijkstraGenesisFile/Hash read from Configuration.Testing (cardano-config "
+              + "format 4, deprecated in 12.0.0); move them to Configuration.Protocol (format 5)");
+    }
+  }
+
+  /**
    * The directory holding this config document (the parent of {@link #source}), or null when the
    * document was never read from a file. Custom {@code *GenesisFile} names resolve against this
    * directory unless absolute.
@@ -213,6 +302,92 @@ public record NodeConfigFile(State state, String source, Map<?, ?> keys, String 
       return null;
     }
     return shelleyGenesisFile.resolveSibling(defaultName);
+  }
+
+  /**
+   * Resolve the Dijkstra genesis file with the format-5/4 precedence of {@link
+   * #dijkstraGenesisFileValue()}: a configured value resolves relative to this document's
+   * directory (or the shelley genesis' directory) unless absolute; otherwise the {@code
+   * defaultName} sibling of {@code shelleyGenesisFile}.
+   */
+  public Path resolveDijkstraGenesisFile(String defaultName, Path shelleyGenesisFile) {
+    Optional<String> configured = dijkstraGenesisFileValue();
+    if (configured.isPresent()) {
+      Path named = Path.of(configured.get());
+      if (named.isAbsolute()) {
+        return named;
+      }
+      Path dir = configDir();
+      if (dir != null) {
+        return dir.resolve(named);
+      }
+      if (shelleyGenesisFile != null) {
+        Path base = shelleyGenesisFile.toAbsolutePath().getParent();
+        if (base != null) {
+          return base.resolve(named);
+        }
+      }
+      return named;
+    }
+    if (shelleyGenesisFile == null) {
+      return null;
+    }
+    return shelleyGenesisFile.resolveSibling(defaultName);
+  }
+
+  /**
+   * Fail closed when this document declares a {@code DijkstraGenesisHash} (in whichever section
+   * the format uses — {@link #dijkstraGenesisHashValue()}) that is not the Blake2b-256 of {@code
+   * rawBytes}. Absent declarations pass silently, as {@link #verifyGenesisHash} does.
+   */
+  public void verifyDijkstraGenesisHash(byte[] rawBytes, String fileLabel) {
+    if (!loaded() || rawBytes == null) {
+      return;
+    }
+    Optional<String> declared = dijkstraGenesisHashValue();
+    if (declared.isEmpty()) {
+      return;
+    }
+    String actual = HexFormat.of().formatHex(Blake2b.hash256(rawBytes));
+    if (!declared.get().equalsIgnoreCase(actual)) {
+      throw new GenesisHashMismatchException(
+          "genesis hash mismatch for "
+              + fileLabel
+              + ": config.json declares "
+              + DIJKSTRA_GENESIS_HASH
+              + " "
+              + declared.get()
+              + " but the file's Blake2b-256 is "
+              + actual
+              + " — refusing to follow a different genesis than the operator pinned");
+    }
+  }
+
+  /**
+   * Read the Dijkstra genesis file's raw bytes through the format-5/4 resolution above, failing
+   * closed on a declared hash mismatch.
+   *
+   * @throws IOException when no source resolves or the file cannot be read
+   * @throws GenesisHashMismatchException when the declared hash mismatches
+   */
+  public byte[] readDijkstraGenesisBytes(String defaultName, Path shelleyGenesisFile)
+      throws IOException {
+    boolean configured = dijkstraGenesisFileValue().isPresent();
+    Path file;
+    try {
+      file = resolveDijkstraGenesisFile(defaultName, shelleyGenesisFile);
+    } catch (RuntimeException e) {
+      throw new IOException(DIJKSTRA_GENESIS_FILE + " is not a valid path: " + e.getMessage(), e);
+    }
+    if (file == null || !Files.isReadable(file)) {
+      if (!configured) {
+        throw new IOException(defaultName + " is missing beside the shelley genesis");
+      }
+      throw new IOException(DIJKSTRA_GENESIS_FILE + " names " + file + " which is not readable");
+    }
+    byte[] bytes = Files.readAllBytes(file);
+    verifyDijkstraGenesisHash(bytes, file.toString());
+    return bytes;
   }
 
   /**
