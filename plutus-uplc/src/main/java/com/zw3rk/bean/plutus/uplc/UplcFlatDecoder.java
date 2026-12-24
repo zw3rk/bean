@@ -378,8 +378,22 @@ public final class UplcFlatDecoder {
 
   private static final class FlatReader {
     final byte[] buf;
-    int bytePos;
-    int bitPos; // 0-7
+
+    /**
+     * 64-bit bit accumulator: {@link #acc} holds the next {@link #accBits} unconsumed stream bits
+     * (big-endian, low bits last), refilled a byte at a time from {@code buf[next..]}. A refill
+     * only happens with {@code accBits < 8}, so the shift never overflows the long. The logical
+     * cursor is {@code next * 8 - accBits} bits consumed; the stream is byte-aligned iff {@code
+     * accBits % 8 == 0}. Aligned raw-byte reads (byte-string chunks) flush the accumulator and
+     * resume from a byte position — see {@link #alignedBytePosAndFlush} / {@link #resumeAtByte}.
+     */
+    long acc;
+
+    int accBits;
+
+    /** Next index into {@link #buf} not yet loaded into {@link #acc}. */
+    int next;
+
     int termDepth; // current term-nesting depth (U-1 guard)
 
     /**
@@ -509,98 +523,107 @@ public final class UplcFlatDecoder {
       termDepth--;
     }
 
-    int readBit() {
-      if (bytePos >= buf.length) throw new IllegalArgumentException("flat: unexpected end");
-      int bit = (buf[bytePos] >> (7 - bitPos)) & 1;
-      bitPos++;
-      if (bitPos >= 8) {
-        bitPos = 0;
-        bytePos++;
+    /** Load one more byte into the accumulator; fails exactly where the stream ends. */
+    private void fillByte() {
+      if (next >= buf.length) throw new IllegalArgumentException("flat: unexpected end");
+      acc = (acc << 8) | (buf[next++] & 0xFFL);
+      accBits += 8;
+    }
+
+    /** Ensure at least {@code n} bits are buffered (callers keep {@code n <= 8}). */
+    private void ensureBits(int n) {
+      while (accBits < n) {
+        fillByte();
       }
+    }
+
+    int readBit() {
+      if (accBits == 0) {
+        fillByte();
+      }
+      int bit = (int) (acc >>> (accBits - 1)) & 1;
+      accBits--;
       return bit;
     }
 
     /**
-     * P-FLAT: read an n-bit big-endian integer. Multi-bit extraction that is bit-exact with the old
+     * P-FLAT: read an n-bit big-endian integer from the accumulator head. Bit-exact with the
      * bit-by-bit loop (same values, same {@code IllegalArgumentException("flat: unexpected end")}
-     * on the same truncation boundary): each step consumes up to the rest of the current byte, so
-     * an 8-bit read is at most two shifts instead of eight method calls.
+     * on the same truncation boundary — the fill fails before any bit of an over-long field is
+     * consumed, but a failed decode aborts the whole program either way, so the cursor position
+     * after the throw is unobservable). Reads above 8 bits assemble byte-sized pieces.
      */
     int readBits(int n) {
-      int v = 0;
-      int remaining = n;
-      while (remaining > 0) {
-        if (bytePos >= buf.length) throw new IllegalArgumentException("flat: unexpected end");
-        int avail = 8 - bitPos;
-        int take = Math.min(avail, remaining);
-        int bits = ((buf[bytePos] & 0xFF) >> (avail - take)) & ((1 << take) - 1);
-        v = (v << take) | bits;
-        bitPos += take;
-        if (bitPos >= 8) {
-          bitPos = 0;
-          bytePos++;
+      if (n > 8) {
+        int v = 0;
+        while (n > 0) {
+          int take = Math.min(8, n);
+          v = (v << take) | readBits(take);
+          n -= take;
         }
-        remaining -= take;
+        return v;
       }
+      ensureBits(n);
+      int v = (int) (acc >>> (accBits - n)) & ((1 << n) - 1);
+      accBits -= n;
       return v;
     }
 
     /** Whether {@code n} more bits are available from the current cursor. */
     boolean hasBits(int n) {
-      return ((long) (buf.length - bytePos)) * 8 - bitPos >= n;
+      return accBits + ((long) (buf.length - next) << 3) >= n;
+    }
+
+    /** Whether the logical cursor sits on a byte boundary. */
+    boolean atByteBoundary() {
+      return (accBits & 7) == 0;
     }
 
     /**
-     * Read a 4-bit big-endian field (term and constant-type tags): one byte access when the field
-     * lies within the current byte, two when it straddles the boundary, falling back to {@link
-     * #readBits(int)} only at the stream end. Bit-exact with {@code readBits(4)} — same values,
-     * same {@code IllegalArgumentException("flat: unexpected end")} on the same truncation
-     * boundary.
+     * The logical byte position at a byte boundary, flushing the accumulator so aligned
+     * raw-byte reads can drive a plain byte cursor from there.
+     */
+    int alignedBytePosAndFlush() {
+      int pos = next - (accBits >>> 3);
+      acc = 0;
+      accBits = 0;
+      next = pos;
+      return pos;
+    }
+
+    /** Resume bit reading at a byte position (after aligned raw-byte reads). */
+    void resumeAtByte(int pos) {
+      acc = 0;
+      accBits = 0;
+      next = pos;
+    }
+
+    /**
+     * Read a 4-bit big-endian field (term and constant-type tags) from the accumulator head.
+     * Bit-exact with {@code readBits(4)} — same values, same {@code
+     * IllegalArgumentException("flat: unexpected end")} on the same truncation boundary.
      */
     int readTag4() {
-      if (hasBits(4)) {
-        if (bitPos <= 4) {
-          int v = ((buf[bytePos] & 0xFF) >>> (4 - bitPos)) & 0xF;
-          bitPos += 4;
-          if (bitPos == 8) {
-            bitPos = 0;
-            bytePos++;
-          }
-          return v;
-        }
-        if (bytePos + 1 < buf.length) {
-          int avail = 8 - bitPos;
-          int need = 4 - avail;
-          int v =
-              ((buf[bytePos] & ((1 << avail) - 1)) << need)
-                  | ((buf[bytePos + 1] & 0xFF) >>> (8 - need));
-          bytePos++;
-          bitPos = need;
-          return v;
-        }
+      if (accBits < 4) {
+        ensureBits(4);
       }
-      return readBits(4);
+      int v = (int) (acc >>> (accBits - 4)) & 0xF;
+      accBits -= 4;
+      return v;
     }
 
     /**
-     * Read 8 bits MSB-first: a single byte access when aligned, two shifted accesses when
-     * straddling a boundary, falling back to {@code (readBit() ? 0x80 : 0) | readBits(7)} only when
-     * fewer than 8 bits remain. Bit-exact with the {@code readBit() + readBits(7)} sequence it
-     * replaces — same value, and the fallback throws the exact same exception at the exact same
-     * bit.
+     * Read 8 bits MSB-first from the accumulator head. Bit-exact with the {@code readBit() +
+     * readBits(7)} sequence — same value, and the fill throws the exact same exception at the
+     * exact same truncation boundary.
      */
     int readByte8() {
-      if (hasBits(8)) {
-        if (bitPos == 0) {
-          return buf[bytePos++] & 0xFF;
-        }
-        if (bytePos + 1 < buf.length) {
-          int b0 = buf[bytePos++] & 0xFF;
-          int b1 = buf[bytePos] & 0xFF;
-          return ((b0 << bitPos) | (b1 >>> (8 - bitPos))) & 0xFF;
-        }
+      if (accBits < 8) {
+        ensureBits(8);
       }
-      return (readBit() == 1 ? 0x80 : 0) | readBits(7);
+      int v = (int) (acc >>> (accBits - 8)) & 0xFF;
+      accBits -= 8;
+      return v;
     }
 
     /**
@@ -786,12 +809,13 @@ public final class UplcFlatDecoder {
      */
     void requireEndAfterFiller() {
       readFiller();
-      if (bitPos != 0) {
+      if (!atByteBoundary()) {
         throw new IllegalArgumentException("flat: filler does not end on a byte boundary");
       }
-      if (bytePos != buf.length) {
+      int pos = next - (accBits >>> 3);
+      if (pos != buf.length) {
         throw new IllegalArgumentException(
-            "flat: " + (buf.length - bytePos) + " trailing byte(s) after program");
+            "flat: " + (buf.length - pos) + " trailing byte(s) after program");
       }
     }
   }
@@ -1620,31 +1644,36 @@ public final class UplcFlatDecoder {
     // P-FLAT: the pre-alignment is a real filler (dByteString = dFiller >> dByteString_), and the
     // chunks must then start on a byte boundary (Decoder/Prim.hs getChunksInfo: "usedBits /= 0").
     r.readFiller();
-    if (r.bitPos != 0) {
+    if (!r.atByteBoundary()) {
       throw new IllegalArgumentException("flat: byte string does not start on a byte boundary");
     }
+    // Aligned raw-byte section: flush the accumulator, drive a local byte cursor, and resume
+    // bit reading just past the terminating zero-length block on every successful return.
+    int pos = r.alignedBytePosAndFlush();
     // Fast paths: an empty string allocates nothing but the result, and a single-chunk string is
     // sliced out directly — the ByteArrayOutputStream is only for genuinely chunked values.
-    if (r.bytePos >= r.buf.length) {
+    if (pos >= r.buf.length) {
       throw new IllegalArgumentException("flat: truncated byte-string block length");
     }
-    int firstLen = r.buf[r.bytePos++] & 0xFF;
+    int firstLen = r.buf[pos++] & 0xFF;
     if (firstLen == 0) {
+      r.resumeAtByte(pos);
       if (PROFILE) {
         UplcProfile.chunkPath(0, 0);
       }
       return EMPTY_BYTES;
     }
-    if (r.bytePos + firstLen > r.buf.length) {
+    if (pos + firstLen > r.buf.length) {
       throw new IllegalArgumentException("flat: truncated byte-string chunk");
     }
-    int firstStart = r.bytePos;
-    r.bytePos += firstLen;
-    if (r.bytePos >= r.buf.length) {
+    int firstStart = pos;
+    pos += firstLen;
+    if (pos >= r.buf.length) {
       throw new IllegalArgumentException("flat: truncated byte-string block length");
     }
-    int secondLen = r.buf[r.bytePos++] & 0xFF;
+    int secondLen = r.buf[pos++] & 0xFF;
     if (secondLen == 0) {
+      r.resumeAtByte(pos);
       if (PROFILE) {
         UplcProfile.chunkPath(1, firstLen);
       }
@@ -1652,7 +1681,7 @@ public final class UplcFlatDecoder {
     }
     // Two-pass exact-size multi-chunk decode: scan the chunk lengths first (validating bounds as
     // the stream would), then copy each chunk once into a single exact array — no growable buffer.
-    int scanPos = r.bytePos;
+    int scanPos = pos;
     int len = secondLen;
     int total = firstLen;
     while (len != 0) {
@@ -1675,7 +1704,7 @@ public final class UplcFlatDecoder {
     byte[] out = new byte[total];
     System.arraycopy(r.buf, firstStart, out, 0, firstLen);
     int dst = firstLen;
-    int copyPos = r.bytePos;
+    int copyPos = pos;
     len = secondLen;
     while (len != 0) {
       System.arraycopy(r.buf, copyPos, out, dst, len);
@@ -1683,7 +1712,7 @@ public final class UplcFlatDecoder {
       dst += len;
       len = r.buf[copyPos++] & 0xFF;
     }
-    r.bytePos = scanPos;
+    r.resumeAtByte(scanPos);
     if (PROFILE) {
       UplcProfile.chunkPath(2, total);
     }

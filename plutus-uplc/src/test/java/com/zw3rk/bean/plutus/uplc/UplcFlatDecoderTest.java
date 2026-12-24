@@ -301,8 +301,8 @@ class UplcFlatDecoderTest {
     final java.lang.reflect.Method readBits;
     final java.lang.reflect.Method readBit;
     final java.lang.reflect.Method readFiller;
-    final java.lang.reflect.Field bytePos;
-    final java.lang.reflect.Field bitPos;
+    final java.lang.reflect.Field next;
+    final java.lang.reflect.Field accBits;
 
     Bits() throws Exception {
       Class<?> flatReader =
@@ -312,21 +312,22 @@ class UplcFlatDecoderTest {
       readBits = flatReader.getDeclaredMethod("readBits", int.class);
       readBit = flatReader.getDeclaredMethod("readBit");
       readFiller = flatReader.getDeclaredMethod("readFiller");
-      bytePos = flatReader.getDeclaredField("bytePos");
-      bitPos = flatReader.getDeclaredField("bitPos");
+      next = flatReader.getDeclaredField("next");
+      accBits = flatReader.getDeclaredField("accBits");
       readBits.setAccessible(true);
       readBit.setAccessible(true);
       readFiller.setAccessible(true);
-      bytePos.setAccessible(true);
-      bitPos.setAccessible(true);
+      next.setAccessible(true);
+      accBits.setAccessible(true);
     }
 
     Object reader(byte[] buf) throws Exception {
       return ctor.newInstance((Object) buf);
     }
 
+    /** Logical cursor in bits: bytes loaded into the accumulator minus bits still buffered. */
     int pos(Object r) throws Exception {
-      return bytePos.getInt(r) * 8 + bitPos.getInt(r);
+      return next.getInt(r) * 8 - accBits.getInt(r);
     }
   }
 
