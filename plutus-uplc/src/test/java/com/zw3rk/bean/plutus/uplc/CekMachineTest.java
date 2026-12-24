@@ -446,4 +446,33 @@ class CekMachineTest {
         CostModel.BudgetExhausted.class,
         () -> CekMachine.evaluateWithinBudget(term, new ExBudget(cost.cpu(), cost.memory() - 1)));
   }
+
+  @Test
+  @DisplayName("deep de Bruijn lookup crosses the tail4 skip link (indices 5..9 and out of bounds)")
+  void deepDeBruijnLookup() {
+    // Nine nested lambdas applied to 1..9 (outermost first), so var(k) in the body must
+    // resolve to the k-th innermost argument: indices >= 5 exercise lookupVar's tail4 hops,
+    // index 4 the inline case, and 10 is unbound.
+    java.util.function.IntFunction<UplcAst.Term> nested =
+        idx -> {
+          UplcAst.Term body = var(idx);
+          for (int i = 9; i >= 1; i--) {
+            body = lam("x" + i, body);
+          }
+          UplcAst.Term t = body;
+          for (int i = 1; i <= 9; i++) {
+            t = app(t, conInt(i));
+          }
+          return t;
+        };
+    for (int idx : new int[] {1, 4, 5, 8, 9}) {
+      var value = evaluate(nested.apply(idx));
+      assertEquals(
+          BigInteger.valueOf(idx),
+          ((UplcAst.Const.IntegerValue) ((CekMachine.CekValue.Con) value).value()).value(),
+          "var(" + idx + ")");
+    }
+    assertThrows(CekMachine.CekException.class, () -> evaluate(nested.apply(10)));
+    assertThrows(CekMachine.CekException.class, () -> evaluate(nested.apply(0)));
+  }
 }

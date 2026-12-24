@@ -533,6 +533,14 @@ public final class CekMachine {
     private final CekEnvironment jump;
     private final int depth;
 
+    /**
+     * Skip link to the ancestor four cells up ({@code null} when {@code depth < 5}). Derived
+     * purely from {@link #tail} at construction, so it is excluded from {@link #equals}/
+     * {@link #hashCode}; the hot {@code lookupVar} uses it to cross four cons cells per hop
+     * instead of pointer-chasing each one.
+     */
+    private final CekEnvironment tail4;
+
     public CekEnvironment(CekValue head, CekEnvironment tail) {
       this.head = head;
       this.tail = tail;
@@ -541,9 +549,12 @@ public final class CekMachine {
       if (tail == null) {
         this.depth = 1;
         this.jump = this;
+        this.tail4 = null;
       } else {
         this.depth = (td = tail.depth) + 1;
         this.jump = (td - (j1 = tail.jump).depth == j1.depth - (j2 = j1.jump).depth) ? j2 : tail;
+        CekEnvironment t2 = tail.tail;
+        this.tail4 = (t2 == null || t2.tail == null) ? null : t2.tail.tail;
       }
     }
 
@@ -1036,12 +1047,22 @@ public final class CekMachine {
       if (ix == 3 && env.depth >= 3) {
         return env.tail.tail.head;
       }
-      int target = env.depth - ix + 1;
-      if (ix > 1 && target > 0) {
-        CekEnvironment cur = env.tail;
-        while (cur.depth != target) {
-          CekEnvironment j = cur.jump;
-          cur = j.depth >= target ? j : cur.tail;
+      if (ix == 4 && env.depth >= 4) {
+        return env.tail.tail.tail.head;
+      }
+      int steps = ix - 1;
+      if (steps >= 4 && steps < env.depth) {
+        // Cross four cells per hop via the tail4 skip link, then step the remainder. The
+        // steps < depth guard is the old target > 0 range check; it also guarantees tail4 is
+        // non-null at every hop (current depth >= steps + 1 >= 5).
+        CekEnvironment cur = env;
+        while (steps >= 4) {
+          cur = cur.tail4;
+          steps -= 4;
+        }
+        while (steps > 0) {
+          cur = cur.tail;
+          steps--;
         }
         return cur.head;
       }
