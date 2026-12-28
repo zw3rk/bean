@@ -1368,19 +1368,21 @@ public final class SnapshotGovStateLoader {
    */
   public static long loadUtxosDonation(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
-    r.readArrayHeader(); // [snapshotVersion, [ledgerState, headerState]]
-    r.readUInt(); // snapshot encoding version
-    r.readArrayHeader(); // [ledgerState, headerState]
+    r.readArrayHeader(); // [snapshotVersion, payload]
+    long snapshotVersion = r.readUInt(); // snapshot encoding version (1/2 wrapped, 3 bare)
+    r.readArrayHeader(); // [ledgerState, headerState(, third in v3)]
     long arms = r.readArrayHeader(); // the HardForkState telescope; the current era is its last arm
     for (long i = 0; i < arms - 1; i++) {
       r.skipValue();
     }
     r.readArrayHeader(); // current era = [bound, versionedState]
     r.skipValue(); // bound
-    r.readArrayHeader(); // versionedState = [version, shelleyLedgerState]
-    r.readUInt();
+    if (snapshotVersion < 3) {
+      r.readArrayHeader(); // versionedState = [version, shelleyLedgerState]
+      r.readUInt();
+    }
     enterAndSkip(r, 1); // shelleyLedgerState: skip the ledger tip -> NewEpochState
-    enterAndSkip(r, 3); // NewEpochState: nesEL, nesBprev, nesBcur -> EpochState
+    enterAndSkip(r, snapshotVersion >= 3 ? 4 : 3); // NES -> EpochState (v3: slot, nesEL, Bprev, Bcur)
     enterAndSkip(r, 1); // EpochState: the account state -> LedgerState
     enterAndSkip(r, 1); // LedgerState: CertState -> UTxOState
     long fields = r.readArrayHeader();

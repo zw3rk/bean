@@ -145,7 +145,7 @@ final class LedgerSnapshotCodec {
 
   private static byte[] rawProtocolParameters(byte[] state) {
     CborReader reader = reader(state);
-    enterSnapshotBody(reader);
+    long snapshotVersion = enterSnapshotBody(reader);
 
     long arms = requireNonEmptyArray(reader, "ledger-state telescope");
     for (long i = 0; i < arms - 1; i++) {
@@ -153,12 +153,14 @@ final class LedgerSnapshotCodec {
     }
     requireArray(reader, 2, "current-era telescope arm");
     reader.skipValue(); // bound
-    requireArray(reader, 2, "versioned Shelley ledger state");
-    requireUInt(reader, 2, "Shelley ledger-state codec version");
+    if (snapshotVersion < 3) {
+      requireArray(reader, 2, "versioned Shelley ledger state");
+      requireUInt(reader, 2, "Shelley ledger-state codec version");
+    }
     requireArrayAtLeast(reader, 2, "Shelley ledger state");
     reader.skipValue(); // tip
-    requireArrayAtLeast(reader, 4, "new epoch state");
-    skip(reader, 3);
+    requireArrayAtLeast(reader, snapshotVersion >= 3 ? 5 : 4, "new epoch state");
+    skip(reader, snapshotVersion >= 3 ? 4 : 3); // NES -> EpochState (v3 NES[0] is the slot)
     requireArrayAtLeast(reader, 2, "epoch state");
     reader.skipValue();
     requireArrayAtLeast(reader, 2, "ledger state");
@@ -195,10 +197,19 @@ final class LedgerSnapshotCodec {
     return new LedgerSnapshotReader.At(slot, hash, blockNo);
   }
 
-  private static void enterSnapshotBody(CborReader reader) {
+  private static long enterSnapshotBody(CborReader reader) {
     requireArray(reader, 2, "snapshot state");
-    requireUInt(reader, 1, "snapshot codec version");
-    requireArray(reader, 2, "snapshot body");
+    long snapshotVersion = reader.readUInt();
+    if (snapshotVersion < 1 || snapshotVersion > 3) {
+      throw new DecodeException("snapshot codec version expected 1..3, got " + snapshotVersion);
+    }
+    if (snapshotVersion < 3) {
+      requireArray(reader, 2, "snapshot body");
+    } else {
+      // v3 payload is [ledgerState, headerState, third]; tolerate a 2-element payload too.
+      requireArrayAtLeast(reader, 2, "snapshot body");
+    }
+    return snapshotVersion;
   }
 
   static TableCursor openTable(Path path, int networkId, LedgerSnapshotReader.Limits limits)

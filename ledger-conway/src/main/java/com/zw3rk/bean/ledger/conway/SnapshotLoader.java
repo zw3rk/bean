@@ -39,8 +39,9 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * Reads a Cardano ledger-state snapshot (the UTxO-HD {@code state} file: {@code [1, [ledgerState,
- * headerState]]}) and extracts the Conway protocol parameters. The path is navigated with a generic
+ * Reads a Cardano ledger-state snapshot (the UTxO-HD {@code state} file: v1/v2 {@code [ver,
+ * [ledgerState, headerState]]}, v3 {@code [3, [ledgerState, headerState, third]]}) and extracts
+ * the Conway protocol parameters. The path is navigated with a generic
  * CBOR skip — large interior structures (the certificate state, governance proposals, the DRep
  * pulser) are length-skipped, not interpreted. See lode/research/ledger/snapshot-format.md.
  *
@@ -48,7 +49,7 @@ import java.util.Optional;
  *
  * <pre>
  *   state[1] -&gt; ledgerState (telescope) -&gt; last arm (Conway current era)
- *            -&gt; [bound, [2, shelleyLedgerState]]
+ *            -&gt; [bound, [2, shelleyLedgerState]] (v1/v2) or [bound, shelleyLedgerState] (v3)
  *   shelleyLedgerState[1] -&gt; NewEpochState[3] -&gt; EpochState[1]
  *            -&gt; LedgerState[1] -&gt; UTxOState[3] -&gt; ConwayGovState[3] -&gt; PParams[0,1]
  * </pre>
@@ -70,12 +71,17 @@ public final class SnapshotLoader {
   /**
    * Navigate the {@code ledgerState} telescope's Conway arm down to the {@code NewEpochState},
    * leaving the reader positioned to read its array. The shared prefix for every ledger-state field
-   * (PParams, stake distribution, …).
+   * (PParams, stake distribution, …). Returns {@code true} for snapshot encoding v3, whose {@code
+   * NewEpochState} carries an extra leading slot field: every NES-relative index shifts by one
+   * (epoch at 1, EpochState at 4, nesPd at 6).
    */
-  private static void walkToNewEpochState(CborReader r) {
-    r.readArrayHeader(); // [snapshotVersion, [ledgerState, headerState]]
-    r.readUInt(); // snapshot encoding version (1)
-    r.readArrayHeader(); // [ledgerState, headerState]
+  private static boolean walkToNewEpochState(CborReader r) {
+    r.readArrayHeader(); // [snapshotVersion, payload]
+    long snapshotVersion = r.readUInt(); // snapshot encoding version (1/2, or 3 on node 12.0.0)
+    long payloadFields = r.readArrayHeader(); // v1/v2: [ledger, header]; v3 adds a third element
+    if (payloadFields < 1) {
+      throw new CborException("snapshot payload without ledgerState: " + payloadFields);
+    }
 
     // ledgerState is a HardForkState telescope; the current era (Conway) is its
     // last arm.
@@ -85,9 +91,26 @@ public final class SnapshotLoader {
     }
     r.readArrayHeader(); // current era = [bound, versionedState]
     r.skipValue(); // bound
-    r.readArrayHeader(); // versionedState = [2, shelleyLedgerState]
-    r.readUInt(); // shelley encoding version (2)
+    enterShelleyLedgerState(r, snapshotVersion); // -> NewEpochState (skip the ledger tip)
+    return snapshotVersion >= 3;
+  }
+
+  /**
+   * Enter {@code shelleyLedgerState}, leaving the reader positioned at {@code NewEpochState}.
+   * Encoding v1/v2 wraps it as {@code [2, shelleyLedgerState]}; encoding v3 (cardano-node 12.0.0)
+   * carries it bare as {@code [tip, newEpochState, transition]} with no wrapper.
+   */
+  private static void enterShelleyLedgerState(CborReader r, long snapshotVersion) {
+    if (snapshotVersion < 3) {
+      r.readArrayHeader(); // versionedState = [2, shelleyLedgerState]
+      r.readUInt(); // shelley encoding version (2)
+    }
     enterAndSkipTo(r, 1); // shelleyLedgerState -> NewEpochState (skip the ledger tip)
+  }
+
+  /** Enter {@code NewEpochState} and skip to its {@code EpochState} (index 3, or 4 in v3). */
+  private static void enterEpochState(CborReader r, boolean v3) {
+    enterAndSkipTo(r, v3 ? 4 : 3);
   }
 
   /**
@@ -97,8 +120,9 @@ public final class SnapshotLoader {
    * #loadPoolParameters} (which then read field 0 / field 1).
    */
   private static void walkToSnapshot(CborReader r, int snapshotIndex) {
-    walkToNewEpochState(r);
+    boolean v3 = walkToNewEpochState(r);
     r.readArrayHeader(); // NewEpochState
+    if (v3) r.skipValue(); // v3 NES[0] = slot (epoch/nES indices shift by one)
     r.skipValue(); // nesEL
     r.skipValue(); // nesBprev
     r.skipValue(); // nesBcur
@@ -139,8 +163,8 @@ public final class SnapshotLoader {
 
   /** Position the reader at the Conway {@code PParams} array within the snapshot {@code state}. */
   private static void walkToPParams(CborReader r) {
-    walkToNewEpochState(r);
-    enterAndSkipTo(r, 3); // NewEpochState  -> EpochState (skip epoch + block counts)
+    boolean v3 = walkToNewEpochState(r);
+    enterEpochState(r, v3); // NewEpochState  -> EpochState (skip epoch + block counts)
     enterAndSkipTo(r, 1); // EpochState     -> LedgerState (skip account state)
     enterAndSkipTo(r, 1); // LedgerState    -> UTxOState (skip the certificate state)
     enterAndSkipTo(r, 3); // UTxOState      -> ConwayGovState (skip utxo/deposited/fees)
@@ -167,8 +191,8 @@ public final class SnapshotLoader {
    */
   public static byte[] rawConwayGovState(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
-    walkToNewEpochState(r);
-    enterAndSkipTo(r, 3); // NewEpochState -> EpochState
+    boolean v3 = walkToNewEpochState(r);
+    enterEpochState(r, v3); // NewEpochState -> EpochState
     enterAndSkipTo(r, 1); // EpochState     -> LedgerState
     enterAndSkipTo(r, 1); // LedgerState    -> UTxOState
     enterAndSkipTo(r, 3); // UTxOState       -> ConwayGovState (positioned at it)
@@ -184,8 +208,8 @@ public final class SnapshotLoader {
    */
   public static byte[] rawVState(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
-    walkToNewEpochState(r);
-    enterAndSkipTo(r, 3); // NewEpochState -> EpochState
+    boolean v3 = walkToNewEpochState(r);
+    enterEpochState(r, v3); // NewEpochState -> EpochState
     enterAndSkipTo(r, 1); // EpochState    -> LedgerState
     r.readArrayHeader(); // LedgerState = [CertState, UTxOState]
     r.readArrayHeader(); // CertState   = [VState, PState, DState]
@@ -201,8 +225,8 @@ public final class SnapshotLoader {
    */
   public static byte[] rawEsNonMyopic(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
-    walkToNewEpochState(r);
-    enterAndSkipTo(r, 3); // NewEpochState -> EpochState (skip nesEL/nesBprev/nesBcur)
+    boolean v3 = walkToNewEpochState(r);
+    enterEpochState(r, v3); // NewEpochState -> EpochState (skip nesEL/nesBprev/nesBcur)
     // EpochState is [acnt, ls, ss, nm] in every Shelley-derived era: a short array is a
     // malformed snapshot, and skipping blindly would return a neighbour's bytes (the next
     // NewEpochState field) as the seed — refuse instead.
@@ -223,8 +247,8 @@ public final class SnapshotLoader {
    */
   public static java.util.Optional<byte[]> rawEsNonMyopicIfPresent(byte[] stateBytes) {
     CborReader probe = new CborReader(MemorySegment.ofArray(stateBytes));
-    walkToNewEpochState(probe);
-    enterAndSkipTo(probe, 3); // NewEpochState -> EpochState
+    boolean v3 = walkToNewEpochState(probe);
+    enterEpochState(probe, v3); // NewEpochState -> EpochState
     if (probe.readArrayHeader() != 4) {
       return java.util.Optional.empty();
     }
@@ -238,8 +262,9 @@ public final class SnapshotLoader {
    */
   public static long loadEpoch(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
-    walkToNewEpochState(r);
+    boolean v3 = walkToNewEpochState(r);
     r.readArrayHeader(); // NewEpochState
+    if (v3) r.skipValue(); // v3 NES[0] = slot (epoch/nES indices shift by one)
     return r.readUInt(); // nesEL
   }
 
@@ -319,8 +344,8 @@ public final class SnapshotLoader {
    */
   public static Optional<byte[]> rawPreviousProtocolParams(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
-    walkToNewEpochState(r);
-    enterAndSkipTo(r, 3); // NewEpochState  -> EpochState
+    boolean v3 = walkToNewEpochState(r);
+    enterEpochState(r, v3); // NewEpochState  -> EpochState
     enterAndSkipTo(r, 1); // EpochState     -> LedgerState
     enterAndSkipTo(r, 1); // LedgerState    -> UTxOState
     enterAndSkipTo(r, 3); // UTxOState      -> ConwayGovState
@@ -584,8 +609,8 @@ public final class SnapshotLoader {
    */
   public static RewardParams loadRewardParams(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
-    walkToNewEpochState(r);
-    enterAndSkipTo(r, 3); // NewEpochState  -> EpochState
+    boolean v3 = walkToNewEpochState(r);
+    enterEpochState(r, v3); // NewEpochState  -> EpochState
     enterAndSkipTo(r, 1); // EpochState     -> LedgerState
     enterAndSkipTo(r, 1); // LedgerState    -> UTxOState
     enterAndSkipTo(r, 3); // UTxOState      -> ConwayGovState
@@ -606,8 +631,8 @@ public final class SnapshotLoader {
    */
   public static RewardParams loadPreviousRewardParams(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
-    walkToNewEpochState(r);
-    enterAndSkipTo(r, 3); // NewEpochState  -> EpochState
+    boolean v3 = walkToNewEpochState(r);
+    enterEpochState(r, v3); // NewEpochState  -> EpochState
     enterAndSkipTo(r, 1); // EpochState     -> LedgerState
     enterAndSkipTo(r, 1); // LedgerState    -> UTxOState
     enterAndSkipTo(r, 3); // UTxOState      -> ConwayGovState
@@ -843,8 +868,9 @@ public final class SnapshotLoader {
    */
   public static Pots loadPots(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
-    walkToNewEpochState(r);
+    boolean v3 = walkToNewEpochState(r);
     r.readArrayHeader(); // NewEpochState
+    if (v3) r.skipValue(); // v3 NES[0] = slot (epoch/nES indices shift by one)
     r.skipValue(); // nesEL
     r.skipValue(); // nesBprev
     r.skipValue(); // nesBcur
@@ -867,8 +893,9 @@ public final class SnapshotLoader {
    */
   public static long loadUtxosFees(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
-    walkToNewEpochState(r);
+    boolean v3 = walkToNewEpochState(r);
     r.readArrayHeader(); // NewEpochState
+    if (v3) r.skipValue(); // v3 NES[0] = slot (epoch/nES indices shift by one)
     r.skipValue(); // nesEL
     r.skipValue(); // nesBprev
     r.skipValue(); // nesBcur
@@ -902,8 +929,9 @@ public final class SnapshotLoader {
    */
   public static Map<String, Long> loadBlocks(byte[] stateBytes, boolean previousEpoch) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
-    walkToNewEpochState(r);
+    boolean v3 = walkToNewEpochState(r);
     r.readArrayHeader(); // NewEpochState
+    if (v3) r.skipValue(); // v3 NES[0] = slot (epoch/nES indices shift by one)
     r.skipValue(); // nesEL
     if (!previousEpoch) {
       r.skipValue(); // skip nesBprev to land on nesBcur
@@ -942,9 +970,9 @@ public final class SnapshotLoader {
    */
   public static PraosNonces loadNonces(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
-    r.readArrayHeader(); // [snapshotVersion, [ledgerState, headerState]]
-    r.readUInt(); // snapshot encoding version (1)
-    r.readArrayHeader(); // [ledgerState, headerState]
+    r.readArrayHeader(); // [snapshotVersion, payload]
+    r.readUInt(); // snapshot encoding version (1/2/3; payload[1] is headerState in all)
+    r.readArrayHeader(); // [ledgerState, headerState(, third in v3)]
     r.skipValue(); // ledgerState
 
     r.readArrayHeader(); // headerState = [tip, chainDep]
@@ -983,9 +1011,9 @@ public final class SnapshotLoader {
    */
   public static Map<String, Long> loadOcertCounters(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
-    r.readArrayHeader(); // [snapshotVersion, [ledgerState, headerState]]
-    r.readUInt(); // snapshot encoding version (1)
-    r.readArrayHeader(); // [ledgerState, headerState]
+    r.readArrayHeader(); // [snapshotVersion, payload]
+    r.readUInt(); // snapshot encoding version (1/2/3; payload[1] is headerState in all)
+    r.readArrayHeader(); // [ledgerState, headerState(, third in v3)]
     r.skipValue(); // ledgerState
     r.readArrayHeader(); // headerState = [tip, chainDep]
     r.skipValue(); // tip
@@ -1048,9 +1076,9 @@ public final class SnapshotLoader {
 
   private static ChainTip loadChainTip(byte[] stateBytes, boolean includeBlockNo) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
-    r.readArrayHeader(); // [snapshotVersion, [ledgerState, headerState]]
-    r.readUInt(); // snapshot encoding version (1)
-    r.readArrayHeader(); // [ledgerState, headerState]
+    r.readArrayHeader(); // [snapshotVersion, payload]
+    r.readUInt(); // snapshot encoding version (1/2/3; payload[1] is headerState in all)
+    r.readArrayHeader(); // [ledgerState, headerState(, third in v3)]
     r.skipValue(); // ledgerState
     r.readArrayHeader(); // headerState = [tip, chainDep]
     long withOrigin = r.readArrayHeader(); // WithOrigin AnnTip: 0 = Origin, 1 = At
@@ -1085,8 +1113,8 @@ public final class SnapshotLoader {
    */
   public static PoolDistribution loadPoolDistr(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
-    walkToNewEpochState(r);
-    enterAndSkipTo(r, 5); // NewEpochState -> nesPd (skip EL, Bprev, Bcur, Es, Ru)
+    boolean v3 = walkToNewEpochState(r);
+    enterAndSkipTo(r, v3 ? 6 : 5); // NewEpochState -> nesPd (skip EL, Bprev, Bcur, Es, Ru)
 
     // SNAP29-1: pinned cardano-ledger (505fa722) writes a 6-field NewEpochState whose
     // stashedAVVMAddresses field (index 5) is () — CBOR null (major type 7) — instead of the
@@ -1124,8 +1152,9 @@ public final class SnapshotLoader {
    */
   public static Map<Credential, StakeAccount> loadAccounts(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
-    walkToNewEpochState(r);
+    boolean v3 = walkToNewEpochState(r);
     r.readArrayHeader(); // NewEpochState
+    if (v3) r.skipValue(); // v3 NES[0] = slot (epoch/nES indices shift by one)
     r.readUInt(); // nesEL (epoch)
     r.skipValue(); // nesBprev (previous blocks made)
     r.skipValue(); // nesBcur (current blocks made)
@@ -1151,8 +1180,9 @@ public final class SnapshotLoader {
   public static java.util.Map<String, GenesisDelegations.Delegate> loadGenDelegs(
       byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
-    walkToNewEpochState(r);
+    boolean v3 = walkToNewEpochState(r);
     r.readArrayHeader(); // NewEpochState
+    if (v3) r.skipValue(); // v3 NES[0] = slot (epoch/nES indices shift by one)
     r.readUInt(); // nesEL (epoch)
     r.skipValue(); // nesBprev (previous blocks made)
     r.skipValue(); // nesBcur (current blocks made)
@@ -1194,8 +1224,9 @@ public final class SnapshotLoader {
    */
   public static RewardUpdate loadRewardUpdate(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
-    walkToNewEpochState(r);
+    boolean v3 = walkToNewEpochState(r);
     r.readArrayHeader(); // NewEpochState
+    if (v3) r.skipValue(); // v3 NES[0] = slot (epoch/nES indices shift by one)
     r.skipValue(); // 0 nesEL
     r.skipValue(); // 1 nesBprev
     r.skipValue(); // 2 nesBcur
@@ -1255,8 +1286,9 @@ public final class SnapshotLoader {
    */
   public static Map<Credential, DelegationCerts.DRep> loadVoteDelegations(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
-    walkToNewEpochState(r);
+    boolean v3 = walkToNewEpochState(r);
     r.readArrayHeader(); // NewEpochState
+    if (v3) r.skipValue(); // v3 NES[0] = slot (epoch/nES indices shift by one)
     r.readUInt(); // nesEL (epoch)
     r.skipValue(); // nesBprev
     r.skipValue(); // nesBcur
@@ -1367,8 +1399,9 @@ public final class SnapshotLoader {
    */
   public static Map<Credential, Long> loadAccountDeposits(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
-    walkToNewEpochState(r);
+    boolean v3 = walkToNewEpochState(r);
     r.readArrayHeader(); // NewEpochState
+    if (v3) r.skipValue(); // v3 NES[0] = slot (epoch/nES indices shift by one)
     r.readUInt(); // nesEL (epoch)
     r.skipValue(); // nesBprev (previous blocks made)
     r.skipValue(); // nesBcur (current blocks made)
@@ -1419,8 +1452,8 @@ public final class SnapshotLoader {
    */
   public static Map<Credential, Long> loadIncrementalStakeCredMap(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
-    walkToNewEpochState(r);
-    enterAndSkipTo(r, 3); // NewEpochState  -> EpochState (skip epoch + block counts)
+    boolean v3 = walkToNewEpochState(r);
+    enterEpochState(r, v3); // NewEpochState  -> EpochState (skip epoch + block counts)
     enterAndSkipTo(r, 1); // EpochState     -> LedgerState (skip account state)
     enterAndSkipTo(r, 1); // LedgerState    -> UTxOState (skip the certificate state)
     enterAndSkipTo(r, 4); // UTxOState      -> utxosStakeDistr (skip utxo/deposited/fees/govState)
@@ -1575,8 +1608,8 @@ public final class SnapshotLoader {
    */
   public static Map<String, List<Relay>> loadStakePoolParams(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
-    walkToNewEpochState(r);
-    enterAndSkipTo(r, 3); // NewEpochState -> EpochState
+    boolean v3 = walkToNewEpochState(r);
+    enterEpochState(r, v3); // NewEpochState -> EpochState
     enterAndSkipTo(r, 1); // EpochState    -> LedgerState
     r.readArrayHeader(); // LedgerState = [CertState, UTxOState]
     r.readArrayHeader(); // CertState   = [VState, PState, DState]
@@ -1607,8 +1640,8 @@ public final class SnapshotLoader {
    */
   public static Map<String, byte[]> loadStakePoolVrfKeys(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
-    walkToNewEpochState(r);
-    enterAndSkipTo(r, 3); // NewEpochState -> EpochState
+    boolean v3 = walkToNewEpochState(r);
+    enterEpochState(r, v3); // NewEpochState -> EpochState
     enterAndSkipTo(r, 1); // EpochState    -> LedgerState
     r.readArrayHeader(); // LedgerState = [CertState, UTxOState]
     r.readArrayHeader(); // CertState   = [VState, PState, DState]
@@ -1647,8 +1680,8 @@ public final class SnapshotLoader {
   public static Map<String, Cert.PoolRegister.MetadataRef> loadStakePoolMetadata(
       byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
-    walkToNewEpochState(r);
-    enterAndSkipTo(r, 3); // NewEpochState -> EpochState
+    boolean v3 = walkToNewEpochState(r);
+    enterEpochState(r, v3); // NewEpochState -> EpochState
     enterAndSkipTo(r, 1); // EpochState    -> LedgerState
     r.readArrayHeader(); // LedgerState = [CertState, UTxOState]
     r.readArrayHeader(); // CertState   = [VState, PState, DState]
@@ -1753,8 +1786,8 @@ public final class SnapshotLoader {
    */
   public static Map<String, byte[][]> loadStakePoolRawWire(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
-    walkToNewEpochState(r);
-    enterAndSkipTo(r, 3); // NewEpochState -> EpochState
+    boolean v3 = walkToNewEpochState(r);
+    enterEpochState(r, v3); // NewEpochState -> EpochState
     enterAndSkipTo(r, 1); // EpochState    -> LedgerState
     r.readArrayHeader(); // LedgerState = [CertState, UTxOState]
     r.readArrayHeader(); // CertState   = [VState, PState, DState]
@@ -1827,8 +1860,8 @@ public final class SnapshotLoader {
    */
   public static Map<String, Long> loadPendingRetirements(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
-    walkToNewEpochState(r);
-    enterAndSkipTo(r, 3); // NewEpochState -> EpochState
+    boolean v3 = walkToNewEpochState(r);
+    enterEpochState(r, v3); // NewEpochState -> EpochState
     enterAndSkipTo(r, 1); // EpochState    -> LedgerState
     r.readArrayHeader(); // LedgerState = [CertState, UTxOState]
     r.readArrayHeader(); // CertState   = [VState, PState, DState]
@@ -1868,8 +1901,8 @@ public final class SnapshotLoader {
    */
   public static Map<String, FutureStakePool> loadFutureStakePoolParams(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
-    walkToNewEpochState(r);
-    enterAndSkipTo(r, 3); // NewEpochState -> EpochState
+    boolean v3 = walkToNewEpochState(r);
+    enterEpochState(r, v3); // NewEpochState -> EpochState
     enterAndSkipTo(r, 1); // EpochState    -> LedgerState
     r.readArrayHeader(); // LedgerState = [CertState, UTxOState]
     r.readArrayHeader(); // CertState   = [VState, PState, DState]
@@ -1994,8 +2027,8 @@ public final class SnapshotLoader {
    */
   public static Map<String, Long> loadPoolDeposits(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
-    walkToNewEpochState(r);
-    enterAndSkipTo(r, 3); // NewEpochState -> EpochState
+    boolean v3 = walkToNewEpochState(r);
+    enterEpochState(r, v3); // NewEpochState -> EpochState
     enterAndSkipTo(r, 1); // EpochState    -> LedgerState
     r.readArrayHeader(); // LedgerState = [CertState, UTxOState]
     r.readArrayHeader(); // CertState   = [VState, PState, DState]
@@ -2119,8 +2152,8 @@ public final class SnapshotLoader {
    */
   public static Map<String, PoolParameters> loadCurrentPoolParameters(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
-    walkToNewEpochState(r);
-    enterAndSkipTo(r, 3); // NewEpochState -> EpochState
+    boolean v3 = walkToNewEpochState(r);
+    enterEpochState(r, v3); // NewEpochState -> EpochState
     enterAndSkipTo(r, 1); // EpochState    -> LedgerState
     r.readArrayHeader(); // LedgerState = [CertState, UTxOState]
     r.readArrayHeader(); // CertState   = [VState, PState, DState]

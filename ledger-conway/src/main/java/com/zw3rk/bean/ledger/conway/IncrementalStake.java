@@ -171,7 +171,15 @@ public final class IncrementalStake {
     requireIndex();
     other.requireIndex();
     index.shareFrom(other.index); // copies the arrays and adopts the one credential dictionary
-    restoreAggregates(other.byCredential.asMapView(), other.byPointer, other.pointerIndex);
+    byCredential.copyFrom(other.byCredential); // same dict; avoids re-probing millions of keys
+    byPointer.clear();
+    for (Map.Entry<Addresses.StakePointer, Long> e : other.byPointer.entrySet()) {
+      if (e.getValue() != 0L) {
+        byPointer.put(e.getKey(), e.getValue());
+      }
+    }
+    pointerIndex.clear();
+    pointerIndex.putAll(other.pointerIndex);
   }
 
   /** Whether this aggregate and its indexes hold nothing yet (an unseeded target). */

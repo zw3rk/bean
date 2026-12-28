@@ -131,10 +131,11 @@ final class CredentialLongMap {
   /** The slot holding {@code c}, or {@code -(insertionPoint) - 1}. Caller holds a lock if needed. */
   private int find(Credential c) {
     Credential[] ks = keys;
-    int mask = ks.length - 1;
+    int cap = ks.length;
+    int mask = cap - 1;
     int i = mix(c) & mask;
     int firstTomb = -1;
-    while (true) {
+    for (int probes = 0; probes < cap; probes++) {
       Credential k = ks[i];
       if (k == null) {
         return -(firstTomb >= 0 ? firstTomb : i) - 1;
@@ -148,6 +149,11 @@ final class CredentialLongMap {
       }
       i = (i + 1) & mask;
     }
+    if (firstTomb >= 0) {
+      return -firstTomb - 1;
+    }
+    throw new IllegalStateException(
+        "CredentialLongMap saturated: size=" + size + " tombstones=" + tombstones + " cap=" + cap);
   }
 
   // ---- operations ------------------------------------------------------------------------------
@@ -299,6 +305,35 @@ final class CredentialLongMap {
       }
     } finally {
       runlock();
+    }
+  }
+
+  /** Replace this map's contents with an independent snapshot of {@code other}'s arrays (no re-hashing). */
+  void copyFrom(CredentialLongMap other) {
+    if (other == this) {
+      return;
+    }
+    Credential[] nk;
+    long[] nv;
+    int ns;
+    int nt;
+    other.rlock();
+    try {
+      nk = other.keys.clone();
+      nv = other.vals.clone();
+      ns = other.size;
+      nt = other.tombstones;
+    } finally {
+      other.runlock();
+    }
+    wlock();
+    try {
+      keys = nk;
+      vals = nv;
+      size = ns;
+      tombstones = nt;
+    } finally {
+      wunlock();
     }
   }
 
