@@ -972,7 +972,7 @@ public final class SnapshotLoader {
   public static PraosNonces loadNonces(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
     r.readArrayHeader(); // [snapshotVersion, payload]
-    r.readUInt(); // snapshot encoding version (1/2/3; payload[1] is headerState in all)
+    long snapshotVersion = r.readUInt(); // 1/2/3; payload[1] is headerState in all
     r.readArrayHeader(); // [ledgerState, headerState(, third in v3)]
     r.skipValue(); // ledgerState
 
@@ -986,9 +986,11 @@ public final class SnapshotLoader {
     r.readArrayHeader(); // Current = [bound, praosState]
     r.skipValue(); // bound
 
-    r.readArrayHeader(); // praosState = [version, fields]
-    r.readUInt(); // PraosState encoding version (0)
-    r.readArrayHeader(); // the 8-field array
+    if (snapshotVersion < 3) {
+      r.readArrayHeader(); // praosState = [version, fields]
+      r.readUInt(); // PraosState encoding version (0)
+    }
+    r.readArrayHeader(); // the 8-field array (bare in snapshot v3)
     r.skipValue(); // 1 lastSlot
     r.skipValue(); // 2 operational-cert counters
     Nonce evolving = Nonce.decode(r); // 3
@@ -1013,7 +1015,7 @@ public final class SnapshotLoader {
   public static Map<String, Long> loadOcertCounters(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
     r.readArrayHeader(); // [snapshotVersion, payload]
-    r.readUInt(); // snapshot encoding version (1/2/3; payload[1] is headerState in all)
+    long snapshotVersion = r.readUInt(); // 1/2/3; payload[1] is headerState in all
     r.readArrayHeader(); // [ledgerState, headerState(, third in v3)]
     r.skipValue(); // ledgerState
     r.readArrayHeader(); // headerState = [tip, chainDep]
@@ -1024,9 +1026,11 @@ public final class SnapshotLoader {
     }
     r.readArrayHeader(); // Current = [bound, praosState]
     r.skipValue(); // bound
-    r.readArrayHeader(); // praosState = [version, fields]
-    r.readUInt(); // PraosState encoding version (0)
-    r.readArrayHeader(); // the 8-field array
+    if (snapshotVersion < 3) {
+      r.readArrayHeader(); // praosState = [version, fields]
+      r.readUInt(); // PraosState encoding version (0)
+    }
+    r.readArrayHeader(); // the 8-field array (bare in snapshot v3)
     r.skipValue(); // 1 lastSlot
     Map<String, Long> counters = new HashMap<>();
     long entries = r.readMapHeader(); // 2 operational-cert counters { keyhash => counter }

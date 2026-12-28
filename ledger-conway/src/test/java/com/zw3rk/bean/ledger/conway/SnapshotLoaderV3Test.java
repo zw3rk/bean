@@ -55,15 +55,19 @@ final class SnapshotLoaderV3Test {
   }
 
   /** {@code headerState = [annTip, chainDep]} with one Praos arm. */
-  private static byte[] headerState() {
+  private static byte[] headerState(boolean barePraos) {
     CborWriter w = new CborWriter();
     w.writeArrayHeader(2);
     // annTip: WithOrigin At -> [[era=6, [slot, hash, blockNo]]]
     w.writeArrayHeader(1).writeArrayHeader(2).writeUInt(6);
     w.writeArrayHeader(3).writeUInt(TIP_SLOT).writeBytes(filled(0xAB, 32)).writeUInt(TIP_BLOCK_NO);
-    // chainDep telescope: [Current = [bound, [version, 8 fields]]]
+    // chainDep telescope: [Current = [bound, praosState]]; v3 omits the [0, ...] wrapper.
     w.writeArrayHeader(1).writeArrayHeader(2).writeUInt(0);
-    w.writeArrayHeader(2).writeUInt(0).writeArrayHeader(8);
+    if (barePraos) {
+      w.writeArrayHeader(8);
+    } else {
+      w.writeArrayHeader(2).writeUInt(0).writeArrayHeader(8);
+    }
     w.writeUInt(0); // lastSlot (skipped)
     w.writeMapHeader(1).writeBytes(filled(0xCD, 28)).writeUInt(42L); // ocert counters
     nonceValue(w, 0xE1); // evolving
@@ -147,7 +151,7 @@ final class SnapshotLoaderV3Test {
     w.writeArrayHeader(2).writeUInt(version);
     w.writeArrayHeader(payloadArity);
     w.writeEncoded(ledgerState(bareShelley));
-    w.writeEncoded(headerState());
+    w.writeEncoded(headerState(bareShelley));
     if (payloadArity == 3) {
       w.writeUInt(0); // v3 third payload element (never read by these loaders)
     }
