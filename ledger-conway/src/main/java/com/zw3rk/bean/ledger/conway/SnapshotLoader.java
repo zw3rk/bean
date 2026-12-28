@@ -28,6 +28,7 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.channels.FileChannel;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
@@ -2452,6 +2453,32 @@ public final class SnapshotLoader {
     }
   }
 
+  /**
+   * Whether {@code tablesFile} belongs to a snapshot-encoding-v3 snapshot — the sibling {@code
+   * state} file's version element is {@code >= 3} — and so carries cardano-node 12.0.0's
+   * sequential {@code packMultiAssetM} CompactValue rep instead of the legacy flat rep (see
+   * {@link MaryCompactValue}). A {@code tables} file with no sibling {@code state} (a spun-off
+   * copy, a synthetic fixture) reads as legacy v1/v2, the safe default every two-argument
+   * overload already had. A sibling {@code state} that exists but does not parse fails closed:
+   * silently falling back to the legacy layout would misdecode every multi-asset output.
+   */
+  public static boolean tablesEncodingV3(Path tablesFile) {
+    Path state = tablesFile.resolveSibling("state");
+    if (!Files.isRegularFile(state)) {
+      return false;
+    }
+    try (Arena arena = Arena.ofConfined();
+        FileChannel channel = FileChannel.open(state, StandardOpenOption.READ)) {
+      MemorySegment segment = channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size(), arena);
+      CborReader r = new CborReader(segment);
+      r.readArrayHeader(); // [snapshotEncodingVersion, payload]
+      return r.readUInt() >= 3;
+    } catch (IOException | RuntimeException e) {
+      throw new IllegalStateException(
+          "reading snapshot encoding version from sibling state " + state + " failed", e);
+    }
+  }
+
   /** Load the snapshot UTxO with the testnet network id (Preview/Preprod); see the overload. */
   public static Map<Transaction.Input, UtxoEntry> loadUtxo(Path tvarFile) {
     return loadUtxo(tvarFile, 0);
@@ -2465,6 +2492,7 @@ public final class SnapshotLoader {
    * the live block path does (see {@link MemPackTxOut#toUtxoEntry}).
    */
   public static Map<Transaction.Input, UtxoEntry> loadUtxo(Path tvarFile, int networkId) {
+    boolean compactValueV3 = tablesEncodingV3(tvarFile);
     try (Arena arena = Arena.ofConfined();
         FileChannel channel = FileChannel.open(tvarFile, StandardOpenOption.READ)) {
       MemorySegment segment = channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size(), arena);
@@ -2478,11 +2506,11 @@ public final class SnapshotLoader {
       Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>(capacity);
       if (entries < 0) {
         while (!r.tryReadBreak()) {
-          addEntry(r, utxo, networkId);
+          addEntry(r, utxo, networkId, compactValueV3);
         }
       } else {
         for (long i = 0; i < entries; i++) {
-          addEntry(r, utxo, networkId);
+          addEntry(r, utxo, networkId, compactValueV3);
         }
       }
       return utxo;
@@ -2492,14 +2520,15 @@ public final class SnapshotLoader {
   }
 
   private static void addEntry(
-      CborReader r, Map<Transaction.Input, UtxoEntry> utxo, int networkId) {
+      CborReader r, Map<Transaction.Input, UtxoEntry> utxo, int networkId, boolean compactValueV3) {
     byte[] key = CborSegments.bytes(r.readByteString()); // MemPack TxIn
     MemorySegment value = r.readByteString(); // MemPack TxOut (zero-copy slice)
     // The full TxOut decode (coin + credential + value + datum + reference script), identical to
     // the live block path — a pre-snapshot reference script is no longer dropped (TX-10).
     utxo.put(
         txIn(key),
-        MemPackTxOut.toUtxoEntry(value, networkId, PlutusLanguageTag.SnapshotEra.CONWAY));
+        MemPackTxOut.toUtxoEntry(
+            value, networkId, PlutusLanguageTag.SnapshotEra.CONWAY, compactValueV3));
   }
 
   /**
@@ -2554,6 +2583,7 @@ public final class SnapshotLoader {
    * (it already receives a fresh array). Returns the number of entries visited.
    */
   public static long forEachUtxo(Path tvarFile, int networkId, UtxoVisitor visitor) {
+    boolean compactValueV3 = tablesEncodingV3(tvarFile);
     try (Arena arena = Arena.ofConfined();
         FileChannel channel = FileChannel.open(tvarFile, StandardOpenOption.READ)) {
       MemorySegment segment = channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size(), arena);
@@ -2563,12 +2593,12 @@ public final class SnapshotLoader {
       long count = 0;
       if (entries < 0) { // indefinite-length map
         while (!r.tryReadBreak()) {
-          visitOne(r, networkId, visitor);
+          visitOne(r, networkId, visitor, compactValueV3);
           count++;
         }
       } else {
         for (long i = 0; i < entries; i++) {
-          visitOne(r, networkId, visitor);
+          visitOne(r, networkId, visitor, compactValueV3);
           count++;
         }
       }
@@ -2578,12 +2608,14 @@ public final class SnapshotLoader {
     }
   }
 
-  private static void visitOne(CborReader r, int networkId, UtxoVisitor visitor) {
+  private static void visitOne(
+      CborReader r, int networkId, UtxoVisitor visitor, boolean compactValueV3) {
     byte[] key = CborSegments.bytes(r.readByteString()); // MemPack TxIn
     MemorySegment value = r.readByteString(); // MemPack TxOut (zero-copy slice)
     visitor.accept(
         txIn(key),
         MemPackTxOut.addressOf(value, networkId),
-        MemPackTxOut.toUtxoEntry(value, networkId, PlutusLanguageTag.SnapshotEra.CONWAY));
+        MemPackTxOut.toUtxoEntry(
+            value, networkId, PlutusLanguageTag.SnapshotEra.CONWAY, compactValueV3));
   }
 }

@@ -19,6 +19,8 @@ package com.zw3rk.bean.diagnostics.snapshot;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.ledger.conway.MemPackTxOut;
+import com.zw3rk.bean.ledger.conway.PlutusLanguageTag;
+import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.storage.RawUtxoStore;
 import java.io.IOException;
 import java.lang.foreign.Arena;
@@ -53,6 +55,7 @@ final class SnapshotRawUtxoBootstrap {
         throw new IllegalArgumentException(
             "snapshot tables exceed maxTablesBytes=" + maxTablesBytes);
       }
+      boolean compactValueV3 = SnapshotLoader.tablesEncodingV3(tables);
       MemorySegment segment = channel.map(FileChannel.MapMode.READ_ONLY, 0, tableBytes, arena);
       CborReader reader = new CborReader(segment);
       if (reader.readArrayHeader() != 1) {
@@ -88,7 +91,8 @@ final class SnapshotRawUtxoBootstrap {
               return new RawUtxoStore.Entry(
                   Arrays.copyOf(key, 32),
                   outputIndex(key),
-                  MemPackTxOut.toConwayTxOut(value, networkId));
+                  MemPackTxOut.toConwayTxOut(
+                      value, networkId, PlutusLanguageTag.SnapshotEra.DIJKSTRA, compactValueV3));
             }
           };
       return RawUtxoStore.build(directory, entries);

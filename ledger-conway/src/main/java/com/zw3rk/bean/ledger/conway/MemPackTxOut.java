@@ -75,7 +75,17 @@ public final class MemPackTxOut {
    */
   public static UtxoEntry toUtxoEntry(
       MemorySegment v, int networkId, PlutusLanguageTag.SnapshotEra era) {
-    return ConwayTx.decodeTxOutEntry(toConwayTxOut(v, networkId, era));
+    return toUtxoEntry(v, networkId, era, false);
+  }
+
+  /**
+   * As {@link #toUtxoEntry(MemorySegment, int, PlutusLanguageTag.SnapshotEra)}, selecting the
+   * {@code CompactValue} rep layout by snapshot encoding version ({@code compactValueV3} for
+   * encoding v3 / cardano-node 12.0.0; see {@link MaryCompactValue}).
+   */
+  public static UtxoEntry toUtxoEntry(
+      MemorySegment v, int networkId, PlutusLanguageTag.SnapshotEra era, boolean compactValueV3) {
+    return ConwayTx.decodeTxOutEntry(toConwayTxOut(v, networkId, era, compactValueV3));
   }
 
   private static final int BASE_ADDRESS_LEN = 57; // header + 28-byte payment + 28-byte stake
@@ -121,6 +131,19 @@ public final class MemPackTxOut {
    */
   public static byte[] toConwayTxOut(
       MemorySegment v, int networkId, PlutusLanguageTag.SnapshotEra era) {
+    return toConwayTxOut(v, networkId, era, false);
+  }
+
+  /**
+   * As {@link #toConwayTxOut(MemorySegment, int, PlutusLanguageTag.SnapshotEra)}, selecting the
+   * {@code CompactValue} rep layout by snapshot encoding version ({@code compactValueV3} for
+   * encoding v3 / cardano-node 12.0.0; see {@link MaryCompactValue}). Every other TxOut field —
+   * tags 0–5 constructors, datum/script appendix, Addr28Extra, DataHash32 — is byte-identical
+   * between the encodings (upstream {@code BabbageTxOut} MemPack is unchanged; only the Mary
+   * compaction changed), so only the value decode differs.
+   */
+  public static byte[] toConwayTxOut(
+      MemorySegment v, int networkId, PlutusLanguageTag.SnapshotEra era, boolean compactValueV3) {
     long[] pos = {0};
     int tag = u8(v, pos);
     byte[] address;
@@ -132,7 +155,8 @@ public final class MemPackTxOut {
         int addrLen = MemPackVarLen.length(v, pos, "CompactAddr");
         address = slice(v, pos[0], addrLen);
         pos[0] += addrLen;
-        value = MaryCompactValue.decodeValue(v, pos); // advances pos to the datum/script appendix
+        // decodeValue advances pos to the datum/script appendix
+        value = MaryCompactValue.decodeValue(v, pos, compactValueV3);
       }
       case 2, 3 -> {
         address =
@@ -149,7 +173,7 @@ public final class MemPackTxOut {
         int addrLen = MemPackVarLen.length(v, pos, "ByronAddr");
         address = slice(v, pos[0], addrLen);
         pos[0] += addrLen;
-        value = MaryCompactValue.decodeValue(v, pos);
+        value = MaryCompactValue.decodeValue(v, pos, compactValueV3);
       }
       case 7 -> {
         // Branch Byron extension with datum and/or reference script: the envelope, the
@@ -157,7 +181,7 @@ public final class MemPackTxOut {
         int addrLen = MemPackVarLen.length(v, pos, "ByronAddr");
         address = slice(v, pos[0], addrLen);
         pos[0] += addrLen;
-        value = MaryCompactValue.decodeValue(v, pos);
+        value = MaryCompactValue.decodeValue(v, pos, compactValueV3);
         datumOption = readDatum(v, pos);
         int hasScript = u8(v, pos);
         if (hasScript == 1) {

@@ -26,6 +26,8 @@ import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.MemPackTxOut;
+import com.zw3rk.bean.ledger.conway.PlutusLanguageTag;
+import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.StockCbor;
 import com.zw3rk.bean.ledger.conway.StockTxOut;
@@ -145,6 +147,9 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
   private final Path
       tables; // the snapshot UTxO-HD table, scanned by-address; null without a snapshot
   private final int networkId;
+  // Snapshot-encoding-v3 CompactValue rep layout for direct tables scans (see MaryCompactValue);
+  // derived from the sibling state version header at construction, legacy when there is none.
+  private final boolean compactValueV3;
   private final RawUtxoStore base; // immutable snapshot base (off-heap); null in base-less tests
   private final LsmUtxoStore overlay; // settled post-snapshot creates + base-spend tombstones
   private final LedgerPoint basePoint; // the snapshot point this overlay extends (null if none)
@@ -453,6 +458,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
       boolean countLive) {
     this.tables = tables;
     this.networkId = networkId;
+    this.compactValueV3 = tables != null && SnapshotLoader.tablesEncodingV3(tables);
     this.base = base;
     this.overlay = overlay;
     this.basePoint = basePoint;
@@ -741,7 +747,9 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
         scanTable(
             (input, value) -> {
               if (found[0] == null && input.equals(want)) {
-                found[0] = MemPackTxOut.toConwayTxOut(value, networkId);
+                found[0] =
+                    MemPackTxOut.toConwayTxOut(
+                        value, networkId, PlutusLanguageTag.SnapshotEra.DIJKSTRA, compactValueV3);
               }
             });
         return found[0] != null ? new UtxoLookup.Present(found[0]) : UtxoLookup.ABSENT;
@@ -1221,7 +1229,9 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
             }
             byte[] outBytes;
             try {
-              outBytes = MemPackTxOut.toConwayTxOut(value, networkId);
+              outBytes =
+                MemPackTxOut.toConwayTxOut(
+                    value, networkId, PlutusLanguageTag.SnapshotEra.DIJKSTRA, compactValueV3);
             } catch (RuntimeException unconvertible) {
               failOwners(who, shares, remaining, unconvertible);
               outBytes = null;
@@ -2792,7 +2802,10 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
             }
             byte[] address = MemPackTxOut.addressOf(value, networkId);
             long coin =
-                ConwayTx.decodeTxOutEntry(MemPackTxOut.toConwayTxOut(value, networkId)).coin();
+                ConwayTx.decodeTxOutEntry(
+                    MemPackTxOut.toConwayTxOut(
+                        value, networkId, PlutusLanguageTag.SnapshotEra.DIJKSTRA, compactValueV3))
+                .coin();
             visitor.visit(input, address, coin);
           });
     } else if (base != null) {

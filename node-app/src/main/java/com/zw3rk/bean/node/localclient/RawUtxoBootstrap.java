@@ -19,6 +19,8 @@ package com.zw3rk.bean.node.localclient;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.ledger.conway.MemPackTxOut;
+import com.zw3rk.bean.ledger.conway.PlutusLanguageTag;
+import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.node.genesis.GenesisUtxo;
 import com.zw3rk.bean.storage.RawUtxoStore;
 import java.io.IOException;
@@ -53,7 +55,25 @@ public final class RawUtxoBootstrap {
    * for the given {@code networkId} (0 testnet / 1 mainnet).
    */
   public static RawUtxoStore fromTables(Path tables, int networkId, Path dir) throws IOException {
-    return fromTables(tables, dir, v -> MemPackTxOut.toConwayTxOut(v, networkId));
+    return fromTables(tables, networkId, dir, SnapshotLoader.tablesEncodingV3(tables));
+  }
+
+  /**
+   * As {@link #fromTables(Path, int, Path)}, with the CompactValue rep layout chosen by the caller:
+   * {@code compactValueV3} for a snapshot-encoding-v3 {@code tables} (cardano-node 12.0.0's
+   * sequential rep), {@code false} for the legacy v1/v2 flat rep. The three-argument form derives
+   * the flag from the sibling {@code state} version header (see {@link
+   * SnapshotLoader#tablesEncodingV3(Path)}), defaulting to legacy when there is none.
+   */
+  public static RawUtxoStore fromTables(
+      Path tables, int networkId, Path dir, boolean compactValueV3)
+      throws IOException {
+    return fromTables(
+        tables,
+        dir,
+        v ->
+            MemPackTxOut.toConwayTxOut(
+                v, networkId, PlutusLanguageTag.SnapshotEra.DIJKSTRA, compactValueV3));
   }
 
   /**

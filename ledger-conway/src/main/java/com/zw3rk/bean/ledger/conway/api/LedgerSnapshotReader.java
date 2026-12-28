@@ -68,17 +68,24 @@ public final class LedgerSnapshotReader implements AutoCloseable {
   private final int networkId;
   private final Limits limits;
   private final Header header;
+  private final boolean compactValueV3;
   private final Thread creator;
 
   private boolean closed;
   private Cursor activeCursor;
 
   private LedgerSnapshotReader(
-      Path tablePath, int networkId, Limits limits, Header header, Thread creator) {
+      Path tablePath,
+      int networkId,
+      Limits limits,
+      Header header,
+      boolean compactValueV3,
+      Thread creator) {
     this.tablePath = tablePath;
     this.networkId = networkId;
     this.limits = limits;
     this.header = header;
+    this.compactValueV3 = compactValueV3;
     this.creator = creator;
   }
 
@@ -162,7 +169,9 @@ public final class LedgerSnapshotReader implements AutoCloseable {
     }
     try {
       Header header = LedgerSnapshotCodec.decodeHeader(state);
-      return new LedgerSnapshotReader(tablePath, networkId, limits, header, Thread.currentThread());
+      boolean compactValueV3 = LedgerSnapshotCodec.isEncodingV3(state);
+      return new LedgerSnapshotReader(
+          tablePath, networkId, limits, header, compactValueV3, Thread.currentThread());
     } catch (RuntimeException e) {
       throw format(statePath, "invalid snapshot state: " + safeMessage(e), e, OptionalLong.empty());
     }
@@ -189,7 +198,7 @@ public final class LedgerSnapshotReader implements AutoCloseable {
     }
     try {
       LedgerSnapshotCodec.TableCursor decoded =
-          LedgerSnapshotCodec.openTable(tablePath, networkId, limits);
+          LedgerSnapshotCodec.openTable(tablePath, networkId, limits, compactValueV3);
       Cursor cursor = new Cursor(decoded, Thread.currentThread());
       activeCursor = cursor;
       return cursor;

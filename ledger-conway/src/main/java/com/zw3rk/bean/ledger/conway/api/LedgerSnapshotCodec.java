@@ -212,7 +212,23 @@ final class LedgerSnapshotCodec {
     return snapshotVersion;
   }
 
+  /**
+   * Whether {@code state} is snapshot encoding v3 (cardano-node 12.0.0), whose tables carry the
+   * sequential {@code packMultiAssetM} CompactValue rep (see {@code MaryCompactValue}). Parses
+   * only the version prefix, through the same validation as {@link #decodeHeader}.
+   */
+  static boolean isEncodingV3(byte[] state) {
+    CborReader reader = reader(state);
+    return enterSnapshotBody(reader) >= 3;
+  }
+
   static TableCursor openTable(Path path, int networkId, LedgerSnapshotReader.Limits limits)
+      throws IOException {
+    return openTable(path, networkId, limits, false);
+  }
+
+  static TableCursor openTable(
+      Path path, int networkId, LedgerSnapshotReader.Limits limits, boolean compactValueV3)
       throws IOException {
     // The facade confines public cursor operations to their creator thread. A shared arena still
     // lets LedgerSnapshotReader.close() perform emergency cleanup from another thread.
@@ -228,7 +244,7 @@ final class LedgerSnapshotCodec {
         throw new DecodeException("table exceeds maxTableBytes=" + limits.maxTableBytes());
       }
       MemorySegment segment = channel.map(FileChannel.MapMode.READ_ONLY, 0, size, arena);
-      return new TableCursor(channel, arena, segment, networkId, limits);
+      return new TableCursor(channel, arena, segment, networkId, limits, compactValueV3);
     } catch (IOException | RuntimeException failure) {
       IOException closeFailure = null;
       if (channel != null) {
@@ -259,6 +275,7 @@ final class LedgerSnapshotCodec {
     private final CborReader reader;
     private final int networkId;
     private final LedgerSnapshotReader.Limits limits;
+    private final boolean compactValueV3;
     private final OptionalLong declaredCount;
 
     private long consumed;
@@ -270,7 +287,9 @@ final class LedgerSnapshotCodec {
         Arena arena,
         MemorySegment segment,
         int networkId,
-        LedgerSnapshotReader.Limits limits) {
+        LedgerSnapshotReader.Limits limits,
+        boolean compactValueV3) {
+      this.compactValueV3 = compactValueV3;
       this.channel = channel;
       this.arena = arena;
       this.segment = segment;
@@ -363,7 +382,8 @@ final class LedgerSnapshotCodec {
         }
         LedgerSnapshotReader.InputRef reference =
             new LedgerSnapshotReader.InputRef(transactionId, index);
-        LedgerSnapshotReader.Output output = decodeOutput(packed, reference, networkId, limits);
+        LedgerSnapshotReader.Output output =
+            decodeOutput(packed, reference, networkId, limits, compactValueV3);
         long nextConsumed = consumed + 1;
         if (declaredCount.isPresent()) {
           if (nextConsumed == declaredCount.getAsLong()) {
@@ -432,18 +452,28 @@ final class LedgerSnapshotCodec {
   /** Package-private direct seam used by adversarial decoder tests. */
   static LedgerSnapshotReader.Output decodeOutput(
       byte[] packed, int networkId, LedgerSnapshotReader.Limits limits) {
+    return decodeOutput(packed, networkId, limits, false);
+  }
+
+  /**
+   * As {@link #decodeOutput(byte[], int, LedgerSnapshotReader.Limits)}, selecting the rep layout.
+   */
+  static LedgerSnapshotReader.Output decodeOutput(
+      byte[] packed, int networkId, LedgerSnapshotReader.Limits limits, boolean compactValueV3) {
     return decodeOutput(
         MemorySegment.ofArray(packed),
         new LedgerSnapshotReader.InputRef(new byte[32], 0),
         networkId,
-        limits);
+        limits,
+        compactValueV3);
   }
 
   private static LedgerSnapshotReader.Output decodeOutput(
       MemorySegment packed,
       LedgerSnapshotReader.InputRef reference,
       int networkId,
-      LedgerSnapshotReader.Limits limits) {
+      LedgerSnapshotReader.Limits limits,
+      boolean compactValueV3) {
     if (packed.byteSize() > limits.maxMemPackTxOutBytes()) {
       throw new DecodeException(
           "MemPack TxOut exceeds maxMemPackTxOutBytes=" + limits.maxMemPackTxOutBytes());
@@ -463,7 +493,7 @@ final class LedgerSnapshotCodec {
         if (address.length == 0) {
           throw new DecodeException("snapshot output address is empty");
         }
-        value = decodeValue(reader, limits);
+        value = decodeValue(reader, limits, compactValueV3);
       } else {
         address = reconstructBaseAddress(reader, networkId);
         int compactCoinTag = reader.u8("CompactForm Coin tag");
@@ -510,7 +540,8 @@ final class LedgerSnapshotCodec {
     }
   }
 
-  private static DecodedValue decodeValue(PackReader reader, LedgerSnapshotReader.Limits limits) {
+  private static DecodedValue decodeValue(
+      PackReader reader, LedgerSnapshotReader.Limits limits, boolean compactValueV3) {
     int valueTag = reader.u8("CompactValue tag");
     long lovelace = reader.varLen("lovelace");
     if (valueTag == 0) {
@@ -518,6 +549,14 @@ final class LedgerSnapshotCodec {
     }
     if (valueTag != 1) {
       throw new DecodeException("unknown CompactValue tag " + valueTag);
+    }
+    if (compactValueV3) {
+      // No asset-count field: the rep is a length-prefixed MemPack ByteArray holding the
+      // sequential packMultiAssetM form (MaryCompactValue.decodeRepV3).
+      long repLengthValue = reader.varLen("CompactValue rep length");
+      int repLength = checkedInt(repLengthValue, "CompactValue rep length");
+      MemorySegment rep = reader.segment(repLength, "CompactValue rep");
+      return new DecodedValue(lovelace, decodeAssetsV3(rep, limits));
     }
     long countValue = reader.varLen("asset count");
     if (countValue > limits.maxAssetsPerOutput()) {
@@ -593,6 +632,127 @@ final class LedgerSnapshotCodec {
                     entry.getKey().policy(), entry.getKey().name(), entry.getValue()))
         .sorted(PUBLIC_ASSET_ORDER)
         .toList();
+  }
+
+  /**
+   * The v3 sequential rep (cardano-node 12.0.0, upstream {@code packMultiAssetM}): VarLen policy
+   * count, then per policy a 28-byte policy id and a VarLen asset count, then per asset a header
+   * byte (name length top 6 bits, quantity width code bottom 2 bits), the little-endian quantity
+   * in 1/2/4/8 bytes, and the name bytes; policies and names strictly descending, rep consumed
+   * exactly. Same strictness as {@link #decodeAssets}: positive quantities, names of at most 32
+   * bytes, no repeated asset, and {@code maxAssetsPerOutput} bounds the total. Mirrors {@code
+   * MaryCompactValue.decodeRepV3}.
+   */
+  private static List<LedgerSnapshotReader.Asset> decodeAssetsV3(
+      MemorySegment rep, LedgerSnapshotReader.Limits limits) {
+    long repEnd = rep.byteSize();
+    long[] cur = {0};
+    long policyCount = readRepCountV3(rep, cur, repEnd, "CompactValue v3 policy count");
+    Map<AssetKey, BigInteger> unique = new HashMap<>();
+    byte[] prevPolicy = null;
+    for (long p = 0; p < policyCount; p++) {
+      requireRepRemainingV3(cur, repEnd, 28, "CompactValue v3 policy id");
+      byte[] policy = slice(rep, cur[0], 28);
+      if (prevPolicy != null && Arrays.compareUnsigned(prevPolicy, policy) <= 0) {
+        throw new DecodeException("CompactValue v3 policy ids are not strictly descending");
+      }
+      prevPolicy = policy;
+      cur[0] += 28;
+      long assetCount = readRepCountV3(rep, cur, repEnd, "CompactValue v3 asset count");
+      if (assetCount > limits.maxAssetsPerOutput() - unique.size()) {
+        throw new DecodeException(
+            "asset count exceeds maxAssetsPerOutput=" + limits.maxAssetsPerOutput());
+      }
+      byte[] prevName = null;
+      for (long a = 0; a < assetCount; a++) {
+        requireRepRemainingV3(cur, repEnd, 1, "CompactValue v3 asset header");
+        int header = rep.get(ValueLayout.JAVA_BYTE, cur[0]++) & 0xFF;
+        int nameLength = header >>> 2;
+        if (nameLength > 32) {
+          throw new DecodeException("CompactValue v3 asset name length is outside 0..32");
+        }
+        int quantityBytes = 1 << (header & 0x03);
+        requireRepRemainingV3(
+            cur, repEnd, quantityBytes + nameLength, "CompactValue v3 asset quantity/name");
+        BigInteger quantity = BigInteger.ZERO;
+        for (int i = quantityBytes - 1; i >= 0; i--) {
+          quantity =
+              quantity
+                  .shiftLeft(8)
+                  .add(
+                      BigInteger.valueOf(
+                          rep.get(ValueLayout.JAVA_BYTE, cur[0] + i) & 0xFFL));
+        }
+        if (quantity.signum() == 0) {
+          throw new DecodeException("output asset quantity must be positive");
+        }
+        cur[0] += quantityBytes;
+        byte[] name = slice(rep, cur[0], nameLength);
+        if (prevName != null && Arrays.compareUnsigned(prevName, name) <= 0) {
+          throw new DecodeException("CompactValue v3 asset names are not strictly descending");
+        }
+        prevName = name;
+        cur[0] += nameLength;
+        AssetKey key = new AssetKey(policy, name);
+        if (unique.putIfAbsent(key, quantity) != null) {
+          throw new DecodeException("duplicate asset identifier in CompactValue v3 rep");
+        }
+      }
+    }
+    if (cur[0] != repEnd) {
+      throw new DecodeException(
+          "CompactValue v3 rep has " + (repEnd - cur[0]) + " trailing bytes");
+    }
+    return unique.entrySet().stream()
+        .map(
+            entry ->
+                new LedgerSnapshotReader.Asset(
+                    entry.getKey().policy(), entry.getKey().name(), entry.getValue()))
+        .sorted(PUBLIC_ASSET_ORDER)
+        .toList();
+  }
+
+  /** A VarLen count inside a v3 rep, bounded by the rep (every counted item needs more bytes). */
+  private static long readRepCountV3(
+      MemorySegment rep, long[] cur, long repEnd, String label) {
+    long value = 0;
+    int first = -1;
+    for (int n = 1; ; n++) {
+      if (n > 10) {
+        throw new DecodeException(label + " VarLen exceeds 10 bytes");
+      }
+      if (cur[0] >= repEnd) {
+        throw new DecodeException(label + " VarLen runs past the end of its rep");
+      }
+      int b = rep.get(ValueLayout.JAVA_BYTE, cur[0]++) & 0xFF;
+      if (first < 0) {
+        first = b;
+      }
+      value = (value << 7) | (b & 0x7F);
+      if ((b & 0x80) == 0) {
+        if (n == 10 && ((first & 0x7F) >>> 1) != 0) {
+          throw new DecodeException(label + " VarLen has more than 64 bits");
+        }
+        break;
+      }
+    }
+    if (value < 0 || Long.compareUnsigned(value, repEnd) > 0) {
+      throw new DecodeException(
+          label + " " + Long.toUnsignedString(value) + " cannot fit its rep");
+    }
+    return value;
+  }
+
+  private static void requireRepRemainingV3(long[] cur, long repEnd, long needed, String label) {
+    if (needed > repEnd - cur[0]) {
+      throw new DecodeException(
+          label
+              + " needs "
+              + needed
+              + " bytes but only "
+              + (repEnd - cur[0])
+              + " remain in its rep");
+    }
   }
 
   /**

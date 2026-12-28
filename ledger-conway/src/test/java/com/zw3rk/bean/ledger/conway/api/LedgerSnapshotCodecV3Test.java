@@ -19,9 +19,13 @@ package com.zw3rk.bean.ledger.conway.api;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.HexFormat;
 import org.junit.jupiter.api.Test;
 
 /** Snapshot encoding v3 through the strict {@code LedgerSnapshotCodec} header decoder. */
@@ -105,6 +109,41 @@ final class LedgerSnapshotCodecV3Test {
   void v3BareShelleyHeaderDecodes() {
     assertHeader(state(3, true, 3));
     assertHeader(state(3, true, 2));
+  }
+
+  // Real Preview 131742700/tables entry 1 (273 bytes): tag 4, coin 1926570, rep = 1 policy
+  // (7c83...382d) x 1 asset (header 0x12: "USDC", 4-byte qty 780469337), 196-byte inline datum.
+  private static final String ENTRY1 =
+      "041d704ab17afc9a19a4f06b6fe229f9501e727d3968bff03acb1a8f86acf501f5cb2a27017c833f1eb9b70c2e700d028e0ee28d421edad2af4222061be525382d01125904852e555344438144d8799fd8799f581c7c833f1eb9b70c2e700d028e0ee28d421edad2af4222061be525382d4455534443ffd8799f4040ffd8799f581c7c833f1eb9b70c2e700d028e0ee28d421edad2af4222061be525382d514144415f555344435f4944454e54495459ff1903e31b0011460f3a1407cd1b002386f26fc10000581cbfd59e8bb9d6448f58f46c34379ad913989ecfd6413d3da40d016d72d8799f581c473cae93b0651c74e06e5506cf55f1821514c6bbfc7e42556e2bae31ff1a2e8504591a002f131bff";
+
+  private static LedgerSnapshotReader.Limits generous() {
+    return new LedgerSnapshotReader.Limits(
+        1 << 20, 1 << 20, 100, 1 << 16, 1 << 16, 100, 1 << 16, 1 << 16);
+  }
+
+  @Test
+  void v3TablesEntryDecodesThroughTheStrictFacade() {
+    byte[] memPack = HexFormat.of().parseHex(ENTRY1);
+    LedgerSnapshotReader.Output output =
+        LedgerSnapshotCodec.decodeOutput(memPack, 0, generous(), true);
+    assertEquals(1_926_570, output.lovelace());
+    assertArrayEquals(
+        HexFormat.of().parseHex("704ab17afc9a19a4f06b6fe229f9501e727d3968bff03acb1a8f86acf5"),
+        output.address());
+    assertEquals(1, output.assets().size());
+    LedgerSnapshotReader.Asset asset = output.assets().get(0);
+    assertArrayEquals(
+        HexFormat.of().parseHex("7c833f1eb9b70c2e700d028e0ee28d421edad2af4222061be525382d"),
+        asset.policyId());
+    assertArrayEquals("USDC".getBytes(StandardCharsets.US_ASCII), asset.assetName());
+    assertEquals(BigInteger.valueOf(780_469_337), asset.quantity());
+    LedgerSnapshotReader.InlineDatum datum =
+        assertInstanceOf(LedgerSnapshotReader.InlineDatum.class, output.datum());
+    assertEquals(196, datum.cbor().length);
+    // The legacy flat-rep reading of the same bytes is refused, never silently misread.
+    assertThrows(
+        LedgerSnapshotCodec.DecodeException.class,
+        () -> LedgerSnapshotCodec.decodeOutput(memPack, 0, generous(), false));
   }
 
   @Test
