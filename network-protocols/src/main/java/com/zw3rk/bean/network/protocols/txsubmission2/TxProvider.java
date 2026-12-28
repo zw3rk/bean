@@ -29,15 +29,27 @@ public interface TxProvider {
 
   /**
    * A mempool entry to announce: the txid (32-byte Blake2b-256 of the tx body), the transaction's
-   * wire size in bytes, and the inner standalone Conway tx CBOR (for {@code MsgReplyTxs}).
+   * wire size in bytes, the inner standalone tx CBOR (for {@code MsgReplyTxs}), and the HardFork
+   * era arm the transaction arrived under (a {@code GenTxWire} arm code — e.g. {@code
+   * TxSubmission2.DIJKSTRA_ERA} for a Dijkstra tx a relay forwards — or {@code -1} when unknown,
+   * in which case it is announced and served under the session's era). The arm matters: the bytes
+   * are that era's transaction and a peer decodes them with that era's decoder, so a forward
+   * buffer that re-tags a Dijkstra tx with the Conway arm gets it refused (2026-12-18, tx
+   * 4c9349b8 — the inbound half is {@code InboundN2nListener.TransactionDelivery.deliver(rawCbor,
+   * arm)}).
    */
-  record Entry(byte[] txId, long size, byte[] tx) {
+  record Entry(byte[] txId, long size, byte[] tx, int arm) {
     /**
      * Defensively copies the tx-id and tx bytes; accessors return the internal (read-only) arrays.
      */
     public Entry {
       txId = txId.clone();
       tx = tx.clone();
+    }
+
+    /** An entry whose era arm is unknown ({@code -1}): announced/served under the session era. */
+    public Entry(byte[] txId, long size, byte[] tx) {
+      this(txId, size, tx, -1);
     }
   }
 

@@ -363,14 +363,18 @@ public final class TxSubmission2Client {
     int announcedEra = eraIndex.getAsInt();
     for (TxProvider.Entry e : fresh) {
       int position = cursor++;
-      TxKey k = TxKey.of(announcedEra, e.txId());
+      // An entry that arrived under a known era arm (a relay forwarding a Dijkstra tx) is
+      // announced and later served under ITS arm, not the session era: the peer decodes the body
+      // with that era's decoder (2026-12-18, tx 4c9349b8). Unknown (-1) keeps the session era.
+      int entryEra = e.arm() >= 0 ? e.arm() : announcedEra;
+      TxKey k = TxKey.of(entryEra, e.txId());
       AnnouncementSlot slot = new AnnouncementSlot(k, position);
       outstandingSlots.addLast(slot);
       outstandingCounts.merge(k, 1, Integer::sum);
       // NET4-2: every fresh announcement is servable until requested or acknowledged.
       unrequestedSlots.computeIfAbsent(k, x -> new ArrayDeque<>()).addLast(slot);
       outstanding.put(k, e);
-      announced.add(new TxSubmission2Message.TxIdAndSize(e.txId(), e.size(), announcedEra));
+      announced.add(new TxSubmission2Message.TxIdAndSize(e.txId(), e.size(), entryEra));
     }
     // POOLCRY-2: the consumer must acknowledge as it pulls; if it keeps requesting fresh txids
     // without acking, `outstanding` (each entry pinning a transaction's bytes) would grow without
