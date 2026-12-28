@@ -25,7 +25,7 @@ package com.zw3rk.bean.consensus;
  * the payload definition lays the payload out as {@code releaseMajor} (bits 8–15), {@code
  * releaseMinor} (bits 4–7) and {@code releasePatch} (bits 0–3); bits 20–21 hold the layout
  * version (0 here) and bits 16–19 are reserved 0. For cardano-node 12.0.0 the tag is {@code
- * 0x000c0010} = {@value #CARDANO_NODE_12_0_0}; for 11.3.0 it was {@code 0x000b3010} = 733200.
+ * 0x000c0010} = 786448; for 11.3.0 it was {@code 0x000b3010} = 733200.
  *
  * <p>Bean's forge path stamps {@link BlockForge#protocolMinor()} instead (default {@code 67},
  * overridable by {@code -Dcardano.bean.forge.protocolMinor}) — the minor is consensus-irrelevant
