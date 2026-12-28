@@ -172,7 +172,8 @@ public final class FromGenesisParamFollower {
           new GenesisParamState(
               com.zw3rk.bean.ledger.conway.GenesisPParams.buildConway(
                   GenesisParamInputs.readConwaySiblings(shelleyGenesisFile, shelley, nodeConfig)),
-              dijkstraCostModels(shelleyGenesisFile, nodeConfig)),
+              dijkstraCostModels(shelleyGenesisFile, nodeConfig),
+              GenesisParamInputs.dijkstraTailEntries(shelleyGenesisFile, nodeConfig).orElse(null)),
           null,
           birth.birth());
     } catch (com.zw3rk.bean.node.NodeConfigFile.GenesisHashMismatchException mismatch) {

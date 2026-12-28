@@ -382,29 +382,41 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    */
   @Override
   public LocalStateQueryHandler snapshotForSession() {
-    Era pinnedEra = currentEra.get();
-    var tip = state.tip();
-    // The snapshot-less parameter source looks up enacted values by the captured tip's slot.
-    byte[] pparams =
-        state instanceof ChainNodeQueryState
-            ? state.protocolParametersAtSlot(tip.map(t -> t.point().slotNo()).orElse(0L))
-            : state.protocolParametersCbor();
-    return withPastPoints(
-        new LocalStateQueryDispatcher(
-        networkMagic,
-        new PinnedTipState(state, tip, pparams),
-        () -> pinnedEra,
-        systemStartMs,
-        epochScheduleOverride,
-        generation,
-        safeFromTipSlots,
-        shelleySlotLengthMs,
-        shelleyGenesis,
-        nodeToClientVersion));
+    // Capture (era, tip, parameters) atomically between two whole adoptions: without the ordering
+    // lock an adoption's store switch (tip already at the new point) could land between the era/
+    // tip read and the parameter fold, pinning the old epoch's parameters against the new point
+    // (or the reverse). The lock is the same reentrant adoption ordering lock PastPointResolver
+    // acquires under, so a fallback acquire already holding it nests without deadlock.
+    return adoptionOrdering
+        .get()
+        .run(
+            () -> {
+              Era pinnedEra = currentEra.get();
+              var tip = state.tip();
+              // The snapshot-less parameter source looks up enacted values by the captured tip's
+              // slot.
+              byte[] pparams =
+                  state instanceof ChainNodeQueryState
+                      ? state.protocolParametersAtSlot(tip.map(t -> t.point().slotNo()).orElse(0L))
+                      : state.protocolParametersCbor();
+              return withPastPoints(
+                  new LocalStateQueryDispatcher(
+                      networkMagic,
+                      new PinnedTipState(state, tip, pparams),
+                      () -> pinnedEra,
+                      systemStartMs,
+                      epochScheduleOverride,
+                      generation,
+                      safeFromTipSlots,
+                      shelleySlotLengthMs,
+                      shelleyGenesis,
+                      nodeToClientVersion));
+            });
   }
 
   private LocalStateQueryDispatcher withPastPoints(LocalStateQueryDispatcher copy) {
     copy.pastPoints = pastPoints;
+    copy.adoptionOrdering = adoptionOrdering;
     return copy;
   }
 
@@ -2038,6 +2050,22 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     pastPoints.set(resolver);
   }
 
+  /**
+   * The adoption ordering lock {@link #snapshotForSession()} captures (era, tip, parameters)
+   * under — the same lock {@link PastPointResolver} acquires under. {@link
+   * PastPointResolver.AdoptionOrdering#NONE} until bound (single-threaded fixtures and offline
+   * tools); the boot wiring binds the coordinator's lock on every posture, past points or not.
+   */
+  private java.util.concurrent.atomic.AtomicReference<PastPointResolver.AdoptionOrdering>
+      adoptionOrdering =
+          new java.util.concurrent.atomic.AtomicReference<>(PastPointResolver.AdoptionOrdering.NONE);
+
+  /** Bind the adoption ordering lock used to capture a tip session atomically. */
+  public void bindAdoptionOrdering(PastPointResolver.AdoptionOrdering ordering) {
+    adoptionOrdering.set(
+        ordering == null ? PastPointResolver.AdoptionOrdering.NONE : ordering);
+  }
+
   static boolean pastPointsEnabled() {
     return Boolean.getBoolean(PAST_POINTS_PROPERTY);
   }
@@ -2099,6 +2127,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
             shelleyGenesis,
             nodeToClientVersion);
     session.pastPoints = pastPoints;
+    session.adoptionOrdering = adoptionOrdering;
     return session;
   }
 

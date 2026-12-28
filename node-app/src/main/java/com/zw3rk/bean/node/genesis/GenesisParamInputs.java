@@ -99,6 +99,42 @@ public final class GenesisParamInputs {
             nodeConfig));
   }
 
+  /**
+   * The Dijkstra tail entries (31-53, update keys 34-56) of the staged dijkstra genesis beside
+   * {@code shelleyGenesisFile} ({@link GenesisPParams#dijkstraTail} of {@link #dijkstra(String)}),
+   * for a Conway-born chain that widens to the 54-field Dijkstra shape at its governance hard
+   * fork. Empty when no dijkstra genesis is staged/readable beside the shelley genesis, or when
+   * the staged document is not a 24-key W42/W49 genesis {@link #dijkstra(String)} accepts (the
+   * caller then widens with the empty tail). A declared genesis-hash mismatch still throws.
+   *
+   * @throws IOException when a staged file cannot be read
+   */
+  public static java.util.Optional<List<byte[]>> dijkstraTailEntries(
+      Path shelleyGenesisFile, NodeConfigFile nodeConfig) throws IOException {
+    Path file =
+        nodeConfig == null
+            ? (shelleyGenesisFile == null
+                ? null
+                : shelleyGenesisFile.resolveSibling(DijkstraGenesis.FILE_NAME))
+            : nodeConfig.resolveDijkstraGenesisFile(DijkstraGenesis.FILE_NAME, shelleyGenesisFile);
+    if (file == null || !Files.isReadable(file)) {
+      return java.util.Optional.empty();
+    }
+    String json =
+        nodeConfig == null
+            ? Files.readString(file)
+            : new String(
+                nodeConfig.readDijkstraGenesisBytes(DijkstraGenesis.FILE_NAME, shelleyGenesisFile),
+                java.nio.charset.StandardCharsets.UTF_8);
+    try {
+      return java.util.Optional.of(GenesisPParams.dijkstraTail(dijkstra(json)));
+    } catch (NodeConfigFile.GenesisHashMismatchException mismatch) {
+      throw mismatch;
+    } catch (RuntimeException notAW42Document) {
+      return java.util.Optional.empty();
+    }
+  }
+
   private static String read(Path shelleyGenesisFile, String name) throws IOException {
     Path file = shelleyGenesisFile.resolveSibling(name);
     if (!Files.isReadable(file)) {

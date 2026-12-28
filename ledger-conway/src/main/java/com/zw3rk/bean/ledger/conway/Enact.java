@@ -299,7 +299,7 @@ public final class Enact {
    * slot. Installing the update verbatim left a slot neither bean's strictMaybe re-read nor
    * upstream's {@code decodeMaybeVarLen} can decode.
    */
-  private static byte[] strictMaybeSlot(byte[] update) {
+  public static byte[] strictMaybeSlot(byte[] update) {
     CborReader r = new CborReader(MemorySegment.ofArray(update));
     CborWriter w = new CborWriter();
     if (r.peekMajorType() == 0) {

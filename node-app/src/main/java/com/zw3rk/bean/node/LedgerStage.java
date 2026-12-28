@@ -1078,23 +1078,24 @@ final class LedgerStage {
       // Conway bindings follow the schedule-aware BirthEra verdict (b1.birth), never the raw
       // genesis-major bornInConway probe: an earlier-born schedule with Conway siblings is not
       // Conway-born and must not bind Conway parameters or an era floor of 9.
-      boolean conwayBorn =
-          b1.birth().filter(e -> e == com.zw3rk.bean.network.protocols.era.Era.CONWAY).isPresent();
-      if (conwayBorn) {
-        bindConwayParameters(
-            follower,
-            chainQueryState,
-            FullNodeMain.followEpochSchedule(true, shelleyGenesis, network));
-      }
-      // WB-11: serve B1's array over N2C (GetCurrentPParams) on a Conway-born boot — the
+      // WB-11 + the from-genesis N2C fix: serve B1's array over N2C (GetCurrentPParams) on
+      // EVERY from-genesis boot that has a follower, Conway-born and Dijkstra-born alike — the
       // genesis-derived parameters (ledger version, cost models, limits) the chain enacts, read
-      // live per query so a later boundary's enactment is served, not the boot array. The
-      // governed (W42) Dijkstra path keeps its previous source untouched.
-      if (follower != null && chainQueryState != null && conwayBorn) {
+      // live per query so a later boundary's enactment is served, not the boot array.
+      // servedArrayFor is the enacted view with ratify.enact ON (the default) and the WS76 F2
+      // followed-only view with it OFF. Its width is the CURRENT era's, not the birth era's: a
+      // Conway-born state serves 31 fields until its governance hard fork into Dijkstra, where
+      // the translation widens it to the 54-field Dijkstra shape (GenesisParamState), exactly
+      // what a snapshot boot of that era serves — never a 31-field array under era 7.
+      // (Dijkstra-born boots previously bound nothing here, so GetCurrentPParams fell back to
+      // the dispatcher's built-in Conway default.)
+      if (follower != null && chainQueryState != null) {
+        bindConwayParameters(follower, chainQueryState, FullNodeMain.followEpochSchedule(true, shelleyGenesis, network));
         chainQueryState.bindGenesisPParams(
             () -> follower.state().servedArrayFor(follower.currentEpoch()));
       }
-      genesisParams = genesisParamShadow(bootConfig, bootStorage, govWiring, mempool, b1, follower);
+      genesisParams =
+          genesisParamShadow(bootConfig, bootStorage, govWiring, mempool, b1, follower, chainQueryState);
       final GenesisParamShadow shadow = genesisParams;
       java.util.function.BiConsumer<Long, List<byte[]>> enactedSink =
           ValidationStage.enactedUpdatesSink(
@@ -1405,11 +1406,16 @@ final class LedgerStage {
     };
   }
 
-  /** Use the same enacted Conway parameters for local queries, validation and block packing. */
+  /**
+   * Use the same served parameters for local queries, validation and block packing: the
+   * flag-aware served view ({@link GenesisParamState#servedArrayFor} — enacted with
+   * ratify.enact ON, followed-only with it OFF), keyed by epoch through the schedule, so an
+   * acquired session's pinned parameters are the ones live queries serve at that point.
+   */
   static void bindConwayParameters(
       FromGenesisParamFollower follower, ChainNodeQueryState chainQueryState, EpochSchedule epochs) {
     if (follower != null && chainQueryState != null) {
-      chainQueryState.bindProtocolParameters(follower.state()::enactedArrayFor, epochs::epochOf);
+      chainQueryState.bindProtocolParameters(follower.state()::servedArrayFor, epochs::epochOf);
     }
   }
 
@@ -1449,7 +1455,8 @@ final class LedgerStage {
       GovernanceWiring govWiring,
       Mempool mempool,
       FromGenesisParamFollower.Built b1,
-      FromGenesisParamFollower follower) {
+      FromGenesisParamFollower follower,
+      ChainNodeQueryState chainQueryState) {
     try {
       if (!GenesisParamShadow.enabled()
           || bootConfig.shelleyGenesisFile() == null
@@ -1472,7 +1479,12 @@ final class LedgerStage {
               com.zw3rk.bean.ledger.conway.LeiosPrototype.active(),
               genesis.slotLengthMillis(),
               genesis.pparamScalars().getOrDefault("maxBlockBodySize", 0L),
-              follower == null ? null : mempool::publishedProtocolParams));
+              follower == null ? null : mempool::publishedProtocolParams,
+              // The array N2C actually serves now (the bound B1 source above), read live at
+              // each boundary: the shadow then measures the wiring, and a correctly served
+              // boot disagrees on nothing. Null without a chain query state (the static
+              // boot array is compared, as before).
+              chainQueryState == null ? null : chainQueryState::protocolParametersCbor));
     } catch (RuntimeException e) {
       LOG.log(System.Logger.Level.WARNING, "GENESIS-PARAMS shadow not started: " + e);
       return null;

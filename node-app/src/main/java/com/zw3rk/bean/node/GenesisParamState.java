@@ -42,15 +42,19 @@ import java.util.function.UnaryOperator;
  * <p>Two views:
  *
  * <ul>
- *   <li>{@link #servedArrayFor}: the base with the FOLLOWED keys enacted ({@link #FOLLOWED_KEYS})
- *       and the protocol version. Every other key is deferred (owner decision WS76 F2, 2026-10-01:
- *       keys 0-39 stay at their genesis values behind {@code -Dcardano.bean.ratify.enact}) and
- *       stays at the genesis value.
+ *   <li>{@link #servedArrayFor}: what N2C {@code GetCurrentPParams} serves. With {@code
+ *       -Dcardano.bean.ratify.enact} ON (the default since C5-PP) that is every enacted key, as
+ *       {@link #enactedArrayFor}: the ledger enforces them, so serving genesis values would lie to
+ *       clients (the QuantumDingo epoch-10 {@code maxTxExUnits} stale-serve). With the flag OFF
+ *       the legacy WS76 F2 posture (owner decision 2026-10-01) applies: only the FOLLOWED keys
+ *       ({@link #FOLLOWED_KEYS}) and the protocol version are enacted here, and every other key
+ *       stays at its genesis value.
  *   <li>{@link #enactedArrayFor}: the base with EVERY enacted key, which is what RATIFY's own chain
- *       holds.
+ *       holds (and what the from-genesis mempool runs on, whatever the flag says).
  * </ul>
  *
- * <p>An enactment that touches a deferred key leaves a stale record (epoch, key), logged once.
+ * <p>An enactment that touches a deferred key leaves a stale record (epoch, key), logged once —
+ * only while the flag is OFF; with it ON nothing is deferred, so nothing is stale.
  *
  * <p><b>The Conway to Dijkstra translation.</b> A Conway-born chain that enters Dijkstra (a
  * governance {@code HardForkInitiation} to major 12, recorded by {@link #enactVersion}) gets the
@@ -58,12 +62,18 @@ import java.util.function.UnaryOperator;
  * dppCostModels}, the Conway map with the dijkstra genesis's PlutusV4 vector under language 3
  * ({@link com.zw3rk.bean.node.genesis.DijkstraGenesis.W41GenesisParams#costModelsAtTranslation}).
  * Both views apply it from the first epoch at Dijkstra's major, after that boundary's enacted
- * updates and before any later one. Like everything else here it is a fold of the base and the
- * history, so a boot that replays the chain re-derives it and a rollback undoes it exactly.
+ * updates and before any later one. The same translation widens the array from the Conway 31
+ * fields to the Dijkstra 54: the staged dijkstra genesis's tail (entries 31-53, keys 34-56,
+ * {@link GenesisPParams#dijkstraTail}) when one is staged, else the empty Dijkstra tail. The
+ * widening runs before the boundary's own updates apply, so a Dijkstra-only key enacted entering
+ * the fork lands in its slot; a 31-field array is never served under era 7. Like everything else
+ * here it is a fold of the base and the history, so a boot that replays the chain re-derives it
+ * and a rollback undoes it exactly.
  *
  * <p>The from-genesis mempool runs on {@link #enactedArrayFor} ({@link FromGenesisParamFollower},
- * OWNER 2026-11-02: the network's parameters); {@link #servedArrayFor} is read by the shadow only.
- * Thread-safe (the follow thread writes, the mempool follower, the shadow and metrics read).
+ * OWNER 2026-11-02: the network's parameters); {@link #servedArrayFor} is the N2C-served view and
+ * is read by the shadow as the expected N2C value. Thread-safe (the follow thread writes, the
+ * mempool follower, the shadow and metrics read).
  */
 public final class GenesisParamState {
 
@@ -154,6 +164,21 @@ public final class GenesisParamState {
    */
   private final UnaryOperator<byte[]> dijkstraCostModels;
 
+  /**
+   * The Dijkstra tail entries (31-53, update keys 34-56) appended when a Conway-born state
+   * translates into Dijkstra, or {@code null}: the translation then widens with {@link
+   * GenesisPParams#emptyDijkstraTail()}. Set only on a Conway-width base.
+   */
+  private final List<byte[]> dijkstraTail;
+
+  /**
+   * The served posture captured at construction: {@code -Dcardano.bean.ratify.enact} as read by
+   * {@link Enact#ratifyEnactConfigured()} when this state was built (boot or test). Captured once
+   * so a later property flip cannot change what a live state's views serve mid-flight; tests that
+   * need the other posture construct a state under it (or use the package-private constructor).
+   */
+  private final boolean ratifyEnact;
+
   /** Entering epoch to the enacted update maps, in enactment order. */
   private final TreeMap<Long, List<byte[]>> enacted = new TreeMap<>();
 
@@ -180,7 +205,7 @@ public final class GenesisParamState {
    *     GenesisPParams#WIDTH}), 31 on a Conway-born one ({@link GenesisPParams#CONWAY_WIDTH})
    */
   public GenesisParamState(List<byte[]> baseEntries) {
-    this(baseEntries, null);
+    this(baseEntries, null, null, Enact.ratifyEnactConfigured());
   }
 
   /**
@@ -189,17 +214,52 @@ public final class GenesisParamState {
    *     genesis, or {@code null} when none is staged; ignored on a Dijkstra-born base
    */
   public GenesisParamState(List<byte[]> baseEntries, UnaryOperator<byte[]> dijkstraCostModels) {
+    this(baseEntries, dijkstraCostModels, null, Enact.ratifyEnactConfigured());
+  }
+
+  /**
+   * As {@link #GenesisParamState(List, UnaryOperator)} with the Dijkstra tail entries (31-53,
+   * keys 34-56, {@link GenesisPParams#dijkstraTail}) the Conway to Dijkstra translation appends,
+   * or {@code null} for the empty tail ({@link GenesisPParams#emptyDijkstraTail()}); ignored on a
+   * Dijkstra-born base.
+   */
+  public GenesisParamState(
+      List<byte[]> baseEntries, UnaryOperator<byte[]> dijkstraCostModels, List<byte[]> dijkstraTail) {
+    this(baseEntries, dijkstraCostModels, dijkstraTail, Enact.ratifyEnactConfigured());
+  }
+
+  /** Test form: the ratify.enact posture is given instead of read from the property. */
+  GenesisParamState(
+      List<byte[]> baseEntries,
+      UnaryOperator<byte[]> dijkstraCostModels,
+      List<byte[]> dijkstraTail,
+      boolean ratifyEnact) {
     if (baseEntries.size() != GenesisPParams.WIDTH
         && baseEntries.size() != GenesisPParams.CONWAY_WIDTH) {
       throw new IllegalArgumentException("expected 54 or 31 entries, got " + baseEntries.size());
+    }
+    if (dijkstraTail != null && dijkstraTail.size() != GenesisPParams.WIDTH - GenesisPParams.CONWAY_WIDTH) {
+      throw new IllegalArgumentException(
+          "expected " + (GenesisPParams.WIDTH - GenesisPParams.CONWAY_WIDTH) + " Dijkstra tail entries, got "
+              + dijkstraTail.size());
     }
     List<byte[]> copy = new ArrayList<>(baseEntries.size());
     for (byte[] e : baseEntries) {
       copy.add(e.clone());
     }
     this.base = List.copyOf(copy);
-    this.dijkstraCostModels =
-        baseEntries.size() == GenesisPParams.CONWAY_WIDTH ? dijkstraCostModels : null;
+    boolean conway = baseEntries.size() == GenesisPParams.CONWAY_WIDTH;
+    this.dijkstraCostModels = conway ? dijkstraCostModels : null;
+    if (conway && dijkstraTail != null) {
+      List<byte[]> tailCopy = new ArrayList<>(dijkstraTail.size());
+      for (byte[] e : dijkstraTail) {
+        tailCopy.add(e.clone());
+      }
+      this.dijkstraTail = List.copyOf(tailCopy);
+    } else {
+      this.dijkstraTail = null;
+    }
+    this.ratifyEnact = ratifyEnact;
   }
 
   /**
@@ -258,11 +318,13 @@ public final class GenesisParamState {
     for (byte[] update : copy) {
       try {
         validateCostModels(update);
-        for (long key : keysOf(update)) {
-          if (base.size() == GenesisPParams.WIDTH
-              && GenesisPParams.indexOfUpdateKey(key) >= 0
-              && !FOLLOWED_KEYS.contains((int) key)) {
-            reportStale(epoch, (int) key);
+        if (!servedFollowsEnacted()) {
+          for (long key : keysOf(update)) {
+            if (base.size() == GenesisPParams.WIDTH
+                && GenesisPParams.indexOfUpdateKey(key) >= 0
+                && !FOLLOWED_KEYS.contains((int) key)) {
+              reportStale(epoch, (int) key);
+            }
           }
         }
       } catch (RuntimeException unreadable) {
@@ -304,10 +366,21 @@ public final class GenesisParamState {
   }
 
   /**
-   * The base with the followed keys and the protocol version enacted at or before {@code epoch}.
+   * Whether the served view follows every enacted key: {@code -Dcardano.bean.ratify.enact} ON (the
+   * default), captured at construction. The boot-time consumers read it through {@link
+   * #servedArrayFor}/{@link #staleSince}.
+   */
+  boolean servedFollowsEnacted() {
+    return ratifyEnact;
+  }
+
+  /**
+   * The N2C-served array: the base with every enacted key and the protocol version at or before
+   * {@code epoch} when {@link #servedFollowsEnacted()}, else (the WS76 F2 escape hatch) the base
+   * with only the followed keys and the protocol version enacted.
    */
   public synchronized byte[] servedArrayFor(long epoch) {
-    return GenesisPParams.toArray(fold(epoch, true));
+    return GenesisPParams.toArray(fold(epoch, !servedFollowsEnacted()));
   }
 
   /** The base with every enacted key and the protocol version at or before {@code epoch}. */
@@ -334,15 +407,20 @@ public final class GenesisParamState {
   public synchronized byte[] previewEnactedArray(
       long epoch, List<byte[]> updates, java.util.OptionalLong decidedMajor) {
     List<byte[]> out = fold(epoch - 1, false);
-    boolean beforeDijkstra =
-        dijkstraCostModels != null
-            && majorOf(out.get(GenesisPParams.PROTOCOL_VERSION_INDEX)) < DIJKSTRA_MAJOR;
+    boolean crossing =
+        out.size() == GenesisPParams.CONWAY_WIDTH
+            && majorOf(out.get(GenesisPParams.PROTOCOL_VERSION_INDEX)) < DIJKSTRA_MAJOR
+            && decidedMajor.isPresent()
+            && decidedMajor.getAsLong() >= DIJKSTRA_MAJOR;
+    if (crossing) {
+      // Widen before the boundary's updates apply, as fold does; the cost-model translation
+      // still runs after them.
+      expandToDijkstra(out);
+    }
     for (byte[] update : updates) {
       overlay(out, update, false); // a throw: the caller has no array for that epoch
     }
-    if (beforeDijkstra
-        && decidedMajor.isPresent()
-        && decidedMajor.getAsLong() >= DIJKSTRA_MAJOR) {
+    if (crossing) {
       translateCostModels(out);
     }
     try {
@@ -355,9 +433,15 @@ public final class GenesisParamState {
     return GenesisPParams.toArray(out);
   }
 
-  /** The keys stale in {@code epoch}: key to the first epoch at or below it that made it stale. */
+  /**
+   * The keys stale in {@code epoch}: key to the first epoch at or below it that made it stale.
+   * Empty while {@link #servedFollowsEnacted()}: nothing is deferred, so nothing can be stale.
+   */
   public synchronized Map<Integer, Long> staleSince(long epoch) {
     Map<Integer, Long> out = new TreeMap<>();
+    if (servedFollowsEnacted()) {
+      return out;
+    }
     for (Map.Entry<Long, List<byte[]>> e : enacted.headMap(epoch, true).entrySet()) {
       for (byte[] update : e.getValue()) {
         try {
@@ -425,10 +509,19 @@ public final class GenesisParamState {
     List<byte[]> out = new ArrayList<>(base);
     Long dijkstraFrom = dijkstraEntryEpoch();
     boolean translate = dijkstraFrom != null && dijkstraFrom <= epoch;
+    boolean expanded = !translate;
+    boolean costTranslated = !translate;
     for (Map.Entry<Long, List<byte[]>> e : enacted.headMap(epoch, true).entrySet()) {
-      if (translate && e.getKey() > dijkstraFrom) {
+      if (translate && !expanded && e.getKey() >= dijkstraFrom) {
+        // Widen to the 54-field Dijkstra shape BEFORE the boundary's own updates apply, so a
+        // Dijkstra-only key enacted entering the fork epoch lands in its slot instead of being
+        // skipped past a 31-entry array. The cost-model translation still runs after them.
+        expandToDijkstra(out);
+        expanded = true;
+      }
+      if (translate && !costTranslated && e.getKey() > dijkstraFrom) {
         translateCostModels(out);
-        translate = false;
+        costTranslated = true;
       }
       for (byte[] update : e.getValue()) {
         try {
@@ -439,7 +532,12 @@ public final class GenesisParamState {
       }
     }
     if (translate) {
-      translateCostModels(out);
+      if (!expanded) {
+        expandToDijkstra(out);
+      }
+      if (!costTranslated) {
+        translateCostModels(out);
+      }
     }
     Map.Entry<Long, byte[]> v = versions.floorEntry(epoch);
     if (v != null) {
@@ -466,7 +564,7 @@ public final class GenesisParamState {
    * translates (a Conway-born base below that major); else {@code null}.
    */
   private Long dijkstraEntryEpoch() {
-    if (dijkstraCostModels == null
+    if (base.size() != GenesisPParams.CONWAY_WIDTH
         || majorOf(base.get(GenesisPParams.PROTOCOL_VERSION_INDEX)) >= DIJKSTRA_MAJOR) {
       return null;
     }
@@ -485,9 +583,29 @@ public final class GenesisParamState {
    * does not decode; the caller's fold failure handling applies.
    */
   private void translateCostModels(List<byte[]> entries) {
+    if (dijkstraCostModels == null) {
+      return;
+    }
     entries.set(
         GenesisPParams.COST_MODELS_INDEX,
         dijkstraCostModels.apply(entries.get(GenesisPParams.COST_MODELS_INDEX)));
+  }
+
+  /**
+   * Widen a 31-entry Conway array to the 54-entry Dijkstra shape in place: append the staged
+   * dijkstra-genesis tail (entries 31-53), or the empty Dijkstra tail when none is staged. No-op
+   * on an array already at Dijkstra width. Serving the 31-entry array under era 7 would emit a
+   * shape with no stock form (and drop every Dijkstra-keyed update past its end), so the widening
+   * is unconditional at the translation.
+   */
+  private void expandToDijkstra(List<byte[]> entries) {
+    if (entries.size() != GenesisPParams.CONWAY_WIDTH) {
+      return;
+    }
+    List<byte[]> tail = dijkstraTail != null ? dijkstraTail : GenesisPParams.emptyDijkstraTail();
+    for (byte[] e : tail) {
+      entries.add(e.clone());
+    }
   }
 
   /** The major of an encoded {@code [major, minor]}. */
@@ -523,7 +641,12 @@ public final class GenesisParamState {
           idx,
           key == Enact.COST_MODELS_UPDATE_KEY
               ? CostModels.updateEncoded(entries.get(idx), value)
-              : value);
+              : key == Enact.PERAS_BOOTSTRAP_ROUND_UPDATE_KEY
+                  // The update encodes null/uint; the full array slot is []/[uint] (Enact's
+                  // conversion, as its own overlay applies). Copied verbatim, StockShapes throws
+                  // normalizing the served array at W42+.
+                  ? Enact.strictMaybeSlot(value)
+                  : value);
     }
   }
 

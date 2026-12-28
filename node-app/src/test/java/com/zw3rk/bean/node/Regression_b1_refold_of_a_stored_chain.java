@@ -47,6 +47,7 @@ final class Regression_b1_refold_of_a_stored_chain {
 
   @AfterEach
   void clean() {
+    System.clearProperty(com.zw3rk.bean.ledger.conway.Enact.RATIFY_ENACT_PROPERTY);
     GenesisParamShadow.resetForTesting();
   }
 
@@ -69,6 +70,10 @@ final class Regression_b1_refold_of_a_stored_chain {
   @Test
   void theRefoldKeysTheVersionAndTheStaleKeyAtTheEnteringEpochAndARollbackUndoesBoth()
       throws Exception {
+    // The stale-key assertions pin the ratify.enact=OFF (WS76 F2) posture: with the flag on
+    // (the default) key 30 is served as enacted and nothing is stale.
+    System.setProperty(
+        com.zw3rk.bean.ledger.conway.Enact.RATIFY_ENACT_PROPERTY, "false");
     ShelleyGenesis shelley = ShelleyGenesis.parse(live("shelley-genesis.json"));
     GenesisParamState state =
         new GenesisParamState(

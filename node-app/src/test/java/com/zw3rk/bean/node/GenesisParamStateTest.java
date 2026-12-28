@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.CostModels;
+import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.GenesisPParams;
 import java.util.ArrayList;
 import java.util.List;
@@ -72,6 +73,25 @@ final class GenesisParamStateTest {
     return new CborWriter().writeUInt(v).toByteArray();
   }
 
+  /** Runs {@code r} under the ratify.enact posture {@code value} ({@code null} = unset = ON). */
+  private static void withRatifyEnact(String value, Runnable r) {
+    String previous = System.getProperty(Enact.RATIFY_ENACT_PROPERTY);
+    if (value == null) {
+      System.clearProperty(Enact.RATIFY_ENACT_PROPERTY);
+    } else {
+      System.setProperty(Enact.RATIFY_ENACT_PROPERTY, value);
+    }
+    try {
+      r.run();
+    } finally {
+      if (previous == null) {
+        System.clearProperty(Enact.RATIFY_ENACT_PROPERTY);
+      } else {
+        System.setProperty(Enact.RATIFY_ENACT_PROPERTY, previous);
+      }
+    }
+  }
+
   @Test
   void beforeAnyEnactmentBothViewsAreTheBase() {
     GenesisParamState s = new GenesisParamState(base());
@@ -91,18 +111,54 @@ final class GenesisParamStateTest {
     assertTrue(s.staleSince(30).isEmpty());
   }
 
+  /**
+   * The WS76 F2 deferral is the ratify.enact=OFF escape hatch: with the flag off the served view
+   * keeps genesis values for keys outside FOLLOWED_KEYS and records them stale.
+   */
   @Test
   void aDeferredKeyStaysAtItsGenesisValueAndLeavesAStaleRecord() {
-    GenesisParamState s = new GenesisParamState(base());
-    s.enact(31, List.of(update(17, 4_000, 8, 200, 34, 77)));
-    assertArrayEquals(uint(1014), entry(s.servedArrayFor(40), 14), "coinsPerUTxOByte deferred");
-    assertArrayEquals(uint(1008), entry(s.servedArrayFor(40), 8), "nOpt deferred");
-    assertArrayEquals(uint(77), entry(s.servedArrayFor(40), 31), "key 34 followed");
-    assertArrayEquals(uint(4_000), entry(s.enactedArrayFor(40), 14), "RATIFY's view has it");
-    assertArrayEquals(uint(200), entry(s.enactedArrayFor(40), 8));
-    assertEquals(Map.of(17, 31L, 8, 31L), s.staleSince(40));
-    assertTrue(s.staleSince(30).isEmpty());
-    assertEquals(2, s.staleDistinctTotal());
+    withRatifyEnact(
+        "false",
+        () -> {
+          GenesisParamState s = new GenesisParamState(base());
+          s.enact(31, List.of(update(17, 4_000, 8, 200, 34, 77)));
+          assertArrayEquals(uint(1014), entry(s.servedArrayFor(40), 14), "coinsPerUTxOByte deferred");
+          assertArrayEquals(uint(1008), entry(s.servedArrayFor(40), 8), "nOpt deferred");
+          assertArrayEquals(uint(77), entry(s.servedArrayFor(40), 31), "key 34 followed");
+          assertArrayEquals(uint(4_000), entry(s.enactedArrayFor(40), 14), "RATIFY's view has it");
+          assertArrayEquals(uint(200), entry(s.enactedArrayFor(40), 8));
+          assertEquals(Map.of(17, 31L, 8, 31L), s.staleSince(40));
+          assertTrue(s.staleSince(30).isEmpty());
+          assertEquals(2, s.staleDistinctTotal());
+        });
+  }
+
+  /**
+   * With ratify.enact ON (the default) the served view IS the enacted view: keys 0-39 (the
+   * QuantumDingo epoch-10 {@code maxTxExUnits} case) are served as enacted, nothing is stale,
+   * and a rollback across the boundary restores the prior epoch's served array exactly.
+   */
+  @Test
+  void withRatifyEnactOnTheServedViewIsTheEnactedViewAndRollbackRestoresIt() {
+    withRatifyEnact(
+        null,
+        () -> {
+          GenesisParamState s = new GenesisParamState(base());
+          // key 2 maxBBSize -> slot 2, key 3 maxTxSize -> slot 3, key 17 -> slot 14,
+          // key 20 maxTxExUnits -> slot 17 (indexOfUpdateKey shifts by the version slot)
+          s.enact(10, List.of(update(2, 262_144, 3, 65_536, 17, 4_000, 20, 16_500_000)));
+          assertArrayEquals(s.enactedArrayFor(10), s.servedArrayFor(10));
+          assertArrayEquals(uint(262_144), entry(s.servedArrayFor(10), 2));
+          assertArrayEquals(uint(65_536), entry(s.servedArrayFor(10), 3));
+          assertArrayEquals(uint(4_000), entry(s.servedArrayFor(10), 14));
+          assertArrayEquals(uint(16_500_000), entry(s.servedArrayFor(10), 17));
+          assertEquals(0, s.staleDistinctTotal(), "nothing deferred, nothing stale");
+          assertTrue(s.staleSince(40).isEmpty());
+          assertArrayEquals(GenesisPParams.toArray(base()), s.servedArrayFor(9));
+          s.discardAfter(9);
+          assertArrayEquals(GenesisPParams.toArray(base()), s.servedArrayFor(10));
+          assertArrayEquals(s.enactedArrayFor(10), s.servedArrayFor(10));
+        });
   }
 
   @Test
@@ -114,6 +170,75 @@ final class GenesisParamStateTest {
         new CborWriter().writeArrayHeader(2).writeUInt(13).writeUInt(0).toByteArray(),
         entry(s.servedArrayFor(25), 12));
     assertArrayEquals(entry(s.servedArrayFor(30), 12), entry(s.enactedArrayFor(30), 12));
+  }
+
+  /**
+   * Key 53 ({@code perasBootstrapRound}) is a StrictMaybe: the update encodes {@code null}/uint,
+   * the full array slot is {@code []}/{@code [uint]}. The fold must convert (as {@code Enact}'s own
+   * overlay does), or the served slot is undecodable and StockShapes throws normalizing it at W42+.
+   */
+  @Test
+  void perasBootstrapRoundIsServedInSlotFormAndNormalizesAtW42() throws Exception {
+    byte[] empty = new CborWriter().writeArrayHeader(0).toByteArray();
+    byte[] just7 = new CborWriter().writeArrayHeader(1).writeUInt(7).toByteArray();
+    byte[] nullUpdate =
+        new CborWriter().writeMapHeader(1).writeUInt(53).writeNull().toByteArray();
+    // On the synthetic base the slot conversion is pinned directly (slot 50 = key 53).
+    GenesisParamState s = new GenesisParamState(base(), null, null, true);
+    s.enact(5, List.of(nullUpdate));
+    assertArrayEquals(empty, entry(s.servedArrayFor(5), 50), "null update -> [] slot");
+    assertArrayEquals(empty, entry(s.enactedArrayFor(5), 50));
+    s.enact(6, List.of(update(53, 7)));
+    assertArrayEquals(just7, entry(s.servedArrayFor(6), 50), "uint update -> [uint] slot");
+    assertArrayEquals(just7, entry(s.enactedArrayFor(6), 50));
+
+    // On a real stock array the served form normalizes at W42 without throwing.
+    GenesisParamState live = B4Rig.b1State();
+    live.enact(5, List.of(nullUpdate));
+    live.enact(6, List.of(update(53, 7)));
+    byte[] normalized =
+        com.zw3rk.bean.ledger.conway.StockShapes.protocolParameters(
+            live.servedArrayFor(6), com.zw3rk.bean.ledger.conway.LeiosPrototype.W42);
+    assertArrayEquals(just7, entry(normalized, 50), "the normalized slot keeps [7]");
+    byte[] normalizedNull =
+        com.zw3rk.bean.ledger.conway.StockShapes.protocolParameters(
+            live.servedArrayFor(5), com.zw3rk.bean.ledger.conway.LeiosPrototype.W42);
+    assertArrayEquals(empty, entry(normalizedNull, 50), "the normalized slot keeps []");
+  }
+
+  /**
+   * A Conway-born state entering Dijkstra widens 31 -> 54 fields at the translation: the staged
+   * tail (or the empty tail when none is staged), with Dijkstra-only updates applying from the
+   * fork epoch on — never a 31-field array under era 7. A rollback behind the fork undoes the
+   * widening exactly.
+   */
+  @Test
+  void conwayBornWidensTo54AtTheDijkstraForkAndAppliesDijkstraKeys() {
+    List<byte[]> tail = new ArrayList<>(GenesisPParams.emptyDijkstraTail());
+    tail.set(0, uint(4242)); // key 34's staged genesis value, to prove the tail is the staged one
+    GenesisParamState s = new GenesisParamState(conwayBase(), cm -> cm, tail, true);
+    assertEquals(31, GenesisPParams.slots(s.servedArrayFor(8)).size(), "Conway width before the fork");
+    assertTrue(s.enactVersion(9, 12, 0), "the fork into Dijkstra moves the translation");
+    s.enact(9, List.of(update(34, 777))); // Dijkstra-only key entering the fork epoch itself
+    s.enact(11, List.of(update(49, 55))); // and a W41 key after it
+    byte[] at9 = s.servedArrayFor(9);
+    assertEquals(GenesisPParams.WIDTH, GenesisPParams.slots(at9).size(), "54-wide from the fork");
+    assertArrayEquals(uint(777), entry(at9, 31), "the boundary's key 34 overrides the staged tail");
+    assertArrayEquals(uint(55), entry(s.servedArrayFor(11), 46), "key 49 lands at slot 46");
+    assertArrayEquals(
+        new CborWriter().writeArrayHeader(2).writeUInt(12).writeUInt(0).toByteArray(),
+        entry(at9, 12),
+        "the enacted version is served");
+    assertEquals(GenesisPParams.WIDTH, GenesisPParams.slots(s.enactedArrayFor(11)).size());
+    s.discardAfter(8);
+    assertEquals(31, GenesisPParams.slots(s.servedArrayFor(20)).size(), "rollback undoes the widening");
+
+    // Without a staged tail or cost-model translator the widening still happens, with the empty
+    // Dijkstra tail.
+    GenesisParamState bare = new GenesisParamState(conwayBase(), null, null, true);
+    bare.enactVersion(9, 12, 0);
+    assertEquals(GenesisPParams.WIDTH, GenesisPParams.slots(bare.servedArrayFor(9)).size());
+    assertArrayEquals(uint(0), entry(bare.servedArrayFor(9), 31), "the empty tail's key 34 is 0");
   }
 
   @Test
@@ -144,35 +269,45 @@ final class GenesisParamStateTest {
    */
   @Test
   void ad17ADistinctCountSurvivesThousandsOfPairsAndARecrossing() {
-    GenesisParamState s = new GenesisParamState(base());
-    for (long epoch = 10; epoch < 10 + 5_000; epoch++) {
-      s.enact(epoch, List.of(update(17, 4_000)));
-    }
-    assertEquals(5_000, s.staleDistinctTotal(), "one distinct (epoch, key) per epoch");
-    s.discardAfter(9);
-    s.enact(10, List.of(update(17, 4_000))); // the oldest pair, re-enacted after a rollback
-    assertEquals(5_000, s.staleDistinctTotal(), "AD17: a re-enacted pair is not counted again");
-    s.enact(10, List.of(update(8, 200))); // a genuinely new pair is
-    assertEquals(5_001, s.staleDistinctTotal());
+    // The stale accounting this pins exists only in the ratify.enact=OFF (WS76 F2) posture.
+    withRatifyEnact(
+        "false",
+        () -> {
+          GenesisParamState s = new GenesisParamState(base());
+          for (long epoch = 10; epoch < 10 + 5_000; epoch++) {
+            s.enact(epoch, List.of(update(17, 4_000)));
+          }
+          assertEquals(5_000, s.staleDistinctTotal(), "one distinct (epoch, key) per epoch");
+          s.discardAfter(9);
+          s.enact(10, List.of(update(17, 4_000))); // the oldest pair, re-enacted after a rollback
+          assertEquals(5_000, s.staleDistinctTotal(), "AD17: a re-enacted pair is not counted again");
+          s.enact(10, List.of(update(8, 200))); // a genuinely new pair is
+          assertEquals(5_001, s.staleDistinctTotal());
+        });
   }
 
   @Test
   void rollbackIsExactAndARecrossingIsIdempotent() {
-    GenesisParamState s = new GenesisParamState(base());
-    s.enact(24, List.of(update(45, 5, 17, 6)));
-    s.enactVersion(24, 13, 0);
-    byte[] servedAfter = s.servedArrayFor(30);
-    byte[] enactedAfter = s.enactedArrayFor(30);
-    s.discardAfter(23);
-    assertArrayEquals(GenesisPParams.toArray(base()), s.servedArrayFor(30));
-    assertArrayEquals(GenesisPParams.toArray(base()), s.enactedArrayFor(30));
-    assertTrue(s.staleSince(30).isEmpty());
-    s.enact(24, List.of(update(45, 5, 17, 6)));
-    s.enactVersion(24, 13, 0);
-    s.enact(24, List.of(update(45, 5, 17, 6)));
-    assertArrayEquals(servedAfter, s.servedArrayFor(30));
-    assertArrayEquals(enactedAfter, s.enactedArrayFor(30));
-    assertEquals(1, s.staleDistinctTotal(), "the same (epoch, key) is counted once");
+    // The stale count pinned here is the ratify.enact=OFF (WS76 F2) accounting.
+    withRatifyEnact(
+        "false",
+        () -> {
+          GenesisParamState s = new GenesisParamState(base());
+          s.enact(24, List.of(update(45, 5, 17, 6)));
+          s.enactVersion(24, 13, 0);
+          byte[] servedAfter = s.servedArrayFor(30);
+          byte[] enactedAfter = s.enactedArrayFor(30);
+          s.discardAfter(23);
+          assertArrayEquals(GenesisPParams.toArray(base()), s.servedArrayFor(30));
+          assertArrayEquals(GenesisPParams.toArray(base()), s.enactedArrayFor(30));
+          assertTrue(s.staleSince(30).isEmpty());
+          s.enact(24, List.of(update(45, 5, 17, 6)));
+          s.enactVersion(24, 13, 0);
+          s.enact(24, List.of(update(45, 5, 17, 6)));
+          assertArrayEquals(servedAfter, s.servedArrayFor(30));
+          assertArrayEquals(enactedAfter, s.enactedArrayFor(30));
+          assertEquals(1, s.staleDistinctTotal(), "the same (epoch, key) is counted once");
+        });
   }
 
   @Test
@@ -186,19 +321,25 @@ final class GenesisParamStateTest {
 
   @Test
   void aCostModelUpdateReplacesOneLanguageInTheEnactedView() {
-    GenesisParamState s = new GenesisParamState(base());
-    byte[] models = new CostModels(Map.of(0, new long[] {9, 9, 9})).encodeCbor();
-    byte[] update =
-        new CborWriter().writeMapHeader(1).writeUInt(18).writeEncoded(models).toByteArray();
-    s.enact(5, List.of(update));
-    CostModels enacted =
-        CostModels.decode(
-            new com.zw3rk.bean.cbor.CborReader(
-                java.lang.foreign.MemorySegment.ofArray(entry(s.enactedArrayFor(5), 15))));
-    assertEquals(3, enacted.forLanguage(0).orElseThrow().length);
-    assertEquals(1, enacted.forLanguage(2).orElseThrow().length, "other languages are kept");
-    assertArrayEquals(entry(GenesisPParams.toArray(base()), 15), entry(s.servedArrayFor(5), 15));
-    assertEquals(Map.of(18, 5L), s.staleSince(5));
+    // The served-keeps-base half is the ratify.enact=OFF (WS76 F2) posture; the enacted view
+    // is the same either way.
+    withRatifyEnact(
+        "false",
+        () -> {
+          GenesisParamState s = new GenesisParamState(base());
+          byte[] models = new CostModels(Map.of(0, new long[] {9, 9, 9})).encodeCbor();
+          byte[] update =
+              new CborWriter().writeMapHeader(1).writeUInt(18).writeEncoded(models).toByteArray();
+          s.enact(5, List.of(update));
+          CostModels enacted =
+              CostModels.decode(
+                  new com.zw3rk.bean.cbor.CborReader(
+                      java.lang.foreign.MemorySegment.ofArray(entry(s.enactedArrayFor(5), 15))));
+          assertEquals(3, enacted.forLanguage(0).orElseThrow().length);
+          assertEquals(1, enacted.forLanguage(2).orElseThrow().length, "other languages are kept");
+          assertArrayEquals(entry(GenesisPParams.toArray(base()), 15), entry(s.servedArrayFor(5), 15));
+          assertEquals(Map.of(18, 5L), s.staleSince(5));
+        });
   }
 
   @Test

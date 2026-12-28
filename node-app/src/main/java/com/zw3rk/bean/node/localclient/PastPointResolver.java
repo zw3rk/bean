@@ -409,7 +409,9 @@ public final class PastPointResolver {
       OptionalLong epoch =
           live instanceof SnapshotNodeQueryState sqs
               ? sqs.epochOfSlot(Math.max(0, p.slot()))
-              : OptionalLong.empty();
+              : live instanceof ChainNodeQueryState cqs
+                  ? cqs.epochOfSlot(Math.max(0, p.slot()))
+                  : OptionalLong.empty();
       byte[] pparams =
           epoch.isPresent()
               ? live.protocolParametersInEpoch(epoch.getAsLong())

@@ -50,6 +50,7 @@ final class GenesisParamShadowTest {
   @AfterEach
   void clean() {
     System.clearProperty(GenesisParamShadow.PROPERTY);
+    System.clearProperty(com.zw3rk.bean.ledger.conway.Enact.RATIFY_ENACT_PROPERTY);
     GenesisParamShadow.resetForTesting();
   }
 
@@ -65,7 +66,7 @@ final class GenesisParamShadowTest {
       RefScriptCapSchedule caps,
       ShelleyGenesis shelley) {}
 
-  private Rig rig(Supplier<byte[]> holder) throws Exception {
+  private Rig rig(Supplier<byte[]> holder, Supplier<byte[]> n2cLive) throws Exception {
     for (String f : List.of("shelley", "alonzo", "conway", "dijkstra")) {
       Files.writeString(
           dir.resolve(f + "-genesis.json"), text("/genesis/live-d68984be/" + f + "-genesis.json"));
@@ -93,9 +94,14 @@ final class GenesisParamShadowTest {
                 ConwayProtocolParams.pparams(),
                 LeiosPrototype.W42,
                 shelley.slotLengthMillis(),
-                sizeRb));
+                sizeRb,
+                n2cLive));
     assertNotNull(shadow);
     return new Rig(shadow, leios, caps, shelley);
+  }
+
+  private Rig rig(Supplier<byte[]> holder) throws Exception {
+    return rig(holder, null);
   }
 
   private static byte[] update(long... keyValue) {
@@ -228,6 +234,8 @@ final class GenesisParamShadowTest {
 
   @Test
   void aDeferredKeyIsStaleAndARollbackClearsIt() throws Exception {
+    // Staleness is the ratify.enact=OFF (WS76 F2) accounting; pin the escape hatch.
+    System.setProperty(com.zw3rk.bean.ledger.conway.Enact.RATIFY_ENACT_PROPERTY, "false");
     Rig r = rig(() -> ConwayProtocolParams.pparams());
     r.shadow().onEnacted(31, List.of(update(17, 4_000, 8, 200)));
     assertTrue(has(r, "bean_genesis_params_stale_keys_total 2"));
@@ -236,6 +244,39 @@ final class GenesisParamShadowTest {
     r.shadow().onRollback(30);
     assertTrue(has(r, "bean_genesis_params_stale_keys 0"));
     assertTrue(has(r, "bean_genesis_params_stale_keys_total 2"), "distinct pairs seen, kept");
+  }
+
+  /**
+   * The QuantumDingo epoch-10 shape through the shadow: ratify.enact ON (default), N2C reading
+   * the live served array, and a {@code maxTxExUnits} enactment entering epoch 10. The n2c
+   * consumer disagrees on nothing and no key is stale — no false WS76 F2 deferral.
+   */
+  @Test
+  void aLiveN2cSourceAgreesAcrossAMaxTxExUnitsEnactmentWithRatifyEnactOn() throws Exception {
+    System.clearProperty(com.zw3rk.bean.ledger.conway.Enact.RATIFY_ENACT_PROPERTY);
+    java.util.concurrent.atomic.AtomicReference<GenesisParamShadow> ref =
+        new java.util.concurrent.atomic.AtomicReference<>();
+    Rig r =
+        rig(
+            () -> ConwayProtocolParams.pparams(),
+            () ->
+                ref.get() == null
+                    ? ConwayProtocolParams.pparams()
+                    : ref.get().state().servedArrayFor(Long.MAX_VALUE));
+    ref.set(r.shadow());
+    byte[] exUnits =
+        new CborWriter().writeArrayHeader(2).writeUInt(16_500_000).writeUInt(10_000_000_000L).toByteArray();
+    byte[] upd =
+        new CborWriter().writeMapHeader(1).writeUInt(20).writeEncoded(exUnits).toByteArray();
+    List<String> lines = new java.util.ArrayList<>();
+    r.shadow().tapForTesting(lines::add);
+    r.shadow().onEnacted(10, List.of(upd));
+    r.shadow().endRefold();
+    r.shadow().onEnacted(10, List.of(upd));
+    assertEquals(0, n2cDisagreeing(r), "the live N2C array is B1's served array: " + lines);
+    assertTrue(has(r, "bean_genesis_params_stale_keys_total 0"), "nothing deferred with the flag on");
+    assertTrue(
+        lines.stream().noneMatch(l -> l.contains("DISAGREE consumer=n2c")), lines.toString());
   }
 
   /** RATIFY's holder applies the deferred key; B1's enacted view does too: they agree again. */

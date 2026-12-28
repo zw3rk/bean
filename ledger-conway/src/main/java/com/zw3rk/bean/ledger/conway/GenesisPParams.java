@@ -160,6 +160,23 @@ public final class GenesisPParams {
         CostModels.updateEncoded(
             out.get(COST_MODELS_INDEX),
             new CostModels(Map.of(CostModels.PLUTUS_V4, d.plutusV4CostModel())).encodeCbor()));
+    out.addAll(dijkstraTail(d)); // entries 31-53, keys 34-56
+    finishCostModels(out, in.extraCostModels());
+    if (out.size() != WIDTH) {
+      throw new IllegalStateException("expected " + WIDTH + " entries, built " + out.size());
+    }
+    return List.copyOf(out);
+  }
+
+  /**
+   * The Dijkstra tail of {@link #build}: entries 31-53 (update keys 34-56), each as it sits in the
+   * served array. A Conway-born chain entering Dijkstra by governance appends exactly these
+   * entries at the translation ({@code upgradeDijkstraPParams} takes each from dijkstra-genesis),
+   * so a caller holding the staged {@link Dijkstra} inputs can widen its 31-entry array to the
+   * 54-entry Dijkstra shape without rebuilding entries 0-30.
+   */
+  public static List<byte[]> dijkstraTail(Dijkstra d) {
+    List<byte[]> out = new ArrayList<>(WIDTH - CONWAY_WIDTH);
     out.add(uint(d.maxRefScriptSizePerBlock())); // 31 key 34
     out.add(uint(d.maxRefScriptSizePerTx())); // 32 key 35
     out.add(uint(d.refScriptCostStride())); // 33 key 36
@@ -185,10 +202,35 @@ public final class GenesisPParams {
             .toByteArray()); // 44 key 47
     out.add(uint(l.maxRefScriptSizePerEndorserBlock())); // 45 key 48
     out.addAll(DijkstraW41Parameters.arrayEntries(d.w41())); // 46-53 keys 49-56
-    finishCostModels(out, in.extraCostModels());
-    if (out.size() != WIDTH) {
-      throw new IllegalStateException("expected " + WIDTH + " entries, built " + out.size());
-    }
+    return List.copyOf(out);
+  }
+
+  /**
+   * The empty Dijkstra tail: entries 31-53 at {@code emptyDijkstraPParams}'s values (zero uints,
+   * {@code null} pledge leverage, zero ratios, and {@link DijkstraW41Parameters#EMPTY}). The
+   * fallback widening when a Conway-born chain translates into Dijkstra without staged dijkstra
+   * genesis inputs for the tail: widening with empties keeps the served array at the era's 54-field
+   * shape (a 31-field array under era 7 has no stock form) while costing nothing the genesis would
+   * have supplied.
+   */
+  public static List<byte[]> emptyDijkstraTail() {
+    List<byte[]> out = new ArrayList<>(WIDTH - CONWAY_WIDTH);
+    out.add(uint(0)); // 31 key 34
+    out.add(uint(0)); // 32 key 35
+    out.add(uint(0)); // 33 key 36
+    out.add(ratio(Ratio.ZERO)); // 34 key 37
+    out.add(new CborWriter().writeNull().toByteArray()); // 35 key 38
+    out.add(ratio(Ratio.ZERO)); // 36 key 39
+    out.add(uint(0)); // 37 key 40
+    out.add(uint(0)); // 38 key 41
+    out.add(uint(0)); // 39 key 42
+    out.add(uint(0)); // 40 key 43
+    out.add(ratio(Ratio.ZERO)); // 41 key 44
+    out.add(uint(0)); // 42 key 45
+    out.add(uint(0)); // 43 key 46
+    out.add(new CborWriter().writeArrayHeader(2).writeUInt(0).writeUInt(0).toByteArray()); // 44 key 47
+    out.add(uint(0)); // 45 key 48
+    out.addAll(DijkstraW41Parameters.arrayEntries(DijkstraW41Parameters.EMPTY)); // 46-53
     return List.copyOf(out);
   }
 

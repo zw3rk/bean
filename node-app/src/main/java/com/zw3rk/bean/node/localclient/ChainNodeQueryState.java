@@ -90,20 +90,31 @@ public final class ChainNodeQueryState implements NodeQueryState {
   private volatile Supplier<Map<String, Long>> ocertCountersSource;
   private volatile Supplier<PraosNonces> praosNoncesSource;
 
-  // WB-11: B1's served parameter array, bound by LedgerStage once the from-genesis follower is
-  // armed. Read live per query (a Supplier, not bytes) so a later boundary's enactment is served,
-  // not the boot array. Null until bound (or on a boot with no follower): GetCurrentPParams then
-  // falls back to the dispatcher's compiled default, as before.
+  // WB-11: B1's served parameter array at the follower's current epoch, bound by LedgerStage once
+  // the from-genesis follower is armed. FALLBACK ONLY: when the tip-indexed {@link
+  // #parameterSource} is bound it is primary (see {@link #protocolParametersCbor()}); this supplier
+  // serves only on a boot that binds no tip-indexed source. Read live per query (a Supplier, not
+  // bytes) so a later boundary's enactment is served, not the boot array. Null until bound (or on a
+  // boot with no follower): GetCurrentPParams then falls back to the dispatcher's compiled
+  // default, as before.
   private volatile Supplier<byte[]> genesisPParamsSource;
 
   @Override
   public byte[] protocolParametersCbor() {
+    // A past-point copy answers from its pinned array alone.
+    if (pinnedProtocolParameters != null) {
+      return pinnedProtocolParameters;
+    }
+    // The tip-indexed source is PRIMARY: it folds the enacted history at the tip's own epoch, so
+    // while a rollback's store switch has landed but the follower's rollback has not, an epoch-9
+    // tip folds epochs <= 9 and cannot serve the not-yet-rolled-back epoch-10 enactment. The
+    // follower-epoch genesis supplier (currentEpoch) would serve exactly that future epoch.
+    if (parameterSource != null) {
+      return protocolParametersAtSlot(tip().map(t -> t.point().slotNo()).orElse(0L));
+    }
     Supplier<byte[]> bound = genesisPParamsSource;
     byte[] b = bound == null ? null : bound.get();
-    if (b != null && b.length > 0) {
-      return b;
-    }
-    return protocolParametersAtSlot(tip().map(t -> t.point().slotNo()).orElse(0L));
+    return b != null && b.length > 0 ? b : null;
   }
 
   /** Bind B1's served array; {@code null} unbinds (the compiled default serves again). */
@@ -224,6 +235,20 @@ public final class ChainNodeQueryState implements NodeQueryState {
     return source == null
         ? pinnedProtocolParameters
         : source.byEpoch().apply(source.slotToEpoch().applyAsLong(slot));
+  }
+
+  @Override
+  public byte[] protocolParametersInEpoch(long epoch) {
+    ParameterSource source = parameterSource;
+    return source == null ? pinnedProtocolParameters : source.byEpoch().apply(epoch);
+  }
+
+  /** The epoch of {@code slot} on this network, if the parameter source is bound. */
+  public java.util.OptionalLong epochOfSlot(long slot) {
+    ParameterSource source = parameterSource;
+    return source == null
+        ? java.util.OptionalLong.empty()
+        : java.util.OptionalLong.of(source.slotToEpoch().applyAsLong(slot));
   }
 
   @Override
@@ -416,7 +441,11 @@ public final class ChainNodeQueryState implements NodeQueryState {
    */
   @Override
   public NodeQueryState atPoint(PointSources sources) {
-    ChainNodeQueryState at = new ChainNodeQueryState(sources.reader(), sources.utxo());
+    // The parameters captured at the point travel as this copy's pinned array: protocolParametersCbor
+    // on the copy has no live source, so without them a past-point GetCurrentPParams would fall
+    // back to the dispatcher's built-in default instead of the point's enacted values.
+    ChainNodeQueryState at =
+        new ChainNodeQueryState(sources.reader(), sources.utxo(), sources.protocolParameters());
     at.ledgerBind.resolve();
     at.ledgerGate = sources.ledgerGate();
     at.networkId = networkId;

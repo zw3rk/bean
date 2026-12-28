@@ -55,6 +55,21 @@ final class PastPointWiring {
       // S4c (fold-l0): null-safe LiveLedger supplier for past-point session reads (read at
       // acquire time, once FollowSinkStage has built it).
       java.util.function.Supplier<com.zw3rk.bean.consensus.ledger.LiveLedger> liveLedger) {
+    // The adoption ordering lock, computed before every early return: snapshotForSession captures
+    // (era, tip, parameters) under it on every posture (past points served, shadowed or off), so
+    // the binding goes to the dispatcher unconditionally when a coordinator exists.
+    PastPointResolver.AdoptionOrdering ordering =
+        adoption instanceof AdoptionSinkCoordinator coordinator
+            ? new PastPointResolver.AdoptionOrdering() {
+              @Override
+              public <T> T run(Supplier<T> action) {
+                return coordinator.underOrderingLock(action);
+              }
+            }
+            : PastPointResolver.AdoptionOrdering.NONE;
+    if (queries != null) {
+      queries.bindAdoptionOrdering(ordering);
+    }
     // Fixed at boot: the journal's typed priors must agree with whether a resolver can ever pin.
     boolean serving = Boolean.getBoolean(LocalStateQueryDispatcher.PAST_POINTS_PROPERTY);
     boolean shadow = !serving && Boolean.getBoolean(LocalStateQueryDispatcher.SHADOW_PROPERTY);
@@ -111,15 +126,6 @@ final class PastPointWiring {
               + "); acquires stay tip-only");
       return;
     }
-    PastPointResolver.AdoptionOrdering ordering =
-        adoption instanceof AdoptionSinkCoordinator coordinator
-            ? new PastPointResolver.AdoptionOrdering() {
-              @Override
-              public <T> T run(Supplier<T> action) {
-                return coordinator.underOrderingLock(action);
-              }
-            }
-            : PastPointResolver.AdoptionOrdering.NONE;
     PastPointResolver resolver =
         new PastPointResolver(
             ledger,

@@ -95,6 +95,8 @@ final class GenesisParamShadow {
    * @param n2c the array N2C serves
    * @param mempoolNow the parameters the mempool runs on now, when a {@link
    *     FromGenesisParamFollower} feeds it ({@code null}: {@code mempoolBase} with the caps)
+   * @param n2cLive the array N2C serves now, read live at each comparison when non-null
+   *     ({@code null}: the static boot array {@code n2c})
    */
   record Sources(
       Supplier<byte[]> ratifyHolder,
@@ -106,7 +108,8 @@ final class GenesisParamShadow {
       LeiosPrototype generation,
       long slotLengthMs,
       long sizeRb,
-      Supplier<ProtocolParams> mempoolNow) {
+      Supplier<ProtocolParams> mempoolNow,
+      Supplier<byte[]> n2cLive) {
 
     /** Without a following mempool (the frozen from-genesis posture). */
     Sources(
@@ -129,7 +132,34 @@ final class GenesisParamShadow {
           generation,
           slotLengthMs,
           sizeRb,
+          null,
           null);
+    }
+
+    /** Without a following mempool, with a live N2C source. */
+    Sources(
+        Supplier<byte[]> ratifyHolder,
+        ProtocolParams mempoolBase,
+        RefScriptCapSchedule caps,
+        LeiosParamsSchedule leios,
+        IntSupplier mempoolMajor,
+        byte[] n2c,
+        LeiosPrototype generation,
+        long slotLengthMs,
+        long sizeRb,
+        Supplier<byte[]> n2cLive) {
+      this(
+          ratifyHolder,
+          mempoolBase,
+          caps,
+          leios,
+          mempoolMajor,
+          n2c,
+          generation,
+          slotLengthMs,
+          sizeRb,
+          null,
+          n2cLive);
     }
   }
 
@@ -390,11 +420,14 @@ final class GenesisParamShadow {
     } else {
       skip(Who.RATIFY, src.ratifyHolder() == null ? "no RATIFY seed" : "RATIFY holder empty");
     }
-    if (src.n2c() != null) {
+    byte[] n2cNow = src.n2cLive() != null ? src.n2cLive().get() : src.n2c();
+    if (n2cNow != null) {
       // AD16: at every boundary, not only at boot: the served array N2C holds is compared with what
       // B1 serves for THIS epoch, so the consumer's gauge follows B1 instead of freezing at the boot
-      // value. At boot the epoch is 0, as before.
-      observe(Who.N2C, epoch, compareArrays(state.servedArrayFor(epoch), src.n2c()), boot);
+      // value. At boot the epoch is 0, as before. With a live source the comparison is against the
+      // array N2C serves now, so a correctly wired boot (servedArrayFor with ratify.enact ON)
+      // disagrees on nothing; without one the static boot array is compared, as before.
+      observe(Who.N2C, epoch, compareArrays(state.servedArrayFor(epoch), n2cNow), boot);
     } else {
       skip(Who.N2C, "no served array");
     }
