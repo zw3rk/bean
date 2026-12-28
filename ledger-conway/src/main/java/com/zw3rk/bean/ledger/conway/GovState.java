@@ -51,9 +51,9 @@ import java.util.Optional;
  */
 public final class GovState {
 
-  private final Map<GovActionId, ProposalProcedure> tabled;
-  private final Map<GovActionId, VoteTable> votes;
-  private final Map<GovActionId, ProposalMeta> proposalMeta;
+  private final PersistentOrderedMap<GovActionId, ProposalProcedure> tabled;
+  private final PersistentOrderedMap<GovActionId, PersistentOrderedMap<Voter, Vote>> votes;
+  private final PersistentOrderedMap<GovActionId, ProposalMeta> proposalMeta;
 
   /** The DRep expiries and the dormant-epoch counter of this state's point; never null. */
   private final DRepActivity drepActivity;
@@ -86,12 +86,16 @@ public final class GovState {
 
   /** The empty governance state (no tabled proposals, no votes). */
   public static final GovState EMPTY =
-      new GovState(Map.of(), Map.of(), Map.of(), DRepActivity.UNTRACKED);
+      new GovState(
+          PersistentOrderedMap.empty(),
+          PersistentOrderedMap.empty(),
+          PersistentOrderedMap.empty(),
+          DRepActivity.UNTRACKED);
 
   private GovState(
-      Map<GovActionId, ProposalProcedure> tabled,
-      Map<GovActionId, VoteTable> votes,
-      Map<GovActionId, ProposalMeta> proposalMeta,
+      PersistentOrderedMap<GovActionId, ProposalProcedure> tabled,
+      PersistentOrderedMap<GovActionId, PersistentOrderedMap<Voter, Vote>> votes,
+      PersistentOrderedMap<GovActionId, ProposalMeta> proposalMeta,
       DRepActivity drepActivity) {
     this.tabled = tabled;
     this.votes = votes;
@@ -121,13 +125,17 @@ public final class GovState {
    */
   public static GovState seeded(
       Map<GovActionId, ProposalProcedure> tabled, Map<GovActionId, Map<Voter, Vote>> votes) {
-    Map<GovActionId, VoteTable> copied = new LinkedHashMap<>();
-    votes.forEach((id, perVoter) -> copied.put(id, VoteTable.flat(perVoter)));
+    Map<GovActionId, PersistentOrderedMap<Voter, Vote>> copied = new LinkedHashMap<>();
+    votes.forEach((id, perVoter) -> copied.put(id, PersistentOrderedMap.flatOf(perVoter)));
     // Snapshot-seeded proposals carry no per-proposal meta by default — they are served verbatim
     // from the snapshot's GovActionState bytes, not re-serialised from this state. The caller may
     // attach it anyway via withProposalMeta (WS87), so it survives a checkpoint even when the
     // snapshot's own bytes are not re-read (a TRUST resume).
-    return new GovState(new LinkedHashMap<>(tabled), copied, Map.of(), DRepActivity.UNTRACKED);
+    return new GovState(
+        PersistentOrderedMap.flatOf(tabled),
+        PersistentOrderedMap.flatOf(copied),
+        PersistentOrderedMap.empty(),
+        DRepActivity.UNTRACKED);
   }
 
   /**
@@ -144,12 +152,12 @@ public final class GovState {
       Map<GovActionId, ProposalProcedure> tabled,
       Map<GovActionId, Map<Voter, Vote>> votes,
       Map<GovActionId, ProposalMeta> proposalMeta) {
-    Map<GovActionId, VoteTable> copiedVotes = new LinkedHashMap<>();
-    votes.forEach((id, perVoter) -> copiedVotes.put(id, VoteTable.flat(perVoter)));
+    Map<GovActionId, PersistentOrderedMap<Voter, Vote>> copiedVotes = new LinkedHashMap<>();
+    votes.forEach((id, perVoter) -> copiedVotes.put(id, PersistentOrderedMap.flatOf(perVoter)));
     return new GovState(
-        new LinkedHashMap<>(tabled),
-        copiedVotes,
-        new LinkedHashMap<>(proposalMeta),
+        PersistentOrderedMap.flatOf(tabled),
+        PersistentOrderedMap.flatOf(copiedVotes),
+        PersistentOrderedMap.flatOf(proposalMeta),
         DRepActivity.UNTRACKED);
   }
 
@@ -170,14 +178,14 @@ public final class GovState {
     if (meta.isEmpty()) {
       return this;
     }
-    Map<GovActionId, ProposalMeta> newMeta = new LinkedHashMap<>(proposalMeta);
+    Map<GovActionId, ProposalMeta> delta = new LinkedHashMap<>();
     meta.forEach(
         (id, m) -> {
           if (tabled.containsKey(id)) {
-            newMeta.put(id, m);
+            delta.put(id, m);
           }
         });
-    return new GovState(tabled, votes, newMeta, drepActivity);
+    return new GovState(tabled, votes, proposalMeta.with(delta), drepActivity);
   }
 
   /**
@@ -232,13 +240,12 @@ public final class GovState {
     if (!any) {
       return this;
     }
-    // Structural sharing with lazy copy-on-write: each outer map is shallow-copied only when it
-    // is actually mutated, then one immutable vote overlay per touched action is attached for the
-    // whole batch. This avoids cloning a hot action's full voter map on every block while keeping
-    // prior GovState values rollback-safe. When nothing changed, returns `this`.
-    Map<GovActionId, ProposalProcedure> newTabled = null;
-    Map<GovActionId, VoteTable> newVotes = null;
-    Map<GovActionId, ProposalMeta> newMeta = null;
+    // Structural sharing: this batch's changes become one bounded-depth overlay layer on each
+    // touched table (see PersistentOrderedMap). No whole-map copy is made per block, and prior
+    // GovState values stay rollback-safe because every layer is immutable. When nothing
+    // changed, returns `this`.
+    Map<GovActionId, ProposalProcedure> tabledDelta = null;
+    Map<GovActionId, ProposalMeta> metaDelta = null;
     Map<GovActionId, Map<Voter, Vote>> changedVotes = null;
     for (TxGov t : txs) {
       TxGovernance gov = t.gov();
@@ -247,20 +254,20 @@ public final class GovState {
       }
       for (int i = 0; i < gov.proposals().size(); i++) {
         GovActionId id = new GovActionId(t.txId(), i);
-        if (newTabled == null) {
-          newTabled = new LinkedHashMap<>(tabled);
+        if (tabledDelta == null) {
+          tabledDelta = new LinkedHashMap<>();
         }
-        newTabled.put(id, gov.proposals().get(i));
+        tabledDelta.put(id, gov.proposals().get(i));
         // Record the per-proposal meta a byte-exact GovActionState needs, when the fold supplied it
         // (proposedIn ≥ 0 and a parallel verbatim procedure for this proposal index).
         // gasExpiresAfter
         // = proposedIn + govActionLifetime (cardano-ledger Gov.addAction). Insertion-ordered so the
         // served Seq appends post-snapshot proposals in tabling order (proposalsActions order).
         if (t.proposedIn() >= 0 && i < t.rawProcedures().size()) {
-          if (newMeta == null) {
-            newMeta = new LinkedHashMap<>(proposalMeta);
+          if (metaDelta == null) {
+            metaDelta = new LinkedHashMap<>();
           }
-          newMeta.put(
+          metaDelta.put(
               id,
               new ProposalMeta(
                   t.proposedIn(),
@@ -282,6 +289,7 @@ public final class GovState {
                                 .put(voter, vote)));
       }
     }
+    PersistentOrderedMap<GovActionId, PersistentOrderedMap<Voter, Vote>> newVotes = null;
     if (changedVotes != null) {
       // L-GOV2: attach votes only to a known action. Upstream adds a vote only when its id is
       // in `proposalsActionsMap proposals`, after the transaction's own proposals are folded
@@ -291,26 +299,34 @@ public final class GovState {
       // batch's proposals, not per transaction, so this adds no order dependency between the
       // transactions of one fold (an RB's own and its Endorser Block's); a chain-valid block
       // never votes before its action is tabled, so the two readings agree on valid input.
-      Map<GovActionId, ProposalProcedure> tabledView = newTabled != null ? newTabled : tabled;
+      Map<GovActionId, PersistentOrderedMap<Voter, Vote>> votesDelta = null;
       for (Map.Entry<GovActionId, Map<Voter, Vote>> e : changedVotes.entrySet()) {
         GovActionId id = e.getKey();
-        if (!tabledView.containsKey(id)) {
+        boolean tabledNow =
+            tabled.containsKey(id) || (tabledDelta != null && tabledDelta.containsKey(id));
+        if (!tabledNow) {
           continue;
         }
-        if (newVotes == null) {
-          newVotes = new LinkedHashMap<>(votes);
+        if (votesDelta == null) {
+          votesDelta = new LinkedHashMap<>();
         }
-        VoteTable existing = newVotes.get(id);
-        newVotes.put(id, (existing == null ? VoteTable.empty() : existing).with(e.getValue()));
+        PersistentOrderedMap<Voter, Vote> existing = votes.get(id);
+        votesDelta.put(
+            id,
+            (existing == null ? PersistentOrderedMap.<Voter, Vote>empty() : existing)
+                .with(e.getValue()));
+      }
+      if (votesDelta != null) {
+        newVotes = votes.with(votesDelta);
       }
     }
-    if (newTabled == null && newVotes == null && newMeta == null) {
+    if (tabledDelta == null && newVotes == null && metaDelta == null) {
       return this;
     }
     return new GovState(
-        newTabled != null ? newTabled : tabled,
+        tabledDelta != null ? tabled.with(tabledDelta) : tabled,
         newVotes != null ? newVotes : votes,
-        newMeta != null ? newMeta : proposalMeta,
+        metaDelta != null ? proposalMeta.with(metaDelta) : proposalMeta,
         drepActivity);
   }
 
@@ -400,7 +416,7 @@ public final class GovState {
   /** Index each chaining proposal under its {@code (purpose, prevActionId)} in table order. */
   private Map<PurposePrevKey, List<GovActionId>> buildChildrenIndex() {
     Map<PurposePrevKey, List<GovActionId>> index = new HashMap<>();
-    for (Map.Entry<GovActionId, ProposalProcedure> e : tabled.entrySet()) {
+    for (Map.Entry<GovActionId, ProposalProcedure> e : tabled.toMap().entrySet()) {
       GovAction a = e.getValue().action();
       Optional<RatifyRules.Purpose> purpose = RatifyRules.purposeOf(a);
       if (purpose.isEmpty()) {
@@ -427,15 +443,8 @@ public final class GovState {
     if (ids.isEmpty()) {
       return this;
     }
-    Map<GovActionId, ProposalProcedure> newTabled = new LinkedHashMap<>(tabled);
-    Map<GovActionId, VoteTable> newVotes = new LinkedHashMap<>(votes);
-    Map<GovActionId, ProposalMeta> newMeta = new LinkedHashMap<>(proposalMeta);
-    for (GovActionId id : ids) {
-      newTabled.remove(id);
-      newVotes.remove(id);
-      newMeta.remove(id);
-    }
-    return new GovState(newTabled, newVotes, newMeta, drepActivity);
+    return new GovState(
+        tabled.without(ids), votes.without(ids), proposalMeta.without(ids), drepActivity);
   }
 
   /**
@@ -456,24 +465,39 @@ public final class GovState {
       return this;
     }
     java.util.List<Voter> voters = dRepVoters(dreps);
-    Map<GovActionId, VoteTable> newVotes = null;
-    for (Map.Entry<GovActionId, VoteTable> entry : votes.entrySet()) {
-      VoteTable table = entry.getValue();
+    Map<GovActionId, PersistentOrderedMap<Voter, Vote>> updates = null;
+    java.util.Set<GovActionId> removals = null;
+    for (Map.Entry<GovActionId, PersistentOrderedMap<Voter, Vote>> entry :
+        votes.toMap().entrySet()) {
+      PersistentOrderedMap<Voter, Vote> table = entry.getValue();
       if (!votedByAny(table, voters)) {
         continue; // this action's table is shared with the receiver, untouched
       }
       Map<Voter, Vote> left = table.toMap();
       voters.forEach(left::remove);
-      if (newVotes == null) {
-        newVotes = new LinkedHashMap<>(votes);
-      }
       if (left.isEmpty()) {
-        newVotes.remove(entry.getKey());
+        if (removals == null) {
+          removals = new java.util.LinkedHashSet<>();
+        }
+        removals.add(entry.getKey());
       } else {
-        newVotes.put(entry.getKey(), VoteTable.flat(left));
+        if (updates == null) {
+          updates = new LinkedHashMap<>();
+        }
+        updates.put(entry.getKey(), PersistentOrderedMap.flatOf(left));
       }
     }
-    return newVotes == null ? this : new GovState(tabled, newVotes, proposalMeta, drepActivity);
+    if (updates == null && removals == null) {
+      return this;
+    }
+    PersistentOrderedMap<GovActionId, PersistentOrderedMap<Voter, Vote>> newVotes = votes;
+    if (removals != null) {
+      newVotes = newVotes.without(removals);
+    }
+    if (updates != null) {
+      newVotes = newVotes.with(updates);
+    }
+    return new GovState(tabled, newVotes, proposalMeta, drepActivity);
   }
 
   /**
@@ -488,7 +512,8 @@ public final class GovState {
     }
     java.util.List<Voter> voters = dRepVoters(dreps);
     java.util.Set<GovActionId> ids = new java.util.LinkedHashSet<>();
-    for (Map.Entry<GovActionId, VoteTable> entry : votes.entrySet()) {
+    for (Map.Entry<GovActionId, PersistentOrderedMap<Voter, Vote>> entry :
+        votes.toMap().entrySet()) {
       if (votedByAny(entry.getValue(), voters)) {
         ids.add(entry.getKey());
       }
@@ -522,9 +547,11 @@ public final class GovState {
       return this;
     }
     java.util.List<Voter> voters = stakePoolVoters(poolIds);
-    Map<GovActionId, VoteTable> newVotes = null;
-    for (Map.Entry<GovActionId, VoteTable> entry : votes.entrySet()) {
-      VoteTable table = entry.getValue();
+    Map<GovActionId, PersistentOrderedMap<Voter, Vote>> updates = null;
+    java.util.Set<GovActionId> removals = null;
+    for (Map.Entry<GovActionId, PersistentOrderedMap<Voter, Vote>> entry :
+        votes.toMap().entrySet()) {
+      PersistentOrderedMap<Voter, Vote> table = entry.getValue();
       if (!votedByAny(table, voters)) {
         continue; // this action's table is shared with the receiver, untouched
       }
@@ -540,16 +567,29 @@ public final class GovState {
       if (left.size() == before) {
         continue; // every vote of these pools on this action is kept
       }
-      if (newVotes == null) {
-        newVotes = new LinkedHashMap<>(votes);
-      }
       if (left.isEmpty()) {
-        newVotes.remove(entry.getKey());
+        if (removals == null) {
+          removals = new java.util.LinkedHashSet<>();
+        }
+        removals.add(entry.getKey());
       } else {
-        newVotes.put(entry.getKey(), VoteTable.flat(left));
+        if (updates == null) {
+          updates = new LinkedHashMap<>();
+        }
+        updates.put(entry.getKey(), PersistentOrderedMap.flatOf(left));
       }
     }
-    return newVotes == null ? this : new GovState(tabled, newVotes, proposalMeta, drepActivity);
+    if (updates == null && removals == null) {
+      return this;
+    }
+    PersistentOrderedMap<GovActionId, PersistentOrderedMap<Voter, Vote>> newVotes = votes;
+    if (removals != null) {
+      newVotes = newVotes.without(removals);
+    }
+    if (updates != null) {
+      newVotes = newVotes.with(updates);
+    }
+    return new GovState(tabled, newVotes, proposalMeta, drepActivity);
   }
 
   /**
@@ -564,7 +604,8 @@ public final class GovState {
     }
     java.util.List<Voter> voters = stakePoolVoters(poolIds);
     java.util.Set<GovActionId> ids = new java.util.LinkedHashSet<>();
-    for (Map.Entry<GovActionId, VoteTable> entry : votes.entrySet()) {
+    for (Map.Entry<GovActionId, PersistentOrderedMap<Voter, Vote>> entry :
+        votes.toMap().entrySet()) {
       if (votedByAny(entry.getValue(), voters)) {
         ids.add(entry.getKey());
       }
@@ -594,7 +635,8 @@ public final class GovState {
   }
 
   /** Whether {@code table} holds a vote of one of {@code voters}. */
-  private static boolean votedByAny(VoteTable table, java.util.List<Voter> voters) {
+  private static boolean votedByAny(
+      PersistentOrderedMap<Voter, Vote> table, java.util.List<Voter> voters) {
     for (Voter voter : voters) {
       if (table.get(voter) != null) {
         return true;
@@ -605,7 +647,7 @@ public final class GovState {
 
   /** All currently-tabled proposals, by gov-action id. */
   public Map<GovActionId, ProposalProcedure> tabledProposals() {
-    return Collections.unmodifiableMap(tabled);
+    return Collections.unmodifiableMap(tabled.toMap());
   }
 
   /** The tabled proposal with this id, if any. */
@@ -615,7 +657,7 @@ public final class GovState {
 
   /** The votes cast on an action so far (voter → their latest vote). */
   public Map<Voter, Vote> votesFor(GovActionId id) {
-    VoteTable table = votes.get(id);
+    PersistentOrderedMap<Voter, Vote> table = votes.get(id);
     return table == null ? Map.of() : Collections.unmodifiableMap(table.toMap());
   }
 
@@ -639,7 +681,7 @@ public final class GovState {
    */
   public java.util.List<GovActionId> postSnapshotProposalIds() {
     java.util.List<GovActionId> ids = new java.util.ArrayList<>(proposalMeta.size());
-    for (GovActionId id : proposalMeta.keySet()) {
+    for (GovActionId id : proposalMeta.toMap().keySet()) {
       if (tabled.containsKey(id)) {
         ids.add(id);
       }
@@ -650,23 +692,40 @@ public final class GovState {
   /** All accumulated votes, keyed by gov-action id then voter. */
   public Map<GovActionId, Map<Voter, Vote>> votes() {
     Map<GovActionId, Map<Voter, Vote>> copy = new LinkedHashMap<>();
-    votes.forEach((id, perVoter) -> copy.put(id, Collections.unmodifiableMap(perVoter.toMap())));
+    votes
+        .toMap()
+        .forEach((id, perVoter) -> copy.put(id, Collections.unmodifiableMap(perVoter.toMap())));
     return Collections.unmodifiableMap(copy);
   }
 
   /**
-   * Return an equivalent state with each accumulated vote table flattened. This is intentionally
-   * explicit instead of automatic: rollback-aware callers can compact only after their rollback
-   * window has advanced, avoiding repeated full copies of hot governance actions in retained
-   * checkpoints.
+   * Return an equivalent state with each accumulated vote table flattened. Overlay depth is
+   * already auto-bounded during folding (see {@link PersistentOrderedMap}), so this only
+   * reclaims the retained overlay layers of the returned state — e.g. for a checkpoint taken
+   * after the rollback window has advanced.
    */
   public GovState compactVotes() {
     if (votes.isEmpty()) {
-      return this;
+      return votes.depth == 0
+          ? this
+          : new GovState(tabled, PersistentOrderedMap.empty(), proposalMeta, drepActivity);
     }
-    Map<GovActionId, VoteTable> compacted = new LinkedHashMap<>();
-    votes.forEach((id, perVoter) -> compacted.put(id, perVoter.compact()));
-    return new GovState(tabled, compacted, proposalMeta, drepActivity);
+    LinkedHashMap<GovActionId, PersistentOrderedMap<Voter, Vote>> compacted =
+        new LinkedHashMap<>();
+    votes.toMap().forEach((id, perVoter) -> compacted.put(id, perVoter.compact()));
+    return new GovState(
+        tabled, PersistentOrderedMap.flatOwned(compacted), proposalMeta, drepActivity);
+  }
+
+  /** Package-private test hook: overlay depth of the outer {@code votes} map. */
+  int votesBackingDepth() {
+    return votes.depth;
+  }
+
+  /** Package-private test hook: overlay depth of one action's voter table (0 if absent/flat). */
+  int voteDepthFor(GovActionId id) {
+    PersistentOrderedMap<Voter, Vote> perVoter = votes.get(id);
+    return perVoter == null ? 0 : perVoter.depth;
   }
 
   /** Number of tabled proposals. */
@@ -675,137 +734,200 @@ public final class GovState {
   }
 
   /**
-   * Immutable, structurally-shared voter table for one governance action. A hot action can receive
-   * votes across thousands of blocks; cloning its whole voter map on every block is both quadratic
-   * and breaks heap sizing during replay. Overlay tables append the current block's changes without
-   * copying the base. {@link #compactVotes()} flattens overlays at a caller-controlled cadence.
+   * Immutable, insertion-ordered map with bounded overlay depth, backing every table of this
+   * state (tabled proposals, per-action votes, proposal meta). Keys must be non-null; {@link
+   * #containsKey} distinguishes stored {@code null} values from absence.
+   *
+   * <p>Each {@code with}/{@code without} batch appends one overlay layer over the base instead of
+   * copying the whole map, so folding one block costs O(batch × depth) for membership checks
+   * rather than O(table size). Depth auto-flattens back to a single flat layer once it reaches
+   * {@link #MAX_OVERLAY_DEPTH} and {@code depth² >= size} (depth 64 up to 4,096 entries, growing
+   * with sqrt(size) beyond that so a huge table is not re-copied every 64 batches). For growing
+   * cardinality that keeps aggregate singleton inserts around O(N√N) instead of the unbounded
+   * overlay chain's O(V²) or per-block whole-map copy's O(V × size). Fully emptied maps normalize
+   * to {@link #empty()} so deleted histories are never retained through an overlay base.
+   *
+   * <p>Layers are immutable and their batches defensively copied, so earlier {@code GovState}
+   * values sharing a base stay valid for rollback. {@link #toMap()} replays layers
+   * oldest-to-newest over the flat root, reproducing exactly the contents and iteration order a
+   * mutable {@link LinkedHashMap} would have after the same put/remove sequence: an overwritten
+   * key keeps its first-insertion position, a removed-then-reinserted key moves to the end. All
+   * chain walks are loops, never recursion (CBOR-DEPTH).
    */
-  private interface VoteTable {
-    static VoteTable empty() {
-      return FlatVoteTable.EMPTY;
+  private static final class PersistentOrderedMap<K, V> {
+    private static final int MAX_OVERLAY_DEPTH = 64;
+
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    private static final PersistentOrderedMap EMPTY = new PersistentOrderedMap<>(Map.of());
+
+    @SuppressWarnings("unchecked")
+    static <K, V> PersistentOrderedMap<K, V> empty() {
+      return EMPTY;
     }
 
-    static VoteTable flat(Map<Voter, Vote> votes) {
-      return votes.isEmpty() ? empty() : new FlatVoteTable(new LinkedHashMap<>(votes));
+    /** A flat table holding a defensive copy of {@code entries} (insertion order preserved). */
+    static <K, V> PersistentOrderedMap<K, V> flatOf(Map<K, V> entries) {
+      return entries.isEmpty()
+          ? empty()
+          : new PersistentOrderedMap<>(new LinkedHashMap<>(entries));
     }
 
-    Vote get(Voter voter);
-
-    int size();
-
-    Map<Voter, Vote> toMap();
-
-    VoteTable with(Map<Voter, Vote> updates);
-
-    VoteTable compact();
-  }
-
-  private static final class FlatVoteTable implements VoteTable {
-    private static final FlatVoteTable EMPTY = new FlatVoteTable(Map.of());
-
-    private final Map<Voter, Vote> votes;
-
-    private FlatVoteTable(Map<Voter, Vote> votes) {
-      this.votes = votes;
+    /** A flat table taking ownership of the fresh, never-shared {@code entries} map. */
+    static <K, V> PersistentOrderedMap<K, V> flatOwned(LinkedHashMap<K, V> entries) {
+      return entries.isEmpty() ? empty() : new PersistentOrderedMap<>(entries);
     }
 
-    @Override
-    public Vote get(Voter voter) {
-      return votes.get(voter);
-    }
-
-    @Override
-    public int size() {
-      return votes.size();
-    }
-
-    @Override
-    public Map<Voter, Vote> toMap() {
-      return new LinkedHashMap<>(votes);
-    }
-
-    @Override
-    public VoteTable with(Map<Voter, Vote> updates) {
-      return updates.isEmpty() ? this : new OverlayVoteTable(this, updates);
-    }
-
-    @Override
-    public VoteTable compact() {
-      return this;
-    }
-  }
-
-  private static final class OverlayVoteTable implements VoteTable {
-    private final VoteTable base;
-    private final Map<Voter, Vote> latest;
+    // Flat layer: `flat != null`, `base == null`, depth 0. Overlay layer: `flat == null`, and
+    // exactly one of `updates` / `removals` is non-empty.
+    private final PersistentOrderedMap<K, V> base;
+    private final Map<K, V> flat;
+    private final Map<K, V> updates;
+    private final java.util.Set<K> removals;
     private final int size;
+    private final int depth;
 
-    private OverlayVoteTable(VoteTable base, Map<Voter, Vote> latest) {
+    private PersistentOrderedMap(Map<K, V> flat) {
+      this.base = null;
+      this.flat = flat;
+      this.updates = Map.of();
+      this.removals = java.util.Set.of();
+      this.size = flat.size();
+      this.depth = 0;
+    }
+
+    private PersistentOrderedMap(
+        PersistentOrderedMap<K, V> base, Map<K, V> updates, java.util.Set<K> removals) {
       this.base = base;
-      this.latest = new LinkedHashMap<>(latest);
-      int s = base.size();
-      for (Voter voter : latest.keySet()) {
-        if (base.get(voter) == null) {
+      this.flat = null;
+      this.updates = updates;
+      this.removals = removals;
+      this.depth = base.depth + 1;
+      int s = base.size;
+      for (K key : updates.keySet()) {
+        if (!base.containsKey(key)) {
           s++;
         }
       }
-      this.size = s;
+      this.size = s - removals.size(); // removal keys are pre-filtered to keys the base holds
     }
 
-    /**
-     * The newest layer that holds {@code voter} answers. A loop down the chain, not a call into
-     * {@code base} (CBOR-DEPTH): the chain grows by one layer per block that votes on the action,
-     * and only a restart or a rollback flattens it, so a voter who votes in every block of an
-     * action's lifetime (six epochs on mainnet) would grow the recursion past any thread stack.
-     */
-    @Override
-    public Vote get(Voter voter) {
-      VoteTable table = this;
-      while (table instanceof OverlayVoteTable o) {
-        if (o.latest.containsKey(voter)) {
-          return o.latest.get(voter);
-        }
-        table = o.base;
-      }
-      return table.get(voter);
+    boolean isEmpty() {
+      return size == 0;
     }
 
-    @Override
-    public int size() {
+    int size() {
       return size;
     }
 
-    @Override
-    public Map<Voter, Vote> toMap() {
-      // Iterative single-map replay: walk the overlay chain pushing each `latest` layer, then
-      // copy the root table once and replay the layers oldest-to-newest — one allocation no
-      // matter how deep the chain is, instead of one intermediate map per overlay level.
-      ArrayDeque<Map<Voter, Vote>> layers = new ArrayDeque<>();
-      VoteTable root = this;
-      while (root instanceof OverlayVoteTable o) {
-        layers.push(o.latest);
-        root = o.base;
+    int depth() {
+      return depth;
+    }
+
+    V get(K key) {
+      PersistentOrderedMap<K, V> table = this;
+      while (table.flat == null) {
+        if (table.updates.containsKey(key)) {
+          return table.updates.get(key);
+        }
+        if (table.removals.contains(key)) {
+          return null;
+        }
+        table = table.base;
       }
-      Map<Voter, Vote> out = LinkedHashMap.newLinkedHashMap(this.size);
-      if (root instanceof FlatVoteTable f) {
-        out.putAll(f.votes);
-      } else {
-        out.putAll(root.toMap());
+      return table.flat.get(key);
+    }
+
+    boolean containsKey(K key) {
+      PersistentOrderedMap<K, V> table = this;
+      while (table.flat == null) {
+        if (table.updates.containsKey(key)) {
+          return true;
+        }
+        if (table.removals.contains(key)) {
+          return false;
+        }
+        table = table.base;
       }
+      return table.flat.containsKey(key);
+    }
+
+    /** A fresh insertion-ordered copy of this table's contents. */
+    LinkedHashMap<K, V> toMap() {
+      if (flat != null) {
+        return new LinkedHashMap<>(flat);
+      }
+      // One allocation regardless of depth: collect the layers, copy the flat root once, then
+      // replay oldest-to-newest (removals before updates within a layer, though a layer carries
+      // only one of the two).
+      ArrayDeque<PersistentOrderedMap<K, V>> layers = new ArrayDeque<>();
+      PersistentOrderedMap<K, V> root = this;
+      while (root.flat == null) {
+        layers.push(root);
+        root = root.base;
+      }
+      LinkedHashMap<K, V> out = LinkedHashMap.newLinkedHashMap(size);
+      out.putAll(root.flat);
       while (!layers.isEmpty()) {
-        out.putAll(layers.pop());
+        PersistentOrderedMap<K, V> layer = layers.pop();
+        layer.removals.forEach(out::remove);
+        out.putAll(layer.updates);
       }
       return out;
     }
 
-    @Override
-    public VoteTable with(Map<Voter, Vote> updates) {
-      return updates.isEmpty() ? this : new OverlayVoteTable(this, updates);
+    /**
+     * This table with {@code updates} applied (latest value per key wins); {@code this} if empty.
+     */
+    PersistentOrderedMap<K, V> with(Map<K, V> updates) {
+      if (updates.isEmpty()) {
+        return this;
+      }
+      if (shouldFlatten(depth + 1)) {
+        LinkedHashMap<K, V> merged = toMap();
+        merged.putAll(updates);
+        return flatOwned(merged);
+      }
+      return new PersistentOrderedMap<>(this, new LinkedHashMap<>(updates), java.util.Set.of());
     }
 
-    @Override
-    public VoteTable compact() {
-      return VoteTable.flat(toMap());
+    /** This table without {@code keys}; {@code this} when none of them is present. */
+    PersistentOrderedMap<K, V> without(java.util.Collection<K> keys) {
+      if (keys.isEmpty() || size == 0) {
+        return this;
+      }
+      java.util.LinkedHashSet<K> present = new java.util.LinkedHashSet<>();
+      for (K key : keys) {
+        if (containsKey(key)) {
+          present.add(key);
+        }
+      }
+      if (present.isEmpty()) {
+        return this;
+      }
+      if (present.size() == size) {
+        return empty();
+      }
+      if (shouldFlatten(depth + 1)) {
+        LinkedHashMap<K, V> merged = toMap();
+        present.forEach(merged::remove);
+        return flatOwned(merged);
+      }
+      return new PersistentOrderedMap<>(this, Map.of(), Collections.unmodifiableSet(present));
+    }
+
+    /** This table as a single flat layer; {@code this} when already flat. */
+    PersistentOrderedMap<K, V> compact() {
+      return depth == 0 ? this : flatOwned(toMap());
+    }
+
+    /**
+     * Flatten once the depth reaches {@code 64} and the depth is at least the square root of the
+     * (pre-update) size: for tables up to 4,096 entries that is exactly depth 64; beyond that the
+     * threshold grows with sqrt(size), balancing the O(depth) lookup walk per fold against the
+     * O(size) copy per flatten so neither term dominates.
+     */
+    private boolean shouldFlatten(int newDepth) {
+      return newDepth >= MAX_OVERLAY_DEPTH && (long) newDepth * newDepth >= size;
     }
   }
 }
