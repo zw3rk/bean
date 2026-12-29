@@ -44,9 +44,19 @@ final class ConwayProjectionCbor {
    * the format's own decoder and fails there with its own verdict, as before.
    */
   static void requireSingleCborItem(byte[] bytes, String label) {
+    requireSingleCborItem(bytes, label, ConwayBlockBody.CONWAY_DECODER_VERSION);
+  }
+
+  /**
+   * As {@link #requireSingleCborItem(byte[], String)}, the body framed at {@code decoderVersion}
+   * ({@link com.zw3rk.bean.cbor.TxEnvelope#decoderVersionFor(int)} of the block's protocol major),
+   * so a Dijkstra body is framed as the node's decoder at 12 framed it. The structural fallback
+   * below is unchanged at every version.
+   */
+  static void requireSingleCborItem(byte[] bytes, String label, int decoderVersion) {
     CborReader reader = new CborReader(MemorySegment.ofArray(bytes));
     try {
-      TxPartGrammar.read(reader, TxPartGrammar.Part.BODY, ConwayBlockBody.CONWAY_DECODER_VERSION);
+      TxPartGrammar.read(reader, TxPartGrammar.Part.BODY, decoderVersion);
     } catch (CborException ignored) {
       CborReader structural = new CborReader(MemorySegment.ofArray(bytes));
       structural.readRawItem();

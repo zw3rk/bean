@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.ledger.conway.api;
 
+import com.zw3rk.bean.cbor.TxEnvelope;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody.BlockTransaction;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
@@ -81,9 +82,19 @@ public final class LedgerStateEventProjection {
    * degrades to an apparently valid empty event set.
    */
   public static Events fromBody(byte[] bodyCbor, boolean phase2Valid, BodyFormat bodyFormat) {
+    return fromBody(bodyCbor, phase2Valid, bodyFormat, TxEnvelope.CONWAY_DECODER_VERSION);
+  }
+
+  /**
+   * As {@link #fromBody(byte[], boolean, BodyFormat)}, the body framed at {@code decoderVersion}
+   * ({@link TxEnvelope#decoderVersionFor(int)} of the block's protocol major), so a Dijkstra body
+   * is framed at 12. The typed decode stays the format's own, exactly as the 3-arg entry reads it.
+   */
+  public static Events fromBody(
+      byte[] bodyCbor, boolean phase2Valid, BodyFormat bodyFormat, int decoderVersion) {
     byte[] snapshot = Objects.requireNonNull(bodyCbor, "bodyCbor").clone();
     Objects.requireNonNull(bodyFormat, "bodyFormat");
-    requireSingleCborItem(snapshot, "bodyCbor");
+    requireSingleCborItem(snapshot, "bodyCbor", decoderVersion);
     Transaction transaction = ConwayTx.decodeBody(snapshot, bodyFormat == BodyFormat.PRE_CONWAY);
     return phase2Valid ? fromTransaction(transaction) : Events.EMPTY;
   }
@@ -212,8 +223,8 @@ public final class LedgerStateEventProjection {
     return new Anchor(url, hash);
   }
 
-  private static void requireSingleCborItem(byte[] bytes, String label) {
-    ConwayProjectionCbor.requireSingleCborItem(bytes, label);
+  private static void requireSingleCborItem(byte[] bytes, String label, int decoderVersion) {
+    ConwayProjectionCbor.requireSingleCborItem(bytes, label, decoderVersion);
   }
 
   /**

@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.ledger.conway.api;
 
+import com.zw3rk.bean.cbor.TxEnvelope;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -62,9 +63,22 @@ public final class LedgerGovernanceProjection {
    */
   public static TransactionGovernance fromBody(
       byte[] bodyCbor, boolean phase2Valid, LedgerStateEventProjection.BodyFormat bodyFormat) {
+    return fromBody(bodyCbor, phase2Valid, bodyFormat, TxEnvelope.CONWAY_DECODER_VERSION);
+  }
+
+  /**
+   * As {@link #fromBody(byte[], boolean, LedgerStateEventProjection.BodyFormat)}, the body framed
+   * at {@code decoderVersion} ({@link TxEnvelope#decoderVersionFor(int)} of the block's protocol
+   * major), so a Dijkstra body is framed at 12. The typed decode stays the format's own.
+   */
+  public static TransactionGovernance fromBody(
+      byte[] bodyCbor,
+      boolean phase2Valid,
+      LedgerStateEventProjection.BodyFormat bodyFormat,
+      int decoderVersion) {
     byte[] snapshot = Objects.requireNonNull(bodyCbor, "bodyCbor").clone();
     Objects.requireNonNull(bodyFormat, "bodyFormat");
-    requireSingleCborItem(snapshot, "bodyCbor");
+    requireSingleCborItem(snapshot, "bodyCbor", decoderVersion);
     boolean preConway = bodyFormat == LedgerStateEventProjection.BodyFormat.PRE_CONWAY;
     Transaction transaction = ConwayTx.decodeBody(snapshot, preConway);
     if (preConway && transaction.hasGovernanceActions()) {
@@ -207,8 +221,8 @@ public final class LedgerGovernanceProjection {
     return Objects.requireNonNull(source, "source").map(byte[]::clone);
   }
 
-  private static void requireSingleCborItem(byte[] bytes, String label) {
-    ConwayProjectionCbor.requireSingleCborItem(bytes, label);
+  private static void requireSingleCborItem(byte[] bytes, String label, int decoderVersion) {
+    ConwayProjectionCbor.requireSingleCborItem(bytes, label, decoderVersion);
   }
 
   /** Governance from one transaction body, with every collection in original traversal order. */

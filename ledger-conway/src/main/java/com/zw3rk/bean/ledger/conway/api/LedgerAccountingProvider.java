@@ -19,6 +19,7 @@ package com.zw3rk.bean.ledger.conway.api;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.cbor.TxEnvelope;
 import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
@@ -3500,7 +3501,10 @@ public final class LedgerAccountingProvider {
                 transaction,
                 body.phase2Valid(),
                 LedgerTransactionProjection.fromDecodedBody(
-                    transaction, rawBody, body.phase2Valid()),
+                    transaction,
+                    rawBody,
+                    body.phase2Valid(),
+                    projectionDecoderVersion(block.protocolMajor(), preConway)),
                 auxiliary.stakeCertificates(),
                 auxiliary.voteDelegations(),
                 auxiliary.governance(),
@@ -3591,6 +3595,20 @@ public final class LedgerAccountingProvider {
   private static final int DIJKSTRA_MAJOR = 12;
 
   /**
+   * The decoder version a projected body is framed at: 12 for a Dijkstra block (protocol major
+   * {@code >=} {@link #DIJKSTRA_MAJOR}), the Conway version 9 otherwise — so a Dijkstra pool
+   * registration's {@code leios_key} slot is read where the block decoder at 12 admitted it, and
+   * the same slot is still refused under a Conway block, with every sub-12 major framed exactly
+   * as before. A pre-Conway body likewise keeps the Conway framing it was always projected at
+   * ({@link TxPartGrammar#normalize} above is version-neutral either way).
+   */
+  private static int projectionDecoderVersion(int protocolMajor, boolean preConway) {
+    return !preConway && protocolMajor >= DIJKSTRA_MAJOR
+        ? TxEnvelope.DIJKSTRA_DECODER_VERSION
+        : TxEnvelope.CONWAY_DECODER_VERSION;
+  }
+
+  /**
    * Decode a Dijkstra body the level projection folds through its levels (a {@code
    * sub_transactions} hierarchy, or a single level carrying a Dijkstra-only key such as {@code
    * direct_deposits}): one {@link DecodedEffects} per level, sub levels first in wire order and
@@ -3640,7 +3658,11 @@ public final class LedgerAccountingProvider {
           new DecodedEffects(
               transaction,
               valid,
-              LedgerTransactionProjection.fromDecodedBody(transaction, rawBody, valid),
+              LedgerTransactionProjection.fromDecodedBody(
+                  transaction,
+                  rawBody,
+                  valid,
+                  projectionDecoderVersion(block.protocolMajor(), false)),
               auxiliary.stakeCertificates(),
               auxiliary.voteDelegations(),
               auxiliary.governance(),

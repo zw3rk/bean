@@ -2280,14 +2280,28 @@ public final class ConwayTx {
    * which a header-first record ({@code 9f ff f1 … fk}) misplaces (WS75, TxPartGrammar).
    */
   public static List<byte[]> rawBodies(byte[] bodiesSegment) {
-    return TxPartGrammar.items(
-        bodiesSegment, TxPartGrammar.Part.BODY, ConwayBlockBody.CONWAY_DECODER_VERSION);
+    return rawBodies(bodiesSegment, ConwayBlockBody.CONWAY_DECODER_VERSION);
+  }
+
+  /**
+   * As {@link #rawBodies(byte[])}, each body ending where the node's decoder at {@code
+   * decoderVersion} ends it ({@link TxEnvelope#decoderVersionFor(int)} of the block's protocol
+   * major): at 12 a body carrying the pool-registration {@code leios_key} slot is kept whole,
+   * where the Conway framing refuses it.
+   */
+  public static List<byte[]> rawBodies(byte[] bodiesSegment, int decoderVersion) {
+    return TxPartGrammar.items(bodiesSegment, TxPartGrammar.Part.BODY, decoderVersion);
   }
 
   /** As {@link #rawBodies}, for a {@code transaction_witness_sets} segment. */
   public static List<byte[]> rawWitnessSets(byte[] witnessSetsSegment) {
+    return rawWitnessSets(witnessSetsSegment, ConwayBlockBody.CONWAY_DECODER_VERSION);
+  }
+
+  /** As {@link #rawWitnessSets(byte[])}, at {@code decoderVersion} (see {@link #rawBodies}). */
+  public static List<byte[]> rawWitnessSets(byte[] witnessSetsSegment, int decoderVersion) {
     return TxPartGrammar.items(
-        witnessSetsSegment, TxPartGrammar.Part.WITNESS_SET, ConwayBlockBody.CONWAY_DECODER_VERSION);
+        witnessSetsSegment, TxPartGrammar.Part.WITNESS_SET, decoderVersion);
   }
 
   /**
@@ -2498,8 +2512,16 @@ public final class ConwayTx {
   public static Map<Integer, byte[]> decodeAuxiliaryDataSet(byte[] segment) {
     // WS75: each value ends where the node's decoder (version 9) ends it — a list form framed
     // header-first (`9f ff <metadata> <scripts>`) is valid there (TxPartGrammar).
-    return new HashMap<>(
-        TxPartGrammar.auxiliaryDataSet(segment, ConwayBlockBody.CONWAY_DECODER_VERSION));
+    return decodeAuxiliaryDataSet(segment, ConwayBlockBody.CONWAY_DECODER_VERSION);
+  }
+
+  /**
+   * As {@link #decodeAuxiliaryDataSet(byte[])}, each value ending where the node's decoder at
+   * {@code decoderVersion} ends it ({@link TxEnvelope#decoderVersionFor(int)} of the block's
+   * protocol major; 12 for a Dijkstra block).
+   */
+  public static Map<Integer, byte[]> decodeAuxiliaryDataSet(byte[] segment, int decoderVersion) {
+    return new HashMap<>(TxPartGrammar.auxiliaryDataSet(segment, decoderVersion));
   }
 
   /**

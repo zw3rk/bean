@@ -67,6 +67,18 @@ public final class LedgerTransactionProjection {
    * @throws RuntimeException if any segment is malformed, truncated, or structurally inconsistent
    */
   public static List<TransactionView> fromBlockSegments(List<byte[]> bodySegments) {
+    return fromBlockSegments(bodySegments, TxEnvelope.CONWAY_DECODER_VERSION);
+  }
+
+  /**
+   * As {@link #fromBlockSegments(List)}, the segments framed at {@code decoderVersion} ({@link
+   * TxEnvelope#decoderVersionFor(int)} of the block's protocol major: 9 for Conway, 12 for
+   * Dijkstra). A segregated Dijkstra block's transactions may carry fields the Conway framing
+   * refuses (the pool-registration {@code leios_key} slot); reading them at 9 refused such a
+   * block here even though the block decoder at 12 admitted it.
+   */
+  public static List<TransactionView> fromBlockSegments(
+      List<byte[]> bodySegments, int decoderVersion) {
     Objects.requireNonNull(bodySegments, "bodySegments");
     if (bodySegments.size() != 4) {
       throw new IllegalArgumentException(
@@ -77,14 +89,14 @@ public final class LedgerTransactionProjection {
     for (int i = 0; i < bodySegments.size(); i++) {
       byte[] segment =
           Objects.requireNonNull(bodySegments.get(i), "bodySegments[" + i + "]").clone();
-      requireSingleSegment(segment, i, "bodySegments[" + i + "]");
+      requireSingleSegment(segment, i, "bodySegments[" + i + "]", decoderVersion);
       snapshot.add(segment);
     }
     snapshot = List.copyOf(snapshot);
 
-    StrictBlockVectorCheck.inspect(snapshot);
+    StrictBlockVectorCheck.inspect(snapshot, decoderVersion);
     List<TransactionView> projected =
-        ConwayBlockBody.decode(snapshot).transactions().stream()
+        ConwayBlockBody.decode(snapshot, false, decoderVersion).transactions().stream()
             .map(LedgerTransactionProjection::projectBlockTransaction)
             .toList();
     return List.copyOf(projected);
@@ -161,29 +173,54 @@ public final class LedgerTransactionProjection {
    */
   public static TransactionView fromBody(
       byte[] bodyCbor, boolean phase2Valid, LedgerStateEventProjection.BodyFormat bodyFormat) {
+    return fromBody(bodyCbor, phase2Valid, bodyFormat, TxEnvelope.CONWAY_DECODER_VERSION);
+  }
+
+  /**
+   * As {@link #fromBody(byte[], boolean, LedgerStateEventProjection.BodyFormat)}, the body framed
+   * at {@code decoderVersion} ({@link TxEnvelope#decoderVersionFor(int)} of the block's protocol
+   * major). The typed re-read stays the lenient one {@link #fromBody} documents; only the
+   * framing judgement follows the version, so a Dijkstra body carrying the pool-registration
+   * {@code leios_key} slot is refused at 9 and read at 12.
+   */
+  public static TransactionView fromBody(
+      byte[] bodyCbor,
+      boolean phase2Valid,
+      LedgerStateEventProjection.BodyFormat bodyFormat,
+      int decoderVersion) {
     byte[] snapshot = Objects.requireNonNull(bodyCbor, "bodyCbor").clone();
     Objects.requireNonNull(bodyFormat, "bodyFormat");
     Transaction decoded =
         ConwayTx.decodeBody(
             snapshot, bodyFormat == LedgerStateEventProjection.BodyFormat.PRE_CONWAY);
-    return projectSnapshot(decoded, snapshot, phase2Valid);
+    return projectSnapshot(decoded, snapshot, phase2Valid, decoderVersion);
   }
 
   /**
    * Project an already-decoded transaction body without decoding it again. The provider uses this
    * for block replay where the body was just decoded; the callers that only hold the raw bytes keep
-   * using {@link #fromBody}.
+   * using {@link #fromBody}. The body is framed at the Conway decoder version (9).
    */
   static TransactionView fromDecodedBody(
       Transaction decoded, byte[] bodyCbor, boolean phase2Valid) {
+    return fromDecodedBody(decoded, bodyCbor, phase2Valid, TxEnvelope.CONWAY_DECODER_VERSION);
+  }
+
+  /**
+   * As {@link #fromDecodedBody(Transaction, byte[], boolean)}, the body framed at {@code
+   * decoderVersion} — the version of the block the body came from, so a Dijkstra block's
+   * {@code leios_key} slot is read, not refused at the Conway framing.
+   */
+  static TransactionView fromDecodedBody(
+      Transaction decoded, byte[] bodyCbor, boolean phase2Valid, int decoderVersion) {
     Objects.requireNonNull(decoded, "decoded");
     byte[] snapshot = Objects.requireNonNull(bodyCbor, "bodyCbor").clone();
-    return projectSnapshot(decoded, snapshot, phase2Valid);
+    return projectSnapshot(decoded, snapshot, phase2Valid, decoderVersion);
   }
 
   private static TransactionView projectSnapshot(
-      Transaction decoded, byte[] snapshot, boolean phase2Valid) {
-    requireSinglePart(snapshot, TxPartGrammar.Part.BODY, "bodyCbor");
+      Transaction decoded, byte[] snapshot, boolean phase2Valid, int decoderVersion) {
+    requireSinglePart(snapshot, TxPartGrammar.Part.BODY, "bodyCbor", decoderVersion);
     byte[] witnesses = new CborWriter().writeMapHeader(0).toByteArray();
     byte[] standalone = standalone(snapshot, witnesses, phase2Valid, null);
     return project(decoded, snapshot, witnesses, null, phase2Valid, standalone);
@@ -289,23 +326,24 @@ public final class LedgerTransactionProjection {
   }
 
   /**
-   * Segment {@code index} of a Conway block body is exactly one segment as the node's decoder
-   * (version 9) frames it — not one structural item once a transaction part holds a header-first
-   * record (WS75, TxPartGrammar).
+   * Segment {@code index} of a Conway block body is exactly one segment as the node's decoder at
+   * {@code decoderVersion} frames it — not one structural item once a transaction part holds a
+   * header-first record (WS75, TxPartGrammar).
    */
-  private static void requireSingleSegment(byte[] bytes, int index, String label) {
+  private static void requireSingleSegment(
+      byte[] bytes, int index, String label, int decoderVersion) {
     CborReader reader = new CborReader(MemorySegment.ofArray(bytes));
-    TxPartGrammar.skipBodySegment(
-        reader, Math.min(index, 3), ConwayBlockBody.CONWAY_DECODER_VERSION);
+    TxPartGrammar.skipBodySegment(reader, Math.min(index, 3), decoderVersion);
     if (reader.hasRemaining()) {
       throw new IllegalArgumentException(label + " has trailing bytes");
     }
   }
 
-  /** As {@link #requireSingleSegment}, for one Shelley-to-Conway transaction part. */
-  private static void requireSinglePart(byte[] bytes, TxPartGrammar.Part part, String label) {
+  /** As {@link #requireSingleSegment}, for one transaction part at {@code decoderVersion}. */
+  private static void requireSinglePart(
+      byte[] bytes, TxPartGrammar.Part part, String label, int decoderVersion) {
     CborReader reader = new CborReader(MemorySegment.ofArray(bytes));
-    TxPartGrammar.read(reader, part, ConwayBlockBody.CONWAY_DECODER_VERSION);
+    TxPartGrammar.read(reader, part, decoderVersion);
     if (reader.hasRemaining()) {
       throw new IllegalArgumentException(label + " has trailing bytes");
     }
