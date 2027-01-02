@@ -16,7 +16,10 @@
  */
 package com.zw3rk.bean.plutus.uplc;
 
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
 import java.math.BigInteger;
+import java.nio.ByteOrder;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -376,6 +379,9 @@ public final class UplcFlatDecoder {
 
   // ---- FlatReader -----------------------------------------------------------
 
+  private static final VarHandle LONG_BE =
+      MethodHandles.byteArrayViewVarHandle(long[].class, ByteOrder.BIG_ENDIAN);
+
   private static final class FlatReader {
     final byte[] buf;
 
@@ -431,6 +437,7 @@ public final class UplcFlatDecoder {
 
     /** The version components as written, unsaturated; {@link #versionText} renders them. */
     BigInteger versionMajor;
+
     BigInteger versionMinor;
     BigInteger versionPatch;
 
@@ -523,27 +530,44 @@ public final class UplcFlatDecoder {
       termDepth--;
     }
 
-    /** Load one more byte into the accumulator; fails exactly where the stream ends. */
-    private void fillByte() {
-      if (next >= buf.length) throw new IllegalArgumentException("flat: unexpected end");
-      acc = (acc << 8) | (buf[next++] & 0xFFL);
-      accBits += 8;
+    /**
+     * Refill the 64-bit bit accumulator so at least {@code n} bits ({@code n <= 8}) are buffered.
+     * Loads 7 bytes (56 bits) in one big-endian word load whenever at least 8 bytes remain in
+     * {@code buf} (since {@code accBits <= 7}, {@code accBits + 56 <= 63} never overflows the long
+     * and preserves the exact byte-cursor invariant {@code next - (accBits >>> 3)}); falls back to
+     * exact byte-at-a-time loads near the end of {@code buf} so truncation throws at the exact same
+     * boundary.
+     */
+    private void refill(int n) {
+      if (next + 8 <= buf.length) {
+        long word = ((long) LONG_BE.get(buf, next)) >>> 8;
+        acc = (acc << 56) | word;
+        accBits += 56;
+        next += 7;
+        return;
+      }
+      while (accBits < n) {
+        if (next >= buf.length) {
+          throw new IllegalArgumentException("flat: unexpected end");
+        }
+        acc = (acc << 8) | (buf[next++] & 0xFFL);
+        accBits += 8;
+      }
     }
 
-    /** Ensure at least {@code n} bits are buffered (callers keep {@code n <= 8}). */
-    private void ensureBits(int n) {
-      while (accBits < n) {
-        fillByte();
+    private void refillForTerm() {
+      try {
+        refill(4);
+      } catch (IllegalArgumentException e) {
+        throw new IllegalArgumentException("flat: unexpected end of stream in term list", e);
       }
     }
 
     int readBit() {
       if (accBits == 0) {
-        fillByte();
+        refill(1);
       }
-      int bit = (int) (acc >>> (accBits - 1)) & 1;
-      accBits--;
-      return bit;
+      return (int) (acc >>> --accBits) & 1;
     }
 
     /**
@@ -563,10 +587,11 @@ public final class UplcFlatDecoder {
         }
         return v;
       }
-      ensureBits(n);
-      int v = (int) (acc >>> (accBits - n)) & ((1 << n) - 1);
+      if (accBits < n) {
+        refill(n);
+      }
       accBits -= n;
-      return v;
+      return (int) (acc >>> accBits) & ((1 << n) - 1);
     }
 
     /** Whether {@code n} more bits are available from the current cursor. */
@@ -580,8 +605,8 @@ public final class UplcFlatDecoder {
     }
 
     /**
-     * The logical byte position at a byte boundary, flushing the accumulator so aligned
-     * raw-byte reads can drive a plain byte cursor from there.
+     * The logical byte position at a byte boundary, flushing the accumulator so aligned raw-byte
+     * reads can drive a plain byte cursor from there.
      */
     int alignedBytePosAndFlush() {
       int pos = next - (accBits >>> 3);
@@ -600,30 +625,46 @@ public final class UplcFlatDecoder {
 
     /**
      * Read a 4-bit big-endian field (term and constant-type tags) from the accumulator head.
-     * Bit-exact with {@code readBits(4)} — same values, same {@code
-     * IllegalArgumentException("flat: unexpected end")} on the same truncation boundary.
+     * Bit-exact with {@code readBits(4)} — same values, same {@code IllegalArgumentException("flat:
+     * unexpected end")} on the same truncation boundary.
      */
     int readTag4() {
       if (accBits < 4) {
-        ensureBits(4);
+        refill(4);
       }
-      int v = (int) (acc >>> (accBits - 4)) & 0xF;
       accBits -= 4;
-      return v;
+      return (int) (acc >>> accBits) & 0xF;
+    }
+
+    /** Term-header 4-bit tag read wrapping EOF in the term-list message without hot try/catch. */
+    int readTag4ForTerm() {
+      if (accBits < 4) {
+        refillForTerm();
+      }
+      accBits -= 4;
+      return (int) (acc >>> accBits) & 0xF;
+    }
+
+    /** Read a 7-bit big-endian field (builtin tag). */
+    int readBits7() {
+      if (accBits < 7) {
+        refill(7);
+      }
+      accBits -= 7;
+      return (int) (acc >>> accBits) & 0x7F;
     }
 
     /**
      * Read 8 bits MSB-first from the accumulator head. Bit-exact with the {@code readBit() +
-     * readBits(7)} sequence — same value, and the fill throws the exact same exception at the
-     * exact same truncation boundary.
+     * readBits(7)} sequence — same value, and the fill throws the exact same exception at the exact
+     * same truncation boundary.
      */
     int readByte8() {
       if (accBits < 8) {
-        ensureBits(8);
+        refill(8);
       }
-      int v = (int) (acc >>> (accBits - 8)) & 0xFF;
       accBits -= 8;
-      return v;
+      return (int) (acc >>> accBits) & 0xFF;
     }
 
     /**
@@ -775,8 +816,16 @@ public final class UplcFlatDecoder {
      * {@code Long.toUnsignedString}.
      */
     long readNaturalWord64Bits() {
-      long low = 0; // bits 0..62: the first nine chunks
-      for (int i = 0; i < 9; i++) {
+      int b0 = readByte8();
+      if ((b0 & 0x80) == 0) {
+        return b0;
+      }
+      return readNaturalWord64BitsMulti(b0);
+    }
+
+    private long readNaturalWord64BitsMulti(int b0) {
+      long low = b0 & 0x7F; // chunk 0; chunks 1..8 follow
+      for (int i = 1; i < 9; i++) {
         int b = readByte8();
         boolean more = (b & 0x80) != 0;
         long chunk = b & 0x7F;
@@ -895,13 +944,7 @@ public final class UplcFlatDecoder {
       return decodeTermDeep(r);
     }
     r.enterTerm(); // U-1: bound nesting depth (fail closed before any StackOverflow)
-    int tag;
-    try {
-      tag = r.readTag4();
-    } catch (IllegalArgumentException e) {
-      // End of stream in list context — malformed input
-      throw new IllegalArgumentException("flat: unexpected end of stream in term list", e);
-    }
+    int tag = r.readTag4ForTerm();
     if (PROFILE) {
       UplcProfile.termTag(tag);
     }
@@ -946,33 +989,37 @@ public final class UplcFlatDecoder {
         r.exitTerm();
         yield UplcAst.Term.Builtin.of(fn);
       }
-      case 8 -> { // CONSTR
-        r.requireSumsOfProducts("constr");
-        BigInteger constrTag = r.readNaturalWord64();
-        if (r.readBit() == 0) {
-          r.exitTerm();
-          yield finishConstr(r, constrTag, List.of());
-        }
-        List<UplcAst.Term> fields = new ArrayList<>();
-        do {
-          fields.add(decodeTerm(r));
-        } while (r.readBit() == 1);
-        r.exitTerm();
-        yield finishConstr(r, constrTag, fields);
-      }
-      case 9 -> { // CASE
-        r.requireSumsOfProducts("case");
-        UplcAst.Term scrutinee = decodeTerm(r);
-        PositionalBranches branches = new PositionalBranches();
-        int bTag = 0;
-        while (r.readBit() == 1) {
-          branches.add(new UplcAst.Term.Branch(bTag++, List.of(), decodeTerm(r)));
-        }
-        r.exitTerm();
-        yield new UplcAst.Term.Case(scrutinee, branches);
-      }
+      case 8 -> decodeConstrTerm(r);
+      case 9 -> decodeCaseTerm(r);
       default -> throw new IllegalArgumentException("flat: unknown term tag " + tag);
     };
+  }
+
+  private static UplcAst.Term decodeConstrTerm(FlatReader r) {
+    r.requireSumsOfProducts("constr");
+    BigInteger constrTag = r.readNaturalWord64();
+    if (r.readBit() == 0) {
+      r.exitTerm();
+      return finishConstr(r, constrTag, List.of());
+    }
+    List<UplcAst.Term> fields = new ArrayList<>();
+    do {
+      fields.add(decodeTerm(r));
+    } while (r.readBit() == 1);
+    r.exitTerm();
+    return finishConstr(r, constrTag, fields);
+  }
+
+  private static UplcAst.Term decodeCaseTerm(FlatReader r) {
+    r.requireSumsOfProducts("case");
+    UplcAst.Term scrutinee = decodeTerm(r);
+    PositionalBranches branches = new PositionalBranches();
+    int bTag = 0;
+    while (r.readBit() == 1) {
+      branches.add(new UplcAst.Term.Branch(bTag++, List.of(), decodeTerm(r)));
+    }
+    r.exitTerm();
+    return new UplcAst.Term.Case(scrutinee, branches);
   }
 
   /**
@@ -1234,9 +1281,26 @@ public final class UplcFlatDecoder {
 
   /** Decode the constant type: a flat list (1-prefixed elements, 0-terminated) of 4-bit tags. */
   private static UplcAst.Type decodeConstType(FlatReader r) {
-    // Reset the reusable tag buffer (a previous constant's tags must not leak into this one) and
-    // fill it straight from the bitstream: no per-constant ArrayList or cursor array.
-    r.typeTagLen = 0;
+    // Fast path for single-tag ground types (Integer, ByteString, Data, Bool, Unit, String):
+    // 1-bit 'more' + 4-bit tag + 0-bit terminator avoids array writes and parseConstType dispatch.
+    if (r.readBit() == 0) {
+      r.typeTagLen = 0;
+      r.typeTagPos = 0;
+      return parseConstType(r);
+    }
+    int tag0 = r.readTag4();
+    if (r.readBit() == 0) {
+      r.typeTagLen = 1;
+      if (tag0 != 7) {
+        return groundType(tag0);
+      }
+      r.typeTags[0] = tag0;
+      r.typeTagPos = 0;
+      return parseConstType(r);
+    }
+    r.typeTags[0] = tag0;
+    r.typeTags[1] = r.readTag4();
+    r.typeTagLen = 2;
     while (r.readBit() == 1) {
       // Bound the constant-type tag list (and hence parseConstType's recursion depth): no real
       // constant type nests anywhere near this. Fail closed on a pathological nested type (U-1).
@@ -1906,7 +1970,7 @@ public final class UplcFlatDecoder {
     // failure there — while the removed `127 + r.readNaturalLong()` escape additionally overflowed
     // signed 64-bit `long` (a 63-bit natural `N = 2^63 - 127 + k` wrapped to `Long.MIN_VALUE + k`
     // and narrowed to a valid index `k`). Resolve the raw 7-bit tag directly.
-    int tag = r.readBits(7);
+    int tag = r.readBits7();
     // U-3: reject a builtin tag that is not a canonical DefaultFun at DECODE (cardano-node rejects
     // an unknown/unavailable builtin tag at script deserialization). This throws for the
     // non-canonical sentinel-tagged *_AGGREGATE helpers (≥200) and any unassigned tag, so a flat
