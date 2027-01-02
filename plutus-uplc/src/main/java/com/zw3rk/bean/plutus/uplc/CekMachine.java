@@ -1551,13 +1551,9 @@ public final class CekMachine {
     long fCpu = costModel.fusedCpu();
     long fMem = costModel.fusedMem();
     ExBudget fCeil = costModel.fusedCeiling();
-    long limC = fCeil != null ? fCeil.cpu() : MAX_FAST_BUDGET;
-    long limM = fCeil != null ? fCeil.memory() : MAX_FAST_BUDGET;
-    if ((fCpu | fMem | limC | limM) < 0
-        || limC > MAX_FAST_BUDGET
-        || limM > MAX_FAST_BUDGET
-        || fCpu > limC
-        || fMem > limM) {
+    long limC = fCeil != null ? Math.min(fCeil.cpu(), MAX_FAST_BUDGET) : MAX_FAST_BUDGET;
+    long limM = fCeil != null ? Math.min(fCeil.memory(), MAX_FAST_BUDGET) : MAX_FAST_BUDGET;
+    if ((fCpu | fMem | limC | limM) < 0 || fCpu > limC || fMem > limM) {
       return false;
     }
     long bound = Long.MAX_VALUE >> 6;
@@ -1580,11 +1576,11 @@ public final class CekMachine {
    * assigns the result to {@code fSlow}.
    */
   private static boolean handleStepLimit(CostModel costModel, long fCpu, long fMem) {
+    costModel.fusedFlush(fCpu, fMem);
     ExBudget fCeil = costModel.fusedCeiling();
-    if (fCeil != null) {
+    if (fCeil != null && (fCpu > fCeil.cpu() || fMem > fCeil.memory())) {
       throwBudgetExhausted(fCpu, fMem, fCeil);
     }
-    costModel.fusedFlush(fCpu, fMem);
     return true;
   }
 
@@ -1884,7 +1880,8 @@ public final class CekMachine {
    */
   private static boolean handleHeadLimit(
       CostModel costModel, long c0, long m0, long fCpu, long fMem, int hk) {
-    if (costModel.fusedCeiling() != null) {
+    ExBudget fCeil = costModel.fusedCeiling();
+    if (fCeil != null && (fCpu > fCeil.cpu() || fMem > fCeil.memory())) {
       throwHeadExhausted(costModel, c0, m0, hk);
     }
     costModel.fusedFlush(fCpu, fMem);
@@ -2338,8 +2335,8 @@ public final class CekMachine {
     long fMem = track ? costModel.fusedMem() : 0L;
     ExBudget fCeil = track ? costModel.fusedCeiling() : null;
     boolean fRestr = fCeil != null;
-    long fLimC = fRestr ? fCeil.cpu() : MAX_FAST_BUDGET;
-    long fLimM = fRestr ? fCeil.memory() : MAX_FAST_BUDGET;
+    long fLimC = fRestr ? Math.min(fCeil.cpu(), MAX_FAST_BUDGET) : MAX_FAST_BUDGET;
+    long fLimM = fRestr ? Math.min(fCeil.memory(), MAX_FAST_BUDGET) : MAX_FAST_BUDGET;
     boolean fModelLive = false;
     try {
       while (true) {
@@ -3266,8 +3263,8 @@ public final class CekMachine {
     long fMem = track ? costModel.fusedMem() : 0L;
     ExBudget fCeil = track ? costModel.fusedCeiling() : null;
     boolean fRestr = fCeil != null;
-    long fLimC = fRestr ? fCeil.cpu() : MAX_FAST_BUDGET;
-    long fLimM = fRestr ? fCeil.memory() : MAX_FAST_BUDGET;
+    long fLimC = fRestr ? Math.min(fCeil.cpu(), MAX_FAST_BUDGET) : MAX_FAST_BUDGET;
+    long fLimM = fRestr ? Math.min(fCeil.memory(), MAX_FAST_BUDGET) : MAX_FAST_BUDGET;
     boolean fModelLive = false;
     try {
       while (true) {
