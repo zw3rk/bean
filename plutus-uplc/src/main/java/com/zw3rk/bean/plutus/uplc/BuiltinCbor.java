@@ -2335,7 +2335,7 @@ final class BuiltinCbor {
     if (depth > MAX_DATA_DEPTH) {
       throw new CekMachine.CekException("skipCborValue: CBOR nesting exceeds " + MAX_DATA_DEPTH);
     }
-    if (depth == DeepStack.DEEP_HOP_DEPTH && !DeepStack.onDeepStackThread()) {
+    if (depth >= DeepStack.DEEP_HOP_DEPTH && !DeepStack.onDeepStackThread()) {
       int startPos = pos;
       return DeepStack.run("uplc-deep-data", () -> skipValueFast(data, startPos, depth));
     }

@@ -539,7 +539,7 @@ public final class UplcFlatDecoder {
      * boundary.
      */
     private void refill(int n) {
-      if (next + 8 <= buf.length) {
+      if (buf.length - next >= 8) {
         long word = ((long) LONG_BE.get(buf, next)) >>> 8;
         acc = (acc << 56) | word;
         accBits += 56;
@@ -946,7 +946,9 @@ public final class UplcFlatDecoder {
   private static UplcAst.Term decodeTermRec(FlatReader r, int depth) {
     if (depth >= RECURSION_LIMIT) {
       r.termDepth = depth;
-      return decodeTermDeep(r);
+      UplcAst.Term result = decodeTermDeep(r);
+      r.termDepth = 0;
+      return result;
     }
     // depth < RECURSION_LIMIT (512) < MAX_TERM_DEPTH (100_000), so nesting is bounded in a local
     // register without per-node heap writes to r.termDepth; leaves need no depth change at all.

@@ -521,8 +521,8 @@ public final class CekMachine {
   // ── CEK Environment ─────────────────────────────────────────────────────
 
   /**
-   * An immutable linked-list environment for de Bruijn index lookup with a Myers (1983) single
-   * skew-binary jump pointer (computed lazily — see the {@code jump} field). Plutus/Cardano use
+   * An immutable linked-list environment for de Bruijn index lookup backed by a persistent
+   * 32-element chunk directory ({@link #chunks}) for O(1) deep indexing. Plutus/Cardano use
    * <b>1-based</b> de Bruijn indices (the same convention as the flat wire format and the PluC
    * reference): index 1 is the head (innermost binder), index n is n-1 cons cells deep, and index 0
    * is a free variable (invalid). An empty environment is represented by {@code null}.
@@ -2320,12 +2320,12 @@ public final class CekMachine {
 
   /**
    * Out-of-line {@code Constr} computation for {@link #runUniformFast} so the hot loop stays well
-   * under C2's {@code DesiredMethodLimit}. Returns the updated stack pointer; sets {@code
-   * contNext[0]} to either a finished {@link CekValue} or the first non-leaf field {@link
-   * UplcAst.Term}. Stores the remaining step count in {@code bs[BS_BUDGET]} only via return value
-   * encoded as {@code bs[BS_STEP_CPU]}? No — caller passes current {@code stepsRem} and reloads
-   * from {@code bs[BS_MODEL_LIVE]}? Simpler: returns {@code -1} when budget is too low (caller
-   * falls back cleanly on {@code constr} without charging anything yet).
+   * under C2's {@code DesiredMethodLimit}. Returns the updated stack pointer when evaluation
+   * continues normally, or {@code -(nextSp + 1)} when step budget is too low to evaluate the next
+   * leaf field (the caller hands off to {@code runCore} with {@code contNext[0]}). Stores the
+   * updated remaining step count in {@code bs[BS_OUT_REM]}. On any exception thrown while resolving
+   * a leaf field, flushes the exact post-step budget and sets {@code bs[BS_MODEL_LIVE] = 1L} before
+   * rethrowing so zero-slippage budget accounting holds on failure paths.
    */
   private static int computeConstrUniform(
       UplcAst.Term.Constr constr,
@@ -2333,6 +2333,7 @@ public final class CekMachine {
       byte[] fk,
       Object[] fa,
       int sp,
+      CostModel costModel,
       Object[] contNext,
       long[] bs,
       long stepsRem) {
@@ -2349,20 +2350,26 @@ public final class CekMachine {
       int i = 0;
       int lk;
       long rem = stepsRem;
-      while (i < n && (lk = leafStepKind(fields.get(i))) >= 0) {
-        int cost = lk < 10 ? 1 : (lk == 10 ? 2 : 3);
-        if (rem < cost) {
-          fk[sp] = FK_CONSTR_ARG;
-          fa[sp] =
-              new CekFrame.ConstrArg(
-                  curEnv, constr.tag(), collected, new RemainingTerms(fields, i + 1));
-          contNext[0] = fields.get(i);
-          bs[BS_OUT_REM] = rem;
-          return -(sp + 2);
+      try {
+        while (i < n && (lk = leafStepKind(fields.get(i))) >= 0) {
+          int cost = lk < 10 ? 1 : (lk == 10 ? 2 : 3);
+          if (rem < cost) {
+            fk[sp] = FK_CONSTR_ARG;
+            fa[sp] =
+                new CekFrame.ConstrArg(
+                    curEnv, constr.tag(), collected, new RemainingTerms(fields, i + 1));
+            contNext[0] = fields.get(i);
+            bs[BS_OUT_REM] = rem;
+            return -(sp + 2);
+          }
+          rem -= cost;
+          collected.add(resolveLeaf(fields.get(i), curEnv));
+          i++;
         }
-        rem -= cost;
-        collected.add(resolveLeaf(fields.get(i), curEnv));
-        i++;
+      } catch (Throwable t) {
+        flushUniformSteps(costModel, bs, rem);
+        bs[BS_MODEL_LIVE] = 1L;
+        throw t;
       }
       bs[BS_OUT_REM] = rem;
       if (i == n) {
@@ -2753,7 +2760,8 @@ public final class CekMachine {
             fa = es.fa;
             fb = es.fb;
           }
-          int resSp = computeConstrUniform(constr, curEnv, fk, fa, sp, contNext, bs, stepsRem);
+          int resSp =
+              computeConstrUniform(constr, curEnv, fk, fa, sp, costModel, contNext, bs, stepsRem);
           stepsRem = bs[BS_OUT_REM];
           if (resSp < 0) {
             sp = -resSp - 1;
@@ -5507,10 +5515,9 @@ public final class CekMachine {
         long x = bi0.longValue();
         long y = bi1.longValue();
         return switch (builtin) {
-          case ADD_INTEGER ->
-              CekValue.Con.ofBuiltinResultUnprofiled(UplcAst.Const.IntegerValue.of(x + y));
+          case ADD_INTEGER -> CekValue.Con.ofBuiltinResult(UplcAst.Const.IntegerValue.of(x + y));
           case SUBTRACT_INTEGER ->
-              CekValue.Con.ofBuiltinResultUnprofiled(UplcAst.Const.IntegerValue.of(x - y));
+              CekValue.Con.ofBuiltinResult(UplcAst.Const.IntegerValue.of(x - y));
           case EQUALS_INTEGER -> x == y ? CekValue.Con.TRUE : CekValue.Con.FALSE;
           case LESS_THAN_INTEGER -> x < y ? CekValue.Con.TRUE : CekValue.Con.FALSE;
           default -> x <= y ? CekValue.Con.TRUE : CekValue.Con.FALSE;
