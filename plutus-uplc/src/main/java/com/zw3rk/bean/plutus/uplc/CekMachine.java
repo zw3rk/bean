@@ -176,12 +176,19 @@ public final class CekMachine {
       }
 
       private static Con ofBuiltinResultUnprofiled(UplcAst.Const value) {
-        int slot = System.identityHashCode(value) & CON_CACHE_MASK;
-        Con cached = CON_CACHE[slot];
-        if (cached != null && cached.value == value) {
-          return cached;
+        if (value instanceof UplcAst.Const.BoolValue bv) {
+          return bv.value() ? TRUE : FALSE;
         }
-        return ofBuiltinResultMissUnprofiled(value, slot);
+        if (value instanceof UplcAst.Const.IntegerValue iv) {
+          return ofIntegerUnprofiled(iv, -1);
+        }
+        if (value instanceof UplcAst.Const.UnitValue) {
+          return UNIT;
+        }
+        if (value instanceof UplcAst.Const.ByteStringValue bsv && bsv.bytes().length == 0) {
+          return EMPTY_BS;
+        }
+        return new Con(value);
       }
 
       private static Con ofBuiltinResultProfiled(UplcAst.Const value) {
@@ -529,74 +536,50 @@ public final class CekMachine {
    * is a free variable (invalid). An empty environment is represented by {@code null}.
    */
   public static final class CekEnvironment {
+    static final int CHUNK_SHIFT = 4;
+    static final int CHUNK_SIZE = 1 << CHUNK_SHIFT;
+    static final int CHUNK_MASK = CHUNK_SIZE - 1;
+    private static final CekValue[][] EMPTY_CHUNKS = new CekValue[0][];
+
     private final CekValue head;
     private final CekEnvironment tail;
 
     /**
-     * Skew-binary skip link, computed <em>lazily</em> on the first deep lookup that needs it
-     * ({@code null} until then, except at the depth-1 root where it is {@code this}). The hot
-     * {@code lookupVar} path never reads it — it crosses cells via {@link #tail4} — so paying the
-     * Myers computation (three ancestor dereferences) in every constructor taxed every beta
-     * allocation for a link most environments never traverse. The link is a pure function of the
-     * tail chain, so concurrent duplicate computation is benign: every racer stores the same
-     * target. Chains deeper than {@link #MAX_LAZY_JUMP_DEPTH} never recurse to the root (caller
-     * stack safety); their traversals step the degenerate link linearly, with identical results.
+     * Persistent 16-element chunk directory covering depths {@code 1 .. (chunks.length << 4)}.
+     * Shared across 15 of every 16 extensions (single reference copy, zero ancestor dereferences),
+     * and extended out of line when {@code (depth & 15) == 0}. Enables O(1) two-load lookup for
+     * every deep de Bruijn index instead of O(d/4) pointer chasing.
      */
-    private volatile CekEnvironment jump;
+    private final CekValue[][] chunks;
 
     private final int depth;
-
-    /**
-     * Skip link to the ancestor four cells up ({@code null} when {@code depth < 5}). Derived purely
-     * from {@link #tail} at construction, so it is excluded from {@link #equals}/ {@link
-     * #hashCode}; the hot {@code lookupVar} uses it to cross four cons cells per hop instead of
-     * pointer-chasing each one.
-     */
-    private final CekEnvironment tail4;
-
-    /**
-     * Deepest environment depth whose {@link #jump} links are computed by recursion to the root.
-     * Beyond it, {@link #jumpLink()} returns the degenerate tail link instead of recursing, so a
-     * first deep lookup on an absurd-depth chain cannot overflow the caller's stack; results are
-     * unchanged (the traversal simply steps linearly).
-     */
-    private static final int MAX_LAZY_JUMP_DEPTH = 2048;
 
     public CekEnvironment(CekValue head, CekEnvironment tail) {
       this.head = head;
       this.tail = tail;
       if (tail == null) {
         this.depth = 1;
-        this.jump = this;
-        this.tail4 = null;
+        this.chunks = EMPTY_CHUNKS;
       } else {
-        this.depth = tail.depth + 1;
-        this.jump = null; // lazy: see the field note. Computed by jumpLink() on first deep lookup.
-        CekEnvironment t2 = tail.tail;
-        this.tail4 = (t2 == null || t2.tail == null) ? null : t2.tail.tail;
+        int d = tail.depth + 1;
+        this.depth = d;
+        this.chunks = (d & CHUNK_MASK) == 0 ? appendChunk(head, tail) : tail.chunks;
       }
     }
 
-    /**
-     * The skew-binary skip link of this cell, computing and memoizing it on first use. The eager
-     * constructor formula is preserved exactly ({@code tail.depth - j1.depth == j1.depth - j2.depth
-     * ? j2 : tail} over {@code j1 = tail.jumpLink()}, {@code j2 = j1.jumpLink()}), so every
-     * traversal — including the profiled hop counts — is identical to the eager version.
-     */
-    private CekEnvironment jumpLink() {
-      CekEnvironment j = jump;
-      if (j != null) {
-        return j;
+    private static CekValue[][] appendChunk(CekValue head, CekEnvironment tail) {
+      CekValue[] chunk = new CekValue[CHUNK_SIZE];
+      chunk[CHUNK_SIZE - 1] = head;
+      CekEnvironment cur = tail;
+      for (int i = CHUNK_SIZE - 2; i >= 0; i--) {
+        chunk[i] = cur.head;
+        cur = cur.tail;
       }
-      if (depth > MAX_LAZY_JUMP_DEPTH) {
-        return tail;
-      }
-      CekEnvironment t = tail;
-      CekEnvironment j1 = t.jumpLink();
-      CekEnvironment j2 = j1.jumpLink();
-      CekEnvironment computed = (t.depth - j1.depth == j1.depth - j2.depth) ? j2 : t;
-      jump = computed;
-      return computed;
+      CekValue[][] prev = tail.chunks;
+      int n = prev.length;
+      CekValue[][] next = Arrays.copyOf(prev, n + 1);
+      next[n] = chunk;
+      return next;
     }
 
     private static void noteEnvConstructed(int depth) {
@@ -662,25 +645,22 @@ public final class CekMachine {
         }
         return null;
       }
+      int idx = target - 1;
+      int chunkIdx = idx >>> CHUNK_SHIFT;
+      if (chunkIdx < chunks.length) {
+        if (PROFILE) {
+          UplcProfile.lookupIndexed(1, deBruijnIndex, 1, 1);
+        }
+        return chunks[chunkIdx][idx & CHUNK_MASK];
+      }
       CekEnvironment cur = this.tail;
       int hops = 1;
-      int jumpHops = 0;
       while (cur.depth != target) {
-        CekEnvironment j = cur.jumpLink();
-        if (PROFILE) {
-          // A genuine jump transition only: when the link is degenerate (jump == tail) taking
-          // it is a linear tail step. Classifying here keeps the traversal itself untouched.
-          if (j != cur.tail && j.depth >= target) {
-            jumpHops++;
-          }
-        }
-        cur = j.depth >= target ? j : cur.tail;
-        if (PROFILE) {
-          hops++;
-        }
+        cur = cur.tail;
+        hops++;
       }
       if (PROFILE) {
-        UplcProfile.lookupIndexed(1, deBruijnIndex, hops, jumpHops);
+        UplcProfile.lookupIndexed(1, deBruijnIndex, hops, 0);
       }
       return cur.head;
     }
@@ -1092,24 +1072,29 @@ public final class CekMachine {
       if (ix == 4 && env.depth >= 4) {
         return env.tail.tail.tail.head;
       }
-      int steps = ix - 1;
-      if (steps >= 4 && steps < env.depth) {
-        // Cross four cells per hop via the tail4 skip link, then step the remainder. The
-        // steps < depth guard is the old target > 0 range check; it also guarantees tail4 is
-        // non-null at every hop (current depth >= steps + 1 >= 5).
-        CekEnvironment cur = env;
-        while (steps >= 4) {
-          cur = cur.tail4;
-          steps -= 4;
-        }
-        while (steps > 0) {
-          cur = cur.tail;
-          steps--;
-        }
-        return cur.head;
-      }
+      return lookupVarDeep(ix, env);
     }
     throw CekErrors.unboundVariable(ix);
+  }
+
+  private static CekValue lookupVarDeep(int ix, CekEnvironment env) {
+    int target = env.depth - ix + 1;
+    if (ix <= 0 || target <= 0) {
+      throw CekErrors.unboundVariable(ix);
+    }
+    int idx = target - 1;
+    int chunkIdx = idx >>> CekEnvironment.CHUNK_SHIFT;
+    CekValue[][] chunks = env.chunks;
+    if (chunkIdx < chunks.length) {
+      return chunks[chunkIdx][idx & CekEnvironment.CHUNK_MASK];
+    }
+    CekEnvironment cur = env.tail.tail.tail.tail;
+    int rem = ix - 5;
+    while (rem > 0) {
+      cur = cur.tail;
+      rem--;
+    }
+    return cur.head;
   }
 
   /**
@@ -1151,23 +1136,22 @@ public final class CekMachine {
       }
       throw CekErrors.unboundVariable(ix);
     }
+    int idx = target - 1;
+    int chunkIdx = idx >>> CekEnvironment.CHUNK_SHIFT;
+    if (chunkIdx < env.chunks.length) {
+      if (PROFILE) {
+        UplcProfile.lookupIndexed(0, ix, 1, 1);
+      }
+      return env.chunks[chunkIdx][idx & CekEnvironment.CHUNK_MASK];
+    }
     CekEnvironment cur = env.tail;
     int hops = 1;
-    int jumpHops = 0;
     while (cur.depth != target) {
-      CekEnvironment j = cur.jumpLink();
-      if (PROFILE) {
-        if (j != cur.tail && j.depth >= target) {
-          jumpHops++;
-        }
-      }
-      cur = j.depth >= target ? j : cur.tail;
-      if (PROFILE) {
-        hops++;
-      }
+      cur = cur.tail;
+      hops++;
     }
     if (PROFILE) {
-      UplcProfile.lookupIndexed(0, ix, hops, jumpHops);
+      UplcProfile.lookupIndexed(0, ix, hops, 0);
     }
     return cur.head;
   }
