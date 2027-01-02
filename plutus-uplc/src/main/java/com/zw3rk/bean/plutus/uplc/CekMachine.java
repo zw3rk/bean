@@ -2093,7 +2093,7 @@ public final class CekMachine {
     byte[] fk = new byte[1024];
     Object[] fa = new Object[1024];
     Object[] fb = new Object[1024];
-    final long[] bs = new long[9];
+    final long[] bs = new long[11];
     final SaturatedArgs satArgs = new SaturatedArgs();
     final Object[] contNext = new Object[2];
     boolean inUse;
@@ -2125,6 +2125,8 @@ public final class CekMachine {
   private static final int BS_BUDGET = 6;
   private static final int BS_MODEL_LIVE = 7;
   private static final int BS_OUT_REM = 8;
+  private static final int BS_CPU_SHIFT = 9;
+  private static final int BS_MEM_SHIFT = 10;
 
   /**
    * Whether {@code costModel} qualifies for the compact single-register uniform-step driver ({@link
@@ -2161,7 +2163,9 @@ public final class CekMachine {
     ExBudget fCeil = costModel.fusedCeiling();
     long limC = fCeil != null ? Math.min(fCeil.cpu(), MAX_FAST_BUDGET) : MAX_FAST_BUDGET;
     long limM = fCeil != null ? Math.min(fCeil.memory(), MAX_FAST_BUDGET) : MAX_FAST_BUDGET;
-    long rem = Math.min((limC - baseCpu) / stepCpu, (limM - baseMem) / stepMem);
+    int cpuShift = 64 - Long.numberOfLeadingZeros(stepCpu - 1L);
+    int memShift = 64 - Long.numberOfLeadingZeros(stepMem - 1L);
+    long rem = Math.min((limC - baseCpu) >>> cpuShift, (limM - baseMem) >>> memShift);
     bs[BS_BASE_CPU] = baseCpu;
     bs[BS_BASE_MEM] = baseMem;
     bs[BS_STEP_CPU] = stepCpu;
@@ -2170,6 +2174,8 @@ public final class CekMachine {
     bs[BS_LIM_M] = limM;
     bs[BS_BUDGET] = rem;
     bs[BS_MODEL_LIVE] = 0L;
+    bs[BS_CPU_SHIFT] = cpuShift;
+    bs[BS_MEM_SHIFT] = memShift;
     return rem;
   }
 
@@ -2191,7 +2197,8 @@ public final class CekMachine {
     if ((cpu | mem) < 0L || cpu > limC || mem > limM) {
       return -1L;
     }
-    long rem = Math.min((limC - cpu) / bs[BS_STEP_CPU], (limM - mem) / bs[BS_STEP_MEM]);
+    long rem =
+        Math.min((limC - cpu) >>> (int) bs[BS_CPU_SHIFT], (limM - mem) >>> (int) bs[BS_MEM_SHIFT]);
     bs[BS_BASE_CPU] = cpu;
     bs[BS_BASE_MEM] = mem;
     bs[BS_BUDGET] = rem;
@@ -2293,15 +2300,7 @@ public final class CekMachine {
     if (args.size() + 1 == builtin.arity()) {
       contNext[0] =
           evalSaturated(
-              builtin,
-              args,
-              null,
-              arg,
-              costModel,
-              satArgs,
-              false,
-              bs[BS_BASE_CPU],
-              bs[BS_BASE_MEM]);
+              builtin, args, null, arg, costModel, satArgs, true, bs[BS_BASE_CPU], bs[BS_BASE_MEM]);
       contNext[1] = null;
       return top;
     }
@@ -2397,6 +2396,9 @@ public final class CekMachine {
    * C2 inlines this tiny helper at every call site.
    */
   private static CekValue resolveNonVarImmediate(UplcAst.Term arg, CekEnvironment env) {
+    if (arg instanceof UplcAst.Term.Apply) {
+      return null;
+    }
     if (arg instanceof UplcAst.Term.Constant ac) {
       return CekValue.Con.ofUnprofiled(ac.value());
     }
@@ -2505,28 +2507,31 @@ public final class CekMachine {
             curTerm = arg;
             continue driver;
           }
-          if (fn instanceof UplcAst.Term.Variable fv) {
-            if (stepsRem < 2L) {
-              if (sp == fk.length) {
-                es.grow();
-                fk = es.fk;
-                fa = es.fa;
-                fb = es.fb;
-              }
-              fk[sp] = FK_APPLY_FUN;
-              fa[sp] = curEnv;
-              fb[sp] = arg;
-              sp++;
-              curTerm = fn;
-              break driver;
-            }
+          CekValue headFun = null;
+          if (fn instanceof UplcAst.Term.Variable fv && stepsRem >= 1L) {
             stepsRem--;
-            CekValue fun = lookupVar(fv, curEnv);
+            headFun = lookupVar(fv, curEnv);
+          } else if (fn instanceof UplcAst.Term.Builtin b && stepsRem >= 1L) {
+            stepsRem--;
+            headFun = initialBuiltin(b.index());
+          } else if (fn instanceof UplcAst.Term.Force f) {
+            UplcAst.Term fi = f.term();
+            if (fi instanceof UplcAst.Term.Builtin b && stepsRem >= 2L) {
+              stepsRem -= 2L;
+              headFun = forcedBuiltin(b.index(), false);
+            } else if (fi instanceof UplcAst.Term.Force f2
+                && f2.term() instanceof UplcAst.Term.Builtin b2
+                && stepsRem >= 3L) {
+              stepsRem -= 3L;
+              headFun = forcedBuiltin(b2.index(), true);
+            }
+          }
+          if (headFun != null) {
             CekValue argVal;
-            if (arg instanceof UplcAst.Term.Variable av) {
+            if (arg instanceof UplcAst.Term.Variable av && stepsRem >= 1L) {
               stepsRem--;
               argVal = lookupVar(av, curEnv);
-            } else if ((argVal = resolveNonVarImmediate(arg, curEnv)) != null) {
+            } else if (stepsRem >= 1L && (argVal = resolveNonVarImmediate(arg, curEnv)) != null) {
               stepsRem--;
             } else {
               if (sp == fk.length) {
@@ -2536,13 +2541,13 @@ public final class CekMachine {
                 fb = es.fb;
               }
               fk[sp] = FK_APPLY_ARG;
-              fa[sp] = fun;
+              fa[sp] = headFun;
               fb[sp] = null;
               sp++;
               curTerm = arg;
               continue driver;
             }
-            if (fun instanceof CekValue.Delayed d
+            if (headFun instanceof CekValue.Delayed d
                 && !d.fromDelay()
                 && d.body() instanceof UplcAst.Term.Lambda lb) {
               curEnv = new CekEnvironment(argVal, d.env());
@@ -2556,24 +2561,10 @@ public final class CekMachine {
               fb = es.fb;
             }
             fk[sp] = FK_APPLY_ARG;
-            fa[sp] = fun;
+            fa[sp] = headFun;
             fb[sp] = null;
             sp++;
             curVal = argVal;
-          } else if (fn instanceof UplcAst.Term.Builtin b && stepsRem >= 1L) {
-            stepsRem--;
-            if (sp == fk.length) {
-              es.grow();
-              fk = es.fk;
-              fa = es.fa;
-              fb = es.fb;
-            }
-            fk[sp] = FK_APPLY_ARG;
-            fa[sp] = initialBuiltin(b.index());
-            fb[sp] = null;
-            sp++;
-            curTerm = arg;
-            continue driver;
           } else {
             if (sp == fk.length) {
               es.grow();
@@ -2867,7 +2858,7 @@ public final class CekMachine {
                     curVal,
                     costModel,
                     satArgs,
-                    false,
+                    true,
                     bs[BS_BASE_CPU],
                     bs[BS_BASE_MEM]);
             stepsRem = reloadUniformBudget(costModel, bs);
@@ -5438,12 +5429,16 @@ public final class CekMachine {
     return switch (builtin) {
       case HEAD_LIST,
           TAIL_LIST,
+          NULL_LIST,
           FST_PAIR,
           SND_PAIR,
           UN_CONSTR_DATA,
+          UN_MAP_DATA,
           UN_B_DATA,
           UN_LIST_DATA,
-          UN_I_DATA ->
+          UN_I_DATA,
+          I_DATA,
+          B_DATA ->
           true;
       default -> false;
     };
@@ -5459,14 +5454,103 @@ public final class CekMachine {
     return switch (builtin) {
       case HEAD_LIST -> Builtins.headListOf(arg);
       case TAIL_LIST -> Builtins.tailListOf(arg);
+      case NULL_LIST -> Builtins.nullListOf(arg);
       case FST_PAIR -> Builtins.fstPairOf(arg);
       case SND_PAIR -> Builtins.sndPairOf(arg);
       case UN_CONSTR_DATA -> BuiltinData.unConstrDataOf(arg);
+      case UN_MAP_DATA -> BuiltinData.unMapDataOf(arg);
       case UN_B_DATA -> BuiltinData.unBDataOf(arg);
       case UN_LIST_DATA -> BuiltinData.unListDataOf(arg);
       case UN_I_DATA -> BuiltinData.unIDataOf(arg);
+      case I_DATA -> BuiltinData.iDataOf(arg);
+      case B_DATA -> BuiltinData.bDataOf(arg);
       default -> throw new IllegalStateException("not a direct unary builtin: " + builtin);
     };
+  }
+
+  /**
+   * Direct execution path for the hottest 2-argument integer and bytestring builtins when both
+   * arguments are small constants and tallying/recording is off: charges exact builtin cost from
+   * precomputed argument sizes before executing, bypassing {@link SaturatedArgs} and the generic
+   * {@link Builtins#evaluateBuiltin} switch. Returns {@code null} to fall back to the generic path
+   * for big integers (>62 bits), huge bytestrings (>65,536 bytes), non-matching types, or other
+   * builtins.
+   */
+  private static CekValue evalSaturatedBinaryFast(
+      UplcAst.BuiltinFunction builtin,
+      CekValue v0,
+      CekValue v1,
+      CostModel costModel,
+      boolean fSlow,
+      long fCpu,
+      long fMem) {
+    if (!(v0 instanceof CekValue.Con c0) || !(v1 instanceof CekValue.Con c1)) {
+      return null;
+    }
+    UplcAst.Const a0 = c0.value();
+    UplcAst.Const a1 = c1.value();
+    switch (builtin) {
+      case ADD_INTEGER,
+          SUBTRACT_INTEGER,
+          EQUALS_INTEGER,
+          LESS_THAN_INTEGER,
+          LESS_THAN_EQUALS_INTEGER -> {
+        if (!(a0 instanceof UplcAst.Const.IntegerValue iv0)
+            || !(a1 instanceof UplcAst.Const.IntegerValue iv1)) {
+          return null;
+        }
+        java.math.BigInteger bi0 = iv0.rawValue();
+        java.math.BigInteger bi1 = iv1.rawValue();
+        if (bi0.bitLength() > 62 || bi1.bitLength() > 62) {
+          return null;
+        }
+        if (!fSlow) {
+          costModel.fusedFlush(fCpu, fMem);
+        }
+        try {
+          costModel.addBuiltinCostSized2(builtin, 1L, 1L);
+        } catch (RuntimeException e) {
+          throw rethrowBuiltin(builtin, e);
+        }
+        long x = bi0.longValue();
+        long y = bi1.longValue();
+        return switch (builtin) {
+          case ADD_INTEGER ->
+              CekValue.Con.ofBuiltinResultUnprofiled(UplcAst.Const.IntegerValue.of(x + y));
+          case SUBTRACT_INTEGER ->
+              CekValue.Con.ofBuiltinResultUnprofiled(UplcAst.Const.IntegerValue.of(x - y));
+          case EQUALS_INTEGER -> x == y ? CekValue.Con.TRUE : CekValue.Con.FALSE;
+          case LESS_THAN_INTEGER -> x < y ? CekValue.Con.TRUE : CekValue.Con.FALSE;
+          default -> x <= y ? CekValue.Con.TRUE : CekValue.Con.FALSE;
+        };
+      }
+      case EQUALS_BYTESTRING -> {
+        if (BuiltinCostModel.RCA_BSDUMP
+            || !(a0 instanceof UplcAst.Const.ByteStringValue bs0)
+            || !(a1 instanceof UplcAst.Const.ByteStringValue bs1)) {
+          return null;
+        }
+        byte[] b0 = bs0.bytes();
+        byte[] b1 = bs1.bytes();
+        if (b0.length > Builtins.MAX_BOUND_BYTE_STRING
+            || b1.length > Builtins.MAX_BOUND_BYTE_STRING) {
+          return null;
+        }
+        if (!fSlow) {
+          costModel.fusedFlush(fCpu, fMem);
+        }
+        try {
+          costModel.addBuiltinCostSized2(
+              builtin, ExMemory.byteStringWords(b0.length), ExMemory.byteStringWords(b1.length));
+        } catch (RuntimeException e) {
+          throw rethrowBuiltin(builtin, e);
+        }
+        return Arrays.equals(b0, b1) ? CekValue.Con.TRUE : CekValue.Con.FALSE;
+      }
+      default -> {
+        return null;
+      }
+    }
   }
 
   /**
@@ -5644,6 +5728,15 @@ public final class CekMachine {
         && costModel != null
         && last instanceof CekValue.Con c) {
       return evalSaturatedUnary(builtin, c.value(), costModel, scratch, fSlow, fCpu, fMem);
+    }
+    if (builtin.arity() == 2 && costModel != null && !costModel.fusedTallying()) {
+      CekValue v0 = prefix == null ? arg0 : (prefix.size() == 1 ? prefix.get(0) : null);
+      if (v0 != null) {
+        CekValue fastBin = evalSaturatedBinaryFast(builtin, v0, last, costModel, fSlow, fCpu, fMem);
+        if (fastBin != null) {
+          return fastBin;
+        }
+      }
     }
     if (!fSlow && costModel != null) {
       costModel.fusedFlush(fCpu, fMem);

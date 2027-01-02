@@ -465,6 +465,15 @@ public final class CostModel {
     addBuiltinCostSlow(builtin, args);
   }
 
+  /**
+   * Direct 2-argument builtin cost charge from precomputed argument sizes (for non-text builtins
+   * when tallying and prefix recording are inactive).
+   */
+  void addBuiltinCostSized2(UplcAst.BuiltinFunction builtin, long s0, long s1) {
+    builtins.costFromSizes2Into(builtin, s0, s1, costScratch);
+    charge(costScratch[0], costScratch[1]);
+  }
+
   private void addBuiltinCostSlow(UplcAst.BuiltinFunction builtin, List<UplcAst.Const> args) {
     if (recordLog != null) {
       recordLog.addBuiltin(builtin, args);

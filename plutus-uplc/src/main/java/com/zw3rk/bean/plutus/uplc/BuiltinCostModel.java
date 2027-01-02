@@ -34,7 +34,7 @@ public final class BuiltinCostModel {
   private static final System.Logger LOG = System.getLogger(BuiltinCostModel.class.getName());
 
   /** RCA-only diagnostic flag, read once: dumping per-call sizes must not cost a system lookup. */
-  private static final boolean RCA_BSDUMP = Boolean.getBoolean("cardano.bean.rca.bsdump");
+  static final boolean RCA_BSDUMP = Boolean.getBoolean("cardano.bean.rca.bsdump");
 
   /**
    * A builtin's two cost functions plus {@code argMask} — the union of the argument indices the two
@@ -203,6 +203,24 @@ public final class BuiltinCostModel {
       return;
     }
     costIntoOther(e, fn, args, textByBytes, out);
+  }
+
+  /**
+   * Direct 2-argument sized cost lookup into {@code out[0..1]} for builtins whose argument sizes
+   * have already been computed by the caller (no list, no {@code ExMemory.memUsage} dispatch).
+   */
+  void costFromSizes2Into(UplcAst.BuiltinFunction fn, long s0, long s1, long[] out) {
+    Entry e = entry(fn);
+    if (e == null) {
+      throw new CekMachine.CekException("missing cost model entry for builtin " + fn);
+    }
+    if (e.constant()) {
+      out[0] = e.cpuConst();
+      out[1] = e.memConst();
+      return;
+    }
+    out[0] = e.cpu().cost(s0, s1);
+    out[1] = e.mem().cost(s0, s1);
   }
 
   private void costIntoOther(

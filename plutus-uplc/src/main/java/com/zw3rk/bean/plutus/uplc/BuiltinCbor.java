@@ -73,8 +73,8 @@ final class BuiltinCbor {
   /**
    * Generous {@code Data} nesting backstop. Deep walkers hop to a large stack (DeepStack) past
    * {@link DeepStack#DEEP_HOP_DEPTH}, so realistic-deep Data (a ~8 000-deep redeemer) is handled
-   * like cardano-node; this cap only fails closed on a truly-pathological depth, keeping the
-   * worker stack from overflowing (U-2).
+   * like cardano-node; this cap only fails closed on a truly-pathological depth, keeping the worker
+   * stack from overflowing (U-2).
    */
   static final int MAX_DATA_DEPTH = 100_000;
 
@@ -291,11 +291,11 @@ final class BuiltinCbor {
   }
 
   /**
-   * AD173: the index of a tag-102 {@code Constr} as upstream writes it, {@code CBOR.encodeInteger i}
-   * ({@code Data.hs:151-160}): an ordinary head inside the 64-bit range, otherwise tag 2/3 over ONE
-   * definite magnitude string of any length — cborg does not chunk it (chunking is {@code
-   * encodeInteger}'s {@code I} profile, {@link #encodeCborInteger}). Only a magnitude over 64
-   * bytes differs, and it matches {@link #writeCborIntegerInto}, the canonical side.
+   * AD173: the index of a tag-102 {@code Constr} as upstream writes it, {@code CBOR.encodeInteger
+   * i} ({@code Data.hs:151-160}): an ordinary head inside the 64-bit range, otherwise tag 2/3 over
+   * ONE definite magnitude string of any length — cborg does not chunk it (chunking is {@code
+   * encodeInteger}'s {@code I} profile, {@link #encodeCborInteger}). Only a magnitude over 64 bytes
+   * differs, and it matches {@link #writeCborIntegerInto}, the canonical side.
    */
   static byte[] encodeConstrIndex(BigInteger tag) {
     ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -1176,8 +1176,48 @@ final class BuiltinCbor {
     if (cbor.length == 0) {
       throw new IllegalArgumentException("empty CBOR data for integer");
     }
-    int pos = 0;
-    return decodeCborInteger(cbor, new int[] {pos});
+    int initial = cbor[0] & 0xFF;
+    int majorType = initial >> 5;
+    int additional = initial & 0x1F;
+    if (majorType == 0) {
+      long v = decodeCborLengthAt(cbor, 1, additional);
+      if (additional == 27 && v < 0) {
+        return BigInteger.valueOf(v).add(TWO_POW_64);
+      }
+      return BigInteger.valueOf(v);
+    }
+    if (majorType == 1) {
+      long v = decodeCborLengthAt(cbor, 1, additional);
+      if (v >= 0) {
+        return BigInteger.valueOf(-1L - v);
+      }
+      return BigInteger.valueOf(v).add(TWO_POW_64).not();
+    }
+    return decodeCborInteger(cbor, new int[] {0});
+  }
+
+  private static UplcAst.Const.IntegerValue decodeCborIntegerValueFast(byte[] cbor) {
+    if (cbor.length == 0) {
+      throw new IllegalArgumentException("empty CBOR data for integer");
+    }
+    int initial = cbor[0] & 0xFF;
+    int majorType = initial >> 5;
+    int additional = initial & 0x1F;
+    if (majorType == 0) {
+      long v = decodeCborLengthAt(cbor, 1, additional);
+      if (additional == 27 && v < 0) {
+        return UplcAst.Const.IntegerValue.of(BigInteger.valueOf(v).add(TWO_POW_64));
+      }
+      return UplcAst.Const.IntegerValue.of(v);
+    }
+    if (majorType == 1) {
+      long v = decodeCborLengthAt(cbor, 1, additional);
+      if (v >= 0) {
+        return UplcAst.Const.IntegerValue.of(-1L - v);
+      }
+      return UplcAst.Const.IntegerValue.of(BigInteger.valueOf(v).add(TWO_POW_64).not());
+    }
+    return UplcAst.Const.IntegerValue.of(decodeCborInteger(cbor, new int[] {0}));
   }
 
   static BigInteger decodeCborInteger(byte[] cbor, int[] posRef) {
@@ -1289,8 +1329,22 @@ final class BuiltinCbor {
     if (cbor.length == 0) {
       throw new IllegalArgumentException("empty CBOR data for bytestring");
     }
-    int[] posRef = new int[] {0};
-    return decodeCborByteString(cbor, posRef);
+    int initial = cbor[0] & 0xFF;
+    int majorType = initial >> 5;
+    int additional = initial & 0x1F;
+    if (majorType == 2 && additional != 31) {
+      long len = decodeCborLengthAt(cbor, 1, additional);
+      int pos = 1 + sizeOfAdditional(additional);
+      if (len < 0 || Long.compareUnsigned(len, cbor.length - pos) > 0) {
+        throw new IllegalArgumentException("CBOR bytestring length out of bounds: " + len);
+      }
+      byte[] result = new byte[(int) len];
+      if (len > 0) {
+        System.arraycopy(cbor, pos, result, 0, (int) len);
+      }
+      return result;
+    }
+    return decodeCborByteString(cbor, new int[] {0});
   }
 
   static byte[] decodeCborByteString(byte[] cbor, int[] posRef) {
@@ -1318,7 +1372,7 @@ final class BuiltinCbor {
       if (PROFILE) {
         UplcProfile.leafMiss(0);
       }
-      UplcAst.Const.IntegerValue v = UplcAst.Const.IntegerValue.of(decodeCborInteger(cbor));
+      UplcAst.Const.IntegerValue v = decodeCborIntegerValueFast(cbor);
       CacheEpoch epoch = admits(cbor, 0);
       if (epoch != null) {
         epoch.leaf[slot] = new DecodeEntry(cbor, v);
@@ -1328,7 +1382,7 @@ final class BuiltinCbor {
       }
       return v;
     }
-    return UplcAst.Const.IntegerValue.of(decodeCborInteger(cbor));
+    return decodeCborIntegerValueFast(cbor);
   }
 
   /**
@@ -1756,7 +1810,9 @@ final class BuiltinCbor {
         new ArrayList<>(
             additional == 31 ? 16 : (int) Math.min(numPairs, Math.max(0, cbor.length - pos) / 2));
     boolean sawBreak = false;
-    int[] posRef = new int[1];
+    boolean fastSkip = walkNodes == null;
+    int[] posRef = fastSkip ? null : new int[1];
+    int limit = cbor.length;
     for (long i = 0; i < numPairs; i++) {
       // AR2-24: running out of input mid-map is a DECODE FAILURE, not a short map. Upstream reads a
       // definite-length map with `decodeSequenceLenN … n decodePair`
@@ -1766,7 +1822,7 @@ final class BuiltinCbor {
       // `decodeSequenceLenIndef`, which requires the break. bean's loop carried
       // `&& pos < cbor.length`, so a map header promising N pairs over truncated bytes silently
       // yielded fewer — the same silent-truncation class the array path closed under -42.
-      if (pos >= cbor.length) {
+      if (pos >= limit) {
         if (additional == 31) {
           throw new IllegalArgumentException(
               "unMapData: indefinite-length map is not terminated by a break");
@@ -1786,9 +1842,13 @@ final class BuiltinCbor {
 
       // Read key
       int keyStart = pos;
-      posRef[0] = pos;
-      skipCborValue(cbor, posRef);
-      pos = posRef[0];
+      if (fastSkip) {
+        pos = skipChildFast(cbor, pos, 0, limit);
+      } else {
+        posRef[0] = pos;
+        skipCborValue(cbor, posRef, 0);
+        pos = posRef[0];
+      }
       int keyEnd = pos;
       byte[] keyCbor = java.util.Arrays.copyOfRange(cbor, keyStart, keyEnd);
       if (PROFILE) {
@@ -1797,9 +1857,13 @@ final class BuiltinCbor {
 
       // Read value
       int valStart = pos;
-      posRef[0] = pos;
-      skipCborValue(cbor, posRef);
-      pos = posRef[0];
+      if (fastSkip) {
+        pos = skipChildFast(cbor, pos, 0, limit);
+      } else {
+        posRef[0] = pos;
+        skipCborValue(cbor, posRef, 0);
+        pos = posRef[0];
+      }
       int valEnd = pos;
       byte[] valCbor = java.util.Arrays.copyOfRange(cbor, valStart, valEnd);
       if (PROFILE) {
@@ -1863,15 +1927,24 @@ final class BuiltinCbor {
     if (additional == 31) {
       // Indefinite array
       elements = new ArrayList<>();
-      int[] posRef = new int[1];
-      while (pos < cbor.length && (cbor[pos] & 0xFF) != 0xFF) {
-        int itemStart = pos;
-        posRef[0] = pos;
-        skipCborValue(cbor, posRef);
-        pos = posRef[0];
-        byte[] itemCbor = java.util.Arrays.copyOfRange(cbor, itemStart, pos);
-        // itemCbor is a fresh copyOfRange slice: adopt it instead of cloning again.
-        elements.add(UplcAst.Const.DataValue.fromOwnedBytes(itemCbor));
+      int limit = cbor.length;
+      if (walkNodes == null) {
+        while (pos < limit && (cbor[pos] & 0xFF) != 0xFF) {
+          int itemStart = pos;
+          pos = skipChildFast(cbor, pos, 0, limit);
+          byte[] itemCbor = java.util.Arrays.copyOfRange(cbor, itemStart, pos);
+          elements.add(UplcAst.Const.DataValue.fromOwnedBytes(itemCbor));
+        }
+      } else {
+        int[] posRef = new int[1];
+        while (pos < limit && (cbor[pos] & 0xFF) != 0xFF) {
+          int itemStart = pos;
+          posRef[0] = pos;
+          skipCborValue(cbor, posRef, 0);
+          pos = posRef[0];
+          byte[] itemCbor = java.util.Arrays.copyOfRange(cbor, itemStart, pos);
+          elements.add(UplcAst.Const.DataValue.fromOwnedBytes(itemCbor));
+        }
       }
       // AR2-24: the break is MANDATORY. Upstream decodes an indefinite list with
       // `decodeSequenceLenIndef` (Data.hs:271-275), which terminates only on a break token and
@@ -2006,11 +2079,17 @@ final class BuiltinCbor {
     } else if (additional == 31) {
       // Indefinite array
       List<UplcAst.Const> elems = new ArrayList<>();
-      while (pos < cbor.length && (cbor[pos] & 0xFF) != 0xFF) {
+      int limit = cbor.length;
+      boolean fastSkip = walkNodes == null;
+      while (pos < limit && (cbor[pos] & 0xFF) != 0xFF) {
         int itemStart = pos;
-        posRef[0] = pos;
-        skipCborValue(cbor, posRef);
-        pos = posRef[0];
+        if (fastSkip) {
+          pos = skipChildFast(cbor, pos, 0, limit);
+        } else {
+          posRef[0] = pos;
+          skipCborValue(cbor, posRef, 0);
+          pos = posRef[0];
+        }
         byte[] itemCbor = java.util.Arrays.copyOfRange(cbor, itemStart, pos);
         if (PROFILE) {
           UplcProfile.containerChildBytes(op, itemCbor.length);
@@ -2070,9 +2149,10 @@ final class BuiltinCbor {
 
     List<UplcAst.Const> elems =
         new ArrayList<>((int) Math.min(numElements, Math.max(0, cbor.length - pos)));
-    posRef[0] = pos;
+    int limit = cbor.length;
+    boolean fastSkip = walkNodes == null;
     for (long i = 0; i < numElements; i++) {
-      if (posRef[0] >= cbor.length) {
+      if (pos >= limit) {
         // BEAN-AR-20260818-42: this loop used to carry `&& posRef[0] < cbor.length` as a condition,
         // so a Constr whose header promised N fields but whose bytes ran out returned FEWER fields
         // and no error at all. A script destructuring it then saw a short field list and evaluated
@@ -2084,14 +2164,21 @@ final class BuiltinCbor {
                 + " fields but the data ends after "
                 + elems.size());
       }
-      int itemStart = posRef[0];
-      skipCborValue(cbor, posRef);
-      byte[] itemCbor = java.util.Arrays.copyOfRange(cbor, itemStart, posRef[0]);
+      int itemStart = pos;
+      if (fastSkip) {
+        pos = skipChildFast(cbor, pos, 0, limit);
+      } else {
+        posRef[0] = pos;
+        skipCborValue(cbor, posRef, 0);
+        pos = posRef[0];
+      }
+      byte[] itemCbor = java.util.Arrays.copyOfRange(cbor, itemStart, pos);
       if (PROFILE) {
         UplcProfile.containerChildBytes(op, itemCbor.length);
       }
       elems.add(UplcAst.Const.DataValue.fromOwnedBytes(itemCbor));
     }
+    posRef[0] = pos;
     return elems;
   }
 
@@ -2196,11 +2283,20 @@ final class BuiltinCbor {
   private static int skipChildFast(byte[] data, int pos, int childDepth, int limit) {
     if (childDepth <= MAX_DATA_DEPTH && pos < limit) {
       int initial = data[pos] & 0xFF;
-      if ((initial & 0xDF) < 0x18) {
+      if ((initial & 0xDF) < 0x18 || initial == 0x80 || initial == 0xa0) {
         return pos + 1;
       }
       if ((initial == 0x18 || initial == 0x38) && pos + 1 < limit) {
         return pos + 2;
+      }
+      if ((initial == 0x19 || initial == 0x39) && pos + 2 < limit) {
+        return pos + 3;
+      }
+      if ((initial == 0x1a || initial == 0x3a) && pos + 4 < limit) {
+        return pos + 5;
+      }
+      if ((initial == 0x1b || initial == 0x3b) && pos + 8 < limit) {
+        return pos + 9;
       }
       if (initial >= 0x40 && initial < 0x58) {
         int end = pos + 1 + (initial & 0x1F);

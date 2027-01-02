@@ -42,23 +42,35 @@ final class BuiltinData {
 
   static UplcAst.Const iData(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("iData"), args, 1);
-    var n = Builtins.getInteger(args, 0, "iData");
+    return iDataOf(args.get(0));
+  }
+
+  static UplcAst.Const iDataOf(UplcAst.Const arg) {
+    if (!(arg instanceof UplcAst.Const.IntegerValue iv)) {
+      throw new IllegalArgumentException(
+          "iData: argument 0 must be IntegerValue, got " + arg.getClass().getSimpleName());
+    }
+    var n = iv.value();
     byte[] cbor = BuiltinCbor.encodeCborInteger(n);
     var dv = UplcAst.Const.DataValue.fromOwnedBytes(cbor);
-    if (args.get(0) instanceof UplcAst.Const.IntegerValue iv) {
-      BuiltinCbor.seedLeafCache(dv.cbor(), iv, 4L + ExMemory.memInteger(n));
-    }
+    BuiltinCbor.seedLeafCache(dv.cbor(), iv, 4L + ExMemory.memInteger(n));
     return dv;
   }
 
   static UplcAst.Const bData(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("bData"), args, 1);
-    byte[] bs = Builtins.getByteString(args, 0, "bData");
+    return bDataOf(args.get(0));
+  }
+
+  static UplcAst.Const bDataOf(UplcAst.Const arg) {
+    if (!(arg instanceof UplcAst.Const.ByteStringValue bsv)) {
+      throw new IllegalArgumentException(
+          "bData: argument 0 must be ByteStringValue, got " + arg.getClass().getSimpleName());
+    }
+    byte[] bs = bsv.bytes();
     byte[] cbor = BuiltinCbor.encodeCborByteString(bs);
     var dv = UplcAst.Const.DataValue.fromOwnedBytes(cbor);
-    if (args.get(0) instanceof UplcAst.Const.ByteStringValue bsv) {
-      BuiltinCbor.seedLeafCache(dv.cbor(), bsv, 4L + ExMemory.byteStringWords(bs.length));
-    }
+    BuiltinCbor.seedLeafCache(dv.cbor(), bsv, 4L + ExMemory.byteStringWords(bs.length));
     return dv;
   }
 
@@ -231,7 +243,15 @@ final class BuiltinData {
 
   static UplcAst.Const unMapData(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("unMapData"), args, 1);
-    return DataNodes.unMap(getDataValue(args, 0, "unMapData"));
+    return unMapDataOf(args.get(0));
+  }
+
+  static UplcAst.Const unMapDataOf(UplcAst.Const arg) {
+    if (!(arg instanceof UplcAst.Const.DataValue dv)) {
+      throw new IllegalArgumentException(
+          "unMapData: argument 0 must be DataValue, got " + arg.getClass().getSimpleName());
+    }
+    return DataNodes.unMap(dv);
   }
 
   static UplcAst.Const unListData(List<UplcAst.Const> args) {
@@ -338,8 +358,8 @@ final class BuiltinData {
   }
 
   /**
-   * A node's children: {@code list} carrying the builtin's element type (a Java-built list may
-   * have none), its elements wrapped as a decode would wrap them ({@link
+   * A node's children: {@code list} carrying the builtin's element type (a Java-built list may have
+   * none), its elements wrapped as a decode would wrap them ({@link
    * Builtins.DroppedHeadList#wrapRoot}, so a {@code tailList} walk over the destructured value
    * reuses its tails), and the shared empty lists for an empty one. O(1).
    */

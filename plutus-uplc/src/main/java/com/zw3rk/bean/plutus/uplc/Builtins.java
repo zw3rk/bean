@@ -1153,11 +1153,11 @@ public final class Builtins {
    * reference evaluator may accept. No script reaches either.
    */
   /**
-   * Type equality that never recurses unboundedly on the caller's stack: the record {@code
-   * equals} of a deeply nested type (an ungated constant type can nest {@code MAX_TERM_DEPTH}
-   * lists) hops to a DeepStack worker once the nesting crosses {@link DeepStack#DEEP_HOP_DEPTH},
-   * exactly like the Data walkers. Shallow types — every type a ledger-gated decode admits —
-   * compare inline with no handoff.
+   * Type equality that never recurses unboundedly on the caller's stack: the record {@code equals}
+   * of a deeply nested type (an ungated constant type can nest {@code MAX_TERM_DEPTH} lists) hops
+   * to a DeepStack worker once the nesting crosses {@link DeepStack#DEEP_HOP_DEPTH}, exactly like
+   * the Data walkers. Shallow types — every type a ledger-gated decode admits — compare inline with
+   * no handoff.
    */
   static boolean typeEquals(UplcAst.Type a, UplcAst.Type b) {
     if (a == b) {
@@ -1167,8 +1167,7 @@ public final class Builtins {
       return false;
     }
     if (!DeepStack.onDeepStackThread()
-        && (typeDepth(a) > DeepStack.DEEP_HOP_DEPTH
-            || typeDepth(b) > DeepStack.DEEP_HOP_DEPTH)) {
+        && (typeDepth(a) > DeepStack.DEEP_HOP_DEPTH || typeDepth(b) > DeepStack.DEEP_HOP_DEPTH)) {
       return DeepStack.run("uplc-deep-data", () -> typeEquals(a, b));
     }
     return a.equals(b);
@@ -1338,7 +1337,14 @@ public final class Builtins {
 
   private static UplcAst.Const nullList(List<UplcAst.Const> args) {
     checkArgCount(builtinName("nullList"), args, 1);
-    var list = getProtoList(args, 0, "nullList");
+    return nullListOf(args.get(0));
+  }
+
+  static UplcAst.Const nullListOf(UplcAst.Const arg) {
+    if (!(arg instanceof UplcAst.Const.ProtoList list)) {
+      throw new IllegalArgumentException(
+          "nullList: argument 0 must be ProtoList, got " + arg.getClass().getSimpleName());
+    }
     return UplcAst.Const.BoolValue.of(list.elements().isEmpty());
   }
 
