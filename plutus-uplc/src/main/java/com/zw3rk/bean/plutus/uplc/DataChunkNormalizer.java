@@ -69,6 +69,19 @@ final class DataChunkNormalizer {
     if (cbor.length < 3) {
       return cbor;
     }
+    // Every rewritable span in scan() begins with an indefinite byte-string head (0x5F) or a
+    // tag-2/3 bignum whose payload begins with 0x5F. If 0x5F does not appear anywhere in cbor,
+    // nothing can be rewritten — skip the tree walk and scratch allocations completely.
+    boolean hasIndefBs = false;
+    for (int i = 0, len = cbor.length; i < len; i++) {
+      if (cbor[i] == (byte) 0x5F) {
+        hasIndefBs = true;
+        break;
+      }
+    }
+    if (!hasIndefBs) {
+      return cbor;
+    }
     int[] found;
     try {
       found = scan(cbor);

@@ -940,85 +940,61 @@ public final class UplcFlatDecoder {
    * nested inputs up to {@link #MAX_TERM_DEPTH}.
    */
   static UplcAst.Term decodeTerm(FlatReader r) {
-    if (r.termDepth >= RECURSION_LIMIT) {
+    return decodeTermRec(r, r.termDepth);
+  }
+
+  private static UplcAst.Term decodeTermRec(FlatReader r, int depth) {
+    if (depth >= RECURSION_LIMIT) {
+      r.termDepth = depth;
       return decodeTermDeep(r);
     }
-    r.enterTerm(); // U-1: bound nesting depth (fail closed before any StackOverflow)
+    // depth < RECURSION_LIMIT (512) < MAX_TERM_DEPTH (100_000), so nesting is bounded in a local
+    // register without per-node heap writes to r.termDepth; leaves need no depth change at all.
     int tag = r.readTag4ForTerm();
     if (PROFILE) {
       UplcProfile.termTag(tag);
     }
     return switch (tag) {
-      case 0 -> { // VAR
-        UplcAst.Term v = readVariable(r);
-        r.exitTerm();
-        yield v;
-      }
-      case 1 -> { // DELAY
-        UplcAst.Term body = decodeTerm(r);
-        r.exitTerm();
-        yield new UplcAst.Term.Delay(body);
-      }
-      case 2 -> { // LAMBDA
-        UplcAst.Term body = decodeTerm(r);
-        r.exitTerm();
-        yield new UplcAst.Term.Lambda(LAMBDA_PARAM, body);
-      }
+      case 0 -> readVariable(r); // VAR
+      case 1 -> new UplcAst.Term.Delay(decodeTermRec(r, depth + 1)); // DELAY
+      case 2 -> new UplcAst.Term.Lambda(LAMBDA_PARAM, decodeTermRec(r, depth + 1)); // LAMBDA
       case 3 -> { // APPLY
-        UplcAst.Term fn = decodeTerm(r);
-        UplcAst.Term arg = decodeTerm(r);
-        r.exitTerm();
+        int nextDepth = depth + 1;
+        UplcAst.Term fn = decodeTermRec(r, nextDepth);
+        UplcAst.Term arg = decodeTermRec(r, nextDepth);
         yield new UplcAst.Term.Apply(fn, arg);
       }
-      case 4 -> { // CONST
-        UplcAst.Const c = decodeConstant(r);
-        r.exitTerm();
-        yield new UplcAst.Term.Constant(c);
-      }
-      case 5 -> { // FORCE
-        UplcAst.Term body = decodeTerm(r);
-        r.exitTerm();
-        yield new UplcAst.Term.Force(body);
-      }
-      case 6 -> { // ERROR
-        r.exitTerm();
-        yield UplcAst.Term.Error.INSTANCE;
-      }
-      case 7 -> { // BUILTIN
-        UplcAst.BuiltinFunction fn = decodeBuiltinIndex(r);
-        r.exitTerm();
-        yield UplcAst.Term.Builtin.of(fn);
-      }
-      case 8 -> decodeConstrTerm(r);
-      case 9 -> decodeCaseTerm(r);
+      case 4 -> new UplcAst.Term.Constant(decodeConstant(r)); // CONST
+      case 5 -> new UplcAst.Term.Force(decodeTermRec(r, depth + 1)); // FORCE
+      case 6 -> UplcAst.Term.Error.INSTANCE; // ERROR
+      case 7 -> UplcAst.Term.Builtin.of(decodeBuiltinIndex(r)); // BUILTIN
+      case 8 -> decodeConstrTerm(r, depth + 1);
+      case 9 -> decodeCaseTerm(r, depth + 1);
       default -> throw new IllegalArgumentException("flat: unknown term tag " + tag);
     };
   }
 
-  private static UplcAst.Term decodeConstrTerm(FlatReader r) {
+  private static UplcAst.Term decodeConstrTerm(FlatReader r, int nextDepth) {
     r.requireSumsOfProducts("constr");
     BigInteger constrTag = r.readNaturalWord64();
     if (r.readBit() == 0) {
-      r.exitTerm();
       return finishConstr(r, constrTag, List.of());
     }
     List<UplcAst.Term> fields = new ArrayList<>();
     do {
-      fields.add(decodeTerm(r));
+      fields.add(decodeTermRec(r, nextDepth));
     } while (r.readBit() == 1);
-    r.exitTerm();
     return finishConstr(r, constrTag, fields);
   }
 
-  private static UplcAst.Term decodeCaseTerm(FlatReader r) {
+  private static UplcAst.Term decodeCaseTerm(FlatReader r, int nextDepth) {
     r.requireSumsOfProducts("case");
-    UplcAst.Term scrutinee = decodeTerm(r);
+    UplcAst.Term scrutinee = decodeTermRec(r, nextDepth);
     PositionalBranches branches = new PositionalBranches();
     int bTag = 0;
     while (r.readBit() == 1) {
-      branches.add(new UplcAst.Term.Branch(bTag++, List.of(), decodeTerm(r)));
+      branches.add(new UplcAst.Term.Branch(bTag++, List.of(), decodeTermRec(r, nextDepth)));
     }
-    r.exitTerm();
     return new UplcAst.Term.Case(scrutinee, branches);
   }
 
@@ -1239,7 +1215,11 @@ public final class UplcFlatDecoder {
    * MAX_VALUE).
    */
   private static UplcAst.Term readVariable(FlatReader r) {
-    long idx = r.readNaturalWord64Bits();
+    int b0 = r.readByte8();
+    if ((b0 & 0x80) == 0) {
+      return UplcAst.Term.Variable.ofDeBruijn(b0);
+    }
+    long idx = r.readNaturalWord64BitsMulti(b0);
     if (idx < 0 || idx > Integer.MAX_VALUE) {
       if (r.freeIndex == null) {
         r.freeIndex = "flat: de Bruijn variable index out of range: " + Long.toUnsignedString(idx);
@@ -1260,7 +1240,30 @@ public final class UplcFlatDecoder {
   private static UplcAst.Const decodeConstant(FlatReader r) {
     final UplcProfile.Collector prof = PROFILE ? UplcProfile.current() : null;
     if (prof == null) {
-      return decodeConstValue(r, decodeConstType(r));
+      if (r.readBit() == 1) {
+        int tag0 = r.readTag4();
+        if (r.readBit() == 0) {
+          r.typeTagLen = 1;
+          return switch (tag0) {
+            case 0 -> r.readZigzagConst();
+            case 1 -> UplcAst.Const.ByteStringValue.fromOwnedBytes(readChunkedBytes(r));
+            case 2 -> new UplcAst.Const.StringValue(utf8(readChunkedBytes(r)));
+            case 3 -> UplcAst.Const.UnitValue.INSTANCE;
+            case 4 -> UplcAst.Const.BoolValue.of(r.readBit() == 1);
+            case 8 -> {
+              byte[] d = readChunkedBytes(r);
+              PlutusDataValidator.validateFlatConstant(d);
+              yield UplcAst.Const.DataValue.fromOwnedEncoded(d);
+            }
+            case 13 -> decodeValue(r);
+            default -> readGroundConst(r, (UplcAst.Type.Ground) parseSingleConstTypeTag(r, tag0));
+          };
+        }
+        return decodeConstValue(r, decodeConstTypeAfterFirstTwo(r, tag0));
+      }
+      r.typeTagLen = 0;
+      r.typeTagPos = 0;
+      return decodeConstValue(r, parseConstType(r));
     }
     boolean timed = prof.timing;
     long t0 = timed ? System.nanoTime() : 0L;
@@ -1277,6 +1280,44 @@ public final class UplcFlatDecoder {
       prof.decodePhaseCount[UplcProfile.PHASE_CONSTANT_VALUE]++;
     }
     return c;
+  }
+
+  private static UplcAst.Type parseSingleConstTypeTag(FlatReader r, int tag0) {
+    if (tag0 != 7) {
+      return groundType(tag0);
+    }
+    r.typeTags[0] = tag0;
+    r.typeTagPos = 0;
+    return parseConstType(r);
+  }
+
+  private static UplcAst.Type decodeConstTypeAfterFirstTwo(FlatReader r, int tag0) {
+    r.typeTags[0] = tag0;
+    r.typeTags[1] = r.readTag4();
+    r.typeTagLen = 2;
+    while (r.readBit() == 1) {
+      if (r.typeTagLen >= MAX_TERM_DEPTH) {
+        throw new IllegalArgumentException(
+            "flat: constant type tag list exceeds " + MAX_TERM_DEPTH);
+      }
+      if (r.typeTagLen == r.typeTags.length) {
+        r.typeTags = Arrays.copyOf(r.typeTags, Math.min(r.typeTags.length * 2, MAX_TERM_DEPTH));
+      }
+      r.typeTags[r.typeTagLen++] = r.readTag4();
+    }
+    if (r.ledgerDecodeBounds() && r.typeTagLen > MAX_CONSTANT_TYPE_SIZE) {
+      throw new IllegalArgumentException(
+          "flat: constant type of size "
+              + r.typeTagLen
+              + " exceeds the maximum type header size of "
+              + MAX_CONSTANT_TYPE_SIZE);
+    }
+    r.typeTagPos = 0;
+    UplcAst.Type t = parseConstType(r);
+    if (r.typeTagPos != r.typeTagLen) {
+      throw new IllegalArgumentException("flat: trailing constant type tags");
+    }
+    return t;
   }
 
   /** Decode the constant type: a flat list (1-prefixed elements, 0-terminated) of 4-bit tags. */

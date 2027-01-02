@@ -185,8 +185,21 @@ public final class CekMachine {
         if (value instanceof UplcAst.Const.UnitValue) {
           return UNIT;
         }
-        if (value instanceof UplcAst.Const.ByteStringValue bsv && bsv.bytes().length == 0) {
-          return EMPTY_BS;
+        if (value instanceof UplcAst.Const.ByteStringValue bsv) {
+          return bsv.bytes().length == 0 ? EMPTY_BS : new Con(value);
+        }
+        if (value instanceof UplcAst.Const.DataValue) {
+          return new Con(value);
+        }
+        int slot = System.identityHashCode(value) & CON_CACHE_MASK;
+        Con cached = CON_CACHE[slot];
+        if (cached != null && cached.value == value) {
+          return cached;
+        }
+        if (isCacheableConst(value)) {
+          Con created = new Con(value);
+          CON_CACHE[slot] = created;
+          return created;
         }
         return new Con(value);
       }
@@ -200,27 +213,6 @@ public final class CekMachine {
         }
         UplcProfile.conMiss();
         return ofBuiltinResultMissProfiled(value, slot);
-      }
-
-      private static Con ofBuiltinResultMissUnprofiled(UplcAst.Const value, int slot) {
-        if (value instanceof UplcAst.Const.IntegerValue iv) {
-          return ofIntegerUnprofiled(iv, slot);
-        }
-        if (value instanceof UplcAst.Const.BoolValue bv) {
-          return bv.value() ? TRUE : FALSE;
-        }
-        if (value instanceof UplcAst.Const.UnitValue) {
-          return UNIT;
-        }
-        if (value instanceof UplcAst.Const.ByteStringValue bsv && bsv.bytes().length == 0) {
-          return EMPTY_BS;
-        }
-        if (isCacheableConst(value)) {
-          Con created = new Con(value);
-          CON_CACHE[slot] = created;
-          return created;
-        }
-        return new Con(value);
       }
 
       private static Con ofBuiltinResultMissProfiled(UplcAst.Const value, int slot) {
@@ -536,7 +528,7 @@ public final class CekMachine {
    * is a free variable (invalid). An empty environment is represented by {@code null}.
    */
   public static final class CekEnvironment {
-    static final int CHUNK_SHIFT = 4;
+    static final int CHUNK_SHIFT = 5;
     static final int CHUNK_SIZE = 1 << CHUNK_SHIFT;
     static final int CHUNK_MASK = CHUNK_SIZE - 1;
     private static final CekValue[][] EMPTY_CHUNKS = new CekValue[0][];
@@ -545,9 +537,9 @@ public final class CekMachine {
     private final CekEnvironment tail;
 
     /**
-     * Persistent 16-element chunk directory covering depths {@code 1 .. (chunks.length << 4)}.
-     * Shared across 15 of every 16 extensions (single reference copy, zero ancestor dereferences),
-     * and extended out of line when {@code (depth & 15) == 0}. Enables O(1) two-load lookup for
+     * Persistent 32-element chunk directory covering depths {@code 1 .. (chunks.length << 5)}.
+     * Shared across 31 of every 32 extensions (single reference copy, zero ancestor dereferences),
+     * and extended out of line when {@code (depth & 31) == 0}. Enables O(1) two-load lookup for
      * every deep de Bruijn index instead of O(d/4) pointer chasing.
      */
     private final CekValue[][] chunks;
